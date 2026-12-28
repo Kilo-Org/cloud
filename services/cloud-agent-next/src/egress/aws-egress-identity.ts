@@ -1,4 +1,7 @@
-import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
+import {
+  sameAwsEc2StackIdentity,
+  type AwsEc2ByocConfiguration,
+} from '@kilocode/worker-utils/aws-ec2';
 import { awsEc2Ref, type AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { resolveAwsEc2ByocConfiguration } from '../byoc/aws-credential-resolver.js';
 import type { ByocSource } from '../byoc/owner.js';
@@ -97,10 +100,14 @@ export function createAwsEgressIdentity<
     const configuration = await (
       deps.resolveEc2Configuration ?? resolveAwsEc2ByocConfiguration.bind(null, deps.env)
     )(context.byoc);
-    if (JSON.stringify(configuration) !== JSON.stringify(workspace.config))
+    if (!sameAwsEc2StackIdentity(configuration, workspace.config))
       throw new AdmissionFailure(403, 'connection_changed');
     return { expiresAt: now() + ADMISSION_WINDOW_MS, initialBinding: binding(context) };
   }
+  /**
+   * Re-reads the owner's context and fails unless the admission still holds. It does not
+   * serialize, so a caller already inside the serial queue uses it directly before its decision.
+   */
   async function current(identity: Authenticated) {
     const context = await readContext();
     if (
@@ -128,7 +135,7 @@ export function createAwsEgressIdentity<
   ) {
     return deps.serial(async () => action(await current(identity)));
   }
-  return { authenticate, accepted, withCurrent, readContext, serial: deps.serial, now };
+  return { authenticate, current, accepted, withCurrent, readContext, serial: deps.serial, now };
 }
 export type AwsEgressIdentity<
   G extends ScopedScmGrant,

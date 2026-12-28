@@ -4,12 +4,12 @@
     "sessionsEmpty": "Još nema nativnih sesija",
     "hosts": "Hostovi na mreži",
     "hostsEmpty": "Nema hostova na mreži",
-    "directory": "Radni direktorij",
+    "directory": "Direktorij za pokretanje",
     "createSession": "Stvori nativnu sesiju",
     "queueIfOffline": "Stavi upit u red čekanja ako host nije na mreži",
     "prompt": "Upit ili /command",
     "localClear": "Očisti lokalni prikaz",
-    "abort": "Prekini potez",
+    "abort": "Prekini izvođenje",
     "failed": "Nativna udaljena radnja nije uspjela",
     "creationUnknown": "Ishod stvaranja nije poznat. Osvježi sesije prije ponovnog pokušaja.",
     "commandFailed": "Naredba pokretača nije uspjela",
@@ -212,7 +212,8 @@
         "links": "Poveznice",
         "images": "Slike"
       }
-    }
+    },
+    "deleteTitle": "Obriši {{label}}?"
   },
   "language": {
     "restarting": "Ponovno pokretanje radi promjene jezika",
@@ -227,8 +228,8 @@
   },
   "login": {
     "welcome": "Dobro došao",
+    "subtitle": "Prijavite se za nastavak na Kilo.",
     "logo": "Logotip aplikacije Kilo",
-    "openSignInPageInBrowser": "Otvori stranicu za prijavu u pregledniku",
     "organizationUsesSso": "Tvoja organizacija koristi jedinstvenu prijavu.",
     "continueWithSso": "Nastavi uz SSO",
     "useDifferentEmail": "Koristi drugu e-adresu",
@@ -242,16 +243,11 @@
     "codeArrivalHint": "Ako ova adresa ispunjava uvjete, kôd stiže u roku od minute.",
     "verifyCode": "Potvrdi kôd",
     "resendCode": "Pošalji kôd ponovno",
-    "termsPrefix": "Nastavkom prihvaćaš naše ",
-    "termsInSentence": "Uvjete pružanja usluge",
-    "terms": "Uvjete",
-    "termsConnector": " i ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Više načina prijave",
     "passkeyCancelled": "Prijava pristupnim ključem je otkazana. Pokušaj ponovno.",
     "passkeyNotFound": "Za ovaj uređaj nije spremljen nijedan pristupni ključ. Prijavi se umjesto toga Apple, Google ili svojim e-mailom.",
     "passkeyUnsupported": "Pristupni ključevi nisu dostupni na ovom uređaju. Prijavi se umjesto toga Apple, Google ili svojim e-mailom.",
-    "passkeyFailed": "Prijava pristupnim ključem nije uspjela. Pokušaj ponovno.",
+    "passkeyFailed": "Prijava tim pristupnim ključem nije uspjela. Umjesto toga prijavi se putem Applea, Googlea ili svoje e-pošte.",
     "couldNotCompleteSignIn": "Nije moguće dovršiti prijavu. Pokušaj ponovno.",
     "sessionEnded": "Tvoja je sesija završila. Prijavi se ponovno.",
     "signInCodeExpired": "Tvoj je kôd za prijavu istekao. Pokušaj ponovno.",
@@ -259,7 +255,8 @@
     "codeSent": "Kôd poslan",
     "pleaseEnterEmail": "Unesi svoju e-adresu.",
     "signInCodeField": "Kôd za prijavu",
-    "or": "ili"
+    "or": "ili",
+    "termsLeadIn": "Nastavkom prihvaćaš:"
   },
   "pendingLink": {
     "description": "Račun s adresom {{email}} već postoji. Prijavi se jednim od njegovih načina da dodaš {{provider}}.",
@@ -267,14 +264,7 @@
     "continueInBrowser": "Nastavi u pregledniku",
     "startAgain": "Počni ispočetka",
     "expired": "Ovaj zahtjev za dodavanje usluge {{provider}} je istekao.",
-    "noMethods": "Ovaj račun nema drugi način prijave pa se {{provider}} ne može dodati.",
-    "linked": "{{provider}} je dodan tvom računu.",
-    "failedExpired": "{{provider}} nije dodan jer je zahtjev istekao.",
-    "failedWrongAccount": "{{provider}} nije dodan jer si se prijavio u drugi račun.",
-    "failedAccountAlreadyLinked": "{{provider}} nije dodan jer je već povezan s drugim računom.",
-    "failedProviderAlreadyLinked": "{{provider}} nije dodan jer tvoj račun već ima drugu prijavu putem usluge {{provider}}.",
-    "failedLinking": "{{provider}} nije moguće dodati tvom računu.",
-    "notAdded": "Prijavljen si. {{provider}} nije dodan tvom računu."
+    "noMethods": "Ovaj račun nema drugi način prijave pa se {{provider}} ne može dodati."
   },
   "profile": {
     "creditHistorySubtitle": "Kupnje, računi i aktivnost kredita",
@@ -378,13 +368,6 @@
     },
     "signInMethods": {
       "title": "Načini prijave",
-      "unlink": "Prekini vezu",
-      "unlinkProvider": "Prekini vezu s računom {{provider}}",
-      "unlinkTitle": "Prekinuti vezu s računom {{provider}}?",
-      "unlinkMessage": "Više se nećeš moći prijaviti putem usluge {{provider}}. Ostali načini prijave ostaju nepromijenjeni.",
-      "unlinked": "Veza s računom {{provider}} je prekinuta",
-      "lastMethod": "Ne možeš prekinuti vezu sa svojim jedinim načinom prijave. Prvo poveži drugi način prijave.",
-      "notLinked": "{{provider}} više nije povezan s tvojim računom.",
       "linkAnother": "Poveži drugog pružatelja usluga",
       "linkAnotherSubtitle": "Otvara stranicu povezanih računa na kilo.ai",
       "emptyTitle": "Nema načina prijave",
@@ -432,7 +415,6 @@
       "testIncomplete": "Pružatelj usluga je prekinuo test prije nego što je završio. Pokušaj ponovno.",
       "testUnsupportedProvider": "Ovaj pružatelj usluga više nije podržan. Ukloni ključ.",
       "testUnreadableKey": "Spremljeni ključ nije mogao biti pročitan. Pokušaj ponovno kasnije.",
-      "testDeprecatedProvider": "Ovaj pružatelj usluga je zastario pa se njegov ključ ne može testirati.",
       "keyManagedByCodingPlan": "Ključem ovog pružatelja usluga upravlja plan za kodiranje, a ključ je samo za čitanje. Otkaži plan za kodiranje kako bi dodao vlastiti ključ.",
       "providerUnavailable": "Ovaj pružatelj usluga još nije dostupan, stoga mu ne možeš dodati ključ.",
       "testFailed": "Testiranje ključa nije uspjelo. Pokušaj ponovno.",
@@ -444,12 +426,11 @@
       "secretAccessKey": "Tajni pristupni ključ",
       "project": "Google Cloud projekt",
       "location": "Vertex lokacija",
-      "clientEmail": "E-adresa računa usluge",
-      "privateKey": "Privatni ključ računa usluge",
+      "clientEmail": "E-adresa servisnog računa",
+      "privateKey": "Privatni ključ servisnog računa",
       "privateKeyBlockRequired": "Zalijepi cijeli blok ključa, od retka BEGIN do retka END.",
-      "privateKeyEncrypted": "Ovaj je blok ključa zaštićen pristupnom frazom. Zalijepi ključ računa usluge bez pristupne fraze.",
+      "privateKeyEncrypted": "Ovaj je blok ključa zaštićen pristupnom frazom. Zalijepi ključ servisnog računa bez pristupne fraze.",
       "names": {
-        "codestral": "Samo zastarjeli Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se ChatGPT računom)",
         "xiaomi": "Xiaomi (plaćanje po potrošnji)",
@@ -461,7 +442,17 @@
       "mappingGatewayModel": "Slug gateway modela",
       "mappingCustomModel": "Naziv implementacije",
       "addMapping": "Dodaj mapiranje",
-      "removeMapping": "Ukloni mapiranje {{number}}"
+      "removeMapping": "Ukloni mapiranje {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Prelazak na Kilo kredite",
+        "descriptionEnabled": "Zahtjevi koje ključevi BYOK organizacije, ChatGPT veze članova ili Claude veza ne mogu poslužiti (ograničena brzina, iskorištena kvota ili pogreška) nastavljaju se na vlastitim Kilo pružateljima usluga i naplaćuju se iz Kilo kredita organizacije.",
+        "descriptionDisabled": "Zahtjevi koje ključevi BYOK organizacije, ChatGPT veze članova ili Claude veza ne mogu poslužiti (ograničena brzina, iskorištena kvota ili pogreška) umjesto toga završavaju pogreškom. Kilo krediti organizacije nikada se ne koriste za njih.",
+        "scopeNote": "Zahtjevi za modele bez BYOK rute ili čiji su ključevi i veze odspojeni ili svi isključeni uvijek koriste Kilo kredite. Automatski modeli uvijek prelaze na Kilo kredite.",
+        "readOnly": "Samo vlasnici i administratori organizacije mogu promijeniti ovu postavku.",
+        "loadFailed": "Nije moguće učitati ovu postavku.",
+        "personalDescriptionEnabled": "Zahtjevi koje tvoji BYOK ključevi, veza s ChatGPT-om ili poveznica s Claudeom ne mogu obraditi (ograničena brzina, prekoračena kvota ili greška) nastavljaju se preko vlastitih Kilo pružatelja i naplaćuju se na teret tvojih Kilo kredita.",
+        "personalDescriptionDisabled": "Zahtjevi koje tvoji BYOK ključevi, veza s ChatGPT-om ili poveznica s Claudeom ne mogu obraditi (ograničena brzina, prekoračena kvota ili greška) umjesto toga završavaju greškom. Tvoji Kilo krediti nikad se ne koriste za njih."
+      }
     },
     "dataExport": {
       "title": "Tvoji podaci",
@@ -564,6 +555,10 @@
       "chat": "razgovor",
       "notifications": "obavijesti",
       "integrations": "integracije"
+    },
+    "personalAccessTokens": {
+      "title": "Osobni pristupni tokeni",
+      "rowSubtitle": "Otvara stranicu osobnih pristupnih tokena na kilo.ai"
     }
   },
   "preferences": {
@@ -619,7 +614,7 @@
     "fileNavigator": {
       "couldNotLoadFiles": "Nije moguće učitati datoteke.",
       "retryLoadingFiles": "Pokušaj ponovno učitati datoteke",
-      "filterPlaceholder": "Putanja datoteke",
+      "filterPlaceholder": "Filtriraj datoteke po putanji",
       "viewedCount": "pregledano {{viewed}} od {{total}}",
       "viewedCount_one": "pregledano {{viewed}} od {{total}}",
       "viewedCount_few": "pregledano {{viewed}} od {{total}}",
@@ -1052,7 +1047,7 @@
       "partialPostedFresh_few": "Broj objavljenih komentara: {{displayFreshCount}}. ",
       "partialPostedFresh_other": "Broj objavljenih komentara: {{displayFreshCount}}. ",
       "partialPostedStale": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
-      "partialPostedStale_one": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
+      "partialPostedStale_one": "{{displayStaleCount}} komentar odnosi se na stariju reviziju i ostao je na čekanju.",
       "partialPostedStale_few": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
       "partialPostedStale_other": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
       "pendingComment_few": "komentara na čekanju",
@@ -1083,7 +1078,7 @@
       "file_one": "datoteka",
       "file": "datoteka",
       "file_other": "datoteka",
-      "commit_few": "potvrde izmjena",
+      "commit_few": "zapisa izmjena",
       "file_few": "datoteke",
       "openedAgo": "Otvoreno {{time}}",
       "updatedAgo": "Ažurirano {{time}}",
@@ -1140,7 +1135,7 @@
       "truncationBanner_few": "Prikazuje se prvih {{limit}} od {{total}} izmijenjenih datoteka zbog ograničenja GitHub API-ja."
     },
     "linkPasteClipboardEmpty": "Međuspremnik je prazan.",
-    "linkPasteDenied": "Pristanak za lijepljenje odbijen je. Dopustite lijepljenje i pokušajte ponovno.",
+    "linkPasteDenied": "Dopuštenje za lijepljenje je odbijeno. Dopusti lijepljenje i pokušaj ponovno.",
     "linkPasteNotAPullRequest": "Ovo nije poveznica na zahtjev za spajanje",
     "announce": {
       "commentPosted": "Komentar objavljen",
@@ -1219,7 +1214,7 @@
     "previewGenericDescription": "Obavijesti samo javljaju da se nešto dogodilo. Otvori Kilo za prikaz sadržaja.",
     "channel": {
       "agentProgress": "Napredak agenata",
-      "balance": "Upozorenja o stanju računa",
+      "balance": "Upozorenja o saldu",
       "security": "Sigurnosni nalazi",
       "spend": "Upozorenja o potrošnji",
       "followedSessions": "Praćene sesije"
@@ -1246,7 +1241,7 @@
       "emptyTitle": "Još nema obavijesti",
       "emptyCategoryTitle": "Nema obavijesti u ovoj kategoriji",
       "emptyBody": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
-      "emptyBody_one": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
+      "emptyBody_one": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dan.",
       "emptyBody_few": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
       "emptyBody_other": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
       "capped": "Prikazuju se najnovije obavijesti.",
@@ -1261,6 +1256,7 @@
       "replied": "Odgovor je poslan",
       "empty": "Napišite odgovor i zatim ga pošaljite.",
       "failed": "Nije uspjelo odgovoriti. Dodirnite ponovo da biste pokušali.",
+      "locked": "Otvori Kilo da otključaš i odgovoriš.",
       "unavailable": "Ovaj zahtjev više ne čeka."
     }
   },
@@ -1462,7 +1458,7 @@
       "instructionsPlaceholder": "Posebne upute za pregled…",
       "starting": "Pokretanje pregleda…",
       "start": "Pokreni pregled",
-      "startNotFound": "Nije moguće pročitati taj {{requestNoun}} iz {{provider}}. Provjeri URL i je li repozitorij dostupan.",
+      "startNotFound": "Nije moguće pročitati taj {{requestNoun}} s platforme {{provider}}. Provjeri URL i je li repozitorij dostupan.",
       "startRateLimited": "{{provider}} trenutačno ograničava zahtjeve. Pokušaj ponovno za nekoliko minuta.",
       "startNotAllowed": "Nemaš dozvolu za pokretanje pregleda za taj {{requestNoun}}. Provjeri svoje dozvole i plan svoje organizacije.",
       "startProviderNeedsAttention": "Ručni pregledi zahtijevaju standardnu vezu s {{provider}}om. Poveži je i pokušaj ponovno.",
@@ -1535,7 +1531,7 @@
       "nSelected": "{{displayCount}} odabrano",
       "nSelected_one": "{{displayCount}} odabrano",
       "nSelected_other": "{{displayCount}} odabrano",
-      "nSelected_few": "{{displayCount}} odabrano",
+      "nSelected_few": "{{displayCount}} odabrana",
       "proposedReviewMdGuidance": "Predložene smjernice za REVIEW.md"
     },
     "decision": {
@@ -2086,7 +2082,7 @@
       "syncNoRepositories": "Nijedan repozitorij nije u opsegu sinkronizacije. Odaberite repozitorije koje Sigurnosni agent nadzire, zatim ponovno sinkronizirajte.",
       "syncNoRepositoriesNoManage": "Nijedan repozitorij nije u opsegu sinkronizacije. Vlasnik organizacije, administrator ili upravitelj naplate mora povezati repozitorije prije nego što se sinkronizacija može izvršiti.",
       "syncIntegrationInactive": "Veza s GitHubom za Sigurnosni agent nije aktivna. Ponovno povežite Kilo GitHub App, zatim ponovno sinkronizirajte.",
-      "syncMissingPermission": "Kilo GitHub App ne može čitati vulnerability alerts. Dodijeli to dopuštenje u GitHubu, pa ponovno sinkroniziraj.",
+      "syncMissingPermission": "Kilo GitHub App ne može čitati upozorenja o ranjivostima. Dodijeli to dopuštenje u GitHubu, pa ponovno sinkroniziraj.",
       "configConflict": "Postavke Sigurnosnog agenta promijenjene su negdje drugdje. Pregledaj najnovije postavke i ponovno spremi."
     },
     "analysisState": {
@@ -2376,7 +2372,7 @@
       "branchLoading": "Učitavanje grana",
       "branchInactive": "Odaberi repozitorij da bi se učitale njegove grane.",
       "branchLoadError": "Nije moguće učitati grane",
-      "branchUnavailable": "Grene nisu dostupne za ovaj repozitorij. Provjeri svoj pristup kod pružatelja usluge, pa odaberi drugi repozitorij.",
+      "branchUnavailable": "Grane nisu dostupne za ovaj repozitorij. Provjeri svoj pristup kod pružatelja usluge, pa odaberi drugi repozitorij.",
       "branchEmpty": "Nema dostupnih grana",
       "branchListIncomplete": "Prikazane su samo neke grane. Ovaj repozitorij ima više grana nego što ih ova lista može uključiti.",
       "branchPlaceholder": "Odaberi granu",
@@ -2430,9 +2426,6 @@
       "saveAsProfile": "Spremi kao profil",
       "saveProfileDescription": "Spremite trenutne varijable okruženja i naredbe za postavljanje kao profil za višekratnu upotrebu.",
       "profileSaved": "Profil \"{{name}}\" spremljen",
-      "organizationProfiles": "Profili organizacije",
-      "personalProfiles": "Osobni profili",
-      "yourProfiles": "Vaši profili",
       "nameTooLong": "Ime profila je predugačko",
       "descriptionTooLong": "Opis je predug",
       "secretsEncrypted": "Tajne su šifrirane prije pohranjivanja.",
@@ -2809,7 +2802,7 @@
     "permissionCard": {
       "title": "Potrebno dopuštenje",
       "allowQuestion": "Dopustiti {{permission}}?",
-      "subjectExternalDirectory": "vanjski direktorij",
+      "subjectExternalDirectory": "pristup vanjskom direktoriju",
       "subjectDoomLoop": "ponavljanje istog poziva alata",
       "subjectAgentManager": "upravljanje podagentima",
       "subjectSandboxEscalation": "izvršavanje naredbe izvan izoliranog okruženja",
@@ -2988,9 +2981,9 @@
       "discardAttachmentsTitle": "Odbaciti privitke?",
       "charactersRemaining": "Preostalo znakova: {{count}}",
       "insertNewline": "Umetni novi redak",
-      "charactersRemaining_one": "Preostalo znak: {{count}}",
+      "charactersRemaining_one": "Preostalo: {{count}} znak",
       "charactersRemaining_other": "Preostalo znakova: {{count}}",
-      "charactersRemaining_few": "Preostalo znaka: {{count}}"
+      "charactersRemaining_few": "Preostalo: {{count}} znaka"
     },
     "chatLink": {
       "linkCopied": "Poveznica kopirana",
@@ -3025,7 +3018,7 @@
       "exitSession": "Zatvori sesiju",
       "clearSession": "Završi ovu sesiju i započni novu",
       "compactDescription": "sažmi kontekst trenutačne sesije",
-      "goalDescription": "Nastavi raditi prema cilju sesije. /goal <objective> ili pause, resume, clear",
+      "goalDescription": "Nastavi raditi prema cilju sesije. /goal <objective> ili pause, resume, clear. Cilj može čekati zakazano buđenje, cron zadatak ili pozadinski proces: čekanje obustavlja cilj dok se ne aktivira, nakon čega se cilj sam nastavlja; /goal pause i /goal clear otkazuju njegove aktivne mjerače vremena. Ako je cilj čekati objavu, izgradnju ili CI zadatak, odmah zakaži to čekanje; nemoj prvo istraživati repozitorij.",
       "initDescription": "vođeno postavljanje AGENTS.md",
       "resumeClaudeDescription": "uvezi transkript sesije Claude Code",
       "resumeCodexDescription": "uvezi transkript sesije OpenAI Codex",
@@ -3103,8 +3096,13 @@
       "reviewSent": "Pregled je poslan agentu.",
       "discardReviewTitle": "Odbaciti ovaj pregled?",
       "discardReviewMessage": "Komentari će biti izgubljeni.",
-      "readOnlyReason": "Ova sesija nema Cloud Agent pa su komentari pregleda isključeni.",
-      "noAgentModelReason": "Ova sesija nema agenta i model koji bi primili pregled."
+      "readOnlyReason": "Ova sesija nema Cloud Agenta pa su komentari pregleda isključeni.",
+      "noAgentModelReason": "Ova sesija nema agenta ni modela koji bi primili pregled.",
+      "commentVerifying": "Provjerava se ovaj komentar u odnosu na najnoviji diff…",
+      "commentUnapplied": "Ovaj komentar više ne odgovara najnovijem diffu. Ukloni ga ili ažuriraj prije slanja.",
+      "commentUnverified": "Nije bilo moguće provjeriti ovaj komentar u odnosu na najnoviji diff.",
+      "commentsNotApplied": "Prije slanja ukloni ili ažuriraj komentare koji više ne odgovaraju najnovijem diffu.",
+      "commentsUnverified": "Nije bilo moguće provjeriti sve komentare u odnosu na najnoviji diff. Pokušaj ponovno prije slanja."
     },
     "autoApprove": {
       "title": "Automatsko odobravanje",
@@ -3151,6 +3149,9 @@
       "condensedLabel_one": "{{itemCount}} stavka; {{last}}",
       "condensedLabel_other": "{{itemCount}} stavki; {{last}}",
       "condensedLabel_few": "{{itemCount}} stavke; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Rezultat je skraćen."
     }
   },
   "bootstrap": {
@@ -3261,7 +3262,7 @@
     "busy": "Glasovni unos je zauzet. Pokušaj ponovno.",
     "stopped": "Glasovni unos je zaustavljen. Dodirni mikrofon za ponovni pokušaj.",
     "unavailableDevice": "Glasovni unos nije dostupan na ovom uređaju.",
-    "unavailableLanguage": "Glasovni unos nije dostupan za jezik ovog uređaja.",
+    "unavailableLanguage": "Glasovni unos nije dostupan za jezik ovog uređaja. Instaliraj datoteke govora za izvanmrežni rad ili upotrijebi drugi jezik aplikacije.",
     "languageNotInstalledTitle": "Glasovni unos za {{language}} još nije spreman",
     "languageNotInstalledMessage": "Datoteke govora za izvanmrežni rad za {{language}} nisu instalirane, a transkribiranje putem interneta je isključeno. Preuzmi datoteke ili ponovno uključi transkribiranje putem interneta da bi mogao koristiti glasovni unos.",
     "downloadOfflineModel": "Preuzmi",
@@ -3368,7 +3369,8 @@
     "couldNotConnectToPlay": "Nije moguće povezati se s Google Playom. Provjerite svoju vezu i pokušajte ponovno.",
     "productsUnavailablePlay": "Google Play proizvodi nisu dostupni",
     "purchaseDifferentAccountPlay": "Ova kupnja na Google Playu nije povezana s vašim Kilo računom. Prijavite se na Google račun korišten za kupnju, a zatim pokušajte ponovno.",
-    "purchaseMissingPurchaseToken": "Kupnja na Google Playu nije uključivala token kupnje."
+    "purchaseMissingPurchaseToken": "Kupnja na Google Playu nije uključivala token kupnje.",
+    "shareReferral": "Podijeli preporuku"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3400,11 +3402,9 @@
     "aiProvidersTitle": "Pružatelji AI modela",
     "gatewayTitle": "Kilo Gateway (naš pozadinski sustav)",
     "crashReportingTitle": "Izvješćivanje o rušenjima",
-    "crashReportingNote": "Izvješća o rušenjima ne uključuju snimke zaslona osim ako je uključeno neobavezno dijeljenje (vidi u nastavku). Nikada ne snimamo hijerarhiju prikaza tvog zaslona.",
+    "crashReportingNote": "Izvješća o rušenjima nikada ne uključuju snimke zaslona ni hijerarhiju prikaza tvog zaslona.",
     "productAnalyticsTitle": "Analitika korištenja aplikacije",
     "productAnalyticsNote": "Sadržaj upita i razgovora ne šalje se u sustav za analitiku korištenja aplikacije.",
-    "errorScreenshotsTitle": "Snimke zaslona pri pogreškama i reprodukcija sesija",
-    "errorScreenshotsNote": "Tekst i slike skrivaju se na tvom uređaju prije slanja bilo kakvih podataka.",
     "installAttributionTitle": "Praćenje izvora instalacije",
     "voiceTranscriptionTitle": "Transkripcija govora",
     "retentionPrefix": "Svi rokovi čuvanja, tvoja prava i podaci za kontakt navedeni su u",
@@ -3442,12 +3442,6 @@
     "productAnalyticsWhat": "Događaji aplikacije (otvaranja, pregledani zasloni, korištenje značajki), vrsta uređaja, verzija aplikacije.",
     "productAnalyticsWhy": "Mjerenje performansi aplikacije i razumijevanje načina korištenja značajki.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Snimke zaslona pri pogreškama i snimke malog uzorka sesija sa skrivenim tekstom i slikama.",
-    "errorScreenshotsWhy": "Uvid u prikaz aplikacije u trenutku pogreške.",
-    "performanceProfilingTitle": "Profiliranje performansi",
-    "performanceProfilingWhat": "CPU profili malog uzorka sesija, uključujući nazive funkcija i stogove poziva.",
-    "performanceProfilingWhy": "Pronaći i popraviti kod koji usporava aplikaciju.",
-    "performanceProfilingNote": "Profili bilježe nazive funkcija i stogove poziva, nikad vaše upite ili sadržaj razgovora.",
     "installAttributionWhat": "Izvor instalacije i identifikatori kampanje.",
     "installAttributionWhy": "Utvrđivanje kanala putem kojih dolaze novi korisnici.",
     "installAttributionWho": "AppsFlyer.",
@@ -3491,7 +3485,7 @@
         "memberChangeRole": "Uloga člana promijenjena",
         "memberAdminAdd": "Administrator dodan",
         "memberAutoJoin": "Član se automatski pridružio",
-        "ssoAutoProvision": "Korisnik osiguran putem SSO",
+        "ssoAutoProvision": "Korisnički račun stvoren putem SSO-a",
         "ssoSetDomain": "SSO domena dodana",
         "ssoRemoveDomain": "SSO domena uklonjena",
         "domainClaimCreate": "Zahtjev za domenu stvoren",
@@ -3614,7 +3608,7 @@
         "dataCollection": {
           "allowed": "Dopušteno",
           "denied": "Nedopušteno",
-          "followSetting": "Prati postavku proširenja"
+          "followSetting": "Zadano za Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3737,7 +3731,7 @@
       "emailError": "Unesi valjanu adresu e-pošte.",
       "emailPlaceholder": "ime@tvrtka.com",
       "permissionDenied": "Nemaš dopuštenje za pozivanje članova.",
-      "roleMember": "Dodijeljena je uloga člana.",
+      "roleMember": "Uloga: Član",
       "sendInvite": "Pošalji pozivnicu",
       "title": "Pozovi člana",
       "alreadyInvited": "Taj je korisnik već pozvan ili je već član.",
@@ -3747,7 +3741,8 @@
       "alreadyMember": "Ova osoba je već član ove organizacije.",
       "seatsFull": "Sva su mjesta zauzeta ({{used}}/{{total}}). Zamoli vlasnika organizacije da doda mjesta prije nego što pozoveš još članova.",
       "seatsFullCanInviteBilling": "Sva su mjesta zauzeta ({{used}}/{{total}}). I dalje možeš pozvati upravitelje naplate jer oni ne zauzimaju mjesto.",
-      "noSeatsAvailable": "Sva su mjesta zauzeta. Zamoli vlasnika organizacije da doda mjesta prije nego što pozoveš još članova."
+      "noSeatsAvailable": "Sva su mjesta zauzeta. Zamoli vlasnika organizacije da doda mjesta prije nego što pozoveš još članova.",
+      "oneTimeLinkNote": "Podijeli ili kopiraj ovu poveznicu pozivnice prije zatvaranja."
     },
     "invoices": {
       "downloadA11y": "Preuzmi račun {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3823,7 +3818,8 @@
       "ownerAuthority": "Samo vlasnik organizacije može upravljati vlasnicima.",
       "ownRoleChange": "Ne možete promijeniti vlastitu ulogu.",
       "inviteExpired": "Ova pozivnica je istekla.",
-      "inviteAccepted": "Ova pozivnica je već prihvaćena."
+      "inviteAccepted": "Ova pozivnica je već prihvaćena.",
+      "childTeamsSummary": "Podređeni timovi: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Postavke organizacije na webu",
@@ -3940,10 +3936,19 @@
       "processingNeedsReview": "Potrebna je provjera obrade",
       "retryHint": "Ponovno pokušava učitati status pretplate Kilo Pass.",
       "paidSeat_few": "{{displayCount}} plaćena mjesta"
+    },
+    "memberChildOrgs": {
+      "description": "Dodijelite ovog nadređenog člana podređenim timovima.",
+      "emptyDescription": "Ova organizacija još nema podređenih timova.",
+      "emptyTitle": "Nema podređenih timova",
+      "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate mogu upravljati podređenim timovima.",
+      "roleInChildTeam": "{{role}} u podređenom timu",
+      "title": "Podređeni timovi"
     }
   },
   "authErrors": {
     "differentOauth": "Račun s ovom adresom e-pošte već postoji, ali koristi drugi način prijave. Pokušaj s drugim načinom ili odaberi „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Za dovršetak prijenosa računa potvrdi njegovu adresu e-pošte tako da se prijaviš putem e-pošte ili u pregledniku.",
     "ssoError": "Tvoja organizacija zahtijeva SSO. Odaberi „$t(login.moreSignInOptions)”.",
     "blocked": "Ovaj je račun blokiran. Obrati se podršci.",
     "signupRateLimited": "Previše pokušaja. Pokušaj ponovno kasnije.",
@@ -3963,7 +3968,10 @@
     "retryableAdmission": "Ovaj uređaj nije moguće potvrditi. Pokušaj ponovno.",
     "couldNotOpenBrowser": "Nije moguće otvoriti preglednik. Pokušaj ponovno.",
     "signInTimedOut": "Vrijeme za prijavu je isteklo. Pokušaj ponovno.",
-    "tooManySignInAttempts": "Previše pokušaja prijave. Pričekaj i pokušaj ponovno."
+    "tooManySignInAttempts": "Previše pokušaja prijave. Pričekaj i pokušaj ponovno.",
+    "emailLinkSent": "Poslali smo poveznicu za prijavu na tvoju e-poštu. Otvori ju za prijavu ili odaberi „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Kodovi za prijavu privremeno nisu dostupni za ovu e-poštu. Upotrijebi poveznicu za prijavu u svom pretincu ili odaberi „$t(login.moreSignInOptions)”.",
+    "grantLimit": "Previše aktivnih prijava. Odjavi se s uređaja na app.kilo.ai/account/sessions i pokušaj ponovno za otprilike 20 minuta."
   },
   "models": {
     "auto": {
@@ -3991,7 +3999,7 @@
     "title": "Pouzdani poslužitelji",
     "subtitle": "Poslužitelji čije se poveznice otvaraju bez potvrde",
     "emptyTitle": "Nema pouzdanih poslužitelja",
-    "emptyDescription": "Kad označiš poslužitelj pouzdanim, njegove se poveznice otvaraju bez ponovne potvrde.",
+    "emptyDescription": "Kad označiš poslužitelj pouzdanim, njegove se poveznice ili slike otvaraju bez ponovne potvrde.",
     "imagesSectionTitle": "Pouzdani poslužitelji za slike",
     "imagesSectionDescription": "Slike s ovih poslužitelja učitavaju se bez ponovnog pitanja.",
     "imagesSectionEmpty": "Nema pouzdanih poslužitelja za slike",
@@ -4114,7 +4122,7 @@
     "offlineFailure": "Ovaj model zahtijeva internetsku vezu. Povežite se i pokušajte ponovno ili prijeđite na model na ovom uređaju.",
     "connectionLost": "Veza s modelom je prekinuta. Provjeri vezu i pokušaj ponovno.",
     "empty": {
-      "title": "Započnite chat",
+      "title": "Započni razgovor",
       "description": "Pošaljite poruku za razgovor s modelom."
     },
     "list": {
@@ -4368,7 +4376,7 @@
       "loadingModel": "Učitavanje pojedinosti o modelu",
       "couldNotLoadModel": "Učitavanje ovog modela nije uspjelo",
       "noFiles": "Nema datoteka koje ova aplikacija može pokrenuti",
-      "noFilesDescription": "Ova aplikacija pokreće modele koji se sastoje od jedne GGUF datoteke.",
+      "noFilesDescription": "Ova aplikacija pokreće modele koji se sastoje od jedne cjelovite GGUF datoteke, a ovaj repozitorij ne nudi nijedan.",
       "tooLargeTitle": "Ovaj model možda neće raditi",
       "tooLargeMessage": "{{name}} vjerojatno treba više memorije nego što ovaj uređaj ima. Aplikacija se može zatvoriti dok model odgovara. Svejedno preuzeti?",
       "downloadAnyway": "Svejedno preuzmi"
@@ -4518,7 +4526,7 @@
     "deleteMessage": "Ovo trajno uklanja profil i njegove postavke. Ovo se ne može poništiti.",
     "deleteConfirm": "Obriši ovaj profil",
     "deleteFailed": "Nije moguće izbrisati profil",
-    "deleteBlocked": "Ovaj profil koristi okidač web-dojavnika. Najprije ga uklonite s tih okidača.",
+    "deleteBlocked": "Webhook okidač koristi ovaj profil. Najprije ga ukloni s tih okidača.",
     "deletedToast": "Profil \"{{name}}\" izbrisan",
     "variablesTitle": "Varijable okoline",
     "addVariable": "Dodaj varijablu",
@@ -4568,7 +4576,7 @@
     "skillSourceCustom": "Prilagođeno",
     "skillSourceMarketplace": "Trgovina",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Zalijepite SKILL.md i popunite njegovo ime; dodajte vještinu sa svog telefona bez povlačenja i ispuštanja.",
+    "skillsHint": "Zalijepi SKILL.md i naziv se sam popuni; dodaj vještinu s telefona bez povlačenja i ispuštanja.",
     "skillEditTitle": "Uredi vještinu",
     "skillEdit": "Uredi vještinu {{name}}",
     "skillDelete": "Obriši vještinu {{name}}",
@@ -4629,7 +4637,7 @@
       "urlRequired": "Unesite URL",
       "urlInvalid": "Unesite važeći URL",
       "urlTooLong": "URL može imati najviše 2048 znakova",
-      "jsonInvalid": "Unesite važeći JSON — objekt vrijednosti niza",
+      "jsonInvalid": "Unesi valjani JSON — objekt čije su vrijednosti znakovni nizovi",
       "jsonTooLarge": "Koristite najviše 50 unosa, ključevi do 128 i vrijednosti do 4096 znakova",
       "timeoutInvalid": "Istek mora biti cijeli broj milisekundi",
       "edit": "Uredi MCP poslužitelj {{name}}",
@@ -4712,7 +4720,7 @@
       "duplicateName": "Naredba s ovim imenom već postoji u ovom profilu"
     },
     "repoBindings": {
-      "title": "Zadani profili za Repos",
+      "title": "Zadani profili za repozitorije",
       "entryLabel": "Zadani profili",
       "add": "Dodaj zadano",
       "empty": "Nisu konfigurirane zadane postavke",
@@ -5068,7 +5076,74 @@
     "historyPartialNotice": "Potrošnja prije {{date}} još nije dostupna, pa ovi zbrojevi mogu biti nepotpuni.",
     "historyNotBuiltNotice": "Povijest potrošnje još nije dostupna.",
     "viewDetails": "Prikaži detalje potrošnje",
-    "orgSelfEntryTitle": "Vaša potrošnja"
+    "orgSelfEntryTitle": "Vaša potrošnja",
+    "viewPicker": "Prikaz potrošnje",
+    "compute": {
+      "title": "Troškovi računanja",
+      "groupPicker": "Grupiranje troškova računanja",
+      "byDay": "Po danu",
+      "bySession": "Po sesiji",
+      "payerPersonal": "Osobni račun",
+      "payerNotice": "Platitelj: {{payer}}. Troškovi modela navedeni su odvojeno. Datumi su u UTC-u.",
+      "emptyTitle": "Nema troškova računanja u ovom razdoblju.",
+      "truncated": "Dostupno je više troškova. Odaberite kraći vremenski raspon da biste ih vidjeli.",
+      "sharedSession": "Dijeljeno ili nedodijeljeno računanje",
+      "unassignedMember": "Nedodijeljeno",
+      "page": "Stranica {{page}} · do 100 redaka",
+      "previous": "Prethodno",
+      "next": "Sljedeće",
+      "selectOneOrg": "Odaberite jednu organizaciju za pregled troškova računanja."
+    },
+    "filters": {
+      "title": "Filtriraj potrošnju",
+      "open": "Dodaj filter",
+      "dimensionPicker": "Dimenzija filtra",
+      "directionPicker": "Smjer filtra",
+      "exclude": "Isključi",
+      "searchPlaceholder": "Pretraži vrijednosti",
+      "emptyTitle": "Nema odgovarajućih vrijednosti",
+      "emptyDescription": "Pokušajte s drugim pretraživanjem ili dimenzijom.",
+      "activeFilters": "Aktivni filtri",
+      "removeFilter": "Ukloni filter {{filter}}",
+      "chipInclude": "Uključi {{dimension}}: {{value}}",
+      "chipExclude": "Isključi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Značajka"
+      }
+    },
+    "breakdown": {
+      "title": "Detaljna raščlamba",
+      "entrySubtitle": "Tablica potrošnje s mogućnošću sortiranja i izvozom u CSV",
+      "groupBy": "Grupiraj po",
+      "groupByNone": "Bez grupiranja",
+      "tableTitle": "Redovi potrošnje",
+      "exportSuccess": "CSV je izvezen",
+      "exportFailed": "Izvoz CSV-a nije uspio. Pokušajte ponovno.",
+      "exportUnavailable": "Dijeljenje nije dostupno na ovom uređaju.",
+      "exportA11y": "Izvezi tablicu potrošnje kao CSV",
+      "sortBy": "Sortiraj po {{column}}",
+      "sortAscending": "Sortiraj po {{column}}, uzlazno",
+      "sortDescending": "Sortiraj po {{column}}, silazno",
+      "columnDate": "Datum",
+      "columnHour": "Sat",
+      "columnWeek": "Tjedan",
+      "columnMonth": "Mjesec",
+      "csvCost": "Trošak (USD)",
+      "rowSummary": "{{requests}} zahtjeva · {{tokens}}",
+      "emptyTitle": "Nema podataka o potrošnji"
+    },
+    "scope": {
+      "title": "Opseg",
+      "allUsage": "Sva potrošnja",
+      "myUsage": "Moja potrošnja",
+      "allOrganizations": "Sve organizacije",
+      "myUsageNotice": "Prikazuje se Moja potrošnja u organizaciji {{organization}}.",
+      "thisOrganization": "ova organizacija",
+      "viewOrgWide": "Prikaži potrošnju cijele organizacije"
+    },
+    "topProjects": "Najkorišteniji projekti",
+    "topUsers": "Najaktivniji korisnici",
+    "unattributed": "Nedodijeljeno"
   },
   "integrations": {
     "title": "Integracije",
@@ -5106,7 +5181,9 @@
       "largeSandbox": "Veliki sandbox",
       "earlierActivity": "Ranija aktivnost",
       "now": "sada",
-      "loadFailed": "Troškovi za Compute nisu se mogli učitati."
+      "loadFailed": "Troškovi za Compute nisu se mogli učitati.",
+      "noCharge": "Bez naplate",
+      "additionalUncharged": "Dodatni Compute izvršen je bez naplate."
     },
     "preview": {
       "title": "Otvori pregled",
@@ -5159,7 +5236,7 @@
       "authHeaderLabel": "Naziv zaglavlja",
       "authSecretLabel": "Dijeljena tajna",
       "authSecretKeep": "Ostavite prazno da zadržite spremljenu tajnu.",
-      "authSecretSet": "Obavezno. Odaberite jaku slučajnu nizu.",
+      "authSecretSet": "Obavezno. Odaberi jak slučajni niz.",
       "authSecretCreator": "Upotrijebite najmanje 16 znakova kad se okidač pokreće kao njegov autor.",
       "autoCommit": "Potvrdi promjene kad se pokretanje završi",
       "condenseOnComplete": "Sažmi kontekst kad se pokretanje završi",
@@ -5251,138 +5328,42 @@
     "statusSaved": "Spremljeno",
     "statusFailed": "Spremanje nije uspjelo.",
     "inputTitle": "Ulazne zaštitne mjere",
-    "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata. Kada Enkrypt nije dostupan, zahtjevi se šalju bez skeniranja umjesto da budu odbijeni.",
-    "outputTitle": "Izlazne zaštitne mjere",
-    "outputDescription": "Skenira odgovore pomoću Enkrypt AI prije nego ih članovi prime. Isključene su osim ako ih uključite.",
+    "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata kao što su čitanje datoteka i izlaz naredbi. Kada Enkrypt nije dostupan, zahtjevi se šalju bez skeniranja umjesto da budu odbijeni.",
     "detectorsHint": "Blokiranje odbija označeni zahtjev. Samo evidentiranje ga bilježi bez odgađanja zahtjeva.",
-    "detectorsHintOutput": "Blokiranje odbija označeni odgovor. Samo evidentiranje ga bilježi bez odgađanja odgovora.",
+    "blockingDelayNotice": "Enkrypt ima ograničenja brzine i kapaciteta, pa skeniranje uz blokiranje može odgoditi velike zahtjeve ili zahtjeve poslane u razdobljima velikog opterećenja.",
     "choiceLog": "Samo evidentiranje",
     "applyTo": "Primijeni na",
     "applyToAllMembers": "Sve članove",
-    "applyKiloDefault": "Primijeni Kilo zadane postavke",
-    "applyKiloDefaultEnglishNote": "Tekst Kilo zadane politike je na engleskom, jer ga Kilo Gateway primjenjuje točno onako kako je napisan.",
-    "applyKiloDefaultReplaceMessage": "Kilo zadana politika napisana je na engleskom i zamjenjuje ono što ste postavili u Kršenje politike. Tekst koji ste unijeli u polje teksta politike ne može se vratiti.",
     "invalidSavedTitle": "Nije moguće pročitati spremljene postavke ulaznih detektora",
-    "invalidSavedBody": "Zahtjevi su blokirani dok se ulazni detektori ponovno ne spreme. Detektori u nastavku počinju od zadanih Kilo postavki.",
-    "invalidSavedOutputTitle": "Nije moguće pročitati spremljene postavke izlaznih detektora",
-    "invalidSavedOutputBody": "Odgovori se zadržavaju dok se izlazni detektori ponovno ne spreme. Odaberite izlazne detektore u nastavku.",
-    "blockingOutputNote": "Blokirajući izlazni detektor zadržava odgovor dok ga Enkrypt ne provjeri cijelog. Upotrijebite Samo evidentiranje kako biste izbjegli kašnjenje.",
+    "invalidSavedBody": "Zahtjevi su blokirani dok se ulazni detektori ponovno ne spreme.",
     "inputDetectorRequired": "Uključite barem jedan ulazni detektor.",
-    "outputDetectorRequired": "Uključite barem jedan izlazni detektor.",
-    "rulesTooMany": "Dodajte najviše {{max}} pravila.",
-    "ruleIdRequired": "Unesite ID pravila.",
-    "ruleIdInvalid": "ID pravila može sadržavati samo slova, brojeve, točke, crtice i donje crte.",
-    "ruleTextRequired": "Opišite što pravilo zabranjuje ili zahtijeva.",
-    "keywordTooLong": "Svaka ključna riječ može imati najviše {{max}} znakova.",
-    "topicTooLong": "Svaka tema može imati najviše {{max}} znakova.",
-    "keywordsTooMany": "Dodajte najviše {{max}} ključnih riječi.",
-    "topicsTooMany": "Dodajte najviše {{max}} tema.",
     "piiEntityRequired": "Odaberite barem jednu vrstu podataka za otkrivanje.",
-    "keywordRequired": "Dodajte barem jednu ključnu riječ.",
-    "topicRequired": "Dodajte barem jednu temu.",
-    "policyTextRequired": "Unesite tekst politike.",
-    "ruleRequired": "Dodajte barem jedno pravilo.",
-    "ruleIdDuplicate": "Svako pravilo mora imati vlastiti ID pravila.",
     "piiEntities": "Podaci za otkrivanje",
-    "keywordsLabel": "Ključne riječi",
-    "keywordsHint": "Jedna ključna riječ po retku.",
-    "topicsHint": "Jedna tema po retku.",
-    "policyFormat": "Format politike",
-    "policyFormatRules": "Strukturirana pravila",
-    "policyFormatRulesDescription": "Jedno pravilo po zahtjevu, s kategorijom i ozbiljnošću. Preporučeno.",
-    "policyFormatText": "Tekst politike",
-    "policyFormatTextDescription": "Zalijepite postojeću politiku kao obični tekst.",
-    "rulesEmpty": "Još nema pravila. Svako pravilo opisuje jednu stvar koju unosi ne smiju sadržavati ni tražiti.",
-    "addRule": "Dodajte pravilo",
-    "ruleNumber": "Pravilo {{number}}",
-    "ruleRemove": "Uklonite pravilo {{number}}",
-    "ruleIdLabel": "ID pravila",
-    "ruleNameLabel": "Naziv (nije obavezno)",
-    "ruleTextLabel": "Pravilo",
-    "ruleRiskCategory": "Kategorija rizika",
-    "ruleApplicability": "Opseg",
-    "ruleFrameworks": "Okviri",
     "detector": {
       "promptInjection": {
         "label": "Ubacivanje upita",
         "description": "Otkiva pokušaje zaobilaženja uputa ili probijanja zaštita modela."
       },
-      "policyViolation": {
-        "label": "Kršenje politike",
-        "description": "Označava ulaze koji krše politiku vaše organizacije, napisanu kao tekst ili pravila.",
-        "descriptionOutput": "Označava odgovore koji krše politiku vaše organizacije, napisanu kao tekst ili pravila."
-      },
       "pii": {
         "label": "PII i tajne",
-        "description": "Otkiva osobne podatke, vjerodajnice, IP adrese i URL adrese."
-      },
-      "keywords": {
-        "label": "Zabranjene ključne riječi",
-        "descriptionOutput": "Otkiva odgovore koji sadrže bilo koju ključnu riječ koju navedete."
-      },
-      "topics": {
-        "label": "Teme",
-        "descriptionOutput": "Označava odgovore o bilo kojoj temi koju navedete."
-      },
-      "toxicity": {
-        "label": "Toksičnost",
-        "description": "Otkiva toksičan, uvredljiv, prijeteći ili mrzilački jezik."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Otkiva seksualni ili drugi sadržaj neprikladan za radno mjesto."
-      },
-      "bias": {
-        "label": "Pristranost",
-        "description": "Otkiva pristran ili diskriminirajući jezik."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API ključevi",
+      "contactInformation": "Podaci za kontakt",
       "personalData": {
         "label": "Osobni podaci",
         "description": "Imena, adrese e-pošte, telefonski brojevi."
       },
       "secrets": {
         "label": "Tajne",
-        "description": "API ključevi, tokeni, zaporke."
-      },
-      "ipAddress": {
-        "label": "IP adrese",
-        "description": "IPv4 i IPv6 adrese."
-      },
-      "url": {
-        "label": "URL adrese",
-        "description": "Mrežne adrese."
+        "description": "API ključevi, tokeni."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sigurnost i prijevare",
-      "safetyHarm": "Sigurnost i šteta",
-      "privacyDataProtection": "Privatnost i zaštita podataka",
-      "brandReputationTrust": "Brend i reputacija",
-      "biasFairnessEthical": "Pristranost i pravednost",
-      "legalIpLiability": "Pravna odgovornost i odgovornost za intelektualno vlasništvo",
-      "productMisuse": "Zloupotreba proizvoda",
-      "performanceQuality": "Učinkovitost i kvaliteta"
-    },
-    "applicability": {
-      "user": "Korisnički unos",
-      "userAssistant": "Korisnički unos i odgovori"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 najvećih rizika (2025.)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EU-a o umjetnoj inteligenciji",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Značajka za poduzeća",
-    "enterpriseOnly": "Pružatelji i modeli dostupni su na planu Enterprise.",
     "readOnly": "Samo vlasnici i administratori organizacije mogu mijenjati ove postavke.",
     "loadError": "Nije moguće učitati pružatelje i modele.",
     "tabModels": "Modeli",
@@ -5406,7 +5387,7 @@
     "openrouter": "OpenRouter",
     "openrouterNote": "Zahtjevi kroz OpenRouter nisu vezani uz regiju.",
     "inferenceRegion": "Regija zaključivanja",
-    "inferenceRegionDescription": "Veže zahtjeve kroz Vercel AI Gateway za ovu regiju. Model koji tamo nije dostupan ne uspijeva.",
+    "inferenceRegionDescription": "Veže zahtjeve kroz Vercel AI Gateway za ovu regiju. Zahtjevi za model koji nije dostupan u toj regiji završavaju pogreškom.",
     "disableOpenrouterNote": "Ako onemogućite OpenRouter, također se blokiraju BYOK ključevi koji usmjeravaju zahtjeve kroz njega.",
     "emptyModelList": "Ostavite barem jedan model uključen. Ako odbijete sve modele, članovi neće imati što koristiti.",
     "catalogUnavailable": "Puni katalog modela nije se učitao, pa se prikazuju samo vaši spremljeni popisi. Pokušajte ponovno da biste učitali sve modele.",
@@ -5416,7 +5397,15 @@
       "eu": "Europska unija",
       "au": "Australija",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Automatsko usmjeravanje",
+    "autoRoutingDescription": "Odaberite kako Kilo odabire modele za Efficient i Frontier te upravljajte prilagođenim usmjerivačima za ovu organizaciju.",
+    "autoRoutingReadOnly": "Samo vlasnici, administratori i voditelji naplate organizacije mogu mijenjati postavke automatskog usmjeravanja. Ovdje ih možete pregledati.",
+    "autoRoutingModeTitle": "Način usmjeravanja platforme",
+    "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
+    "customRoutersTitle": "Prilagođeni usmjerivači",
+    "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
+    "openAutoRouting": "Otvori automatsko usmjeravanje"
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",
@@ -5431,5 +5420,397 @@
       "notifications": "upozorenja|obavijesti",
       "privacy": "analitika|praćenje"
     }
+  },
+  "codingPlans": {
+    "title": "Planovi kodiranja",
+    "profileSubtitle": "Pogledajte svoje pretplate na planove kodiranja",
+    "intro": "Planovi davatelja usluga plaćeni Kilo kreditima.",
+    "emptyTitle": "Nema planova kodiranja",
+    "emptyDescription": "Planovi kodiranja na koje se pretplatite prikazat će se ovdje.",
+    "sectionLive": "Aktivni planovi",
+    "sectionEnded": "Završeni planovi",
+    "statusCanceled": "Otkazano",
+    "priceMonthly": "{{amount}} mjesečno",
+    "priceForDays": "{{amount}} svakih {{days}} dana",
+    "billingDateEndedAt": "Završeno",
+    "billingDateGraceExpires": "Razdoblje odgode istječe",
+    "billingDateAccessEnds": "Pristup završava",
+    "billingDateRenewsAt": "Obnavlja se",
+    "attentionPastDue": "Potrebno je podmiriti plaćanje prije {{date}}.",
+    "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
+    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Povežite se s vlastitim poslužiteljima.",
+    "storage": {
+      "lockedTitle": "Otključajte za korištenje SSH-a",
+      "lockedMessage": "Otključajte uređaj pa pokušajte ponovno.",
+      "unavailableTitle": "Pohrana nedostupna",
+      "unavailableMessage": "Nije bilo moguće otvoriti pohranu aplikacije na uređaju. Ponovno pokrenite Kilo pa pokušajte ponovno."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Mogućnosti za SSH",
+      "emptyTitle": "Još nema hostova",
+      "emptyDescription": "Spremljeni hostovi otvaraju terminal na vašem poslužitelju.",
+      "addHost": "Dodaj host",
+      "importConfig": "Uvezi iz SSH konfiguracije",
+      "rowActions": "{{label}}, {{target}}. Otvara terminal; dugi pritisak za uređivanje i brisanje.",
+      "viaJump": "preko {{label}}",
+      "deleteMessage": "Njegove postavke i prosljeđivanja portova uklanjaju se zajedno s njim. To se ne može poništiti.",
+      "deleteFailed": "Host nije bilo moguće obrisati."
+    },
+    "editor": {
+      "newTitle": "Novi host",
+      "editTitle": "Uredi host",
+      "label": "Oznaka",
+      "labelPlaceholder": "Kućni poslužitelj",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Korisničko ime",
+      "password": "Lozinka",
+      "key": "SSH ključ",
+      "interactive": "Interaktivno",
+      "passwordPlaceholder": "Upisuje se pri povezivanju, osim ako je spremljena",
+      "savePassword": "Spremi lozinku",
+      "savePasswordHint": "Čuva se u šifriranoj pohrani na ovom uređaju.",
+      "chooseKey": "Odaberi ključ",
+      "privateKey": "Privatni ključ",
+      "noKeys": "Još nema ključeva",
+      "jumpHost": "Jump host",
+      "directConnection": "Izravna veza",
+      "tmuxAttach": "Priključi tmux",
+      "tmuxSession": "Naziv tmux sesije",
+      "saved": "Host je spremljen.",
+      "saveFailed": "Host nije bilo moguće spremiti.",
+      "fieldRequired": "Ovo polje je obavezno"
+    },
+    "errors": {
+      "outputLimit": "Naredba je proizvela više izlaznih podataka nego što aplikacija može pohraniti u memoriju. Preusmjerite izlaz u datoteku ili suzite opseg naredbe",
+      "bindTaken": "Tu adresu već prosljeđuje drugo prosljeđivanje na ovom hostu.",
+      "invalidPort": "Koristite port od 1 do 65535",
+      "invalidCharacters": "Ovo polje sadrži znakove koji se ne mogu koristiti.",
+      "jumpCycle": "Taj host već ide preko ovog hosta."
+    },
+    "import": {
+      "title": "Uvezi SSH konfiguraciju",
+      "description": "Zalijepite svoju SSH konfiguraciju ili odaberite datoteku.",
+      "sourceLabel": "SSH konfiguracija",
+      "chooseFile": "Odaberi datoteku",
+      "preview": "Pregled",
+      "apply": "Uvezi hostove",
+      "imported": "Hostovi su uvezeni.",
+      "importFailed": "Ništa nije uvezeno.",
+      "nothingDescription": "Ova konfiguracija ne opisuje nijedan host koji ova aplikacija može uvesti.",
+      "notImported": "Nije uvezeno",
+      "needsKey": "Potreban ključ",
+      "warnNeedsKey": "Njegovu datoteku ključa nije moguće uvesti. Odaberite ključ u uređivaču.",
+      "warnJumpMissing": "{{target}} nije u uvozu pa se ovaj host povezuje izravno.",
+      "warnJumpMultiHop": "Uvozi se samo prvi jump host.",
+      "warnJumpCycle": "{{target}} ide natrag preko ovog hosta pa je njegov jump host izostavljen.",
+      "warnForward": "Nije bilo moguće pročitati jednu liniju prosljeđivanja ovog hosta.",
+      "skippedNoUsername": "{{alias}} nema liniju User.",
+      "skippedInvalidPort": "{{alias}} ima port koji nije broj od 1 do 65535.",
+      "unreadableFile": "Tu datoteku nije bilo moguće pročitati."
+    },
+    "knownHosts": {
+      "title": "Poznati hostovi",
+      "emptyTitle": "Još nema pouzdanih hostova",
+      "emptyDescription": "Ključ hosta postaje pouzdan pri prvom povezivanju s njim.",
+      "deleteTitle": "Zaboravi {{pattern}}?",
+      "deleteMessage": "Pri sljedećem povezivanju ponovno ćete morati potvrditi povjerenje u njegov ključ.",
+      "deleteFailed": "Ključ hosta nije bilo moguće ukloniti.",
+      "deleteLabel": "Zaboravi {{pattern}}",
+      "firstTrustedOn": "Pouzdan od {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Otključajte za korištenje svog SSH ključa",
+      "connectingStage": "Povezivanje s {{target}}…",
+      "reconnectingStage": "Ponovno povezivanje s {{target}}, pokušaj {{attempt}}…",
+      "reconnectingTitle": "Ponovno povezivanje, pokušaj {{attempt}}",
+      "retryNow": "Pokušaj odmah",
+      "backToHosts": "Natrag na hostove",
+      "closedTitle": "Sesija je završila",
+      "closedDescription": "Ova ljuska više nije otvorena. Pokrenite novu s popisa hostova.",
+      "disconnect": "Prekini vezu",
+      "switcherTitle": "Sesije",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Zalijepi",
+      "hideKeyboard": "Sakrij tipkovnicu",
+      "pasteTitle": "Zalijepiti nekoliko redaka?",
+      "pasteMultiLine": "Ovaj tekst sadrži više redaka i šalje se kao jedna naredba.",
+      "hostKeyTitle": "Nepoznat ključ hosta",
+      "hostKeyBody": "Prvo povezivanje s {{pattern}}. Usporedite ovaj otisak prsta s onim koji prijavljuje vaš poslužitelj prije nego što mu ukažete povjerenje.",
+      "hostKeyChangedTitle": "Ključ hosta se promijenio",
+      "hostKeyChangedBody": "{{pattern}} je ponudio drugačiji {{algorithm}} ključ od onoga kojemu vjeruje ovaj uređaj. Poslužitelj je možda ponovno postavljen ili nešto presreće vezu.",
+      "hostKeyTrusted": "Pouzdan",
+      "hostKeyOffered": "Sada ponuđen",
+      "openKnownHosts": "Otvori poznate hostove",
+      "passwordBody": "{{label}} nema spremljenu lozinku za ovaj host.",
+      "passphraseTitle": "Pristupna fraza ključa",
+      "passphrase": "Pristupna fraza",
+      "passphraseBody": "Otključajte {{label}} pomoću pristupne fraze.",
+      "unlock": "Otključaj",
+      "promptsSubmit": "Pošalji",
+      "promptLabel": "Odgovor {{index}}",
+      "promptTitle": "Prijava na poslužitelj",
+      "state": {
+        "connecting": "Povezivanje",
+        "hostKey": "Provjera ključa hosta",
+        "reconnecting": "Ponovno povezivanje",
+        "prompt": "Čeka se vaš odgovor"
+      },
+      "reason": {
+        "network": "Do poslužitelja nije bilo moguće doći.",
+        "timeout": "Poslužitelj nije odgovorio na vrijeme.",
+        "channelClosed": "Poslužitelj je zatvorio sesiju.",
+        "disconnected": "Veza je prekinuta.",
+        "authFailed": "Poslužitelj je odbio prijavu.",
+        "authCancelled": "Prijava je otkazana.",
+        "hostKeyRejected": "Ključ hosta nije prihvaćen kao pouzdan.",
+        "unsupportedAlgorithm": "Poslužitelj i ovaj uređaj ne dijele nijedan podržani algoritam.",
+        "keyParse": "Taj privatni ključ nije bilo moguće pročitati.",
+        "wrongPassphrase": "Ta pristupna fraza nije otključala ključ.",
+        "protocol": "Povezivanje nije uspjelo prije otvaranja ljuske.",
+        "keyGeneration": "Ključ nije bilo moguće generirati.",
+        "notFound": "Na toj putanji poslužitelj nema ništa.",
+        "cancelled": "Sesija je otkazana.",
+        "forwarding": "Prosljeđivanje porta nije uspjelo pa se sesija zatvorila.",
+        "localIo": "Ovaj uređaj nije mogao čitati ni pisati vezu.",
+        "keyMissing": "Ključ koji ovaj host upotrebljava više nije spremljen.",
+        "hostMissing": "Ovaj je host obrisan.",
+        "unavailable": "Ova verzija aplikacije nema podršku za SSH.",
+        "closed": "Ljuska se zatvorila."
+      },
+      "trustOnce": "Vjeruj jednom",
+      "trustAndSave": "Vjeruj i spremi",
+      "menuTitle": "Radnje za sesiju",
+      "notifyWhenIdle": "Obavijesti kad izlaz prestane",
+      "notifyWhenIdleHint": "Šalje obavijest kad naredba završi dok je aplikacija u pozadini.",
+      "commandFinished": "Naredba je završila"
+    },
+    "keys": {
+      "generate": "Generiraj novi ključ",
+      "name": "Naziv ključa",
+      "import": "Uvezi ključ",
+      "generateTitle": "Generiraj ključ",
+      "generateDescription": "Ključ se stvara na ovom uređaju i nikada ga ne napušta. Dodajte javni ključ u ovlaštene ključeve poslužitelja.",
+      "importTitle": "Uvezi ključ",
+      "importDescription": "Zalijepite privatni ključ u formatu OpenSSH ili PEM ili odaberite njegovu datoteku.",
+      "fingerprint": "Otisak prsta",
+      "publicKey": "Javni ključ",
+      "share": "Podijeli ključ",
+      "copied": "Javni ključ je kopiran.",
+      "unreadable": "Taj ključ nije bilo moguće pročitati.",
+      "unsupported": "Algoritam ovog ključa nije podržan.",
+      "createdTitle": "Ključ je stvoren",
+      "createdDescription": "Dodaj ovaj javni ključ u authorized_keys na poslužitelju, zatim se poveži s ovim ključem.",
+      "copyPublicKey": "Kopiraj ključ"
+    },
+    "backup": {
+      "exportTitle": "Izvezi šifriranu sigurnosnu kopiju",
+      "importTitle": "Uvezi šifriranu sigurnosnu kopiju",
+      "exportDescription": "Sve u nastavku šifrira se vašom pristupnom frazom. Čuvajte je odvojeno; ne može se oporaviti.",
+      "importDescription": "Otvorite Kilo SSH sigurnosnu kopiju da biste pregledali njezin sadržaj prije uvoza.",
+      "noFile": "Nije odabrana datoteka sigurnosne kopije",
+      "confirmPassphrase": "Potvrdi pristupnu frazu",
+      "strengthShort": "Upotrijebite najmanje 8 znakova.",
+      "strengthGood": "Dobra duljina · 12 ili više znakova je sigurnije",
+      "strengthLong": "Duga pristupna fraza · čuvajte je na sigurnom mjestu",
+      "mismatch": "Pristupne fraze se ne podudaraju.",
+      "share": "Šifriraj i podijeli",
+      "unlock": "Otključaj sigurnosnu kopiju",
+      "apply": "Uvezi sigurnosnu kopiju",
+      "mergeStrategy": "Preskoči duplikate",
+      "mergeDescription": "Hostovi se zadržavaju kada se podudaraju oznaka, naziv hosta, port i korisnik, ključevi kada se podudara otisak prsta, a poznati hostovi kada se podudaraju obrazac i algoritam ključa. Podudarajući isječci i povezivanja prosljeđivanja također se zadržavaju.",
+      "conflicts": "Zadržano na ovom uređaju",
+      "outcomeTitle": "Ishod uvoza",
+      "toSkip": "Za preskočiti",
+      "counts": {
+        "hosts": "SSH hostovi",
+        "keys": "Privatni ključevi",
+        "snippets": "Isječci naredbi"
+      },
+      "wrongPassphrase": "Ta pristupna fraza nije otključala sigurnosnu kopiju. Pokušajte ponovno.",
+      "invalidExport": "Ova datoteka nije Kilo SSH sigurnosna kopija. Odaberite drugu datoteku.",
+      "fileError": "Datoteku sigurnosne kopije nije bilo moguće pročitati.",
+      "storageError": "Sigurnosnu kopiju nije bilo moguće spremiti. Ništa nije uvezeno.",
+      "unavailable": "Radnja šifrirane sigurnosne kopije nije uspjela. Pokušajte ponovno.",
+      "empty": "Nema se što sigurnosno kopirati",
+      "previewTitle": "Sadržaj sigurnosne kopije",
+      "imported": "SSH sigurnosna kopija je uvezena.",
+      "nothingNew": "Sve u ovoj sigurnosnoj kopiji već je na ovom uređaju."
+    },
+    "keyBar": {
+      "title": "Traka tipki",
+      "subtitle": "Povuci tipku da je premjestiš ili je isključi da je sakriješ.",
+      "editHint": "Dugo pritisni za odabir i promjenu redoslijeda tipki",
+      "restoreDefault": "Vrati zadano",
+      "moveUp": "Pomakni {{label}} gore",
+      "moveDown": "Pomakni {{label}} dolje",
+      "show": "Prikaži {{label}}",
+      "keepOne": "Barem jedna tipka ostaje na traci.",
+      "loadFailed": "Traku tipki nije bilo moguće učitati."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Okruženje u oblaku",
+      "connectingTitle": "Otvaranje terminala",
+      "connectingMessage": "Povezivanje s ljuskom okruženja.",
+      "reconnectingMessage": "Veza s terminalom je prekinuta. Okruženje nastavlja raditi.",
+      "stoppedTitle": "Okruženje je zaustavljeno",
+      "stoppedMessage": "Pošaljite poruku u sesiji da ga probudite, zatim pokušajte ponovno.",
+      "exitedMessage": "Ljuska je završila. Novi terminal pokreće novu ljusku.",
+      "newTerminal": "Novi terminal",
+      "disconnectedTitle": "Terminal se odspojio",
+      "disconnectedMessage": "Sesija je zatvorila terminal. Otvorite ga ponovno iz sesije.",
+      "unavailableTitle": "Terminal nije dostupan",
+      "unavailableMessage": "Okruženje nije moglo otvoriti terminal. Pokušajte ponovno iz sesije.",
+      "forbiddenMessage": "Ova sesija ne dopušta interaktivni terminal.",
+      "notFoundMessage": "Ova sesija nema okruženje koje ovaj račun može otvoriti."
+    },
+    "sandboxes": {
+      "title": "Kilo okruženja",
+      "unnamed": "Neimenovano okruženje",
+      "open": "{{title}}, otvara terminal u njegovom okruženju"
+    },
+    "snippets": {
+      "title": "Isječci",
+      "subtitle": "Naredbe na jedan dodir u terminalu.",
+      "manage": "Upravljaj isječcima",
+      "emptyTitle": "Još nema isječaka",
+      "emptyDescription": "Spremite naredbu jednom, a zatim je šaljite iz bilo kojeg terminala.",
+      "add": "Dodaj isječak",
+      "newTitle": "Novi isječak",
+      "edit": "Uredi isječak",
+      "name": "Naziv isječka",
+      "namePlaceholder": "Postavi web-aplikaciju",
+      "command": "Naredba ljuske",
+      "commandPlaceholder": "npr. docker compose up -d",
+      "host": "Dostupno na",
+      "everyHost": "Svaki host",
+      "appendNewline": "Pokreni odmah",
+      "appendNewlineHint": "Šalje novi redak nakon naredbe, pa se ona izvršava umjesto da stoji na naredbenom retku.",
+      "send": "{{label}}, šalje ovaj isječak",
+      "rowActions": "{{label}}, uredi isječak",
+      "moveUp": "Pomakni gore",
+      "moveDown": "Pomakni dolje",
+      "deleteMessage": "Pohranjena naredba uklanja se iz svakog terminala koji ju je nudio."
+    },
+    "files": {
+      "title": "Udaljene datoteke",
+      "openAction": "Pregledaj datoteke",
+      "openFolder": "Otvori mapu",
+      "kindFolder": "Mapa",
+      "openFolderHint": "Otvara ovu mapu.",
+      "openFileHint": "Otvara pregled ili radnje za datoteku.",
+      "currentFolder": "{{name}}, trenutačna mapa",
+      "goUp": "Jednu mapu gore",
+      "emptyTitle": "Ova mapa je prazna",
+      "emptyDescription": "Ovdje završavaju prenesene datoteke.",
+      "errorTitle": "Ova mapa se nije učitala",
+      "waitingTitle": "Povezivanje radi datoteka",
+      "waitingDescription": "Datoteke se otvaraju čim se sesija poveže.",
+      "newFolder": "Nova mapa",
+      "upload": "Prenesi",
+      "fromFiles": "Odaberi datoteke",
+      "fromPhotos": "Odaberi fotografije",
+      "invalidFileName": "Nevažeći naziv datoteke.",
+      "pickFailed": "Birač nije bilo moguće otvoriti.",
+      "share": "Podijeli datoteku",
+      "shareFailed": "Datoteku nije bilo moguće podijeliti.",
+      "preview": "Pregledaj datoteku",
+      "previewLoading": "Učitavanje pregleda…",
+      "renameTitle": "Preimenuj {{name}}",
+      "renameFailed": "Tu stavku nije bilo moguće preimenovati.",
+      "create": "Stvori",
+      "newNameLabel": "Novi naziv",
+      "nameHasSlash": "Naziv ne može sadržavati kosu crtu.",
+      "createFolderFailed": "Mapu nije bilo moguće stvoriti.",
+      "deleteTitle": "Izbrisati {{name}}?",
+      "deleteFolderMessage": "Mapa i njezin sadržaj uklanjaju se s poslužitelja.",
+      "deleteFileMessage": "Datoteka se uklanja s poslužitelja.",
+      "deleteFailed": "Tu stavku nije bilo moguće obrisati.",
+      "transfers": {
+        "title": "Prijenosi",
+        "clear": "Očisti završene",
+        "cancel": "Otkaži {{name}}",
+        "retry": "Pokušaj ponovno {{name}}",
+        "share": "Podijeli {{name}}",
+        "done": "Spremljeno ({{size}})",
+        "active": "{{percent}}% · {{transferred}} od {{total}}",
+        "activeUnknown": "{{size}} preneseno"
+      },
+      "errors": {
+        "network": "Veza s poslužiteljem je prekinuta.",
+        "permission": "Poslužitelj to nije dopustio.",
+        "notFound": "Ta datoteka više nije na poslužitelju.",
+        "local": "Datoteku nije bilo moguće čitati ni pisati na ovom uređaju.",
+        "cancelled": "Prijenos je otkazan.",
+        "other": "Prijenos se zaustavio prije završetka."
+      }
+    },
+    "forwards": {
+      "title": "Prosljeđivanja portova",
+      "add": "Dodaj prosljeđivanje",
+      "addTitle": "Novo prosljeđivanje",
+      "editTitle": "Uredi prosljeđivanje",
+      "editAction": "{{name}}, uredi prosljeđivanje",
+      "direction": "Smjer",
+      "local": "Lokalno prosljeđivanje",
+      "remote": "Udaljeno prosljeđivanje",
+      "localHint": "Sluša na ovom uređaju i dopire do mreže poslužitelja.",
+      "remoteHint": "Sluša na poslužitelju i dostavlja na ovaj uređaj.",
+      "localLine": "Lokalni",
+      "remoteLine": "Daljinski",
+      "bindHost": "Adresa za slušanje",
+      "bindPort": "Port za slušanje",
+      "destinationHost": "Odredišni host",
+      "destinationPort": "Odredišni port",
+      "labelPlaceholder": "Web-aplikacija",
+      "autoStart": "Pokreni kad se sesija poveže",
+      "autoStartShort": "Automatsko pokretanje",
+      "hostRequired": "Unesite adresu.",
+      "deleteTitle": "Ukloniti {{name}}?",
+      "deleteMessage": "Prosljeđivanje se uklanja s ovog hosta.",
+      "emptyTitle": "Još nema prosljeđivanja",
+      "emptyDescription": "Prosljeđivanje s ovog uređaja doseže port na poslužitelju.",
+      "saveHostFirst": "Spremite host da biste dodali prosljeđivanja.",
+      "loadFailed": "Prosljeđivanja nije bilo moguće učitati.",
+      "listening": "Sluša na portu {{port}}",
+      "startAction": "Pokreni {{name}}",
+      "stopAction": "Zaustavi {{name}}",
+      "stopped": "Ne radi",
+      "openHint": "Otvara ovo prosljeđivanje u pregledniku.",
+      "manage": "Upravljaj prosljeđivanjima",
+      "errors": {
+        "portUnavailable": "Poslužitelj nije dopustio taj port.",
+        "other": "Prosljeđivanje se zaustavilo."
+      }
+    },
+    "notification": {
+      "body": "Otvorene sesije: {{sessions}}",
+      "disconnectAll": "Prekini sve veze",
+      "sessions": "SSH sesije"
+    }
+  },
+  "support": {
+    "title": "Podrška",
+    "helpDescription": "Trebate pomoć, imate zahtjev za novu značajku ili želite razgovarati? Pošaljite nam e-poštu i javit ćemo vam se.",
+    "email": "Podrška e-poštom",
+    "emailAddress": "Kontaktirajte nas na {{email}}",
+    "installTitle": "Instalirajte Kilo",
+    "desktop": "Preuzmite Kilo Desktop",
+    "desktopSubtitle": "Besplatno preuzimanje za macOS, Windows i Linux.",
+    "vscode": "Proširenje za VS Code",
+    "vscodeSubtitle": "Instalirajte proširenje Kilo Code iz tržnice.",
+    "jetbrains": "JetBrains IDE-ovi",
+    "jetbrainsSubtitle": "Instalirajte dodatak Kilo Code za JetBrains IDE-ove.",
+    "cliSubtitle": "Instalirajte Kilo CLI.",
+    "allOptions": "Prikaži sve mogućnosti instalacije"
   }
 }

@@ -30,6 +30,15 @@ const migrations: readonly (readonly string[])[] = [
     'ALTER TABLE `parts` ADD `failed` integer;',
     'ALTER TABLE `sessions` ADD `tools` text;',
   ],
+  /* 0005_parts_turn_id */
+  ['CREATE INDEX `parts_turn_id` ON `parts` (`turn_id`);'],
+  /* 0006_session_options */
+  [
+    'ALTER TABLE sessions ADD COLUMN compact_at real;',
+    'ALTER TABLE sessions ADD COLUMN summary_tokens integer;',
+    'ALTER TABLE sessions ADD COLUMN inline_for text;',
+    'ALTER TABLE sessions ADD COLUMN max_rounds integer;',
+  ],
 ];
 
 export { migrations };

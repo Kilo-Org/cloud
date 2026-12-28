@@ -83,12 +83,28 @@ export function OrganizationBillingScreen({
   organizationIdOverride,
 }: OrganizationBillingScreenProps = {}) {
   const { t } = useTranslation();
-  const { organizationId, role, org, isResolving } = useOrgBoundary(organizationIdOverride);
+  const { organizationId, role, org, isResolving, isListFresh } =
+    useOrgBoundary(organizationIdOverride);
   const hasBillingRole = isMoneyRole(role);
   const subscription = useOrgSeatSubscription(organizationId, hasBillingRole);
   const seats = useOrgSeats(organizationId);
   const autoTopUp = useOrgAutoTopUpConfig(organizationId, hasBillingRole);
-  const { parentLink } = useOrgParentLink(organizationId, org?.parentOrganizationId);
+  const listParentLink = org?.parentOrganizationId;
+  // A fresh list entry settles the row on the first frame, whether it reports a
+  // parent id or `null`. A stale entry is not authoritative in either
+  // direction: a persisted entry written before an admin moved the organization
+  // (under a parent or back to top level) still carries the old link, and a
+  // legacy entry predates the field, so all of them need the membership
+  // fallback to reconcile freshness.
+  const listParentLinkTrusted = listParentLink !== undefined && isListFresh;
+  const needsParentLinkFallback = hasBillingRole && org != null && !listParentLinkTrusted;
+  const {
+    parentLink: resolvedParentLink,
+    membership,
+    membershipUnavailable,
+  } = useOrgParentLink(organizationId, listParentLink, needsParentLinkFallback);
+  const parentLink =
+    resolvedParentLink === undefined && listParentLinkTrusted ? listParentLink : resolvedParentLink;
   const kiloPassSummary = useOrgKiloPassSummary(
     organizationId,
     hasBillingRole && parentLink === null
@@ -156,13 +172,15 @@ export function OrganizationBillingScreen({
   const autoTopUpReadout = autoTopUp.data ? getAutoTopUpReadout(autoTopUp.data) : null;
 
   // A child organization has no Kilo Pass of its own; an unknown parent link
-  // keeps the row, which renders its loading state.
+  // keeps the row, which renders its loading state. A failed legacy fallback
+  // has no membership payload to settle the link, so the row offers its retry.
+  const kiloPassLinkUnavailable = parentLink === undefined && membershipUnavailable;
   const kiloPassRowState =
     parentLink != null
       ? null
       : getOrgKiloPassRowState({
           data: kiloPassSummary.data,
-          isError: kiloPassSummary.isError,
+          isError: kiloPassSummary.isError || kiloPassLinkUnavailable,
         });
 
   const renderSubscriptionState = (): ReactNode => {
@@ -258,9 +276,16 @@ export function OrganizationBillingScreen({
                     variant="outline"
                     size="sm"
                     onPress={() => {
+                      if (kiloPassLinkUnavailable) {
+                        void membership.refetch();
+                        return;
+                      }
                       void kiloPassSummary.refetch();
                     }}
-                    loading={kiloPassSummary.isFetching}
+                    loading={
+                      kiloPassSummary.isFetching ||
+                      (kiloPassLinkUnavailable && membership.isFetching)
+                    }
                   >
                     <Text>{t('common.retry')}</Text>
                   </Button>

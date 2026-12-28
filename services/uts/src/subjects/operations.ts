@@ -4,19 +4,24 @@ import {
   type AuthorityAnswer,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  AuthorityHoldCancelRequestSchema,
   AuthorityHoldPrepareSchema,
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
+  CredentialResetRequestSchema,
   EmailSyncRequestSchema,
-  MembershipSyncRequestSchema,
+  MembershipRemovedRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
-  SsoOrganizationSyncRequestSchema,
   type UtsEnvironment,
   type WebMirrorImportRequest,
+  WorkosRelinkRequestSchema,
+  type EndBrowserSessionsReason,
   reasonAllowed,
+  webEndBrowserSessionsActorAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import type { FeedPublish } from '../revocation/publish';
@@ -77,15 +82,17 @@ export async function runSubjectOperation(
   if (!reasonAllowed(operation, request.reason)) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
-  // The Web workload ends browser sessions for a user's own sign out everywhere (`sign_out`, asked
-  // as that same user) and for its authority outbox's two reasons. `actor` narrows the shape only:
-  // the trust boundary is the Web workload itself, not a proof from the end user.
+  // The Web workload ends browser sessions only for the reasons in the contract's canonical list,
+  // each with the actor shape its per-reason policy requires. `actor` narrows the shape only: the
+  // trust boundary is the Web workload itself, not a proof from the end user.
   if (
     workload === 'web' &&
     operation === 'end-browser-sessions' &&
-    !(request.reason === 'sign_out'
-      ? request.actor === `user:${request.subject}`
-      : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
+    !webEndBrowserSessionsActorAllowed(
+      request.reason as EndBrowserSessionsReason,
+      request.subject,
+      request.actor
+    )
   ) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
@@ -197,14 +204,20 @@ export async function runAccountImport(
         return row;
     }
   } catch (error) {
-    // A concurrent link can win after the pre-check. PostgreSQL rolls back the entire import.
-    if (
-      error instanceof IdentityStoreError &&
-      error.sqlState === '23505' &&
-      error.table === 'sign_in_methods' &&
-      error.constraint === 'sign_in_methods_provider_subject_key'
-    ) {
-      return { outcome: 'refused', error: 'identity_taken' };
+    // A concurrent link or passkey can win after the pre-check. PostgreSQL rolls back the import.
+    if (error instanceof IdentityStoreError && error.sqlState === '23505') {
+      if (
+        error.table === 'sign_in_methods' &&
+        error.constraint === 'sign_in_methods_provider_subject_key'
+      ) {
+        return { outcome: 'refused', error: 'identity_taken' };
+      }
+      if (
+        error.table === 'passkey_credentials' &&
+        error.constraint === 'passkey_credentials_credential_id_key'
+      ) {
+        return { outcome: 'refused', error: 'passkey_taken' };
+      }
     }
     const failure = storeFailure(error, 'accounts.import');
     return failure.kind === 'invalid_request'
@@ -235,6 +248,27 @@ async function syncOf(
       const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
       return { operationId: request.operation_id, row };
     }
+    case 'credential-reset': {
+      const parsed = CredentialResetRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncCredentialReset({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
+    case 'workos-relink': {
+      const parsed = WorkosRelinkRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncWorkosRelink({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
+    case 'membership-removed': {
+      const parsed = MembershipRemovedRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncMembershipRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
     case 'email':
     case 'email-unconfirmed': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
@@ -250,44 +284,6 @@ async function syncOf(
           subject: request.subject,
           primaryEmail: request.primary_email,
           move: request.move?.kind,
-        })
-      );
-      return { operationId: request.operation_id, row };
-    }
-    case 'membership': {
-      const parsed = MembershipSyncRequestSchema.safeParse(body);
-      if (!parsed.success) return null;
-      const request = parsed.data;
-      if (request.repair && (workload !== 'web' || request.role === null)) return null;
-      const row = await deps.subjects(store =>
-        store.syncMembership({
-          ...caller,
-          operationId: request.operation_id,
-          actor: request.actor,
-          sourceVersion: request.source_version,
-          subject: request.subject,
-          orgId: request.app_organization_id,
-          role: request.role,
-          repair: request.repair,
-        })
-      );
-      return { operationId: request.operation_id, row };
-    }
-    case 'sso-organization': {
-      const parsed = SsoOrganizationSyncRequestSchema.safeParse(body);
-      if (!parsed.success) return null;
-      const request = parsed.data;
-      const row = await deps.subjects(store =>
-        store.syncSsoOrganization({
-          ...caller,
-          operationId: request.operation_id,
-          actor: request.actor,
-          sourceVersion: request.source_version,
-          orgId: request.app_organization_id,
-          workosOrganizationId: request.workos_organization_id,
-          workosConnectionIds: request.workos_connection_ids,
-          verifiedDomains: request.verified_domains,
-          enforcement: request.enforcement,
         })
       );
       return { operationId: request.operation_id, row };
@@ -361,6 +357,30 @@ export async function runAuthorityHold(
     );
   } catch (error) {
     const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
+}
+
+/** Web's cancel of an intent whose prepare never answered it a digest. */
+export async function runAuthorityHoldCancel(
+  deps: SubjectDeps,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldCancelAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const parsed = AuthorityHoldCancelRequestSchema.safeParse(body);
+  if (!parsed.success) return { outcome: 'invalid_request' };
+  try {
+    return await deps.subjects(store =>
+      store.cancelHold({ environment: deps.environment, workload, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold.cancel');
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }
       : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };

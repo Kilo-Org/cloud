@@ -1,5 +1,4 @@
 import 'server-only';
-import { z } from 'zod';
 import { and, eq, gte, inArray, sql } from 'drizzle-orm';
 import {
   compute_usage_charge,
@@ -9,19 +8,42 @@ import {
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ } from '@kilocode/sts-contracts';
+import {
+  codeReviewBillingStatusSchema,
+  type CodeReviewBillingStatus,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import { readCloudAgentBillingJson } from '@/lib/cloud-agent-next/sender-auth';
+import type { Owner } from '@/lib/owner';
 
-type BillingOwner = { type: 'user' | 'org'; id: string };
+type BillingOwner = Owner;
 
-export async function isCodeReviewComputeBillingEnabled(owner: BillingOwner): Promise<boolean> {
+export type CodeReviewComputeBilling = CodeReviewBillingStatus;
+
+/**
+ * Reads the review compute billing status for the actual placement. Without an allocation the
+ * review runs on the dedicated Kilo review container. A saved allocation is passed so the Worker
+ * can resolve whether the review runs on eligible BYOC compute instead.
+ */
+export async function readCodeReviewComputeBilling(
+  owner: BillingOwner,
+  allocation?: string | null
+): Promise<CodeReviewComputeBilling> {
   const baseUrl = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
   if (!baseUrl) throw new Error('Cloud Agent billing status is unavailable');
+  const query = allocation ? `?allocation=${encodeURIComponent(allocation)}` : '';
   const data = await readCloudAgentBillingJson(
     baseUrl,
-    `/internal/code-review/billing/${owner.type}/${encodeURIComponent(owner.id)}`,
+    `/internal/code-review/billing/${owner.type}/${encodeURIComponent(owner.id)}${query}`,
     STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ
   );
-  return z.object({ enabled: z.boolean() }).parse(data).enabled;
+  return codeReviewBillingStatusSchema.parse(data);
+}
+
+export async function isCodeReviewComputeBillingEnabled(
+  owner: BillingOwner,
+  allocation?: string | null
+): Promise<boolean> {
+  return (await readCodeReviewComputeBilling(owner, allocation)).enabled;
 }
 
 export async function readCodeReviewContainerCost(

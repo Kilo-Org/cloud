@@ -12,6 +12,7 @@
   "status_code": 200,
   "inputTokens": 2425,
   "outputTokens": 5,
+  "reasoningTokens": 0,
   "cacheHitTokens": 0,
   "cacheWriteTokens": 0,
   "cost_mUsd": 6138,

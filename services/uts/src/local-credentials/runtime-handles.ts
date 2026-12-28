@@ -1,15 +1,19 @@
 import {
   RuntimeHandleIssueSchema,
   RuntimeHandleVerifySchema,
+  UTS_RUNTIME_HANDLE_ALG,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_TYP,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
 import { base64url } from 'jose';
 import { byteaParameter } from '../bff/session-queries';
-import { withIdentityStore } from '../db/client';
+import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
+import { sandboxSessionBinding } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull, type OrgAuthorityAnswer } from '../sso-authority/ports';
 import { isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import {
   localCredentialRefused as refused,
@@ -21,7 +25,9 @@ import { issueRuntimeHandle, verifyRuntimeHandle } from './runtime-handle-store'
 
 // The JWT-shaped projection preserves transport classification by audience; it is not a JWT
 // signature. UTS backs the opaque final component and checks the full canonical projection.
-const header = base64url.encode(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' }));
+const header = base64url.encode(
+  JSON.stringify({ typ: UTS_RUNTIME_HANDLE_TYP, alg: UTS_RUNTIME_HANDLE_ALG })
+);
 function project(claims: RuntimeHandleClaims, secret: string): string {
   return `${header}.${base64url.encode(JSON.stringify(claims))}.${secret}`;
 }
@@ -51,17 +57,30 @@ export async function handleRuntimeHandleRequest(
       const hash = await sha256(secret);
       const previousHash = previous === null ? null : await sha256(previous);
       const { binding } = input.data;
-      const row = await withIdentityStore(connectionString, deps.context, store =>
-        store.transaction(tx =>
-          issueRuntimeHandle(
-            tx,
-            deps.config.environment,
-            byteaParameter(hash),
-            previousHash && byteaParameter(previousHash),
-            binding
+      const session = createIdentityStoreSession(connectionString, deps.context);
+      const row = await session.scope(async () => {
+        const grant = await session.access(store =>
+          store.drizzle(db => sandboxSessionBinding(db, binding.sandboxSessionKey ?? ''))
+        );
+        if (grant === null) return null;
+        let authority: OrgAuthorityAnswer | null = null;
+        if (grant.orgId !== null) {
+          session.release();
+          authority = await resolveOrgAuthorityOrNull(deps.ports, grant.accountId, grant.orgId);
+        }
+        return await session.access(store =>
+          store.transaction(tx =>
+            issueRuntimeHandle(
+              tx,
+              deps.config.environment,
+              byteaParameter(hash),
+              previousHash && byteaParameter(previousHash),
+              binding,
+              authority
+            )
           )
-        )
-      );
+        );
+      });
       if (row === null) return refused();
       const issued = row.reused ? previous : secret;
       if (issued === null) return unavailable();
@@ -74,7 +93,7 @@ export async function handleRuntimeHandleRequest(
     const hash = await sha256(secret);
     const claims = await withIdentityStore(connectionString, deps.context, store =>
       store.drizzle(db =>
-        verifyRuntimeHandle(db, byteaParameter(hash), input.data.expiryOnly === true)
+        verifyRuntimeHandle(db, deps.ports, byteaParameter(hash), input.data.expiryOnly === true)
       )
     );
     if (!claims || project(claims, secret) !== input.data.credential) return refused();

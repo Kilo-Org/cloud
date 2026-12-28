@@ -27,11 +27,13 @@ import {
   type KiloApiUserVerifierState,
 } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import {
   createUtsFixture,
   emptyRevocationList,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
+import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import { GET as getPlatformMeasurements } from '../platform-measurements/route';
@@ -55,6 +57,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'
   ),
   getCustomRouterStatus: jest.fn(async () => ({ status: 503, body: {} })),
+  getCustomRouterStatusesBatch: jest.fn(async () => ({ status: 503, body: {} })),
   getPlatformMeasurements: jest.fn(async () => ({
     status: 200,
     body: { baseRouter: 'efficient', models: [] },
@@ -68,12 +71,21 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-function request(method: string, route: string, token: string, search = '', org?: string) {
+function request(
+  method: string,
+  route: string,
+  token: string,
+  search = '',
+  org?: string,
+  body?: unknown
+) {
   mockHeaders = new Headers({ authorization: `Bearer ${token}` });
   if (org !== undefined) mockHeaders.set('x-kilocode-organizationid', org);
+  if (body !== undefined) mockHeaders.set('content-type', 'application/json');
   return new NextRequest(`http://localhost/api/auto-routing/${route}${search}`, {
     headers: mockHeaders,
     method,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
 
@@ -256,6 +268,90 @@ test('binds a verified UTS token to its own tenant on the router list', async ()
   await expect(organization.json()).resolves.toMatchObject({
     routers: [expect.objectContaining({ slug: 'organization' })],
   });
+});
+
+test('isolates a legacy organization-bound bearer token from personal routers', async () => {
+  const user = await insertTestUser();
+  const organizationId = crypto.randomUUID();
+  const otherOrganizationId = crypto.randomUUID();
+  await db.insert(organizations).values([
+    { id: organizationId, name: 'Legacy bound tenant' },
+    { id: otherOrganizationId, name: 'Legacy other tenant' },
+  ]);
+  await db.insert(organization_memberships).values({
+    organization_id: organizationId,
+    kilo_user_id: user.id,
+    role: 'owner',
+  });
+  await db.insert(auto_routing_custom_routers).values([
+    {
+      owned_by_user_id: user.id,
+      legacy_pool: true,
+      slug: 'personal',
+      name: 'Personal fixture',
+      base_router: 'efficient',
+      mode: 'cost_per_accuracy',
+      entries: [],
+      default_entry_key: 'personal',
+    },
+    {
+      owned_by_organization_id: organizationId,
+      legacy_pool: true,
+      slug: 'organization',
+      name: 'Organization fixture',
+      base_router: 'efficient',
+      mode: 'cost_per_accuracy',
+      entries: [],
+      default_entry_key: 'organization',
+    },
+  ]);
+  const token = signTestApiToken(
+    user,
+    { organizationId, organizationRole: 'owner' },
+    { expiresIn: 3600 }
+  );
+  const routers = 'custom-routers';
+
+  const listed = await listRouters(request('GET', routers, token));
+  expect(listed.status).toBe(200);
+  await expect(listed.json()).resolves.toMatchObject({
+    routers: [expect.objectContaining({ slug: 'organization' })],
+    canCreate: true,
+  });
+
+  const mixedCase = await listRouters(
+    request('GET', routers, token, `?organizationId=${organizationId.toUpperCase()}`)
+  );
+  expect(mixedCase.status).toBe(200);
+  await expect(mixedCase.json()).resolves.toMatchObject({
+    routers: [expect.objectContaining({ slug: 'organization' })],
+  });
+  expect(
+    (await listRouters(request('GET', routers, token, `?organizationId=${otherOrganizationId}`)))
+      .status
+  ).toBe(403);
+  expect(
+    (await listRouters(request('GET', routers, token, '?organizationId=not-a-uuid'))).status
+  ).toBe(400);
+
+  const item = `${routers}/user/personal`;
+  const context = { params: Promise.resolve({ scope: 'user', slug: 'personal' }) };
+  expect((await getRouter(request('GET', item, token), context)).status).toBe(404);
+  expect(
+    (await updateRouter(request('PATCH', item, token, '', undefined, { name: 'Stolen' }), context))
+      .status
+  ).toBe(404);
+  expect((await deleteRouter(request('DELETE', item, token), context)).status).toBe(404);
+  const [personal] = await db
+    .select()
+    .from(auto_routing_custom_routers)
+    .where(
+      and(
+        eq(auto_routing_custom_routers.slug, 'personal'),
+        eq(auto_routing_custom_routers.owned_by_user_id, user.id)
+      )
+    );
+  expect(personal?.name).toBe('Personal fixture');
 });
 
 test('keeps the unsplit multi-audience Web bot token working on chat and the router list', async () => {

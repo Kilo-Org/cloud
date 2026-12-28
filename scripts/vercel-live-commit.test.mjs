@@ -487,23 +487,45 @@ test('a Vercel-side change after the live build stages the app', async () => {
       reason: 'project-changed-after-live',
     }
   );
+});
 
-  // A promotion that moves the project's `updatedAt` is not discounted: the
-  // next release stages again, and the summary names the reason.
-  const promoted = productionRoutes({
-    projectBody: project({
-      targets: { production: target({ id: 'dpl_serving' }) },
-      updatedAt: 5_000,
-      lastAliasRequest: { type: 'promote', toDeploymentId: 'dpl_serving', requestedAt: 5_000 },
-    }),
+test('a promotion never discounts a project update after the live build', async () => {
+  const promoted = (lastAliasRequest, updatedAt) =>
+    productionRoutes({
+      projectBody: project({
+        targets: { production: target({ id: 'dpl_serving' }) },
+        updatedAt,
+        lastAliasRequest,
+      }),
+    });
+  const request = (overrides = {}) => ({
+    type: 'promote',
+    toDeploymentId: 'dpl_serving',
+    requestedAt: 5_000,
+    ...overrides,
   });
-  assert.deepEqual(
-    await liveCommit({ project: 'prj_app', environment: 'production', get: api(promoted).get }),
-    {
-      sha: '',
-      reason: 'project-changed-after-live',
-    }
-  );
+
+  // A promotion bump moves `updatedAt` after the live build; so does a
+  // pre-promote settings edit whose timestamp the promotion then overwrites.
+  // Both leave the app staged because they cannot be told apart.
+  for (const [name, alias, updatedAt] of [
+    ['promotion timestamp bump', request(), 5_000],
+    ['pre-promote edit overwritten by promotion', request(), 5_050],
+    ['pre-promote settings edit', request(), 4_000],
+    ['late post-promote edit', request(), 65_001],
+    ['rollback', request({ type: 'rollback' }), 5_000],
+    ['different deployment', request({ toDeploymentId: 'dpl_other' }), 5_000],
+    ['failed job', request({ jobStatus: 'failed' }), 5_000],
+    ['pending job', request({ jobStatus: 'pending' }), 5_000],
+    ['promote before deployment creation', request({ requestedAt: 1_000 }), 5_000],
+  ]) {
+    const body = promoted(alias, updatedAt);
+    assert.deepEqual(
+      await liveCommit({ project: 'prj_app', environment: 'production', get: api(body).get }),
+      { sha: '', reason: 'project-changed-after-live' },
+      name
+    );
+  }
 });
 
 test('staging is proved by its custom environment domains and project', async () => {

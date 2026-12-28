@@ -24,7 +24,6 @@ enum HomeWidgetUts {
       environment = String(parts[1])
       switch environment {
       case "production": (issuer, web) = ("https://uts.kiloapps.io", "https://app.kilo.ai")
-      case "staging": (issuer, web) = ("https://uts-staging.kiloapps.io", "https://staging-app.kilo.ai")
       case "development": (issuer, web) = ("http://localhost:8800", "http://localhost:3000")
       default: return nil
       }
@@ -81,9 +80,30 @@ enum HomeWidgetUts {
     return true
   }
 
+  static func isRetiredStagingKey(_ key: String) -> Bool {
+    let parts = key.split(separator: ":")
+    guard parts.count == 3, parts[0] == "native", parts[1] == "staging",
+          let id = UUID(uuidString: String(parts[2])),
+          id.uuidString.lowercased() == parts[2] else { return false }
+    return true
+  }
+
   static func deleteKey(_ id: String) throws {
-    guard let target = Target(key: id) else { throw Failure.unavailable }
-    let status = SecItemDelete(target.keyQuery as CFDictionary)
+    let query: [String: Any]
+    if let target = Target(key: id) {
+      query = target.keyQuery
+    } else if isRetiredStagingKey(id) {
+      query = [
+        kSecClass as String: kSecClassKey,
+        kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+        kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+        kSecAttrApplicationTag as String: Data(id.utf8),
+        kSecAttrAccessGroup as String: HomeWidgetRefreshStore.accessGroup ?? "",
+      ]
+    } else {
+      throw Failure.unavailable
+    }
+    let status = SecItemDelete(query as CFDictionary)
     if status != errSecSuccess && status != errSecItemNotFound {
       throw HomeWidgetRefreshStore.KeychainError(status: status)
     }
@@ -101,11 +121,102 @@ enum HomeWidgetUts {
     return ["crv": "P-256", "kty": "EC", "x": base64url(point[1..<33]), "y": base64url(point[33..<65])]
   }
 
-  static func tokenProof(_ target: Target) throws -> String {
+  /// RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint
+  /// answered with, so the next refresh proves with it without a refusal round trip.
+  /// The bounded map is persisted in the App Group so a cold widget launch can
+  /// hydrate it; no tokens or credentials ever enter the store.
+  private final class ServerNonces: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nonces: [String: Any] = [:]
+
+    private static func read(_ defaults: UserDefaults) -> [String: Any] {
+      guard let data = defaults.data(forKey: HomeWidgetRefreshStore.dpopNoncesKey),
+            let stored = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+      return stored
+    }
+
+    subscript(issuer: String) -> String? {
+      get {
+        let now = HomeWidgetUts.now
+        if let loaded = HomeWidgetRefreshStore.locked({ defaults -> String? in
+          let stored = HomeWidgetUtsPolicy.prunedDpopNonces(
+            Self.read(defaults), now: now, allowed: HomeWidgetUts.validatedIssuers)
+          lock.lock()
+          nonces = stored
+          let cached = HomeWidgetUtsPolicy.cachedDpopNonce(
+            stored, issuer: issuer, now: now, allowed: HomeWidgetUts.validatedIssuers)
+          lock.unlock()
+          return cached
+        }) {
+          return loaded
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return HomeWidgetUtsPolicy.cachedDpopNonce(
+          nonces, issuer: issuer, now: now, allowed: HomeWidgetUts.validatedIssuers)
+      }
+      set {
+        let now = HomeWidgetUts.now
+        let persisted: Void? = HomeWidgetRefreshStore.locked { defaults in
+          let updated = HomeWidgetUtsPolicy.updatedDpopNonces(
+            Self.read(defaults), issuer: issuer, nonce: newValue, now: now,
+            allowed: HomeWidgetUts.validatedIssuers)
+          if let data = try? JSONSerialization.data(withJSONObject: updated) {
+            defaults.set(data, forKey: HomeWidgetRefreshStore.dpopNoncesKey)
+            defaults.synchronize()
+          }
+          lock.lock()
+          nonces = updated
+          lock.unlock()
+        }
+        if persisted == nil {
+          lock.lock()
+          nonces = HomeWidgetUtsPolicy.updatedDpopNonces(
+            nonces, issuer: issuer, nonce: newValue, now: now,
+            allowed: HomeWidgetUts.validatedIssuers)
+          lock.unlock()
+        }
+      }
+    }
+
+    func clear() {
+      lock.lock()
+      nonces = [:]
+      lock.unlock()
+    }
+  }
+
+  /// Issuers accepted by `Target` for the widget's supported environments.
+  private static let validatedIssuers: Set<String> = {
+    let id = UUID().uuidString.lowercased()
+    return Set(["production", "development"].compactMap { environment in
+      Target(key: "native:\(environment):\(id)")?.issuer
+    })
+  }()
+
+  private static let serverNonces = ServerNonces()
+
+  /// Invalidates the cached DPoP nonces under the store lock: only the widget's
+  /// bounded nonce map, never a credential, lives in the App Group.
+  static func clearServerNoncesLocked(_ defaults: UserDefaults) {
+    serverNonces.clear()
+    defaults.removeObject(forKey: HomeWidgetRefreshStore.dpopNoncesKey)
+  }
+
+  static func tokenProof(_ target: Target, nonce: String? = nil) throws -> String {
+    try proof(target, path: "/token", nonce: nonce)
+  }
+
+  /// The app's one-time ticket request (`POST /tickets`) with the same device-bound key.
+  static func ticketProof(_ target: Target, nonce: String? = nil) throws -> String {
+    try proof(target, path: "/tickets", nonce: nonce)
+  }
+
+  private static func proof(_ target: Target, path: String, nonce: String?) throws -> String {
     let key = try target.privateKey()
     let header = try JSONSerialization.data(withJSONObject: ["typ": "dpop+jwt", "alg": "ES256", "jwk": publicJwk(key)])
-    let claims = try JSONSerialization.data(withJSONObject: ["htm": "POST", "htu": target.issuer + "/token",
-        "iat": Int(now / 1000), "jti": UUID().uuidString.lowercased()])
+    let claims = try JSONSerialization.data(withJSONObject: HomeWidgetUtsPolicy.proofClaims(
+      htu: target.issuer + path, iat: Int(now / 1000), jti: UUID().uuidString.lowercased(), nonce: nonce))
     let message = base64url(header) + "." + base64url(claims)
     guard let der = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, Data(message.utf8) as CFData, nil) as Data? else {
       throw Failure.unavailable
@@ -139,7 +250,10 @@ enum HomeWidgetUts {
   }
 
   static func revoke(_ grant: [String: Any]) async -> Bool {
-    guard let id = grant["key"] as? String, let target = Target(key: id),
+    guard let id = grant["key"] as? String else { return false }
+    // Retired staging keys cannot dial the removed issuer; discard them locally without retrying.
+    if isRetiredStagingKey(id) { return true }
+    guard let target = Target(key: id),
           let token = grant["refreshToken"] as? String,
           var request = post(target, path: "/revoke", fields: [
             URLQueryItem(name: "token", value: token), URLQueryItem(name: "token_type_hint", value: "refresh_token"),
@@ -149,6 +263,31 @@ enum HomeWidgetUts {
     return (response as? HTTPURLResponse)?.statusCode == 200
   }
 
+  private struct Reply {
+    let status: Int
+    let body: [String: Any]
+    let nonce: String?
+  }
+
+  /// One token request with a proof of its own. A `DPoP-Nonce` the response
+  /// names becomes the issuer's latest, whatever the status.
+  private static func send(_ request: URLRequest, target: Target, nonce: String?) async throws -> Reply {
+    var request = request
+    request.setValue(try tokenProof(target, nonce: nonce), forHTTPHeaderField: "DPoP")
+    let (bytes, response) = try await HomeWidgetRefreshStore.session.data(for: request)
+    let http = response as? HTTPURLResponse
+    let fresh = HomeWidgetUtsPolicy.dpopNonce(http?.value(forHTTPHeaderField: "DPoP-Nonce"))
+    if let fresh { serverNonces[target.issuer] = fresh }
+    guard bytes.count <= 32_768, let status = http?.statusCode,
+          let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.invalidResponse }
+    // A `use_dpop_nonce` refusal that names no replacement clears the stale
+    // nonce so a later wake does not keep proving with it.
+    if fresh == nil, status == 400, body["error"] as? String == "use_dpop_nonce" {
+      serverNonces[target.issuer] = nil
+    }
+    return Reply(status: status, body: body, nonce: fresh)
+  }
+
   static func renew(_ grant: [String: Any], config: [String: Any]) async throws -> [String: Any] {
     guard let id = grant["key"] as? String, let target = Target(key: id),
           let token = grant["refreshToken"] as? String,
@@ -156,16 +295,22 @@ enum HomeWidgetUts {
     // Local expiry means the app must exchange a replacement, not that the
     // session was refused. The caller keeps the cached snapshot for it.
     guard expiry > now else { throw Failure.expired }
-    guard var request = post(target, path: "/token", fields: [
+    guard let request = post(target, path: "/token", fields: [
       URLQueryItem(name: "grant_type", value: "refresh_token"),
       URLQueryItem(name: "refresh_token", value: token),
       URLQueryItem(name: "scope", value: scope),
       URLQueryItem(name: "resource", value: "urn:kilo:service:kilo-api"),
     ]) else { throw Failure.unavailable }
-    request.setValue(try tokenProof(target), forHTTPHeaderField: "DPoP")
-    let (bytes, response) = try await HomeWidgetRefreshStore.session.data(for: request)
-    guard bytes.count <= 32_768, let status = (response as? HTTPURLResponse)?.statusCode,
-          let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.invalidResponse }
+    var reply = try await send(request, target: target, nonce: serverNonces[target.issuer])
+    var retried = false
+    // A `use_dpop_nonce` refusal is answered once, with a fresh proof naming its nonce.
+    while let nonce = HomeWidgetUtsPolicy.nonceRetry(
+      status: reply.status, error: reply.body["error"] as? String, nonceHeader: reply.nonce, retried: retried
+    ) {
+      retried = true
+      reply = try await send(request, target: target, nonce: nonce)
+    }
+    let (status, body) = (reply.status, reply.body)
     if status == 400, let error = body["error"] as? String,
        ["invalid_grant", "invalid_scope"].contains(error) {
       // A local deadline already passed is ordinary expiry; otherwise the issuer revoked it.
@@ -193,7 +338,9 @@ enum HomeWidgetUts {
     return grant.merging([
       "token": token, "accessExpiresAt": min(now + ttl * 1000, exp * 1000),
       "refreshExpiresAt": refreshExpiresAt,
-      "refreshLimited": refreshExpiresAt - now < 7 * 86_400_000,
+      "refreshLimited": HomeWidgetUtsPolicy.refreshLimited(
+        refreshExpiresAt: refreshExpiresAt, now: now, replacementMargin: replacementMargin
+      ),
     ]) { _, value in value }
   }
 

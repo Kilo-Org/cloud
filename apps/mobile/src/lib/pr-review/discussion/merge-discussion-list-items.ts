@@ -9,12 +9,12 @@
 // interaction that caused the render.
 //
 // This module reads each item's raw timestamp once, carries a precomputed
-// `{ hasMs, ms }` key, sorts on that key, and delegates exact ties to
-// `compareDiscussionListItems` so the A2.2 total order is identical to
-// `mergeDiscussionListItems` for every input.
+// `{ hasMs, ms }` key, sorts on that key, and applies the shared kind/identity
+// tie-break for exact ties so the A2.2 total order is identical to
+// `mergeDiscussionListItems` for every input without re-parsing timestamps.
 
 import {
-  compareDiscussionListItems,
+  compareDiscussionListItemsTieBreak,
   type ConversationComment,
   discussionItemTimestampMs,
   type DiscussionListItem,
@@ -37,8 +37,8 @@ function decorateForMerge(item: DiscussionListItem): DecoratedDiscussionListItem
 
 /**
  * Same total order as `compareDiscussionListItems`, but the timestamp key is
- * precomputed. Exact ties (or two missing timestamps) delegate to the shared
- * comparator for the kind/identity tie-break.
+ * precomputed. Exact ties (or two missing timestamps) use the shared
+ * kind/identity tie-break without re-parsing timestamps.
  */
 function compareDecoratedItems(
   a: DecoratedDiscussionListItem,
@@ -50,7 +50,7 @@ function compareDecoratedItems(
   if (a.hasMs !== b.hasMs) {
     return a.hasMs ? -1 : 1;
   }
-  return compareDiscussionListItems(a.item, b.item);
+  return compareDiscussionListItemsTieBreak(a.item, b.item);
 }
 
 /**

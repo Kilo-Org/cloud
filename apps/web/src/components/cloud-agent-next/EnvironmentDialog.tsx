@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -53,7 +53,6 @@ import {
   hasEnvironmentFormChanges,
   toEnvironmentCommands,
   toEnvironmentScript,
-  toNetworkAccessDraft,
 } from './environment-form';
 import { EnvironmentBuildPanel } from './EnvironmentBuildPanel';
 import {
@@ -406,17 +405,15 @@ function EnvironmentForm({
     0,
     ENVIRONMENT_LIMITS.MAX_NAME_LENGTH
   );
-  const [name, setName] = useState(existing?.name ?? '');
+  // Retain the name baseline shown when editing starts, even if queries refresh in the background.
+  const [initialName] = useState(() => existing?.name ?? '');
+  const [name, setName] = useState(initialName);
   const savedName = name.trim() || defaultName;
+  const savedNameChanged = savedName !== (existing ? initialName : defaultName);
   const [initialSandboxAllocation] = useState(() =>
     toSelectableAllocation(existing?.sandboxAllocation ?? null)
   );
   const [sandboxAllocation, setSandboxAllocation] = useState(initialSandboxAllocation);
-  // Retain the baseline shown when editing starts, even if queries refresh in the background.
-  const [initialNetworkAccess] = useState(() =>
-    toNetworkAccessDraft(existing?.egressMode ?? null, existing?.egressAllowlist ?? null)
-  );
-  const networkAccess = initialNetworkAccess;
   const sandboxRepository = repositories[0]
     ? { platform: repositories[0].platform, fullName: repositoryName(repositories[0]) }
     : undefined;
@@ -454,38 +451,56 @@ function EnvironmentForm({
   const [networkSecrets, setNetworkSecrets] = useState(initialNetworkSecrets);
   const [networkSecretForm, setNetworkSecretForm] = useState(emptyNetworkSecretForm);
   const pendingNetworkSecret = hasPendingNetworkSecret(networkSecretForm);
-  const networkSecretChanges = buildNetworkSecretChanges(initialNetworkSecrets, networkSecrets);
+  const networkSecretChanges = useMemo(
+    () => buildNetworkSecretChanges(initialNetworkSecrets, networkSecrets),
+    [initialNetworkSecrets, networkSecrets]
+  );
   const hasUnsavedChanges =
     hasEnvironmentFormChanges(
       {
-        name: existing?.name ?? defaultName,
+        name: existing ? initialName : defaultName,
         script: initialScript,
         startScript: initialStartScript,
         variablesText: initialVariablesText,
         sandboxAllocation: initialSandboxAllocation,
-        networkAccess: initialNetworkAccess,
       },
-      { name: savedName, script, startScript, variablesText, sandboxAllocation, networkAccess }
+      { name: savedName, script, startScript, variablesText, sandboxAllocation }
     ) ||
     repositoriesChanged ||
     networkSecretChanges.length > 0 ||
     pendingNetworkSecret;
   const [error, setError] = useState<string | null>(null);
-  let variables: ReturnType<typeof buildEnvironmentVariableChanges> | undefined;
-  let variablesError: string | null = null;
-  try {
-    variables = buildEnvironmentVariableChanges(
-      omitUnresolvedSeededSecrets(variablesText, seededSecrets.seededKeys, skippedSecrets),
-      savedVariables.plainVars,
-      savedVariables.secretKeys
-    );
-  } catch (caught) {
-    variablesError = caught instanceof Error ? caught.message : 'Check the environment variables.';
-  }
-  const impact = describeEnvironmentProfileImpact(profileQuery.profiles, [
-    ...(variables?.keys ?? []),
-    ...networkSecrets.map(row => row.key),
-  ]);
+  const variableState = useMemo(() => {
+    const text =
+      seededSecrets.seededKeys.length === 0
+        ? variablesText
+        : omitUnresolvedSeededSecrets(variablesText, seededSecrets.seededKeys, skippedSecrets);
+    try {
+      return {
+        variables: buildEnvironmentVariableChanges(
+          text,
+          savedVariables.plainVars,
+          savedVariables.secretKeys
+        ),
+        variablesError: null as string | null,
+      };
+    } catch (caught) {
+      return {
+        variables: undefined as ReturnType<typeof buildEnvironmentVariableChanges> | undefined,
+        variablesError:
+          caught instanceof Error ? caught.message : 'Check the environment variables.',
+      };
+    }
+  }, [variablesText, seededSecrets.seededKeys, skippedSecrets, savedVariables]);
+  const { variables, variablesError } = variableState;
+  const impact = useMemo(
+    () =>
+      describeEnvironmentProfileImpact(profileQuery.profiles, [
+        ...(variables?.keys ?? []),
+        ...networkSecrets.map(row => row.key),
+      ]),
+    [profileQuery.profiles, variableState, networkSecrets]
+  );
   const hasScript = script.trim().length > 0;
   const hasStartScript = startScript.trim().length > 0;
   const isSaving =
@@ -529,7 +544,7 @@ function EnvironmentForm({
         await updateEnvironment.mutateAsync({
           organizationId,
           environmentId: existing.id,
-          name: savedName,
+          ...(savedNameChanged ? { name: savedName } : {}),
           repositories: repositoriesChanged ? repositories : undefined,
           plainVars: variables.plainVars,
           secrets: variables.secrets,

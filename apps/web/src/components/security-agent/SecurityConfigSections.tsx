@@ -1,6 +1,6 @@
 'use client';
 
-import type { Dispatch, SetStateAction } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useMemo } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -12,8 +12,19 @@ import {
   ScanSearch,
   Settings,
 } from 'lucide-react';
-import { RepositoryMultiSelect } from '@/components/code-reviews/RepositoryMultiSelect';
-import { ModelCombobox } from '@/components/shared/ModelCombobox';
+import {
+  ANALYSIS_MODES,
+  MAX_SLA_DAYS,
+  MIN_SLA_DAYS,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+  SECURITY_SEVERITIES,
+  isValidDayCount,
+} from '@kilocode/app-shared/security-agent';
+import {
+  RepositoryMultiSelect,
+  type Repository,
+} from '@/components/code-reviews/RepositoryMultiSelect';
+import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -34,6 +45,7 @@ import type {
   SlaConfig,
 } from './security-config-types';
 import { toRepositoryOptions } from './security-config-types';
+import { withSelectedModel } from './security-model-options';
 
 type StateProps = {
   state: SecurityConfigFormState;
@@ -245,68 +257,90 @@ function OptionGrid<Value extends string>({
   );
 }
 
-const ANALYSIS_MODE_OPTIONS: RadioOption<AnalysisMode>[] = [
-  {
-    value: 'auto',
+const ANALYSIS_MODE_OPTION_COPY: Record<AnalysisMode, Omit<RadioOption<AnalysisMode>, 'value'>> = {
+  auto: {
     label: 'Auto',
     description: 'Run triage first, then sandbox analysis only when needed (default).',
   },
-  {
-    value: 'shallow',
+  shallow: {
     label: 'Shallow (triage only)',
     description: 'Run quick triage without sandbox analysis to save time and credits.',
   },
-  {
-    value: 'deep',
+  deep: {
     label: 'Deep (always sandbox)',
     description: 'Run full sandbox analysis for every finding.',
   },
-];
+};
 
-const AUTO_ANALYSIS_OPTIONS: RadioOption<AutoAnalysisMinSeverity>[] = [
-  { value: 'critical', label: 'Critical only', description: 'Analyze critical findings.' },
-  { value: 'high', label: 'High and above', description: 'Analyze high and critical findings.' },
-  {
-    value: 'medium',
+const ANALYSIS_MODE_OPTIONS: RadioOption<AnalysisMode>[] = ANALYSIS_MODES.map(value => ({
+  value,
+  ...ANALYSIS_MODE_OPTION_COPY[value],
+}));
+
+type AutomationSeverityOptionCopy = Omit<RadioOption<AutoAnalysisMinSeverity>, 'value'>;
+
+const AUTO_ANALYSIS_OPTION_COPY: Record<AutoAnalysisMinSeverity, AutomationSeverityOptionCopy> = {
+  critical: { label: 'Critical only', description: 'Analyze critical findings.' },
+  high: { label: 'High and above', description: 'Analyze high and critical findings.' },
+  medium: {
     label: 'Medium and above',
     description: 'Analyze medium, high, and critical findings.',
   },
-  { value: 'all', label: 'All severities', description: 'Analyze every finding.' },
-];
+  all: { label: 'All severities', description: 'Analyze every finding.' },
+};
 
-const AUTO_REMEDIATION_OPTIONS: RadioOption<AutoRemediationMinSeverity>[] = [
-  {
-    value: 'critical',
+const AUTO_REMEDIATION_OPTION_COPY: Record<
+  AutoRemediationMinSeverity,
+  AutomationSeverityOptionCopy
+> = {
+  critical: {
     label: 'Critical only',
     description: 'Open remediation PRs for critical exploitable findings.',
   },
-  {
-    value: 'high',
+  high: {
     label: 'High and above',
     description: 'Open remediation PRs for high and critical exploitable findings.',
   },
-  {
-    value: 'medium',
+  medium: {
     label: 'Medium and above',
     description: 'Open remediation PRs for medium, high, and critical findings.',
   },
-  {
-    value: 'all',
+  all: {
     label: 'All severities',
     description: 'Open remediation PRs for every eligible exploitable finding.',
   },
-];
+};
 
-const NOTIFICATION_SEVERITY_OPTIONS: RadioOption<NotificationMinSeverity>[] = [
-  { value: 'critical', label: 'Critical only', description: 'Email for critical findings.' },
-  { value: 'high', label: 'High and above', description: 'Email for high and critical findings.' },
-  {
-    value: 'medium',
+const AUTO_ANALYSIS_OPTIONS: RadioOption<AutoAnalysisMinSeverity>[] =
+  SECURITY_AUTOMATION_MIN_SEVERITIES.map(value => ({
+    value,
+    ...AUTO_ANALYSIS_OPTION_COPY[value],
+  }));
+
+const AUTO_REMEDIATION_OPTIONS: RadioOption<AutoRemediationMinSeverity>[] =
+  SECURITY_AUTOMATION_MIN_SEVERITIES.map(value => ({
+    value,
+    ...AUTO_REMEDIATION_OPTION_COPY[value],
+  }));
+
+const NOTIFICATION_SEVERITY_OPTION_COPY: Record<
+  NotificationMinSeverity,
+  Omit<RadioOption<NotificationMinSeverity>, 'value'>
+> = {
+  critical: { label: 'Critical only', description: 'Email for critical findings.' },
+  high: { label: 'High and above', description: 'Email for high and critical findings.' },
+  medium: {
     label: 'Medium and above',
     description: 'Email for medium, high, and critical findings.',
   },
-  { value: 'low', label: 'Low and above', description: 'Email for every open severity.' },
-];
+  low: { label: 'Low and above', description: 'Email for every open severity.' },
+};
+
+const NOTIFICATION_SEVERITY_OPTIONS: RadioOption<NotificationMinSeverity>[] =
+  SECURITY_SEVERITIES.map(value => ({
+    value,
+    ...NOTIFICATION_SEVERITY_OPTION_COPY[value],
+  }));
 
 const DISMISS_OPTIONS: RadioOption<AutoDismissConfidenceThreshold>[] = [
   {
@@ -335,13 +369,36 @@ export function RepositorySection({
   repositories: SecurityRepository[];
   isLoading?: boolean;
 }) {
-  const dependabotAlertsByRepositoryId = new Map(
-    repositories.map(repository => [repository.id, repository.dependabotAlerts])
+  const dependabotAlertsByRepositoryId = useMemo(
+    () => new Map(repositories.map(repository => [repository.id, repository.dependabotAlerts])),
+    [repositories]
   );
-  const disabledRepositories = repositories.filter(
-    repository => repository.dependabotAlerts === 'disabled'
+  const disabledRepositories = useMemo(
+    () => repositories.filter(repository => repository.dependabotAlerts === 'disabled'),
+    [repositories]
   );
-  const selectedRepositoryIds = new Set(state.selectedRepositoryIds);
+  const selectedRepositoryIds = useMemo(
+    () => new Set(state.selectedRepositoryIds),
+    [state.selectedRepositoryIds]
+  );
+  const repositoryOptions = useMemo(() => toRepositoryOptions(repositories), [repositories]);
+  const renderRepositoryAccessory = useCallback(
+    (repository: Repository<number>) => {
+      if (dependabotAlertsByRepositoryId.get(repository.id) !== 'disabled') {
+        return null;
+      }
+
+      return (
+        <Badge
+          variant="outline"
+          className="border-status-warning-border bg-status-warning-surface text-status-warning ml-auto shrink-0"
+        >
+          Dependabot alerts off
+        </Badge>
+      );
+    },
+    [dependabotAlertsByRepositoryId]
+  );
   const selectedDisabledRepositories =
     state.repositorySelectionMode === 'all'
       ? disabledRepositories
@@ -416,25 +473,12 @@ export function RepositorySection({
               <div className="space-y-2">
                 <Label>Repositories</Label>
                 <RepositoryMultiSelect
-                  repositories={toRepositoryOptions(repositories)}
+                  repositories={repositoryOptions}
                   selectedIds={state.selectedRepositoryIds}
                   onSelectionChange={selectedRepositoryIds =>
                     setState(current => ({ ...current, selectedRepositoryIds }))
                   }
-                  renderRepositoryAccessory={repository => {
-                    if (dependabotAlertsByRepositoryId.get(repository.id) !== 'disabled') {
-                      return null;
-                    }
-
-                    return (
-                      <Badge
-                        variant="outline"
-                        className="border-status-warning-border bg-status-warning-surface text-status-warning ml-auto shrink-0"
-                      >
-                        Dependabot alerts off
-                      </Badge>
-                    );
-                  }}
+                  renderRepositoryAccessory={renderRepositoryAccessory}
                 />
               </div>
             )}
@@ -489,13 +533,50 @@ export function AgentStatusSection({
   );
 }
 
+const UNAVAILABLE_MODEL_HELPER_TEXT =
+  'This model is not in your available models. Select another model.';
+const NO_MODELS_HELPER_TEXT = 'No other models were found. Reload the page to try again.';
+
+function RoleModelCombobox({
+  label,
+  helperText,
+  models,
+  value,
+  onValueChange,
+  isLoading,
+}: {
+  label: string;
+  helperText: string;
+  models: ModelOption[];
+  value: string;
+  onValueChange: (value: string) => void;
+  isLoading: boolean;
+}) {
+  const options = useMemo(() => withSelectedModel(models, value), [models, value]);
+  const isUnavailable = options.some(model => model.id === value && model.unavailable);
+  const modelHelperText = isUnavailable ? UNAVAILABLE_MODEL_HELPER_TEXT : helperText;
+
+  return (
+    <div className="bg-background border-border rounded-lg border p-4">
+      <ModelCombobox
+        label={label}
+        models={options}
+        value={value}
+        onValueChange={onValueChange}
+        isLoading={isLoading}
+        helperText={models.length === 0 ? NO_MODELS_HELPER_TEXT : modelHelperText}
+      />
+    </div>
+  );
+}
+
 export function ModelSection({
   state,
   setState,
   models,
   isLoading,
 }: StateProps & {
-  models: Parameters<typeof ModelCombobox>[0]['models'];
+  models: ModelOption[];
   isLoading: boolean;
 }) {
   return (
@@ -506,42 +587,34 @@ export function ModelSection({
         description="Configure dedicated models for triage, analysis, and remediation."
       />
       <CardContent className="grid gap-4 md:grid-cols-3">
-        <div className="bg-background border-border rounded-lg border p-4">
-          <ModelCombobox
-            label="Triage model"
-            models={models}
-            value={state.triageModelSlug}
-            onValueChange={triageModelSlug =>
-              setState(current => ({ ...current, triageModelSlug }))
-            }
-            isLoading={isLoading}
-            helperText="Used for initial triage and exploitability recommendations."
-          />
-        </div>
-        <div className="bg-background border-border rounded-lg border p-4">
-          <ModelCombobox
-            label="Analysis model"
-            models={models}
-            value={state.analysisModelSlug}
-            onValueChange={analysisModelSlug =>
-              setState(current => ({ ...current, analysisModelSlug }))
-            }
-            isLoading={isLoading}
-            helperText="Used for sandbox analysis and final extraction."
-          />
-        </div>
-        <div className="bg-background border-border rounded-lg border p-4">
-          <ModelCombobox
-            label="Remediation model"
-            models={models}
-            value={state.remediationModelSlug}
-            onValueChange={remediationModelSlug =>
-              setState(current => ({ ...current, remediationModelSlug }))
-            }
-            isLoading={isLoading}
-            helperText="Used by Cloud Agent when creating remediation PRs."
-          />
-        </div>
+        <RoleModelCombobox
+          label="Triage model"
+          helperText="Used for initial triage and exploitability recommendations."
+          models={models}
+          value={state.triageModelSlug}
+          onValueChange={triageModelSlug => setState(current => ({ ...current, triageModelSlug }))}
+          isLoading={isLoading}
+        />
+        <RoleModelCombobox
+          label="Analysis model"
+          helperText="Used for sandbox analysis and final extraction."
+          models={models}
+          value={state.analysisModelSlug}
+          onValueChange={analysisModelSlug =>
+            setState(current => ({ ...current, analysisModelSlug }))
+          }
+          isLoading={isLoading}
+        />
+        <RoleModelCombobox
+          label="Remediation model"
+          helperText="Used by Cloud Agent when creating remediation PRs."
+          models={models}
+          value={state.remediationModelSlug}
+          onValueChange={remediationModelSlug =>
+            setState(current => ({ ...current, remediationModelSlug }))
+          }
+          isLoading={isLoading}
+        />
       </CardContent>
     </Card>
   );
@@ -846,13 +919,13 @@ export function SlaSection({
                   <Input
                     id={`sla-${key}`}
                     type="number"
-                    min={1}
-                    max={365}
+                    min={MIN_SLA_DAYS}
+                    max={MAX_SLA_DAYS}
                     value={state.slaConfig[key]}
                     disabled={disabled}
                     onChange={event => {
                       const value = Number.parseInt(event.target.value, 10);
-                      if (Number.isNaN(value) || value < 1) return;
+                      if (!isValidDayCount(value)) return;
                       setState(current => ({
                         ...current,
                         slaConfig: { ...current.slaConfig, [key]: value },
@@ -902,13 +975,13 @@ export function SlaSection({
                   <Input
                     id="sla-notification-warning-days"
                     type="number"
-                    min={1}
-                    max={365}
+                    min={MIN_SLA_DAYS}
+                    max={MAX_SLA_DAYS}
                     value={state.slaNotificationWarningDays}
                     disabled={disabled}
                     onChange={event => {
                       const value = Number.parseInt(event.target.value, 10);
-                      if (Number.isNaN(value) || value < 1 || value > 365) return;
+                      if (!isValidDayCount(value)) return;
                       setState(current => ({ ...current, slaNotificationWarningDays: value }));
                     }}
                     className="w-24 text-center"

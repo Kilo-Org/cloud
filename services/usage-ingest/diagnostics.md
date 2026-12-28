@@ -68,11 +68,11 @@ canonical result. Use the invocation identity for this check because retries
 can share a usage ID. The fallback supplies elapsed send duration only. Keep
 unavailable observed lines in failure investigations.
 
-## Staging smoke gate (separate authorization and deployment)
+## Smoke gate (separate authorization and deployment)
 
-1. Confirm both deployed versions/settings and exact source/config first. Send a
-   small approved staging cohort with known usage IDs and reconcile persistence
-   using the existing shared writer. This PR does not authorize or perform it.
+1. Confirm both deployed versions/settings and exact source/config first. Use organic
+   traffic with known usage IDs and reconcile persistence using the existing shared
+   writer. This PR does not authorize or perform it.
 2. Join enqueue start/acceptance, handler entry and processing records by usage ID;
    retain queue/message/attempt/batch fields. Confirm finite runtime
    timestamps, actual send/batch metadata shape and unchanged ACK/duplicate/retry

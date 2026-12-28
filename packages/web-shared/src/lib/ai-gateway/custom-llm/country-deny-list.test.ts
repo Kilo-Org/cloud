@@ -5,7 +5,11 @@ import {
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
-import { isCustomLlmDeniedInCountry, requestCountryCode } from './country-deny-list';
+import {
+  isCustomLlmDeniedInCountry,
+  isCustomLlmServedInCountry,
+  requestCountryCode,
+} from './country-deny-list';
 import { listAvailableCustomLlms } from './listAvailableCustomLlms';
 
 const ORG_ID = '00000000-0000-4000-8000-0000000000c1';
@@ -18,6 +22,7 @@ describe('requestCountryCode', () => {
   test.each([
     ['missing', new Headers()],
     ['empty', new Headers({ 'x-vercel-ip-country': ' ' })],
+    ['malformed', new Headers({ 'x-vercel-ip-country': 'CU, US' })],
     ['unavailable', undefined],
   ])('returns null when the header is %s', (_name, headers) => {
     expect(requestCountryCode(headers)).toBeNull();
@@ -35,6 +40,23 @@ describe('isCustomLlmDeniedInCountry', () => {
     expect(isCustomLlmDeniedInCountry(definition, 'US')).toBe(false);
     expect(isCustomLlmDeniedInCountry(definition, null)).toBe(false);
     expect(isCustomLlmDeniedInCountry(customLlmDefinition(), 'CU')).toBe(false);
+  });
+});
+
+describe('isCustomLlmServedInCountry', () => {
+  const definition = customLlmDefinition({ country_deny_list: ['CU'] });
+
+  test('serves only a known country outside the deny list', () => {
+    expect(isCustomLlmServedInCountry(definition, 'US')).toBe(true);
+    expect(isCustomLlmServedInCountry(definition, 'CU')).toBe(false);
+    expect(isCustomLlmServedInCountry(definition, null)).toBe(false);
+  });
+
+  test('does not need a country without a deny list', () => {
+    expect(isCustomLlmServedInCountry(customLlmDefinition(), null)).toBe(true);
+    expect(isCustomLlmServedInCountry(customLlmDefinition({ country_deny_list: [] }), null)).toBe(
+      true
+    );
   });
 });
 

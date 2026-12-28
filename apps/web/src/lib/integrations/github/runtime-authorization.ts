@@ -13,7 +13,8 @@ import {
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { and, eq, isNull, notExists, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
+import { getGitHubRuntimeAuthorizationScope } from './runtime-authorization-scope';
 
 export type GitHubRuntimeAuthorizationRejectionReason =
   | 'missing_association'
@@ -193,41 +194,41 @@ export function isGitHubRuntimeAssociationAuthorized(
   return getGitHubRuntimeAssociationRejectionReason(association, options) === null;
 }
 
-export async function assertGitHubInstallationRuntimeAuthorized(
-  installationId: string,
-  appType: GitHubAppType,
-  expectedIntegrationId?: string,
-  purpose: GitHubRuntimePurpose = 'workflow',
-  repositoryId?: number
-): Promise<void> {
-  const exactAssociationId =
-    expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
-  const allowAgentOnly = exactAssociationId !== undefined && purpose !== 'workflow';
-  const associations = await db
-    .select({
-      integration: {
-        id: platform_integrations.id,
-        owned_by_user_id: platform_integrations.owned_by_user_id,
-        owned_by_organization_id: platform_integrations.owned_by_organization_id,
-        integration_status: platform_integrations.integration_status,
-        suspended_at: platform_integrations.suspended_at,
-        auth_invalid_at: platform_integrations.auth_invalid_at,
-        github_disconnected_at: platform_integrations.github_disconnected_at,
-        github_installation_id: platform_integrations.github_installation_id,
-        github_connection_role: platform_integrations.github_connection_role,
-      },
-      installation: {
-        lifecycle_state: github_app_installations.lifecycle_state,
-        sharing_mode: github_app_installations.sharing_mode,
-        suspended_at: github_app_installations.suspended_at,
-        deleted_at: github_app_installations.deleted_at,
-        auth_invalid_at: github_app_installations.auth_invalid_at,
-      },
-      organizationDeletedAt: organizations.deleted_at,
-      userRecordId: kilocode_users.id,
-      userBlockedAt: kilocode_users.blocked_at,
-      userBlockedReason: kilocode_users.blocked_reason,
-    })
+const runtimeAssociationSelection = {
+  integration: {
+    id: platform_integrations.id,
+    owned_by_user_id: platform_integrations.owned_by_user_id,
+    owned_by_organization_id: platform_integrations.owned_by_organization_id,
+    integration_status: platform_integrations.integration_status,
+    suspended_at: platform_integrations.suspended_at,
+    auth_invalid_at: platform_integrations.auth_invalid_at,
+    github_disconnected_at: platform_integrations.github_disconnected_at,
+    github_installation_id: platform_integrations.github_installation_id,
+    github_connection_role: platform_integrations.github_connection_role,
+  },
+  installation: {
+    lifecycle_state: github_app_installations.lifecycle_state,
+    sharing_mode: github_app_installations.sharing_mode,
+    suspended_at: github_app_installations.suspended_at,
+    deleted_at: github_app_installations.deleted_at,
+    auth_invalid_at: github_app_installations.auth_invalid_at,
+  },
+  organizationDeletedAt: organizations.deleted_at,
+  userRecordId: kilocode_users.id,
+  userBlockedAt: kilocode_users.blocked_at,
+  userBlockedReason: kilocode_users.blocked_reason,
+};
+
+function queryRuntimeAssociations(params: {
+  installationId: string;
+  appType: GitHubAppType;
+  allowAgentOnly: boolean;
+  exactAssociationId?: string;
+  integrationIds?: readonly string[];
+}) {
+  const { installationId, appType, allowAgentOnly, exactAssociationId, integrationIds } = params;
+  return db
+    .select(runtimeAssociationSelection)
     .from(platform_integrations)
     .leftJoin(
       github_app_installations,
@@ -258,7 +259,9 @@ export async function assertGitHubInstallationRuntimeAuthorized(
         isNull(platform_integrations.auth_invalid_at),
         exactAssociationId !== undefined
           ? eq(platform_integrations.id, exactAssociationId)
-          : undefined,
+          : integrationIds !== undefined
+            ? inArray(platform_integrations.id, [...integrationIds])
+            : undefined,
         eq(platform_integrations.platform_installation_id, installationId),
         effectiveAppTypeCondition(appType),
         // Candidacy for THIS query: an unhealthy row must not count toward ambiguous-association
@@ -295,15 +298,87 @@ export async function assertGitHubInstallationRuntimeAuthorized(
           )
         )
       )
-    )
-    .limit(exactAssociationId !== undefined ? 1 : 2);
+    );
+}
+
+async function filterAuthorizedGitHubInstallationIntegrationIdsUncached(
+  installationId: string,
+  appType: GitHubAppType,
+  ids: readonly string[]
+): Promise<string[]> {
+  const associations = await queryRuntimeAssociations({
+    installationId,
+    appType,
+    allowAgentOnly: true,
+    integrationIds: ids,
+  });
+  const authorized = new Set<string>();
+  for (const association of associations) {
+    const reason = getGitHubRuntimeAssociationRejectionReason(association, {
+      purpose: 'agent',
+      resolvedOrganizationWorkflowConnection: false,
+      delegatedCodeReview: false,
+    });
+    if (reason === null) authorized.add(association.integration.id);
+  }
+  return ids.filter(id => authorized.has(id));
+}
+
+export async function filterAuthorizedGitHubInstallationIntegrationIds(
+  installationId: string,
+  appType: GitHubAppType,
+  integrationIds: readonly string[]
+): Promise<string[]> {
+  const ids = [...new Set(integrationIds)];
+  if (ids.length === 0) return [];
+  const scope = getGitHubRuntimeAuthorizationScope();
+  if (!scope) {
+    return filterAuthorizedGitHubInstallationIntegrationIdsUncached(installationId, appType, ids);
+  }
+
+  const key = `filter:${JSON.stringify([installationId, appType, ids])}`;
+  const existing = scope.get(key);
+  if (existing) return existing as Promise<string[]>;
+
+  const promise = filterAuthorizedGitHubInstallationIntegrationIdsUncached(
+    installationId,
+    appType,
+    ids
+  );
+  scope.set(key, promise);
+  try {
+    return await promise;
+  } catch (error) {
+    // Transient query failures must not be pinned for the rest of the request.
+    if (scope.get(key) === promise) scope.delete(key);
+    throw error;
+  }
+}
+
+async function assertGitHubInstallationRuntimeAuthorizedUncached(
+  installationId: string,
+  appType: GitHubAppType,
+  exactAssociationId: string | undefined,
+  purpose: GitHubRuntimePurpose,
+  repositoryId: number | undefined
+): Promise<void> {
+  const allowAgentOnly = exactAssociationId !== undefined && purpose !== 'workflow';
+  const associations = await queryRuntimeAssociations({
+    installationId,
+    appType,
+    allowAgentOnly,
+    exactAssociationId,
+  }).limit(exactAssociationId !== undefined ? 1 : 2);
 
   const delegatedCodeReview =
     purpose === 'code_review' &&
     associations.length === 1 &&
     associations[0].integration.github_connection_role === 'agent_only' &&
     associations[0].integration.owned_by_organization_id !== null &&
-    associations[0].integration.github_installation_id !== null
+    associations[0].integration.github_installation_id !== null &&
+    typeof repositoryId === 'number' &&
+    Number.isSafeInteger(repositoryId) &&
+    repositoryId > 0
       ? await hasGitHubReviewRepositoryAssignmentForOrganization(
           associations[0].integration.github_installation_id,
           associations[0].integration.owned_by_organization_id,
@@ -328,4 +403,84 @@ export async function assertGitHubInstallationRuntimeAuthorized(
       integrationIds: associations.map(({ integration }) => integration.id),
     });
   }
+}
+
+function normalizeExactAssociationId(expectedIntegrationId?: string): string | undefined {
+  return expectedIntegrationId && expectedIntegrationId.length > 0
+    ? expectedIntegrationId
+    : undefined;
+}
+
+export async function assertGitHubInstallationRuntimeAuthorized(
+  installationId: string,
+  appType: GitHubAppType,
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
+): Promise<void> {
+  const exactAssociationId = normalizeExactAssociationId(expectedIntegrationId);
+  const scope = getGitHubRuntimeAuthorizationScope();
+  if (!scope) {
+    await assertGitHubInstallationRuntimeAuthorizedUncached(
+      installationId,
+      appType,
+      exactAssociationId,
+      purpose,
+      repositoryId
+    );
+    return;
+  }
+
+  const key = `assert:${JSON.stringify([
+    installationId,
+    appType,
+    exactAssociationId ?? null,
+    purpose,
+    repositoryId ?? null,
+  ])}`;
+  const existing = scope.get(key);
+  if (existing) {
+    await existing;
+    return;
+  }
+
+  const promise = assertGitHubInstallationRuntimeAuthorizedUncached(
+    installationId,
+    appType,
+    exactAssociationId,
+    purpose,
+    repositoryId
+  );
+  scope.set(key, promise);
+  try {
+    await promise;
+  } catch (error) {
+    // Authorization denials are stable for the request and stay memoized;
+    // transient lookup failures are evicted so a later attempt can recover.
+    if (!(error instanceof GitHubRuntimeAuthorizationError) && scope.get(key) === promise) {
+      scope.delete(key);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Re-checks the current association state without consulting the request-scoped
+ * memo. Work deferred with `after()` runs after the response is sent, so it must
+ * observe disconnects, suspensions, or owner blocks that happen after receipt.
+ */
+export async function revalidateGitHubInstallationRuntimeAuthorized(
+  installationId: string,
+  appType: GitHubAppType,
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
+): Promise<void> {
+  await assertGitHubInstallationRuntimeAuthorizedUncached(
+    installationId,
+    appType,
+    normalizeExactAssociationId(expectedIntegrationId),
+    purpose,
+    repositoryId
+  );
 }

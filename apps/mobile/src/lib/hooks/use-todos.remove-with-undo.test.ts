@@ -64,6 +64,15 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     todos: {
       pathFilter: () => PATH_FILTER,
+      lists: {
+        list: {
+          queryKey: () => [
+            ['todos', 'lists', 'list'],
+            { organizationId: null, includeArchived: true },
+          ],
+          pathFilter: () => ({ queryKey: [['todos', 'lists', 'list']] }),
+        },
+      },
       items: {
         list: {
           queryKey: () => ITEMS_KEY,
@@ -72,6 +81,17 @@ vi.mock('@/lib/trpc', () => ({
         create: { mutationOptions: (options: unknown) => options },
         update: { mutationOptions: (options: unknown) => options },
         get: { queryKey: ({ id }: { id: string }) => [['todos', 'items', 'get'], { id }] },
+        upNext: { pathFilter: () => ({ queryKey: [['todos', 'items', 'upNext']] }) },
+        forSession: {
+          queryKey: ({ sessionId }: { sessionId: string }) => [
+            ['todos', 'items', 'forSession'],
+            { sessionId },
+          ],
+          pathFilter: () => ({ queryKey: [['todos', 'items', 'forSession']] }),
+        },
+        candidatesForSession: {
+          pathFilter: () => ({ queryKey: [['todos', 'items', 'candidatesForSession']] }),
+        },
         move: { mutationOptions: (options: unknown) => options },
         linkSession: { mutationOptions: (options: unknown) => options },
         unlinkSession: { mutationOptions: (options: unknown) => options },

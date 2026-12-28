@@ -44,8 +44,6 @@ process.env.INTERNAL_API_SECRET = 'backfill-test-secret';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
   KILOCLAW_API_URL: 'https://claw.test',
-  // The erase routes admit only STS, so a local run targets the loopback Workers the development
-  // token goes to.
   SESSION_INGEST_WORKER_URL: 'http://127.0.0.1:8821',
 }));
 jest.mock('@/lib/web-config.server', () => ({
@@ -60,9 +58,20 @@ beforeEach(() => {
   process.env.USER_DELETION_AUDIT_HMAC_KEY = Buffer.alloc(32, 1).toString('base64');
   process.env.USER_DELETION_ENCRYPTION_KEY = Buffer.alloc(32, 2).toString('base64');
 });
-jest.mock('@/lib/r2/cli-sessions', () => ({ deleteBlobs: jest.fn(async () => undefined) }));
+jest.mock('@/lib/r2/cli-sessions', () => ({
+  deleteBlobs: jest.fn(async () => undefined),
+  deleteBlobsBatch: jest.fn(async () => undefined),
+  getBlobKey: (sessionId: string, folderName: string, filename: string) =>
+    `${folderName}/${sessionId}/${filename}.json`,
+}));
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAccountDeletionCompletedEmail: jest.fn(),
+}));
+jest.mock('@/lib/bot/state', () => ({
+  getBotState: jest.fn(() => ({})),
+}));
+jest.mock('@/lib/bot-identity', () => ({
+  purgeKiloUserLinks: jest.fn(async () => 0),
 }));
 
 const code = 'user_id_only_backfill_2026_08_26';
@@ -109,8 +118,7 @@ describe('historical GDPR user-ID backfill', () => {
       VERCEL: undefined,
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
-      // Both erase routes admit only STS; the local signer backs the development mint.
-      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+      STS_URL: 'http://localhost:8825',
       POSTHOG_PERSONAL_API_KEY: 'backfill-test-posthog-key',
       POSTHOG_ENVIRONMENT_ID: 'backfill-test',
       POSTHOG_HOST: 'https://posthog.test',
@@ -306,7 +314,7 @@ describe('historical GDPR user-ID backfill', () => {
         .returning();
       await db.insert(microdollar_usage_metadata).values({
         id: usage.id,
-        message_id: 'backfill-message',
+        session_id: 'backfill-session',
       });
       jest.spyOn(KiloClawInternalClient.prototype, 'destroy').mockResolvedValue({ ok: true });
       const posthogBase = 'https://posthog.test/api/environments/backfill-test';
@@ -466,10 +474,10 @@ describe('historical GDPR user-ID backfill', () => {
       const [metadata] = await db
         .select({
           id: microdollar_usage_metadata.id,
-          message_id: microdollar_usage_metadata.message_id,
+          session_id: microdollar_usage_metadata.session_id,
         })
         .from(microdollar_usage_metadata);
-      expect(metadata).toEqual({ id: usage.id, message_id: 'backfill-message' });
+      expect(metadata).toEqual({ id: usage.id, session_id: 'backfill-session' });
       expect(await db.select().from(microdollar_usage)).toEqual([usage]);
       expect(await findUserById(user.id)).toMatchObject({
         blocked_reason: user.blocked_reason,
@@ -488,6 +496,7 @@ describe('historical GDPR user-ID backfill', () => {
               posthogStatusUrl,
             ]
           : []),
+        'http://127.0.0.1:8821/internal/device-session/revoke',
       ]);
       const existing = { status: 'existing', requestId, requestStatus: RequestStatus.Completed };
       expect(await enqueue()).toEqual(existing);

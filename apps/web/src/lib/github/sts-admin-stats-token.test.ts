@@ -9,9 +9,8 @@ import type {
 
 const mockIsProduction = jest.fn<boolean, []>();
 const mockInvalidate = jest.fn<Promise<boolean>, [string]>(async () => true);
-const mockReadServerSecret = jest.fn<Promise<string>, [string]>(async () => 'environment-token');
 const mockDeploymentStsIdentity = jest.fn<IdentityTokenSource, []>();
-const mockConfig: { STS_URL: string } = { STS_URL: 'https://sts.kiloapps.io' };
+const mockConfig: { STS_URL: string } = { STS_URL: 'https://sts.kilo-sts.dev' };
 const mockGetCache = jest.fn();
 const mockGetRedisClient = jest.fn();
 
@@ -68,9 +67,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockConfig.STS_URL;
   },
   isConfirmedProductionRuntime: () => mockIsProduction(),
-}));
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
-  readServerSecret: mockReadServerSecret,
 }));
 jest.mock('@kilocode/web-shared/lib/sts-deployment-identity', () => ({
   deploymentStsIdentity: () => mockDeploymentStsIdentity(),
@@ -179,8 +175,12 @@ async function rejectionOf(read: Promise<unknown>): Promise<Error> {
   throw new Error('expected the read to reject');
 }
 
+let originalAdminToken: string | undefined;
+
 beforeEach(() => {
   jest.resetModules();
+  originalAdminToken = process.env.GITHUB_ADMIN_STATS_TOKEN;
+  delete process.env.GITHUB_ADMIN_STATS_TOKEN;
   cacheStore = new Map();
   mockGetCache.mockClear();
   mockGetRedisClient.mockReset();
@@ -191,29 +191,28 @@ beforeEach(() => {
   mockIsProduction.mockReturnValue(false);
   mockInvalidate.mockClear();
   mockInvalidate.mockResolvedValue(true);
-  mockReadServerSecret.mockReset();
-  mockReadServerSecret.mockResolvedValue('environment-token');
   mockDeploymentStsIdentity.mockReset();
   mockDeploymentStsIdentity.mockReturnValue(identitySource());
-  mockConfig.STS_URL = 'https://sts.kiloapps.io';
+  mockConfig.STS_URL = 'https://sts.kilo-sts.dev';
 });
 
 afterEach(() => {
+  if (originalAdminToken === undefined) delete process.env.GITHUB_ADMIN_STATS_TOKEN;
+  else process.env.GITHUB_ADMIN_STATS_TOKEN = originalAdminToken;
   jest.restoreAllMocks();
 });
 
 describe('the module token source', () => {
   it('reads the environment value outside a confirmed production deployment', async () => {
+    process.env.GITHUB_ADMIN_STATS_TOKEN = '  environment-token  ';
     const fetchSpy = mockFetch(() => stsAnswer({ status: 'ok' }));
     const { getGitHubAdminStatsToken } = await importHelper();
     await expect(getGitHubAdminStatsToken()).resolves.toBe('environment-token');
-    expect(mockReadServerSecret).toHaveBeenCalledWith('GITHUB_ADMIN_STATS_TOKEN');
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mockGetCache).not.toHaveBeenCalled();
   });
 
   it('refuses when no runtime supplies a token', async () => {
-    mockReadServerSecret.mockResolvedValue('');
     const { getGitHubAdminStatsToken } = await importHelper();
     await expect(getGitHubAdminStatsToken()).rejects.toThrow(
       'Missing env var GITHUB_ADMIN_STATS_TOKEN; required for admin GitHub stats.'
@@ -222,19 +221,19 @@ describe('the module token source', () => {
 
   it('refuses to mint when STS_URL is not the production issuer', async () => {
     mockIsProduction.mockReturnValue(true);
-    mockConfig.STS_URL = 'https://sts-staging.kiloapps.io';
+    mockConfig.STS_URL = 'https://sts.example.test';
     const fetchSpy = mockFetch(() => stsAnswer({ status: 'ok' }));
     const { getGitHubAdminStatsToken } = await importHelper();
     await expect(getGitHubAdminStatsToken()).rejects.toThrow(
       'STS_URL is not the production STS issuer this deployment mints from'
     );
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(mockReadServerSecret).not.toHaveBeenCalled();
     expect(mockGetCache).not.toHaveBeenCalled();
   });
 
   it('mints the installation token from STS and publishes it behind a pointer', async () => {
     mockIsProduction.mockReturnValue(true);
+    process.env.GITHUB_ADMIN_STATS_TOKEN = 'static-pat';
     const redis = fakeRedis();
     mockGetRedisClient.mockResolvedValue(redis);
     const fetchSpy = mockFetch(() =>
@@ -244,12 +243,11 @@ describe('the module token source', () => {
     await expect(getGitHubAdminStatsToken()).resolves.toBe('ghs_installation');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0] ?? [];
-    expect(url).toBe('https://sts.kiloapps.io/v1/ci/github-app-token');
+    expect(url).toBe('https://sts.kilo-sts.dev/v1/ci/github-app-token');
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer exchanged-identity');
     expect(init?.body).toBe('{}');
     expect(init?.redirect).toBe('manual');
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    expect(mockReadServerSecret).not.toHaveBeenCalled();
 
     // The token is published at its own immutable key, named by a pointer that holds no token.
     const pointer = storedPointer(redis);
@@ -739,6 +737,7 @@ describe('the module token source', () => {
   });
 
   it('does not repeat a 401 for the environment token, which no mint replaces', async () => {
+    process.env.GITHUB_ADMIN_STATS_TOKEN = 'environment-token';
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const { withGitHubAdminStatsToken } = await importHelper();
     let requests = 0;

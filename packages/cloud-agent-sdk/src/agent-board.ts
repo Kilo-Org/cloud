@@ -1,4 +1,5 @@
 import { agentBoardSchema, type AgentBoard } from '@kilocode/session-ingest-contracts';
+import { createDebouncedReader } from './debounced-reader';
 
 export type AgentBoardState = { status: 'inactive' } | { status: 'current'; board: AgentBoard };
 
@@ -14,64 +15,22 @@ export function createAgentBoardReader(options: {
   read: (signal: AbortSignal) => Promise<unknown>;
   publish: (state: AgentBoardState) => void;
 }) {
-  let active = false;
-  let dirty = false;
-  let retries = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pendingRead: AbortController | undefined;
-  function schedule(delay: number) {
-    if (!active || pendingRead || timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      void refresh();
-    }, delay);
-  }
-  async function refresh() {
-    if (!active || pendingRead) return;
-    dirty = false;
-    const request = new AbortController();
-    pendingRead = request;
-    let failed = false;
-    try {
-      const value = await options.read(request.signal);
-      if (pendingRead === request && value !== null) {
-        const board = agentBoardSchema.parse(value);
-        if (board.ownerSessionID !== options.ownerSessionID)
-          throw new Error('Agent board owner mismatch');
-        retries = 0;
-        options.publish({ status: 'current', board });
-      }
-    } catch {
-      failed = pendingRead === request;
-    } finally {
-      if (pendingRead === request) {
-        pendingRead = undefined;
-        if (failed && !dirty && retries < MAX_RETRIES) {
-          retries++;
-          schedule(500 * 2 ** (retries - 1));
-        } else if (dirty) schedule(500);
-      }
-    }
-  }
-  function invalidate(delay = 500) {
-    if (!active) return;
-    retries = 0;
-    dirty = true;
-    schedule(delay);
-  }
+  const reader = createDebouncedReader({
+    maxRetries: MAX_RETRIES,
+    dirtyDelay: 500,
+    read: options.read,
+    handleValue(value) {
+      if (value === null) return false;
+      const board = agentBoardSchema.parse(value);
+      if (board.ownerSessionID !== options.ownerSessionID)
+        throw new Error('Agent board owner mismatch');
+      options.publish({ status: 'current', board });
+      return true;
+    },
+  });
   return {
-    start() {
-      active = true;
-      invalidate(100);
-    },
-    invalidate: () => invalidate(),
-    stop() {
-      pendingRead?.abort();
-      pendingRead = undefined;
-      active = false;
-      dirty = false;
-      clearTimeout(timer);
-      timer = undefined;
-    },
+    start: () => reader.start(),
+    invalidate: () => reader.invalidate(),
+    stop: () => reader.stop(),
   };
 }

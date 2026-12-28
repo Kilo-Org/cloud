@@ -3,6 +3,7 @@ import {
   UPSTREAM_DURATION_BUDGET_MS,
   upstreamRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
@@ -34,10 +35,9 @@ describe('platform OpenRouter credentials', () => {
   const request = {
     provider: OPENROUTER,
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-    chatApi: 'chat_completions',
     search: '',
     method: 'POST',
-    body: { model: 'test-model', messages: [] },
+    request: { kind: 'chat_completions', body: { model: 'test-model', messages: [] } },
     extraHeaders: {},
     reasoningEffort: null,
   } satisfies Parameters<typeof upstreamRequest>[0];
@@ -91,17 +91,17 @@ describe('upstreamRequest timeout', () => {
     {
       chatApi: 'messages',
       apiUrlOverrides: { messages: 'https://messages.example.test/v3/v1' },
-      expectedUrl: 'https://messages.example.test/v3/v1/messages?beta=true',
+      expectedUrl: 'https://messages.example.test/v3/v1/messages',
     },
     {
       chatApi: 'responses',
       apiUrlOverrides: {},
-      expectedUrl: 'https://gateway.example.test/v3/responses?beta=true',
+      expectedUrl: 'https://gateway.example.test/v3/responses',
     },
     {
       chatApi: 'chat_completions',
       apiUrlOverrides: {},
-      expectedUrl: 'https://gateway.example.test/v3/chat/completions?beta=true',
+      expectedUrl: 'https://gateway.example.test/v3/chat/completions',
     },
   ] as const)(
     'builds the canonical $chatApi URL and uses its override when provided',
@@ -111,11 +111,13 @@ describe('upstreamRequest timeout', () => {
 
       const result = await upstreamRequest({
         durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-        chatApi,
         reasoningEffort: null,
         search: '?beta=true',
         method: 'POST',
-        body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        request: {
+          kind: chatApi,
+          body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        } as GatewayRequest,
         extraHeaders: {},
         provider: {
           ...OPENROUTER,
@@ -146,14 +148,13 @@ describe('upstreamRequest timeout', () => {
       chatApi: 'chat_completions',
       apiUrlOverrides: {},
       search: '?beta=true&tag=one&tag=two',
-      expectedUrl:
-        'https://gateway.example.test/deployments/model:invoke?api-version=2026-09-01&beta=true&tag=one&tag=two',
+      expectedUrl: 'https://gateway.example.test/deployments/model:invoke?api-version=2026-09-01',
     },
     {
       chatApi: 'messages',
       apiUrlOverrides: { messages: 'https://messages.example.test/invoke/' },
       search: '?beta=true',
-      expectedUrl: 'https://messages.example.test/invoke/?beta=true',
+      expectedUrl: 'https://messages.example.test/invoke/',
     },
     {
       chatApi: 'messages',
@@ -161,22 +162,23 @@ describe('upstreamRequest timeout', () => {
         messages: 'https://messages.example.test/invoke?tag=one%20two&encoded=%2f#section',
       },
       search: '?tag=three+four&beta=true',
-      expectedUrl:
-        'https://messages.example.test/invoke?tag=one%20two&encoded=%2f&tag=three+four&beta=true#section',
+      expectedUrl: 'https://messages.example.test/invoke?tag=one%20two&encoded=%2f#section',
     },
   ] as const)(
-    'uses the configured $chatApi endpoint without a suffix and preserves query parameters',
+    'uses the configured $chatApi endpoint without a suffix and preserves its query parameters',
     async ({ chatApi, apiUrlOverrides, search, expectedUrl }) => {
       const mockFetch = jest.fn().mockResolvedValue(new Response('{}'));
       global.fetch = mockFetch;
 
       const result = await upstreamRequest({
         durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-        chatApi,
         reasoningEffort: null,
         search,
         method: 'POST',
-        body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        request: {
+          kind: chatApi,
+          body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        } as GatewayRequest,
         extraHeaders: {},
         provider: {
           ...OPENROUTER,
@@ -197,11 +199,17 @@ describe('upstreamRequest timeout', () => {
 
     await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'messages',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+      request: {
+        kind: 'messages',
+        body: {
+          model: 'test-model',
+          max_tokens: 100,
+          messages: [{ role: 'user', content: 'test' }],
+        },
+      },
       extraHeaders: {},
       provider: {
         ...OPENROUTER,
@@ -223,11 +231,13 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+      request: {
+        kind: 'chat_completions',
+        body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+      },
       extraHeaders: {},
       provider: { ...OPENROUTER, apiKey: 'custom-key', apiKeyHeader: 'x-api-key' },
     });
@@ -246,12 +256,14 @@ describe('upstreamRequest timeout', () => {
 
       const result = await upstreamRequest({
         durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-        chatApi: 'chat_completions',
         search: '',
         method: 'POST',
-        body: {
-          model: 'test-model',
-          messages: [{ role: 'user', content: 'test' }],
+        request: {
+          kind: 'chat_completions',
+          body: {
+            model: 'test-model',
+            messages: [{ role: 'user', content: 'test' }],
+          },
         },
         extraHeaders: {},
         provider: OPENROUTER,
@@ -284,12 +296,14 @@ describe('upstreamRequest timeout', () => {
 
       const result = await upstreamRequest({
         durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-        chatApi: 'chat_completions',
         search: '',
         method: 'POST',
-        body: {
-          model: 'test-model',
-          messages: [{ role: 'user', content: 'test' }],
+        request: {
+          kind: 'chat_completions',
+          body: {
+            model: 'test-model',
+            messages: [{ role: 'user', content: 'test' }],
+          },
         },
         extraHeaders: {},
         provider: OPENROUTER,
@@ -331,10 +345,12 @@ describe('upstreamRequest timeout', () => {
 
       const result = await upstreamRequest({
         durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-        chatApi: 'chat_completions',
         search: '',
         method: 'POST',
-        body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        request: {
+          kind: 'chat_completions',
+          body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        },
         extraHeaders: {},
         provider: OPENROUTER,
         reasoningEffort,
@@ -365,10 +381,12 @@ describe('upstreamRequest timeout', () => {
 
       const result = await upstreamRequest({
         durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-        chatApi: 'chat_completions',
         search: '',
         method: 'POST',
-        body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        request: {
+          kind: 'chat_completions',
+          body: { model: 'test-model', messages: [{ role: 'user', content: 'test' }] },
+        },
         extraHeaders: {},
         provider: OPENROUTER,
         reasoningEffort,
@@ -393,13 +411,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'test' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'test' }],
+        },
       },
       extraHeaders: {},
       provider: OPENROUTER,
@@ -423,13 +443,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'test' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'test' }],
+        },
       },
       extraHeaders: {},
       provider: OPENROUTER,
@@ -460,13 +482,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'test' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'test' }],
+        },
       },
       extraHeaders: {},
       provider: OPENROUTER,
@@ -493,13 +517,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'test' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'test' }],
+        },
       },
       extraHeaders: {},
       provider: OPENROUTER,
@@ -531,13 +557,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'test' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'test' }],
+        },
       },
       extraHeaders: {},
       provider: OPENROUTER,
@@ -564,13 +592,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '?trace=search-secret',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'body-secret-content' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'body-secret-content' }],
+        },
       },
       extraHeaders: {},
       provider: {
@@ -616,13 +646,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'test' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'test' }],
+        },
       },
       extraHeaders: {},
       provider: OPENROUTER,
@@ -652,13 +684,15 @@ describe('upstreamRequest timeout', () => {
 
     const result = await upstreamRequest({
       durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
-      chatApi: 'chat_completions',
       reasoningEffort: null,
       search: '?trace=search-secret',
       method: 'POST',
-      body: {
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'body-secret-content' }],
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'body-secret-content' }],
+        },
       },
       extraHeaders: { 'x-safe-extra-header': 'extra-header-secret' },
       provider: {

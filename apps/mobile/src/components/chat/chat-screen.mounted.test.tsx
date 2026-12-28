@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { ChatScreen } from '@/components/chat/chat-screen';
+import { WorkingIndicator } from '@/components/agents/working-indicator';
 import { type SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { shouldStackHeaderActions } from '@/components/screen-header';
 import type * as ScreenHeaderModule from '@/components/screen-header';
@@ -12,6 +13,7 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
+import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { backendTargetId, CREDITS_FAILURE_KEY, localTargetId } from '@/lib/chat/backend-target';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 
@@ -24,9 +26,15 @@ import { type AddCreditsDestination } from '@/lib/credits/add-credits-destinatio
  * belongs to a chat that has finished opening and really has nothing in it.
  */
 
+type Selection = {
+  readonly model: string;
+  readonly effort: 'low' | 'medium' | 'high' | null;
+  readonly variant: string | null;
+};
+
 const state = vi.hoisted(() => ({
   status: 'opening' as 'opening' | 'idle' | 'working',
-  messages: [] as { info: { id: string; role?: string } }[],
+  messages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
   asked: null as string | null,
   askedFrom: null as string | null,
   askedAnswer: null as string | null,
@@ -46,6 +54,10 @@ const state = vi.hoisted(() => ({
   send: vi.fn(),
   model: 'm1',
   effort: null as 'low' | 'medium' | 'high' | null,
+  selection: null as Selection | null,
+  version: 0,
+  listeners: new Set<() => void>(),
+  selectTarget: (_selection: Selection | null): undefined => undefined,
   images: false,
   record: {
     createdAt: 1,
@@ -135,31 +147,45 @@ vi.mock('@/lib/billing/external-purchase-link', () => ({
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: externalLink.open }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://example.com' }));
 
-vi.mock('@/lib/chat/use-chat', () => ({
-  useChatPlace: () => chatPlace.value,
-  useChat: () => ({
-    state: {
-      sessionId: 's1',
-      model: state.model,
-      effort: state.effort,
-      turns: [],
-      answering: [],
-      status: state.status,
-      asked: state.asked,
-      askedFrom: state.askedFrom,
-      askedAnswer: state.askedAnswer,
-      displaced: state.displaced,
-      waiting: [],
-      failed: state.failed,
-      failureKey: state.failureKey,
-      record: state.record,
+vi.mock('@/lib/chat/use-chat', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    state.listeners.add(listener);
+    return () => {
+      state.listeners.delete(listener);
+    };
+  };
+  return {
+    useChatPlace: () => chatPlace.value,
+    useChat: () => {
+      useSyncExternalStore(subscribe, () => state.version);
+      return {
+        state: {
+          sessionId: 's1',
+          model: state.model,
+          effort: state.effort,
+          selection: state.selection,
+          turns: [],
+          answering: [],
+          status: state.status,
+          asked: state.asked,
+          askedFrom: state.askedFrom,
+          askedAnswer: state.askedAnswer,
+          displaced: state.displaced,
+          waiting: [],
+          failed: state.failed,
+          failureKey: state.failureKey,
+          record: state.record,
+        },
+        send: state.send,
+        stop: vi.fn(),
+        retry: state.retry,
+        selectTarget: state.selectTarget,
+      };
     },
-    send: state.send,
-    stop: vi.fn(),
-    retry: state.retry,
-  }),
-  useChatList: () => ({ chats: [], rename: vi.fn() }),
-}));
+    useChatList: () => ({ chats: [], rename: vi.fn() }),
+  };
+});
 vi.mock('@/lib/chat/turns', () => ({
   asMessages: () => state.messages,
   askedMessageId: (sessionId: string) => `${sessionId}:asked`,
@@ -172,11 +198,24 @@ vi.mock('@/lib/organization-context', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'u1' }),
 }));
+const modelUi = vi.hoisted(() => ({
+  models: [] as ModelOption[],
+  isLoading: false,
+  isError: false,
+  refetch: vi.fn(),
+}));
 vi.mock('@/lib/hooks/use-available-models', () => ({
-  useAvailableModels: () => ({ models: [], isLoading: false, isError: false }),
+  useAvailableModels: () => modelUi,
 }));
 vi.mock('@/lib/hooks/use-session-model-options', () => ({
-  useSessionModelOptions: () => ({ options: [] }),
+  useSessionModelOptions: () => ({
+    options: modelUi.models.map(model => ({
+      ...model,
+      displayId: model.id,
+      showGatewayMetadata: true,
+    })),
+    isLoading: modelUi.isLoading,
+  }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: 'black', mutedForeground: 'grey' }),
@@ -191,7 +230,7 @@ vi.mock('@/lib/chat/backend-capabilities', () => ({
 vi.mock('@/lib/chat/layers', () => ({ rememberModelFacts: () => undefined }));
 vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));
 vi.mock('@/lib/chat/gguf-models', () => ({
-  useGgufModels: () => ({ models: [], download: null, failure: null }),
+  useGgufModelRecords: () => [],
   ggufModelOptions: () => [],
 }));
 vi.mock('@/components/chat/backend-settings-sheet', () => ({
@@ -232,7 +271,20 @@ vi.mock('@/components/ui/icons', () => ({
   RotateCcw: 'RotateCcw',
 }));
 vi.mock('@/components/ui/status-dot', () => ({ StatusDot: 'StatusDot' }));
-vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/accessible-status', async () => {
+  const React = await import('react');
+  const { useStatusAnnouncement } = await import('@/lib/a11y/status-announcement');
+  return {
+    AccessibleStatus: function AccessibleStatus({ message }: { message: string | null }) {
+      useStatusAnnouncement(message);
+      if (message == null) {
+        return null;
+      }
+      return React.createElement('AccessibleStatus', { message });
+    },
+  };
+});
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@/components/ui/blur-bar', () => ({ BlurBar: 'BlurBar' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -248,9 +300,6 @@ vi.mock('@/components/chat/chat-details-sheet', () => ({ ChatDetailsSheet: 'Chat
 vi.mock('@/components/agents/session-context-metrics', () => ({
   SessionContextMetrics: 'SessionContextMetrics',
 }));
-vi.mock('@/components/agents/working-indicator', () => ({
-  WorkingIndicator: 'WorkingIndicator',
-}));
 const announce = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: announce }));
 vi.mock('@/components/chat/web-search-row', () => ({
@@ -264,6 +313,8 @@ vi.mock('react-native-keyboard-controller', () => ({
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   Extrapolation: { CLAMP: 'clamp' },
+  FadeIn: { duration: () => ({}) },
+  FadeOut: { duration: () => ({}) },
   // Two-point interpolation, which is all the composer's safe-area inset asks
   // for: closed (0) takes the first output, open (1) the second.
   interpolate: (
@@ -302,8 +353,22 @@ beforeEach(() => {
   backendUi.profiles = [];
   backendUi.alert.mockClear();
   backendUi.loaded = true;
+  modelUi.models = [];
+  modelUi.isLoading = false;
+  modelUi.isError = false;
+  modelUi.refetch.mockClear();
   state.model = 'm1';
   state.effort = null;
+  state.selection = null;
+  state.version = 0;
+  state.listeners.clear();
+  state.selectTarget = selection => {
+    state.selection = selection;
+    state.version += 1;
+    for (const listener of state.listeners) {
+      listener();
+    }
+  };
   state.images = false;
   keyboard.progress = 0;
   device.fontScale = 1;
@@ -458,16 +523,21 @@ describe('the chat transcript while it opens', () => {
     async ({ status, rows, announced }) => {
       announce.mockClear();
       state.status = status;
-      state.messages = [{ info: { id: 'm1', role: 'assistant' } }];
+      state.messages = [{ info: { id: 'm1', role: 'assistant' }, parts: [] }];
       const tree = await mount();
-      const working = tree.root.findAll(node => (node.type as string) === 'WorkingIndicator');
+      const working = tree.root.findAllByType(WorkingIndicator);
 
       // An idle chat reserves no status space: the transcript ends at the composer.
       expect(working).toHaveLength(rows);
       if (rows === 1) {
-        expect(working[0]?.props).toMatchObject({ isStreaming: true, messages: state.messages });
+        expect(working[0]?.props).toMatchObject({
+          isStreaming: true,
+          messages: state.messages,
+          announceInitial: false,
+        });
       }
-      // The row is not a live region, so the reply start is announced once.
+      // The real row suppresses its opening status, so the reply start is
+      // announced once by the composer.
       expect(announce.mock.calls).toEqual(announced);
     }
   );
@@ -765,6 +835,7 @@ describe('images in a chat', () => {
 
 const composerOf = (tree: ReactTestRenderer) =>
   tree.root.find(node => (node.type as string) === 'ChatComposer').props as {
+    model: string;
     variant: string;
     onModelSelect: (model: string, variant: string) => void;
     onSend: (text: string) => void;
@@ -826,6 +897,163 @@ describe('the thinking effort of a chat', () => {
     });
 
     expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('clears the effort when the picked variant is cleared', async () => {
+    state.status = 'idle';
+    state.model = target;
+    state.effort = 'high';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, '');
+    });
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: null, variant: '' });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('resolves an effort the chosen model does not offer to null', async () => {
+    state.status = 'idle';
+    state.model = target;
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'extreme');
+    });
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: null, variant: 'extreme' });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('follows canonical state when a move clears the pending selection', async () => {
+    state.status = 'idle';
+    state.model = target;
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    expect(composerOf(tree).variant).toBe('high');
+
+    act(() => {
+      state.model = 'm1';
+      state.effort = null;
+      state.selectTarget(null);
+    });
+    expect(composerOf(tree).model).toBe('m1');
+    expect(composerOf(tree).variant).toBe('');
+
+    act(() => {
+      composerOf(tree).onSend('After move');
+    });
+    expect(state.send).toHaveBeenCalledWith('After move', { model: 'm1', effort: null }, []);
+  });
+
+  it('keeps the picked variant when its effort alone cannot name it', async () => {
+    state.status = 'idle';
+    const model = 'kilo/variant';
+    state.model = model;
+    modelUi.models = [
+      {
+        id: model,
+        name: 'Variant',
+        variants: ['deep', 'odd'],
+        variantEfforts: { deep: 'xhigh' },
+        isPreferred: false,
+      },
+    ];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(model, 'odd');
+    });
+
+    expect(composerOf(tree).variant).toBe('odd');
+    expect(state.selection).toEqual({ model, effort: null, variant: 'odd' });
+
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model, effort: null }, []);
+  });
+
+  it('resolves a deferred pick against the current session effort', async () => {
+    state.status = 'idle';
+    state.model = 'm1';
+    state.effort = 'low';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const right = header.props.headerRight as ReactElement<{
+      children: readonly ReactElement<{ onSelectModel?: (model: string) => void }>[];
+    }>;
+    const provider = right.props.children.find(
+      child => typeof child.props.onSelectModel === 'function'
+    );
+    if (provider?.props.onSelectModel === undefined) {
+      throw new TypeError('the header has no provider control');
+    }
+    const pick = provider.props.onSelectModel;
+
+    act(() => {
+      pick(target);
+    });
+    expect(backendUi.alert).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      state.effort = 'medium';
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    act(() => {
+      backendUi.alert.mock.calls
+        .at(-1)?.[2]
+        ?.find(action => action.onPress)
+        ?.onPress?.();
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: 'medium', variant: null });
+  });
+
+  it('resolves a deferred pick against the current model catalog', async () => {
+    state.status = 'idle';
+    state.model = 'm1';
+    state.effort = 'low';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    expect(backendUi.alert).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      backendUi.profiles = [];
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    act(() => {
+      backendUi.alert.mock.calls
+        .at(-1)?.[2]
+        ?.find(action => action.onPress)
+        ?.onPress?.();
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: 'low', variant: 'high' });
   });
 });
 
@@ -1027,6 +1255,7 @@ type BubbleProps = {
   addCredits?: AddCreditsDestination;
   onCopyToComposer?: (text: string) => void;
   composerText?: string;
+  resolveRemoteMcpView?: (toolName: string) => unknown;
 };
 
 type RenderItem = (info: { item: unknown; index: number }) => { props: BubbleProps };
@@ -1060,6 +1289,18 @@ function pressInAppCredits(bubble: BubbleProps): void {
 }
 
 describe('message actions', () => {
+  it('passes the Quick Chat remote MCP view resolver to each bubble', async () => {
+    const { remoteServerView } = await import('@/lib/chat/remote-mcp-surface');
+    state.status = 'idle';
+    state.messages = [
+      { info: { id: 't1', role: 'user' } },
+      { info: { id: 't2', role: 'assistant' } },
+    ];
+    const tree = await mount();
+    expect(bubbleFor(tree, 't1').resolveRemoteMcpView).toBe(remoteServerView);
+    expect(bubbleFor(tree, 't2').resolveRemoteMcpView).toBe(remoteServerView);
+  });
+
   it('opens the details of a question and of an answer on long-press', async () => {
     state.status = 'idle';
     state.messages = [

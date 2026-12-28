@@ -35,7 +35,11 @@ export async function readNextAuthSecret(): Promise<string> {
     const { SecretUnavailableError } = await import('@kilocode/secrets-client');
     const failure =
       error instanceof SecretUnavailableError
-        ? new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' })
+        ? new SecretUnavailableError(error.reason, {
+            secretName: 'NEXTAUTH_SECRET',
+            code: error.code,
+            retryAfterSeconds: error.retryAfterSeconds,
+          })
         : new Error('The Web token signer is not configured');
     // This error replaces the read's own, so record the reason it failed with: a caller that
     // answers the failure reads it back, and the message above still names no secret.
@@ -44,6 +48,25 @@ export async function readNextAuthSecret(): Promise<string> {
   });
   if (!/\S/.test(secret)) throw new Error('The Web token signer is not configured');
   return secret;
+}
+
+/**
+ * The signing secret for a dedicated HMAC use: the dedicated secret when one is provisioned,
+ * else NEXTAUTH_SECRET. Only an absent dedicated value (a `missing` failure or a blank read)
+ * keeps today's behavior, so the dedicated secret can be provisioned after this code ships with
+ * no flag day. Any other read failure (denial, no grant, outage, transport) means the secret is
+ * provisioned but unreadable: it propagates, because silently signing with NEXTAUTH_SECRET
+ * would mask the failure and mint tokens the dedicated-secret verifiers refuse.
+ */
+export async function readDedicatedOrNextAuthSecret(dedicatedName: string): Promise<string> {
+  let dedicated: string;
+  try {
+    dedicated = await readServerSecret(dedicatedName);
+  } catch (error) {
+    if (stsSecretReadFailureReason(error) !== 'missing') throw error;
+    return readNextAuthSecret();
+  }
+  return /\S/.test(dedicated) ? dedicated : readNextAuthSecret();
 }
 
 export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
@@ -88,7 +111,10 @@ export type JWTTokenExtraPayload = Pick<
   | 'orgMemberships'
 >;
 
+const compactJwsShape = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
 function tryJwtVerify(token: string, secret: string) {
+  if (!compactJwsShape.test(token)) return null;
   try {
     const verified = jwt.verify(token, secret, {
       algorithms: [jwtSigningAlgorithm],
@@ -100,7 +126,10 @@ function tryJwtVerify(token: string, secret: string) {
     }
     return parsed.data;
   } catch (error) {
-    warnExceptInTest('Token verification failed:', error);
+    warnExceptInTest(
+      'Token verification failed:',
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    );
     return null;
   }
 }
@@ -131,6 +160,26 @@ export function isRejectedCredentialReason(reason: string | undefined): boolean 
   return reason !== ANONYMOUS_FALL_THROUGH_REASON;
 }
 
+function hasBearerScheme(authHeader: string | null): authHeader is string {
+  return !!authHeader && authHeader.toLowerCase().startsWith('bearer ');
+}
+
+/**
+ * The token an `Authorization` header presents for verification, or null when it presents none:
+ * no `Bearer ` scheme, or exactly the anonymous sentinel. `validateAuthorizationHeader` answers a
+ * null `missing_credentials`. A padded sentinel such as `Bearer  anonymous` is a presented token.
+ */
+export function presentedBearerToken(authHeader: string | null): string | null {
+  if (!hasBearerScheme(authHeader)) return null;
+  const token = authHeader.substring(7);
+  return token === ANONYMOUS_BEARER_SENTINEL ? null : token;
+}
+
+/** Logs a missing `Authorization` header or one without the `Bearer` scheme. */
+export function warnIfNotBearerScheme(authHeader: string | null): void {
+  if (!hasBearerScheme(authHeader)) warnExceptInTest('Authorization header missing or invalid');
+}
+
 type AuthorizationHeaderOptions = {
   secret?: string;
   expectedAudience?: string;
@@ -144,17 +193,9 @@ export async function validateAuthorizationHeader(
   options?: AuthorizationHeaderOptions
 ) {
   const authHeader = headers.get('authorization');
-  if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
-    warnExceptInTest('Authorization header missing or invalid');
-    return {
-      error: 'Unauthorized - authentication required',
-      reason: ANONYMOUS_FALL_THROUGH_REASON,
-    };
-  }
-
-  const token = authHeader.substring(7);
-
-  if (token === ANONYMOUS_BEARER_SENTINEL) {
+  const token = presentedBearerToken(authHeader);
+  if (token === null) {
+    warnIfNotBearerScheme(authHeader);
     return {
       error: 'Unauthorized - authentication required',
       reason: ANONYMOUS_FALL_THROUGH_REASON,

@@ -8,7 +8,7 @@
  * out, and the exact set of slots the plan still says are missing.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type {
   BenchmarkConfig,
   CustomRouterBenchmarkContext,
@@ -47,23 +47,19 @@ const USAGE_2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const MODEL_REQUEST_1 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const MODEL_REQUEST_2 = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 
-const CONFIG = {
+const CONFIG: BenchmarkConfig = {
   router: 'efficient',
-  deciderModels: [],
+  classifierModels: ['vendor/classifier'],
+  deciderModels: [{ id: MODEL }],
   minAccuracy: 0.7,
   accuracyNoiseBand: 0.05,
-  classifierRepetitions: 1,
-  classifierMaxP95LatencyMs: null,
   switchHorizonTurns: 3,
-  switchCostFactor: 1,
-  bestAccuracySwitchThreshold: 0,
-  lowConfidenceThreshold: 0,
   benchmarkUserId: 'bench-user',
   benchmarkOrgId: 'bench-org',
   updatedAt: '2026-01-01T00:00:00.000Z',
   updatedBy: null,
   productionTokenProfile: null,
-} as unknown as BenchmarkConfig;
+};
 
 function fixtureCase(id: string): MeasuredCase {
   return {
@@ -138,6 +134,8 @@ describe('paid reuse permutations (production migrations)', () => {
       )
       .run(MODEL);
   });
+
+  afterEach(() => sqlite.close());
 
   function key(overrides: Partial<PaidCaseKey> = {}): PaidCaseKey {
     return {

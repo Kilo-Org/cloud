@@ -1,4 +1,9 @@
 import {
+  PREVIEW_TUNNEL_FRAME_HEADER_BYTES,
+  PREVIEW_TUNNEL_JSON_MAX_BYTES,
+  PREVIEW_TUNNEL_MAX_HTTP_STREAMS,
+  PREVIEW_TUNNEL_WINDOW_BYTES,
+  PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES,
   PreviewTunnelFrameTooLargeError,
   previewResponseHasNoBody,
   type PreviewTunnelFrame,
@@ -20,9 +25,36 @@ import type { PreviewForwarder, PreviewForwardFailure } from './preview-forwarde
  * loopback connect runs.
  */
 
+/** Messages one dev server socket can leave unread before its stream closes. */
+export const PREVIEW_SOCKET_MAX_BUFFERED_BYTES = 4 * PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES;
+/** Messages all dev server sockets of one tunnel can leave unread together. */
+export const PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES = 32 * 1024 * 1024;
+/**
+ * Unsent tunnel bytes an HTTP head or body frame can reach: one full head and
+ * one full credit window for each stream. Frames of streams that already ended
+ * count too, so a stream that would go over the bound resets.
+ */
+export const PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES =
+  PREVIEW_TUNNEL_MAX_HTTP_STREAMS * (PREVIEW_TUNNEL_JSON_MAX_BYTES + PREVIEW_TUNNEL_WINDOW_BYTES);
+/**
+ * Unsent tunnel bytes a WebSocket message can reach. HTTP stops below it, so
+ * HTTP traffic alone always leaves room for WebSocket messages.
+ */
+export const PREVIEW_TUNNEL_MAX_BUFFERED_BYTES =
+  PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES + PREVIEW_SOCKET_MAX_BUFFERED_BYTES;
+
+/** Whether a frame with this payload keeps the unsent tunnel bytes within `maxBytes`. */
+function fitsTunnel(port: TunnelStreamPort, payloadBytes: number, maxBytes: number): boolean {
+  return port.bufferedBytes() + PREVIEW_TUNNEL_FRAME_HEADER_BYTES + payloadBytes <= maxBytes;
+}
+
 /** What a stream needs from its tunnel. `send` is false when the tunnel is gone. */
 export type TunnelStreamPort = {
   send(frame: PreviewTunnelFrame): boolean;
+  /** Bytes accepted by `send` that the tunnel socket has not written out yet. */
+  bufferedBytes(): number;
+  /** Makes room for `bytes` more to a dev server socket; it can close slow streams. */
+  reserveDownstream(bytes: number, requester?: WebSocketWrapperStream): void;
   /** The stream is over; the tunnel forgets its id. */
   finish(id: number): void;
 };
@@ -121,6 +153,12 @@ export class HttpWrapperStream implements WrapperTunnelStream {
       void response.body?.cancel().catch(() => undefined);
       return this.reset('bad_response');
     }
+    if (
+      !fitsTunnel(this.port, PREVIEW_TUNNEL_JSON_MAX_BYTES, PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES)
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      return this.reset('busy');
+    }
     const head = { status: response.status, headers: headerList(response.headers) };
     try {
       if (!this.port.send({ type: 'head', stream: this.id, head })) return this.finish();
@@ -132,6 +170,9 @@ export class HttpWrapperStream implements WrapperTunnelStream {
     if (body !== null) {
       try {
         await pumpBody(body, this.gate, bytes => {
+          if (!fitsTunnel(this.port, bytes.byteLength, PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES)) {
+            throw new Error('Preview tunnel is too slow');
+          }
           if (!this.port.send({ type: 'data', stream: this.id, bytes })) {
             throw new Error('Preview tunnel closed');
           }
@@ -166,7 +207,41 @@ export class HttpWrapperStream implements WrapperTunnelStream {
   }
 }
 
-/** One WebSocket. Messages pass both ways without credit, as on the Containers path. */
+/**
+ * Closes the slowest dev server streams until `bytes` more fit the bound of the
+ * tunnel, so stuck dev servers never cost a stream that keeps up.
+ */
+export function reserveDownstream(
+  streams: Iterable<WrapperTunnelStream>,
+  bytes: number,
+  requester?: WebSocketWrapperStream
+): void {
+  const slow: WebSocketWrapperStream[] = [];
+  let total = bytes;
+  for (const stream of streams) {
+    if (!(stream instanceof WebSocketWrapperStream) || stream.downstreamBufferedBytes === 0) {
+      continue;
+    }
+    slow.push(stream);
+    total += stream.downstreamBufferedBytes;
+  }
+  if (total <= PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES) return;
+  slow.sort((a, b) => b.downstreamBufferedBytes - a.downstreamBufferedBytes);
+  for (const stream of slow) {
+    if (total <= PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES) return;
+    total -= stream.downstreamBufferedBytes;
+    if (stream === requester) {
+      total -= bytes;
+    }
+    stream.closeSlowServer();
+  }
+}
+
+/**
+ * One WebSocket. Messages pass both ways without credit, as on the Containers
+ * path. A side that does not keep up closes the stream instead of growing the
+ * wrapper's memory.
+ */
 export class WebSocketWrapperStream implements WrapperTunnelStream {
   private socket: WebSocket | null = null;
   private done = false;
@@ -218,11 +293,11 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
     if (socket === null) return 'Preview tunnel frame came before the WebSocket accept';
     switch (frame.type) {
       case 'ws_text':
-        socket.send(frame.text);
+        this.relayDown(socket, frame.text, Buffer.byteLength(frame.text));
         return null;
       case 'ws_binary':
         // The codec decoded it from the ArrayBuffer of the tunnel message.
-        socket.send(frame.bytes as Uint8Array<ArrayBuffer>);
+        this.relayDown(socket, frame.bytes as Uint8Array<ArrayBuffer>, frame.bytes.byteLength);
         return null;
       case 'ws_close':
         this.finish(frame.code, frame.reason);
@@ -236,8 +311,48 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
     this.finish(1001, 'Preview tunnel closed');
   }
 
+  /** Message bytes that the dev server has not read yet. */
+  get downstreamBufferedBytes(): number {
+    return this.done || this.socket === null ? 0 : this.socket.bufferedAmount;
+  }
+
+  /** Ends the stream of a dev server that does not read, and drops its unread messages. */
+  closeSlowServer(): void {
+    const socket = this.socket;
+    this.closeBoth(1013, 'Preview server is too slow');
+    // A close waits for the unread messages, so only Bun's `terminate` frees them.
+    if (socket && 'terminate' in socket && typeof socket.terminate === 'function') {
+      (socket.terminate as () => void)();
+    }
+  }
+
+  private relayDown(
+    socket: WebSocket,
+    data: string | Uint8Array<ArrayBuffer>,
+    bytes: number
+  ): void {
+    // A closing socket reports its end through its own close event.
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.bufferedAmount + bytes > PREVIEW_SOCKET_MAX_BUFFERED_BYTES) {
+      this.closeSlowServer();
+      return;
+    }
+    this.port.reserveDownstream(bytes, this);
+    if (this.done) return;
+    try {
+      socket.send(data);
+    } catch {
+      this.closeBoth(1011, 'Preview server connection failed');
+    }
+  }
+
   private relayUp(data: string | ArrayBuffer): void {
     if (this.done) return;
+    const bytes = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+    if (!fitsTunnel(this.port, bytes, PREVIEW_TUNNEL_MAX_BUFFERED_BYTES)) {
+      this.closeBoth(1013, 'Preview client is too slow');
+      return;
+    }
     const frame: PreviewTunnelFrame =
       typeof data === 'string'
         ? { type: 'ws_text', stream: this.id, text: data }
@@ -246,10 +361,14 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
       this.port.send(frame);
     } catch (error) {
       if (!(error instanceof PreviewTunnelFrameTooLargeError)) throw error;
-      const tooBig = { code: 1009, reason: 'Preview message is too large' };
-      this.port.send({ type: 'ws_close', stream: this.id, ...tooBig });
-      this.finish(tooBig.code, tooBig.reason);
+      this.closeBoth(1009, 'Preview message is too large');
     }
+  }
+
+  /** Ends the stream for the browser and the dev server with the same close. */
+  private closeBoth(code: number, reason: string): void {
+    this.port.send({ type: 'ws_close', stream: this.id, code, reason });
+    this.finish(code, reason);
   }
 
   private finish(code = 1000, reason = ''): void {

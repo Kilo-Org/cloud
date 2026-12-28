@@ -1,14 +1,8 @@
 import {
   normalizeComponentScore,
   hasActivity,
-  calculateUserMetricsForDate,
-  calculateFrequencyScore,
-  calculateDepthScore,
-  calculateCoverageScore,
-  calculateUserScore,
   calculateWeeklyTrends,
-  generateDailyTimeseries,
-  AI_ADOPTION_THRESHOLDS,
+  generateDailyTimeseriesAndUserScores,
   type UserMetrics,
   type DailyActivityData,
   type MemberInfo,
@@ -87,365 +81,213 @@ describe('AI Adoption Calculations', () => {
     });
   });
 
-  describe('calculateUserMetricsForDate', () => {
-    it('should calculate metrics correctly for a user with activity', () => {
-      const member: MemberInfo = {
-        userId: 'user1',
-        email: 'user1@example.com',
+  describe('generateDailyTimeseriesAndUserScores', () => {
+    const members: MemberInfo[] = [{ userId: 'user1', email: 'user1@example.com' }];
+
+    it('scores a full-threshold day with category caps and one-decimal rounding', () => {
+      const activityData: DailyActivityData = {
+        agentInteractions: new Map([['2026-12-01', new Map([['user1', 10]])]]),
+        cloudAgentSessions: new Map([['2026-12-01', new Map([['user1', 1]])]]),
+        codeReviews: new Map([['2026-12-01', new Map([['user1', 1]])]]),
       };
 
-      const activityData: DailyActivityData = {
+      const { timeseries, userScores } = generateDailyTimeseriesAndUserScores(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-02T00:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries).toEqual([
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          frequency: 40,
+          depth: 40,
+          coverage: 11.4,
+        },
+      ]);
+      expect(userScores).toEqual([{ frequency: 40, depth: 40, coverage: 11.4, total: 91.4 }]);
+    });
+
+    it('keeps the 7-day coverage lookback and agent-type adoption thresholds', () => {
+      const lookbackActivity: DailyActivityData = {
         agentInteractions: new Map([
-          ['2024-01-01', new Map([['user1', 5]])],
-          ['2023-12-31', new Map([['user1', 3]])],
-          ['2023-12-30', new Map([['user1', 2]])],
+          ['2026-12-01', new Map([['user1', 10]])],
+          ['2026-12-07', new Map([['user1', 10]])],
         ]),
-        cloudAgentSessions: new Map([['2024-01-01', new Map([['user1', 1]])]]),
-        codeReviews: new Map([['2024-01-01', new Map([['user1', 1]])]]),
+        cloudAgentSessions: new Map([['2026-12-07', new Map([['user1', 2]])]]),
+        codeReviews: new Map([['2026-12-07', new Map([['user1', 3]])]]),
       };
 
-      const currentDate = new Date('2024-01-01T00:00:00Z');
-      const dateStr = '2024-01-01';
+      const { timeseries: allTypes } = generateDailyTimeseriesAndUserScores(
+        '2026-12-07T00:00:00.000Z',
+        '2026-12-08T00:00:00.000Z',
+        members,
+        lookbackActivity
+      );
+      expect(allTypes[0]).toEqual({
+        datetime: '2026-12-07T00:00:00.000Z',
+        frequency: 40,
+        depth: 40,
+        coverage: 12.9,
+      });
 
-      const metrics = calculateUserMetricsForDate(member, dateStr, currentDate, activityData);
+      const twoTypesActivity: DailyActivityData = {
+        agentInteractions: new Map([['2026-12-07', new Map([['user1', 10]])]]),
+        cloudAgentSessions: new Map([['2026-12-07', new Map([['user1', 1]])]]),
+        codeReviews: new Map(),
+      };
+      const { timeseries: twoTypes } = generateDailyTimeseriesAndUserScores(
+        '2026-12-07T00:00:00.000Z',
+        '2026-12-08T00:00:00.000Z',
+        members,
+        twoTypesActivity
+      );
+      expect(twoTypes[0].coverage).toBe(6.4);
 
-      expect(metrics.agentInteractionsPerDay).toBe(5);
-      expect(metrics.cloudAgentSessions).toBe(1);
-      expect(metrics.reviewerAgentRuns).toBe(1);
-      expect(metrics.queriesPerHourWorked).toBe(5 / 8);
-      expect(metrics.multiAgentChains).toBe(1); // min(5, 1, 1)
-      expect(metrics.twoAgentAdoptionPercent).toBe(100);
-      expect(metrics.threeAgentAdoptionPercent).toBe(100); // agent, cloud and review all used
+      const oneTypeActivity: DailyActivityData = {
+        agentInteractions: new Map([['2026-12-07', new Map([['user1', 10]])]]),
+        cloudAgentSessions: new Map(),
+        codeReviews: new Map(),
+      };
+      const { timeseries: oneType } = generateDailyTimeseriesAndUserScores(
+        '2026-12-07T00:00:00.000Z',
+        '2026-12-08T00:00:00.000Z',
+        members,
+        oneTypeActivity
+      );
+      expect(oneType[0].coverage).toBe(1.4);
     });
 
-    it('should return 0 for multiAgentChains when not all agent types are used', () => {
-      const member: MemberInfo = {
-        userId: 'user1',
-        email: 'user1@example.com',
-      };
-
-      const activityData: DailyActivityData = {
-        agentInteractions: new Map([['2024-01-01', new Map([['user1', 5]])]]),
-        cloudAgentSessions: new Map(), // No cloud agent sessions
-        codeReviews: new Map([['2024-01-01', new Map([['user1', 1]])]]),
-      };
-
-      const currentDate = new Date('2024-01-01T00:00:00Z');
-      const dateStr = '2024-01-01';
-
-      const metrics = calculateUserMetricsForDate(member, dateStr, currentDate, activityData);
-
-      expect(metrics.multiAgentChains).toBe(0);
-    });
-
-    it('should calculate coverage metrics based on 7-day lookback', () => {
-      const member: MemberInfo = {
-        userId: 'user1',
-        email: 'user1@example.com',
-      };
-
-      // User has activity on 5 out of 7 days
+    it('averages uncapped component totals across active members and ignores non-members', () => {
+      const roster: MemberInfo[] = [
+        { userId: 'user1', email: 'user1@example.com' },
+        { userId: 'user2', email: 'user2@example.com' },
+        { userId: 'user2', email: 'user2@example.com' },
+        { userId: 'inactive', email: 'inactive@example.com' },
+      ];
       const activityData: DailyActivityData = {
         agentInteractions: new Map([
-          ['2024-01-01', new Map([['user1', 1]])],
-          ['2023-12-31', new Map([['user1', 1]])],
-          ['2023-12-30', new Map([['user1', 1]])],
-          ['2023-12-29', new Map([['user1', 1]])],
-          ['2023-12-28', new Map([['user1', 1]])],
+          [
+            '2026-12-01',
+            new Map([
+              ['user1', 10],
+              ['user2', 5],
+              ['outsider', 100],
+            ]),
+          ],
         ]),
         cloudAgentSessions: new Map(),
         codeReviews: new Map(),
       };
 
-      const currentDate = new Date('2024-01-01T00:00:00Z');
-      const dateStr = '2024-01-01';
+      const { timeseries, userScores } = generateDailyTimeseriesAndUserScores(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-02T00:00:00.000Z',
+        roster,
+        activityData
+      );
 
-      const metrics = calculateUserMetricsForDate(member, dateStr, currentDate, activityData);
-
-      expect(metrics.weeklyAIUsagePercent).toBeCloseTo((5 / 7) * 100, 1);
-      expect(metrics.twoAgentAdoptionPercent).toBe(0); // Only 1 agent type used
-      expect(metrics.threeAgentAdoptionPercent).toBe(0);
-    });
-  });
-
-  describe('calculateFrequencyScore', () => {
-    it('should return 0 for empty metrics', () => {
-      const metricsForDay = new Map<string, UserMetrics>();
-      expect(calculateFrequencyScore(metricsForDay)).toBe(0);
+      expect(timeseries[0].frequency).toBe(10);
+      expect(timeseries[0].depth).toBe(24.2);
+      expect(userScores.map(score => score.frequency)).toEqual([13.3, 6.7, 6.7, 0]);
+      expect(userScores[3].total).toBe(0);
     });
 
-    it('should return 0 when no users have activity', () => {
-      const metricsForDay = new Map<string, UserMetrics>([
-        [
-          'user1',
-          {
-            agentInteractionsPerDay: 0,
-            cloudAgentSessions: 0,
-            reviewerAgentRuns: 0,
-            queriesPerHourWorked: 0,
-            suggestionsAcceptedPercent: 0,
-            multiAgentChains: 0,
-            weeklyAIUsagePercent: 0,
-            twoAgentAdoptionPercent: 0,
-            threeAgentAdoptionPercent: 0,
-            weekdayUsageBreadth: 0,
-          },
-        ],
+    it('returns null scores for days without active members and skips them in user averages', () => {
+      const activityData: DailyActivityData = {
+        agentInteractions: new Map([
+          ['2026-12-01', new Map([['user1', 10]])],
+          ['2026-12-03', new Map([['user1', 5]])],
+        ]),
+        cloudAgentSessions: new Map(),
+        codeReviews: new Map(),
+      };
+
+      const { timeseries, userScores } = generateDailyTimeseriesAndUserScores(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.map(point => point.datetime)).toEqual([
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-02T00:00:00.000Z',
+        '2026-12-03T00:00:00.000Z',
       ]);
-      expect(calculateFrequencyScore(metricsForDay)).toBe(0);
+      expect(timeseries[1]).toEqual({
+        datetime: '2026-12-02T00:00:00.000Z',
+        frequency: null,
+        depth: null,
+        coverage: null,
+      });
+      expect(userScores).toEqual([{ frequency: 10, depth: 24.2, coverage: 2.1, total: 36.3 }]);
     });
 
-    it('should calculate correct score for single user at threshold', () => {
-      const metricsForDay = new Map<string, UserMetrics>([
-        [
-          'user1',
-          {
-            agentInteractionsPerDay: AI_ADOPTION_THRESHOLDS.frequency.agentInteractionsPerDay,
-            cloudAgentSessions: AI_ADOPTION_THRESHOLDS.frequency.cloudAgentSessions,
-            reviewerAgentRuns: AI_ADOPTION_THRESHOLDS.frequency.reviewerAgentRuns,
-            queriesPerHourWorked: 0,
-            suggestionsAcceptedPercent: 0,
-            multiAgentChains: 0,
-            weeklyAIUsagePercent: 0,
-            twoAgentAdoptionPercent: 0,
-            threeAgentAdoptionPercent: 0,
-            weekdayUsageBreadth: 0,
-          },
-        ],
+    it('returns zeros when no member has activity and honors the exclusive end date', () => {
+      const emptyActivity: DailyActivityData = {
+        agentInteractions: new Map(),
+        cloudAgentSessions: new Map(),
+        codeReviews: new Map(),
+      };
+
+      const { timeseries, userScores } = generateDailyTimeseriesAndUserScores(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-03T00:00:00.000Z',
+        members,
+        emptyActivity
+      );
+
+      expect(timeseries.map(point => point.frequency)).toEqual([null, null]);
+      expect(userScores).toEqual([{ frequency: 0, depth: 0, coverage: 0, total: 0 }]);
+
+      const activeDayActivity: DailyActivityData = {
+        agentInteractions: new Map([['2026-12-03', new Map([['user1', 10]])]]),
+        cloudAgentSessions: new Map(),
+        codeReviews: new Map(),
+      };
+      const { timeseries: midnightEnd } = generateDailyTimeseriesAndUserScores(
+        '2026-12-03T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        members,
+        activeDayActivity
+      );
+      expect(midnightEnd.map(point => point.datetime)).toEqual(['2026-12-03T00:00:00.000Z']);
+
+      const { timeseries: intradayEnd } = generateDailyTimeseriesAndUserScores(
+        '2026-11-26T10:00:00.000Z',
+        '2026-12-03T10:00:00.000Z',
+        members,
+        activeDayActivity
+      );
+      expect(intradayEnd.at(-1)?.datetime).toBe('2026-12-03T10:00:00.000Z');
+      expect(intradayEnd.at(-1)?.frequency).not.toBeNull();
+    });
+
+    it('returns an empty member list result without errors', () => {
+      const activityData: DailyActivityData = {
+        agentInteractions: new Map([['2026-12-01', new Map([['user1', 10]])]]),
+        cloudAgentSessions: new Map(),
+        codeReviews: new Map(),
+      };
+
+      const { timeseries, userScores } = generateDailyTimeseriesAndUserScores(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-02T00:00:00.000Z',
+        [],
+        activityData
+      );
+
+      expect(timeseries).toEqual([
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          frequency: null,
+          depth: null,
+          coverage: null,
+        },
       ]);
-      expect(calculateFrequencyScore(metricsForDay)).toBe(40); // Max score
-    });
-
-    it('should average scores across multiple active users', () => {
-      const metricsForDay = new Map<string, UserMetrics>([
-        [
-          'user1',
-          {
-            agentInteractionsPerDay: 10, // Full component score (40 / 3 points)
-            cloudAgentSessions: 0,
-            reviewerAgentRuns: 0,
-            queriesPerHourWorked: 0,
-            suggestionsAcceptedPercent: 0,
-            multiAgentChains: 0,
-            weeklyAIUsagePercent: 0,
-            twoAgentAdoptionPercent: 0,
-            threeAgentAdoptionPercent: 0,
-            weekdayUsageBreadth: 0,
-          },
-        ],
-        [
-          'user2',
-          {
-            agentInteractionsPerDay: 5, // Half component score (20 / 3 points)
-            cloudAgentSessions: 0,
-            reviewerAgentRuns: 0,
-            queriesPerHourWorked: 0,
-            suggestionsAcceptedPercent: 0,
-            multiAgentChains: 0,
-            weeklyAIUsagePercent: 0,
-            twoAgentAdoptionPercent: 0,
-            threeAgentAdoptionPercent: 0,
-            weekdayUsageBreadth: 0,
-          },
-        ],
-      ]);
-      expect(calculateFrequencyScore(metricsForDay)).toBeCloseTo(10, 5); // Average of 40/3 and 20/3
-    });
-  });
-
-  describe('calculateDepthScore', () => {
-    it('should return 0 for empty metrics', () => {
-      const metricsForDay = new Map<string, UserMetrics>();
-      expect(calculateDepthScore(metricsForDay)).toBe(0);
-    });
-
-    it('should calculate correct score at threshold', () => {
-      const metricsForDay = new Map<string, UserMetrics>([
-        [
-          'user1',
-          {
-            agentInteractionsPerDay: 1, // Need some activity
-            cloudAgentSessions: 0,
-            reviewerAgentRuns: 0,
-            queriesPerHourWorked: AI_ADOPTION_THRESHOLDS.depth.queriesPerHourWorked,
-            suggestionsAcceptedPercent: AI_ADOPTION_THRESHOLDS.depth.suggestionsAcceptedPercent,
-            multiAgentChains: AI_ADOPTION_THRESHOLDS.depth.multiAgentChains,
-            weeklyAIUsagePercent: 0,
-            twoAgentAdoptionPercent: 0,
-            threeAgentAdoptionPercent: 0,
-            weekdayUsageBreadth: 0,
-          },
-        ],
-      ]);
-      expect(calculateDepthScore(metricsForDay)).toBeCloseTo(40, 1); // Max score (13.33 * 3)
-    });
-  });
-
-  describe('calculateCoverageScore', () => {
-    it('should return 0 for empty metrics', () => {
-      const metricsForDay = new Map<string, UserMetrics>();
-      expect(calculateCoverageScore(metricsForDay)).toBe(0);
-    });
-
-    it('should calculate correct score at threshold', () => {
-      const metricsForDay = new Map<string, UserMetrics>([
-        [
-          'user1',
-          {
-            agentInteractionsPerDay: 1, // Need some activity
-            cloudAgentSessions: 0,
-            reviewerAgentRuns: 0,
-            queriesPerHourWorked: 0,
-            suggestionsAcceptedPercent: 0,
-            multiAgentChains: 0,
-            weeklyAIUsagePercent: 100,
-            twoAgentAdoptionPercent: 100,
-            threeAgentAdoptionPercent: 100,
-            weekdayUsageBreadth: 100,
-          },
-        ],
-      ]);
-      expect(calculateCoverageScore(metricsForDay)).toBe(20); // Max score (5 * 4)
-    });
-  });
-
-  describe('calculateUserScore', () => {
-    it('should return zeros when user has no activity', () => {
-      const userMetricsByDate = new Map<string, Map<string, UserMetrics>>([
-        [
-          '2024-01-01',
-          new Map([
-            [
-              'user1',
-              {
-                agentInteractionsPerDay: 0,
-                cloudAgentSessions: 0,
-                reviewerAgentRuns: 0,
-                queriesPerHourWorked: 0,
-                suggestionsAcceptedPercent: 0,
-                multiAgentChains: 0,
-                weeklyAIUsagePercent: 0,
-                twoAgentAdoptionPercent: 0,
-                threeAgentAdoptionPercent: 0,
-                weekdayUsageBreadth: 0,
-              },
-            ],
-          ]),
-        ],
-      ]);
-
-      const scores = calculateUserScore('user1', userMetricsByDate);
-      expect(scores.frequency).toBe(0);
-      expect(scores.depth).toBe(0);
-      expect(scores.coverage).toBe(0);
-      expect(scores.total).toBe(0);
-    });
-
-    it('should average scores across multiple days with activity', () => {
-      const userMetricsByDate = new Map<string, Map<string, UserMetrics>>([
-        [
-          '2024-01-01',
-          new Map([
-            [
-              'user1',
-              {
-                agentInteractionsPerDay: 10, // Max threshold
-                cloudAgentSessions: 1,
-                reviewerAgentRuns: 1,
-                queriesPerHourWorked: 1,
-                suggestionsAcceptedPercent: 50,
-                multiAgentChains: 1,
-                weeklyAIUsagePercent: 100,
-                twoAgentAdoptionPercent: 100,
-                threeAgentAdoptionPercent: 100,
-                weekdayUsageBreadth: 100,
-              },
-            ],
-          ]),
-        ],
-        [
-          '2024-01-02',
-          new Map([
-            [
-              'user1',
-              {
-                agentInteractionsPerDay: 5, // Half threshold
-                cloudAgentSessions: 0,
-                reviewerAgentRuns: 0,
-                queriesPerHourWorked: 0.5,
-                suggestionsAcceptedPercent: 25,
-                multiAgentChains: 0,
-                weeklyAIUsagePercent: 50,
-                twoAgentAdoptionPercent: 0,
-                threeAgentAdoptionPercent: 0,
-                weekdayUsageBreadth: 50,
-              },
-            ],
-          ]),
-        ],
-      ]);
-
-      const scores = calculateUserScore('user1', userMetricsByDate);
-
-      // Day 1: frequency=40, depth=40, coverage=20 (total=100)
-      // Day 2: frequency=6.67, depth=13.33, coverage=5 (total=25)
-      // Average: frequency=23.33, depth=26.67, coverage=12.5 (total=62.5)
-      expect(scores.frequency).toBeCloseTo(23.3, 1);
-      expect(scores.depth).toBeCloseTo(26.7, 0);
-      expect(scores.coverage).toBeCloseTo(12.5, 0);
-      expect(scores.total).toBeCloseTo(62.5, 0);
-    });
-
-    it('should only count days with activity', () => {
-      const userMetricsByDate = new Map<string, Map<string, UserMetrics>>([
-        [
-          '2024-01-01',
-          new Map([
-            [
-              'user1',
-              {
-                agentInteractionsPerDay: 10,
-                cloudAgentSessions: 0,
-                reviewerAgentRuns: 0,
-                queriesPerHourWorked: 1.25,
-                suggestionsAcceptedPercent: 50,
-                multiAgentChains: 0,
-                weeklyAIUsagePercent: 100,
-                twoAgentAdoptionPercent: 0,
-                threeAgentAdoptionPercent: 0,
-                weekdayUsageBreadth: 100,
-              },
-            ],
-          ]),
-        ],
-        [
-          '2024-01-02',
-          new Map([
-            [
-              'user1',
-              {
-                agentInteractionsPerDay: 0, // No activity
-                cloudAgentSessions: 0,
-                reviewerAgentRuns: 0,
-                queriesPerHourWorked: 0,
-                suggestionsAcceptedPercent: 0,
-                multiAgentChains: 0,
-                weeklyAIUsagePercent: 0,
-                twoAgentAdoptionPercent: 0,
-                threeAgentAdoptionPercent: 0,
-                weekdayUsageBreadth: 0,
-              },
-            ],
-          ]),
-        ],
-      ]);
-
-      const scores = calculateUserScore('user1', userMetricsByDate);
-
-      // Should only average day 1, not day 2
-      expect(scores.frequency).toBeCloseTo(13.3, 1);
-      expect(scores.depth).toBeCloseTo(26.7, 0);
-      expect(scores.coverage).toBe(10);
+      expect(userScores).toEqual([]);
     });
   });
 
@@ -528,59 +370,6 @@ describe('AI Adoption Calculations', () => {
       expect(trends).not.toBeNull();
       expect(trends?.frequency.change).toBe(100); // 0 -> 10 is treated as 100%
       expect(trends?.frequency.trend).toBe('up');
-    });
-  });
-
-  describe('generateDailyTimeseries', () => {
-    const members: MemberInfo[] = [{ userId: 'user1', email: 'user1@example.com' }];
-    const activityData: DailyActivityData = {
-      agentInteractions: new Map([
-        ['2026-12-01', new Map([['user1', 10]])],
-        ['2026-12-03', new Map([['user1', 10]])],
-      ]),
-      cloudAgentSessions: new Map(),
-      codeReviews: new Map(),
-    };
-
-    it('does not add the day an end at midnight excludes', () => {
-      const { timeseries } = generateDailyTimeseries(
-        '2026-12-03T00:00:00.000Z',
-        '2026-12-04T00:00:00.000Z',
-        members,
-        activityData
-      );
-
-      expect(timeseries.map(point => point.datetime)).toEqual(['2026-12-03T00:00:00.000Z']);
-      expect(timeseries[0].frequency).toBeGreaterThan(0);
-    });
-
-    it('keeps the last day when the range ends on an hour inside it', () => {
-      const { timeseries } = generateDailyTimeseries(
-        '2026-11-26T10:00:00.000Z',
-        '2026-12-03T10:00:00.000Z',
-        members,
-        activityData
-      );
-
-      expect(timeseries.at(-1)?.datetime).toBe('2026-12-03T10:00:00.000Z');
-      expect(timeseries.at(-1)?.frequency).toBeGreaterThan(0);
-    });
-
-    it('gives a day without member activity null scores instead of zeros', () => {
-      const { timeseries } = generateDailyTimeseries(
-        '2026-12-01T00:00:00.000Z',
-        '2026-12-04T00:00:00.000Z',
-        members,
-        activityData
-      );
-
-      expect(timeseries.map(point => point.frequency === null)).toEqual([false, true, false]);
-      expect(timeseries[1]).toEqual({
-        datetime: '2026-12-02T00:00:00.000Z',
-        frequency: null,
-        depth: null,
-        coverage: null,
-      });
     });
   });
 });

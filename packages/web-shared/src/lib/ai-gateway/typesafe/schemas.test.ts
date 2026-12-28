@@ -14,6 +14,13 @@ import {
 } from './schemas';
 
 describe('systemOneRequestSchema', () => {
+  it('uses the classifier contract default model', () => {
+    expect(TYPESAFE_MODEL).toBe(DEFAULT_CLASSIFIER_MODEL);
+    expect(
+      systemOneRequestSchema.parse({ state: null, questions: { q: { type: 'noul' } } }).model
+    ).toBe(DEFAULT_CLASSIFIER_MODEL);
+  });
+
   it('accepts SDK question helpers with structured entries and strips routing overrides', () => {
     const request = {
       state: { text: 'A support request', metadata: [1, true, null] },

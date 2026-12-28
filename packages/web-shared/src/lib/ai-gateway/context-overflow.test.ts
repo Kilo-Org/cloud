@@ -85,6 +85,31 @@ describe('detectContextOverflow', () => {
     expect(json.message).toBeUndefined();
   });
 
+  it('reads only a bounded prefix of a large upstream error body', async () => {
+    const chunk = new TextEncoder().encode('a'.repeat(64 * 1024));
+    let sentChunks = 0;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sentChunks += 1;
+          if (sentChunks > 1024) controller.close();
+          else controller.enqueue(chunk);
+        },
+      }),
+      { status: 400 }
+    );
+
+    const result = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response,
+    });
+    await response.body?.cancel();
+
+    expect(result).toBeNull();
+    expect(sentChunks).toBeLessThan(8);
+  });
+
   it('preserves unrelated top-level fields from the upstream body', async () => {
     const upstreamMessage = "maximum context length is 128000 tokens. That's too many.";
     const response = new Response(
@@ -105,6 +130,59 @@ describe('detectContextOverflow', () => {
       foo: 42,
       error_type: ProxyErrorType.context_length_exceeded,
     });
+  });
+
+  it('replaces the upstream response id when asked to, and only an id that exists', async () => {
+    const upstreamIds: string[] = [];
+    const responseIds = { usageId: 'usage-id', onUpstreamId: (id: string) => upstreamIds.push(id) };
+    const overflow = (fields: object) =>
+      new Response(
+        JSON.stringify({ ...fields, error: { message: 'maximum context length is 1000 tokens.' } }),
+        { status: 400 }
+      );
+
+    const withId = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response: overflow({ id: 'gen-upstream' }),
+      responseIds,
+    });
+    const withoutId = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response: overflow({}),
+      responseIds,
+    });
+
+    expect(await withId?.json()).toMatchObject({ id: 'usage-id' });
+    expect(await withoutId?.json()).not.toHaveProperty('id');
+    expect(upstreamIds).toEqual(['gen-upstream']);
+  });
+
+  it('drops the Vercel copies of the upstream id when asked to rewrite ids', async () => {
+    const upstreamIds: string[] = [];
+    const responseIds = { usageId: 'usage-id', onUpstreamId: (id: string) => upstreamIds.push(id) };
+    const response = new Response(
+      JSON.stringify({
+        error: { message: 'maximum context length is 1000 tokens.' },
+        generationId: 'gen-vercel',
+        providerMetadata: { gateway: { generationId: 'gen-vercel' } },
+      }),
+      { status: 400 }
+    );
+
+    const result = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response,
+      responseIds,
+    });
+
+    expect(await result?.json()).toEqual({
+      error: { message: 'maximum context length is 1000 tokens.' },
+      error_type: ProxyErrorType.context_length_exceeded,
+    });
+    expect(upstreamIds).toEqual(['gen-vercel']);
   });
 
   it('leaves unknown-shape JSON bodies alone', async () => {

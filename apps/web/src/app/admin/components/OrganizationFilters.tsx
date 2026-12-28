@@ -18,6 +18,7 @@ import {
   STRIPE_SUBSCRIPTION_STATUSES,
   getStripeStatusLabel,
 } from '@/lib/admin/stripe-subscription-statuses';
+import { ORGANIZATION_PLANS, getOrganizationPlanLabel } from '@/lib/admin/organization-plans';
 
 interface OrganizationFiltersProps {
   search: string;
@@ -124,8 +125,11 @@ export function OrganizationFilters({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All</SelectItem>
-              <SelectItem value="enterprise">Enterprise</SelectItem>
-              <SelectItem value="teams">Teams</SelectItem>
+              {ORGANIZATION_PLANS.map(planOption => (
+                <SelectItem key={planOption.value} value={planOption.value}>
+                  {planOption.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -203,21 +207,25 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Status: {stripeStatusLabel ?? stripeStatus}
                   <button
+                    type="button"
+                    aria-label={`Remove status filter: ${stripeStatusLabel ?? stripeStatus}`}
                     onClick={() => onStripeStatusChange('')}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </Badge>
               )}
               {plan && plan !== 'all' && (
                 <Badge variant="secondary" className="text-xs">
-                  Plan: {plan.charAt(0).toUpperCase() + plan.slice(1)}
+                  Plan: {getOrganizationPlanLabel(plan)}
                   <button
+                    type="button"
+                    aria-label={`Remove plan filter: ${getOrganizationPlanLabel(plan)}`}
                     onClick={() => onPlanChange('')}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </Badge>
               )}
@@ -225,10 +233,12 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Includes deleted
                   <button
+                    type="button"
+                    aria-label="Remove includes deleted filter"
                     onClick={() => onIncludeDeletedChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </Badge>
               )}
@@ -236,10 +246,12 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Trial active
                   <button
+                    type="button"
+                    aria-label="Remove trial active filter"
                     onClick={() => onTrialEndingInFutureChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </Badge>
               )}
@@ -247,10 +259,12 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Usage &gt; 0
                   <button
+                    type="button"
+                    aria-label="Remove usage > 0 filter"
                     onClick={() => onHasUsageChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </Badge>
               )}
@@ -258,10 +272,12 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Users &gt; 1
                   <button
+                    type="button"
+                    aria-label="Remove users > 1 filter"
                     onClick={() => onHasMultipleUsersChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </Badge>
               )}

@@ -19,8 +19,10 @@ import { DEMO_SOURCE_OWNER, DEMO_SOURCE_REPO_NAME } from '@/components/cloud-age
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { listGitHubReviewRepositoryAssignmentsForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import {
+  GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
+  getGitHubIntegrationUnavailableReason,
   isPlatformIntegrationHealthy,
-  isPlatformIntegrationSuspended,
+  type GitHubIntegrationUnavailableReason,
 } from '@/lib/integrations/core/health';
 import {
   requireNumericPlatformRepositories,
@@ -34,11 +36,7 @@ import {
  * "not connected" state, because the installation exists but needs an admin
  * action before it can list anything.
  */
-export type GitHubRepositoriesUnavailableReason =
-  | 'suspended'
-  | 'disconnected'
-  | 'reauth_required'
-  | 'not_configured';
+export type GitHubRepositoriesUnavailableReason = GitHubIntegrationUnavailableReason;
 
 type GitHubRepositoriesResult = {
   integrationInstalled: boolean;
@@ -112,34 +110,10 @@ const missingIntegrationResponse = (message: string): GitHubRepositoriesResult =
   errorMessage: message,
 });
 
-const UNAVAILABLE_REASON_MESSAGES: Record<GitHubRepositoriesUnavailableReason, string> = {
-  suspended: 'GitHub integration is suspended',
-  disconnected: 'GitHub integration is disconnected',
-  reauth_required: 'GitHub integration requires reauthorization',
-  not_configured: 'GitHub integration is not properly configured',
-};
-
-/**
- * Why a stored installation cannot list repositories. A locally disconnected
- * row is reported before a suspension because disconnecting sets both, and the
- * person who disconnected needs the reconnect step, not a suspension notice.
- */
-const unavailableReasonForIntegration = (integration: {
-  integration_status: string | null;
-  suspended_at: string | null;
-  auth_invalid_at: string | null;
-  github_disconnected_at?: string | null;
-}): GitHubRepositoriesUnavailableReason => {
-  if (integration.github_disconnected_at) return 'disconnected';
-  if (isPlatformIntegrationSuspended(integration)) return 'suspended';
-  if (integration.auth_invalid_at) return 'reauth_required';
-  return 'not_configured';
-};
-
 const unavailableIntegrationResponse = (
   reason: GitHubRepositoriesUnavailableReason
 ): GitHubRepositoriesResult => ({
-  ...missingIntegrationResponse(UNAVAILABLE_REASON_MESSAGES[reason]),
+  ...missingIntegrationResponse(GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES[reason]),
   unavailableReason: reason,
 });
 
@@ -323,7 +297,10 @@ async function fetchRepositoriesForIntegrations(
     const outcomes = await Promise.all(
       integrations.map(async (integration): Promise<IntegrationRepositoriesOutcome> => {
         if (!isPlatformIntegrationHealthy(integration)) {
-          return { status: 'unavailable', reason: unavailableReasonForIntegration(integration) };
+          return {
+            status: 'unavailable',
+            reason: getGitHubIntegrationUnavailableReason(integration),
+          };
         }
         try {
           return await readIntegrationRepositories(integration, forceRefresh, purpose);
@@ -405,7 +382,7 @@ export async function fetchGitHubRepositoriesForUser(
   }
 
   if (!isPlatformIntegrationHealthy(integration)) {
-    return unavailableIntegrationResponse(unavailableReasonForIntegration(integration));
+    return unavailableIntegrationResponse(getGitHubIntegrationUnavailableReason(integration));
   }
 
   if (!integration.platform_installation_id) {

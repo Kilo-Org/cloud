@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { createStreamHandler, formatStreamEvent } from './stream.js';
+import { createStreamHandler, formatStreamEvent, type StreamHandler } from './stream.js';
 import { parseStreamFilters } from './filters.js';
 import { WORKTREE_CHANGES_READY_EVENT } from '../shared/worktree-changes-wire.js';
 import type { StoredEvent, StreamFilters } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
-import type { EventQueries, EventQueryFilters } from '../session/queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
+import type { EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
 import { logger } from '../logger.js';
+import { setUtsSocketHeaders } from '../uts-socket-revocation.js';
 import { normalize, isChatEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer';
 import { createServiceState } from '../../../../packages/cloud-agent-sdk/src/service-state';
 
@@ -32,8 +34,9 @@ function makePayload(bytes: number): string {
   return JSON.stringify({ text: 'x'.repeat(bytes) });
 }
 
-function makeFakeEventQueries(events: StoredEvent[]): EventQueries {
+function makeFakeEventQueries(events: StoredEvent[]): SessionEventQueries {
   return {
+    insert: vi.fn(),
     *iterateByFilters(filters: Omit<EventQueryFilters, 'limit'>) {
       for (const e of events) {
         if (filters.fromId !== undefined && e.id <= filters.fromId) continue;
@@ -59,21 +62,7 @@ function makeFakeEventQueries(events: StoredEvent[]): EventQueries {
         yield e;
       }
     },
-    findByFilters({ fromId, limit }: EventQueryFilters) {
-      let filtered = events;
-      if (fromId !== undefined) {
-        filtered = filtered.filter(e => e.id > fromId);
-      }
-      if (limit !== undefined) {
-        filtered = filtered.slice(0, limit);
-      }
-      return filtered;
-    },
-    insert: vi.fn(),
-    deleteOlderThan: vi.fn(),
-    countByExecutionId: vi.fn(),
-    getLatestEventId: vi.fn(),
-  } as unknown as EventQueries;
+  } as unknown as SessionEventQueries;
 }
 
 function makeKiloEvent(
@@ -129,6 +118,168 @@ function parseSentMessages(webSocket: { sentMessages: string[] }): SentStreamMes
 }
 
 describe('stream handler replayEvents', () => {
+  it('stops historical replay between batches when the grant expires', async () => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const queries = makeFakeEventQueries([makeEvent(1, makePayload(1024 * 1024)), makeEvent(2)]);
+      const handler = createStreamHandler(makeFakeState(), queries, SESSION_ID);
+      const ws = makeFakeWebSocket();
+      const send = ws.send.bind(ws);
+      vi.spyOn(ws, 'send').mockImplementation(message => {
+        send(message);
+        clock.mockReturnValue(expiresAt * 1000);
+      });
+      const filters = { sessionId: SESSION_ID };
+      await expect(
+        handler.replayEvents(ws, filters, undefined, {
+          filters,
+          connectedAt: Date.now(),
+          utsSid: 'abcdefab-0000-4000-8000-000000000001',
+          utsExpiresAt: expiresAt,
+          utsAuthorizedAt: Date.now(),
+        })
+      ).resolves.toBe(false);
+      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1]);
+      expect(ws.close).toHaveBeenCalledWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(['revoked', 'live'] as const)(
+    'rechecks a due session between replay batches: %s',
+    async outcome => {
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      try {
+        const queries = makeFakeEventQueries([
+          makeEvent(1, makePayload(1024 * 1024)),
+          makeEvent(2, makePayload(1024 * 1024)),
+          makeEvent(3),
+        ]);
+        const checkUtsRevoked = vi.fn(async () => outcome);
+        const handler = createStreamHandler(makeFakeState(), queries, SESSION_ID, {
+          checkUtsRevoked,
+        });
+        const ws = makeFakeWebSocket();
+        const send = ws.send.bind(ws);
+        vi.spyOn(ws, 'send').mockImplementation(message => {
+          send(message);
+          clock.mockReturnValue(start + 31_000);
+        });
+        const filters = { sessionId: SESSION_ID };
+        await expect(
+          handler.replayEvents(ws, filters, undefined, {
+            filters,
+            connectedAt: start,
+            utsSid: 'abcdefab-0000-4000-8000-000000000001',
+            utsSub: 'user-1',
+            utsIssuedAt: 1_700_000_000,
+            utsAuthorizedAt: start,
+            utsRevocationCheckedAt: start,
+          })
+        ).resolves.toBe(outcome === 'live');
+        expect(checkUtsRevoked).toHaveBeenCalledOnce();
+        expect(parseSentMessages(ws).map(message => message.eventId)).toEqual(
+          outcome === 'live' ? [1, 2, 3] : [1]
+        );
+        if (outcome === 'revoked') expect(ws.close).toHaveBeenCalledWith(1008, 'Session revoked');
+        else expect(ws.close).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
+  describe('live events between replay batches', () => {
+    const filters: StreamFilters = { sessionId: SESSION_ID, afterCursor: 0 };
+
+    /** Runs `during` while the replay yields after its first batch. */
+    function replaying(
+      rows: StoredEvent[],
+      cursor: () => number,
+      during: (live: StreamHandler) => Promise<void>
+    ) {
+      const ws = Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({ filters, connectedAt: 0 }),
+      });
+      const state = makeFakeState();
+      vi.spyOn(state, 'getWebSockets').mockReturnValue([ws]);
+      const handler = createStreamHandler(state, makeFakeEventQueries(rows), SESSION_ID, {
+        getUpdateCursor: cursor,
+      });
+      // The Session DO creates a new handler for each broadcast.
+      const live = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+      const send = ws.send.bind(ws);
+      vi.spyOn(ws, 'send').mockImplementationOnce(message => {
+        send(message);
+        queueMicrotask(() => void during(live));
+      });
+      return { ws, handler, live };
+    }
+
+    it('sends every stored row first, then only the changes the rows do not contain', async () => {
+      const delta = (cursor: number, text: string) => ({
+        ...makeKiloEvent(2, 'message.part.delta', { delta: text }),
+        mutation_cursor: cursor,
+      });
+      const base = (cursor: number, text: string) => ({
+        ...makeKiloEvent(2, 'message.part.updated', { part: { text } }),
+        mutation_cursor: cursor,
+      });
+      const rows: StoredEvent[] = [
+        { ...makeEvent(1, makePayload(1024 * 1024)), mutation_cursor: 10 },
+        base(11, 'a'),
+        { ...makeEvent(3), mutation_cursor: 12 },
+      ];
+      let updateCursor = 12;
+      const { ws, handler, live } = replaying(
+        rows,
+        () => updateCursor,
+        async broadcaster => {
+          await broadcaster.broadcastEvent(delta(20, 'b'));
+          // The text flush rewrites the row under a new cursor and broadcasts nothing.
+          rows.splice(1, 1);
+          rows.push(base(21, 'ab'));
+          await broadcaster.broadcastEvent(delta(22, 'c'));
+          updateCursor = 22;
+        }
+      );
+
+      await expect(handler.replayEvents(ws, filters)).resolves.toBe(true);
+      const cursors = () =>
+        ws.sentMessages.map(message => (JSON.parse(message) as { cursor: number }).cursor);
+      expect(cursors()).toEqual([10, 12, 21, 22]);
+
+      await live.broadcastEvent(delta(23, 'd'));
+      expect(cursors()).toEqual([10, 12, 21, 22, 23]);
+    });
+
+    it.each([
+      ['ASCII', makePayload(5 * 1024 * 1024)],
+      // 1.5 Mi characters, but 4.5 MiB in UTF-8.
+      ['multibyte', JSON.stringify({ text: '\u20ac'.repeat(1.5 * 1024 * 1024) })],
+    ])('closes a socket for retry when held %s events pass the limit', async (_name, payload) => {
+      const rows = [
+        { ...makeEvent(1, makePayload(1024 * 1024)), mutation_cursor: 1 },
+        { ...makeEvent(2), mutation_cursor: 2 },
+      ];
+      const { ws, handler } = replaying(
+        rows,
+        () => 2,
+        broadcaster =>
+          broadcaster.broadcastEvent({
+            ...makeEvent(3, payload),
+            mutation_cursor: 3,
+          })
+      );
+      await handler.replayEvents(ws, filters);
+      expect(ws.close).toHaveBeenCalledWith(1013, 'Live events outpaced replay');
+      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1, 2]);
+    });
+  });
+
   it('preserves legacy fromId replay on cursor-enabled sessions', async () => {
     const rows = [
       { ...makeEvent(9), mutation_cursor: 20 },
@@ -222,6 +373,86 @@ describe('stream handler replayEvents', () => {
       const parsed = JSON.parse(ws.sentMessages[i]) as Record<string, unknown>;
       expect(parsed.eventId).toBe(i + 1);
     }
+  });
+
+  it('stops after the cursor is exhausted without a trailing empty query round', async () => {
+    const eq = makeFakeEventQueries([makeEvent(1), makeEvent(2)]);
+    const iterateSpy = vi.spyOn(eq, 'iterateByFilters');
+    const handler = createStreamHandler(makeFakeState(), eq, SESSION_ID);
+    const ws = makeFakeWebSocket();
+
+    await handler.replayEvents(ws, { sessionId: SESSION_ID });
+
+    expect(ws.sentMessages).toHaveLength(2);
+    expect(iterateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips querying when afterCursor already reaches throughCursor', async () => {
+    const eq = makeFakeEventQueries([makeEvent(1)]);
+    const iterateSpy = vi.spyOn(eq, 'iterateByFilters');
+    const handler = createStreamHandler(makeFakeState(), eq, SESSION_ID, {
+      getUpdateCursor: () => 10,
+    });
+    const ws = makeFakeWebSocket();
+
+    await handler.replayEvents(ws, { sessionId: SESSION_ID, afterCursor: 10 });
+
+    expect(iterateSpy).not.toHaveBeenCalled();
+    expect(ws.sentMessages).toEqual([]);
+  });
+
+  it('frames unchanged replay payloads without parsing or re-stringifying them', async () => {
+    const payload = JSON.stringify({ nested: { value: 'x'.repeat(2000) } });
+    const rows = [makeEvent(1, payload), makeEvent(2, payload)];
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries(rows), SESSION_ID);
+    const ws = makeFakeWebSocket();
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    try {
+      await handler.replayEvents(ws, { sessionId: SESSION_ID });
+      expect(parseSpy.mock.calls.filter(([value]) => value === payload)).toEqual([]);
+      expect(
+        stringifySpy.mock.calls.filter(([value]) => typeof value === 'object' && value !== null)
+      ).toEqual([]);
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+    expect(parseSentMessages(ws)).toEqual(rows.map(row => formatStreamEvent(row, SESSION_ID)));
+  });
+
+  it('parses a preview payload once and frames it raw when projection is unchanged', async () => {
+    const row = {
+      ...makeKiloEvent(1, 'session.status', { status: { type: 'busy' } }),
+      mutation_cursor: 5,
+    };
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([row]), SESSION_ID, {
+      getUpdateCursor: () => 5,
+    });
+    const ws = makeFakeWebSocket();
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    try {
+      await handler.replayEvents(ws, {
+        sessionId: SESSION_ID,
+        afterCursor: 0,
+        toolDisplay: 'preview',
+      });
+      expect(parseSpy.mock.calls.filter(([value]) => value === row.payload)).toHaveLength(1);
+      expect(
+        stringifySpy.mock.calls.filter(([value]) => typeof value === 'object' && value !== null)
+      ).toEqual([]);
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+    expect(parseSentMessages(ws)[0]).toMatchObject({
+      eventId: 1,
+      cursor: 5,
+      data: JSON.parse(row.payload),
+    });
   });
 
   it('splits into multiple rounds when payloads exceed byte budget', async () => {
@@ -379,7 +610,7 @@ describe('worktree changes ready streaming', () => {
         deserializeAttachment: () => ({ filters, connectedAt: 0 }),
       });
       vi.spyOn(state, 'getWebSockets').mockReturnValue([liveSocket]);
-      handler.broadcastEvent(readyEvents[1]);
+      await handler.broadcastEvent(readyEvents[1]);
       expect(parseSentMessages(liveSocket)).toEqual(
         live ? [formatStreamEvent(readyEvents[1], SESSION_ID)] : []
       );
@@ -419,6 +650,197 @@ describe('broadcastEvent closed sockets', () => {
       fields.mockRestore();
     }
   });
+
+  it('closes an attached stream when its signing key is revoked without sending the frame', async () => {
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsKid: 'uts-token-00-revoked-fixture-key',
+        utsAuthorizedAt: Date.now(),
+        utsRevocationCheckedAt: Date.now() - 31_000,
+      }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async ({ kid }) =>
+        kid === 'uts-token-00-revoked-fixture-key' ? 'revoked' : 'live',
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1008, 'Session revoked');
+    expect(parseSentMessages(open)).toEqual([]);
+  });
+
+  it('closes a UTS socket with a retryable code while the feed is unavailable', async () => {
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsAuthorizedAt: Date.now(),
+        utsRevocationCheckedAt: Date.now() - 31_000,
+      }),
+      serializeAttachment: vi.fn(),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async () => 'unavailable',
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1013, 'Session check unavailable');
+    expect(parseSentMessages(open)).toEqual([]);
+  });
+});
+
+describe('broadcastEvent fan-out', () => {
+  const matchingFilters = { sessionId: SESSION_ID };
+
+  function utsAttachment(filters: StreamFilters = matchingFilters) {
+    const now = Date.now();
+    return {
+      filters,
+      connectedAt: now,
+      utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user-1',
+      utsIssuedAt: 1_700_000_000,
+      utsAuthorizedAt: now,
+      utsRevocationCheckedAt: now - 31_000,
+    };
+  }
+
+  it('frames each broadcast once without per-client JSON round trips', async () => {
+    const payload = JSON.stringify({ value: 'x'.repeat(1000) });
+    const event = makeEvent(7, payload);
+    const sockets = Array.from({ length: 3 }, () =>
+      Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({ filters: matchingFilters, connectedAt: 0 }),
+      })
+    );
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue(sockets);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    try {
+      await handler.broadcastEvent(event);
+      expect(parseSpy.mock.calls.filter(([value]) => value === payload)).toEqual([]);
+      expect(
+        stringifySpy.mock.calls.filter(([value]) => typeof value === 'object' && value !== null)
+      ).toEqual([]);
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+    expect(sockets.map(socket => socket.sentMessages)).toEqual([
+      [sockets[0].sentMessages[0]],
+      [sockets[0].sentMessages[0]],
+      [sockets[0].sentMessages[0]],
+    ]);
+    expect(parseSentMessages(sockets[0])).toEqual([formatStreamEvent(event, SESSION_ID)]);
+  });
+
+  it('skips UTS revocation checks for sockets filtered out of the event', async () => {
+    const check = vi.fn(async () => 'live' as const);
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => utsAttachment({ sessionId: SESSION_ID, eventTypes: ['error'] }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: check,
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+
+    expect(check).not.toHaveBeenCalled();
+    expect(open.close).not.toHaveBeenCalled();
+    expect(open.sentMessages).toEqual([]);
+  });
+
+  it('delivers synchronously to non-due sockets while due UTS rechecks are pending', async () => {
+    const pending = Promise.withResolvers<'live'>();
+    const dueSocket = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => utsAttachment(),
+    });
+    const readySocket = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        ...utsAttachment(),
+        utsRevocationCheckedAt: Date.now(),
+      }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([dueSocket, readySocket]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: () => pending.promise,
+    });
+
+    const broadcasting = handler.broadcastEvent(makeEvent(7));
+    expect(readySocket.sentMessages).toHaveLength(1);
+    expect(dueSocket.sentMessages).toEqual([]);
+
+    pending.resolve('live');
+    await broadcasting;
+    expect(dueSocket.sentMessages).toHaveLength(1);
+  });
+
+  it('revalidates due UTS sockets concurrently', async () => {
+    const gates = [Promise.withResolvers<'live'>(), Promise.withResolvers<'live'>()];
+    let call = 0;
+    const sockets = Array.from({ length: 2 }, () =>
+      Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => utsAttachment(),
+      })
+    );
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue(sockets);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: () => gates[call++].promise,
+    });
+
+    const broadcasting = handler.broadcastEvent(makeEvent(7));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(call).toBe(2);
+
+    gates[0].resolve('live');
+    gates[1].resolve('live');
+    await broadcasting;
+    expect(sockets.map(socket => socket.sentMessages.length)).toEqual([1, 1]);
+  });
+
+  it('isolates a failing due UTS recheck so other sockets still receive the frame', async () => {
+    let reads = 0;
+    const failingSocket = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => {
+        reads++;
+        if (reads > 1) throw new Error('attachment read failed');
+        return utsAttachment();
+      },
+    });
+    const healthySocket = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => utsAttachment(),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([failingSocket, healthySocket]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async () => 'live',
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+
+    expect(failingSocket.sentMessages).toEqual([]);
+    expect(healthySocket.sentMessages).toHaveLength(1);
+  });
 });
 
 describe('stream handler handleStreamRequest', () => {
@@ -448,6 +870,129 @@ describe('stream handler handleStreamRequest', () => {
       return [{}, serverWs];
     });
   }
+
+  it('rejects a grant that is already expired when history hydration hands over the upgrade', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([makeEvent(1)]), SESSION_ID);
+    const expiresAt = Math.floor(Date.now() / 1000);
+    const headers = new Headers({ Upgrade: 'websocket' });
+    setUtsSocketHeaders(headers, {
+      sid: 'abcdefab-0000-4000-8000-000000000001',
+      sub: 'user-1',
+      issuedAt: expiresAt - 60,
+      expiresAt,
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers })
+    );
+
+    expect(response.status).toBe(401);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('rejects partial UTS headers instead of accepting the socket as legacy', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([makeEvent(1)]), SESSION_ID);
+    const headers = new Headers({ Upgrade: 'websocket', 'x-kilo-uts-sub': 'user-1' });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers })
+    );
+
+    expect(response.status).toBe(401);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('frames bootstrap snapshot and ancillary payloads without parsing their JSON', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const prepPayload = JSON.stringify({ step: 'setup' });
+    const ancillaryPayload = JSON.stringify({ note: 'ancillary' });
+    const preparation = {
+      ...makeEvent(4, prepPayload),
+      stream_event_type: 'preparing',
+    };
+    const ancillary = makeEvent(5, ancillaryPayload);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getUpdateCursor: () => 9,
+      getPreparationSnapshots: async () => [preparation],
+      getAncillaryBootstrap: async () => ({ events: [ancillary], omittedItemCount: 1 }),
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+
+    try {
+      await handler.handleStreamRequest(
+        new Request('https://example.com/stream', {
+          headers: { Upgrade: 'websocket' },
+        })
+      );
+      expect(
+        parseSpy.mock.calls.filter(([value]) => value === prepPayload || value === ancillaryPayload)
+      ).toEqual([]);
+    } finally {
+      parseSpy.mockRestore();
+    }
+    const frames = parseSentMessages(serverWs);
+    expect(frames.find(frame => frame.streamEventType === 'preparing')).toMatchObject({
+      eventId: 4,
+      data: { step: 'setup' },
+    });
+    expect(frames.find(frame => frame.streamEventType === 'output')).toMatchObject({
+      eventId: 5,
+      data: { note: 'ancillary' },
+    });
+  });
+
+  it('does not send ancillary events or bootstrap status after the grant expires during a read', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        sub: 'user-1',
+        issuedAt: expiresAt - 60,
+        expiresAt,
+      });
+      const ancillary = Promise.withResolvers<{
+        events: StoredEvent[];
+        omittedItemCount: number;
+      }>();
+      const readStarted = Promise.withResolvers<void>();
+      const handler = createStreamHandler(
+        makeFakeState(),
+        makeFakeEventQueries([makeEvent(1)]),
+        SESSION_ID,
+        {
+          getAncillaryBootstrap: async () => {
+            readStarted.resolve();
+            return ancillary.promise;
+          },
+        }
+      );
+      const connecting = handler.handleStreamRequest(
+        new Request('https://example.com/stream?bootstrap=true', { headers })
+      );
+      await readStarted.promise;
+      clock.mockReturnValue(expiresAt * 1000);
+      ancillary.resolve({ events: [makeEvent(2)], omittedItemCount: 0 });
+      await connecting;
+
+      expect(parseSentMessages(serverWs).map(frame => frame.eventId)).toEqual([1]);
+      expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it('rejects invalid filter values before accepting the socket', async () => {
     const serverWs = makeFakeWebSocket();
@@ -741,6 +1286,70 @@ describe('stream handler handleStreamRequest', () => {
     expect((parsed.data as Record<string, unknown>).commands).toEqual(DEFAULT_SLASH_COMMANDS);
   });
 
+  it('checks the eventTypes filter before deriving the hosted storage state', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const deriveHostedStorageLimit = vi.fn(async () => true);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveHostedStorageLimit,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=output', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(deriveHostedStorageLimit).not.toHaveBeenCalled();
+    expect(
+      parseSentMessages(serverWs).some(frame => frame.streamEventType === 'cloud.hosted.status')
+    ).toBe(false);
+  });
+
+  it('sends the hosted storage state before bootstrap.complete when the filter allows it', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const deriveHostedStorageLimit = vi.fn(async () => true);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveHostedStorageLimit,
+    });
+
+    await handler.handleStreamRequest(
+      new Request(
+        'https://example.com/stream?bootstrap=true&eventTypes=output,cloud.hosted.status',
+        {
+          headers: { Upgrade: 'websocket' },
+        }
+      )
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(deriveHostedStorageLimit).toHaveBeenCalledTimes(1);
+    const hosted = frames.find(frame => frame.streamEventType === 'cloud.hosted.status');
+    expect(hosted?.data).toEqual({ cloudSessionId: SESSION_ID, hostedStorageLimit: true });
+    expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
+  });
+
+  it('keeps bootstrap.complete when deriving the hosted storage state fails', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveHostedStorageLimit: async () => {
+        throw new Error('hosted state unavailable');
+      },
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(frames.some(frame => frame.streamEventType === 'cloud.hosted.status')).toBe(false);
+    expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
+  });
+
   it('preserves legacy rebuild preparation over historical readiness on reconnect', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);
@@ -791,6 +1400,33 @@ describe('stream handler handleStreamRequest', () => {
     expect(state.getPendingMessages().get('rebuild-message')).toEqual({ status: 'queued' });
   });
 
+  it('sends preparation snapshots once after connected with cursor-backed event ids', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const preparationSnapshot: StoredEvent = {
+      ...makeEvent(10, JSON.stringify({ type: 'preparing', properties: {} })),
+      stream_event_type: 'preparing',
+    };
+    const getPreparationSnapshots = vi.fn(async () => [preparationSnapshot]);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getPreparationSnapshots,
+      getUpdateCursor: () => 25,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?replay=false', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(getPreparationSnapshots).toHaveBeenCalledTimes(1);
+    expect(frames.map(frame => [frame.eventId, frame.streamEventType])).toEqual([
+      [0, 'connected'],
+      [10, 'preparing'],
+    ]);
+  });
+
   it.each([
     { client: 'fresh', completedPreparation: false },
     { client: 'stale queued A', completedPreparation: false },
@@ -834,7 +1470,6 @@ describe('stream handler handleStreamRequest', () => {
       const serverWs = makeFakeWebSocket();
       mockWebSocketPair(serverWs);
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
         getPreparationSnapshots: async () => (completedPreparation ? [preparationSnapshot] : []),
         deriveCloudStatus: async () => ({ type: 'preparing' }),
         deriveSessionStatus: async () => ({ type: 'idle' }),
@@ -866,16 +1501,31 @@ describe('stream handler handleStreamRequest', () => {
 
       const frames = serverWs.sentMessages.map(message => JSON.parse(message));
       for (const frame of frames) processSdkFrame(state, frame);
-      expect(frames.at(-2)).toMatchObject({
+      const connected = frames.find(frame => frame.streamEventType === 'connected');
+      expect(connected).toMatchObject({
         eventId: 0,
         streamEventType: 'connected',
-        data: { activeMessageId: null, cloudStatus: { type: 'preparing' } },
+        data: { cloudStatus: { type: 'preparing' } },
       });
+      expect(connected?.data).not.toHaveProperty('activeMessageId');
+      expect(frames.map(frame => frame.streamEventType)).toEqual(
+        completedPreparation
+          ? [
+              'cloud.message.queued',
+              'cloud.message.failed',
+              'connected',
+              'preparing',
+              'cloud.message.queued',
+            ]
+          : ['cloud.message.queued', 'cloud.message.failed', 'connected', 'cloud.message.queued']
+      );
       expect(frames.at(-1)).toMatchObject({
         streamEventType: 'cloud.message.queued',
         data: { messageId: 'B' },
       });
-      expect(state.getCloudStatus()).toEqual({ type: 'preparing' });
+      expect(state.getCloudStatus()).toEqual(
+        completedPreparation ? { type: 'ready' } : { type: 'preparing' }
+      );
       expect(state.getActivity()).toEqual({ type: 'idle' });
       expect(state.getStatus()).toEqual({ type: 'idle' });
       expect(state.getPreparationAttempts().map(attempt => attempt.status)).toEqual(
@@ -906,7 +1556,11 @@ describe('stream handler handleStreamRequest', () => {
           SESSION_ID
         )
       );
-      expect(state.getCloudStatus()).toEqual({ type: 'error', message: 'B preparation failed' });
+      expect(state.getCloudStatus()).toEqual(
+        completedPreparation
+          ? { type: 'ready' }
+          : { type: 'error', message: 'B preparation failed' }
+      );
       expect(state.getActivity()).toEqual({ type: 'idle' });
       expect(state.getPendingMessages().get('B')).toMatchObject({
         status: 'failed',
@@ -930,7 +1584,7 @@ describe('stream handler handleStreamRequest', () => {
       permissions: [],
     };
     const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-      reconcileMaterializedEvents: true,
+      getUpdateCursor: () => 30,
       deriveCloudStatus: async () => ({ type: 'ready' }),
       deriveSessionStatus: async () => ({ type: 'busy' }),
       derivePendingInteractions: async () => pendingInteractions,
@@ -1081,7 +1735,6 @@ describe('stream handler handleStreamRequest', () => {
       const eq = makeFakeEventQueries(history);
       const insertSpy = vi.spyOn(eq, 'insert');
       const handler = createStreamHandler(doState, eq, SESSION_ID, {
-        reconcileMaterializedEvents: true,
         deriveCloudStatus: async () => ({ type: 'ready' }),
         deriveSessionStatus: async () => ({ type: 'busy' }),
         derivePendingInteractions: async () => ({ questions, permissions: [permission] }),
@@ -1094,8 +1747,9 @@ describe('stream handler handleStreamRequest', () => {
       );
 
       const frames = serverWs.sentMessages.map(message => JSON.parse(message));
-      expect(frames[0].streamEventType).toBe('connected');
-      expect(frames.slice(1)).toEqual(
+      const connectedIndex = frames.findIndex(frame => frame.streamEventType === 'connected');
+      expect(connectedIndex).toBe(query === '' ? 2 : 0);
+      expect(frames.slice(connectedIndex + 1)).toEqual(
         [
           ...questions.map(properties => ({
             type: 'question.asked',
@@ -1166,7 +1820,6 @@ describe('stream handler handleStreamRequest', () => {
       const serverWs = makeFakeWebSocket();
       mockWebSocketPair(serverWs);
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
         derivePendingInteractions: async () => ({
           questions: [
             {
@@ -1267,7 +1920,6 @@ describe('stream handler handleStreamRequest', () => {
         always: [],
       });
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
         deriveSessionStatus: async () => ({ type: 'idle' }),
         derivePendingInteractions: async () => pendingInteractions,
       });
@@ -1280,7 +1932,7 @@ describe('stream handler handleStreamRequest', () => {
 
       const frames = serverWs.sentMessages.map(message => JSON.parse(message));
       const connected = frames.find(frame => frame.streamEventType === 'connected');
-      expect(connected.data.activeMessageId).toBeNull();
+      expect(connected.data).not.toHaveProperty('activeMessageId');
       if (pendingInteractions)
         expect(connected.data.pendingInteractions).toEqual(pendingInteractions);
       else expect(connected.data).not.toHaveProperty('pendingInteractions');
@@ -1288,62 +1940,6 @@ describe('stream handler handleStreamRequest', () => {
       for (const frame of frames) processSdkFrame(state, frame);
       expect(state.getQuestion()).toBeNull();
       expect(state.getPermission()).toBeNull();
-    }
-  );
-
-  it.each(['fromId=20', 'replay=false'])(
-    'reconciles materialized updates and removals without replaying old turn events: %s',
-    async query => {
-      const serverWs = makeFakeWebSocket();
-      mockWebSocketPair(serverWs);
-      const events = [
-        makeKiloEvent(1, 'message.updated', { info: { id: 'assistant', role: 'assistant' } }),
-        makeKiloEvent(2, 'message.part.updated', {
-          part: { id: 'text', messageID: 'assistant', type: 'text', text: 'Complete answer' },
-        }),
-        makeKiloEvent(3, 'message.part.delta', {
-          messageID: 'assistant',
-          partID: 'text',
-          field: 'text',
-          delta: 'already materialized',
-        }),
-        makeKiloEvent(4, 'session.turn.close', { sessionID: 'ses_root', reason: 'completed' }),
-        makeKiloEvent(5, 'message.part.removed', { messageID: 'assistant', partID: 'old-tool' }),
-        makeKiloEvent(6, 'message.removed', { messageID: 'removed-message' }),
-        makeKiloEvent(7, 'autocommit_completed', {
-          messageId: 'user',
-          success: true,
-          commitHash: 'abc123',
-          message: 'Committed',
-        }),
-        makeKiloEvent(8, 'session.status', { sessionID: 'ses_root', status: { type: 'busy' } }),
-      ];
-      const handler = createStreamHandler(
-        makeFakeState(),
-        makeFakeEventQueries(events),
-        SESSION_ID,
-        {
-          reconcileMaterializedEvents: true,
-        }
-      );
-
-      await handler.handleStreamRequest(
-        new Request(`https://example.com/stream?${query}`, {
-          headers: { Upgrade: 'websocket' },
-        })
-      );
-
-      const frames = serverWs.sentMessages.map(message => JSON.parse(message));
-      const snapshots = frames.filter(frame => frame.streamEventType === 'kilocode');
-      expect(snapshots.map(frame => frame.data.type)).toEqual([
-        'message.updated',
-        'message.part.updated',
-        'autocommit_completed',
-        'message.part.removed',
-        'message.removed',
-      ]);
-      expect(snapshots.every(frame => frame.eventId === 0)).toBe(true);
-      expect(snapshots[1].data.properties.part.text).toBe('Complete answer');
     }
   );
 
@@ -1355,7 +1951,6 @@ describe('stream handler handleStreamRequest', () => {
       makeFakeEventQueries([makeKiloEvent(1, 'message.updated', { info: { id: 'assistant' } })]),
       SESSION_ID,
       {
-        reconcileMaterializedEvents: true,
         deriveQueuedMessages: async () => [
           {
             messageId: 'failed',
@@ -1555,7 +2150,7 @@ describe('stream handler handleStreamRequest', () => {
       const serverWs = makeFakeWebSocket();
       mockWebSocketPair(serverWs);
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-        reconcileMaterializedEvents: true,
+        getUpdateCursor: () => 10,
         deriveQueuedMessages: async () => [
           {
             messageId: 'command',

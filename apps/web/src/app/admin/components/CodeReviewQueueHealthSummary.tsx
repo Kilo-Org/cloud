@@ -2,28 +2,14 @@
 
 import React from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import type { CodeReviewQueueHealthData } from '@/app/admin/api/code-reviews/contracts';
+import {
+  STALE_QUEUED_CODE_REVIEW_MINUTES,
+  STALE_RUNNING_CODE_REVIEW_MINUTES,
+} from '@/lib/code-reviews/core/constants';
+import { formatCodeReviewSeconds } from './code-review-format';
 
-type QueueHealthData = {
-  pendingReviewCount: number;
-  pendingOverFiveMinutesCount: number;
-  oldestPendingAgeSeconds: number;
-  staleQueuedClaimCount: number;
-  runningOverNinetyMinutesCount: number;
-  ownersWithWaitingReviewsCount: number;
-};
-
-function formatQueueAge(seconds: number): string {
-  if (seconds <= 0) return '-';
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) {
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = Math.round(seconds - minutes * 60);
-    return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
-  }
-  return `${(seconds / 3600).toFixed(1)}h`;
-}
-
-export function CodeReviewQueueHealthSummary({ data }: { data: QueueHealthData }) {
+export function CodeReviewQueueHealthSummary({ data }: { data: CodeReviewQueueHealthData }) {
   return (
     <section className="space-y-4">
       <div>
@@ -49,7 +35,9 @@ export function CodeReviewQueueHealthSummary({ data }: { data: QueueHealthData }
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Pending &gt; 5m</CardTitle>
+            <CardTitle className="text-sm font-medium">
+              Pending &gt; {STALE_QUEUED_CODE_REVIEW_MINUTES}m
+            </CardTitle>
             <CardDescription>Live queue SLO signal</CardDescription>
           </CardHeader>
           <CardContent>
@@ -66,7 +54,11 @@ export function CodeReviewQueueHealthSummary({ data }: { data: QueueHealthData }
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold tabular-nums">
-              {data.pendingReviewCount > 0 ? formatQueueAge(data.oldestPendingAgeSeconds) : '-'}
+              {data.pendingReviewCount > 0
+                ? formatCodeReviewSeconds(data.oldestPendingAgeSeconds, {
+                    dashForNonPositive: true,
+                  })
+                : '-'}
             </div>
           </CardContent>
         </Card>
@@ -85,7 +77,9 @@ export function CodeReviewQueueHealthSummary({ data }: { data: QueueHealthData }
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Running &gt; 90m</CardTitle>
+            <CardTitle className="text-sm font-medium">
+              Running &gt; {STALE_RUNNING_CODE_REVIEW_MINUTES}m
+            </CardTitle>
             <CardDescription>Read-only diagnostic</CardDescription>
           </CardHeader>
           <CardContent>

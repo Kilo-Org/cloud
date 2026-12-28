@@ -6,6 +6,14 @@ import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
 import { logger, withLogTags } from './util/logger';
 import { formatError } from '@kilocode/worker-utils';
+import {
+  createInternalRpcReceiver,
+  type InternalRpcRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import {
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+  STS_KILO_CHAT_SANDBOX_DESTROY,
+} from '@kilocode/sts-contracts';
 import { authMiddleware, kiloChatUserGate } from './auth';
 import { botAuthMiddleware } from './auth-bot';
 import type { AuthContext } from './auth';
@@ -116,6 +124,26 @@ registerBotRoutes(app);
 // app). `registerInternalRoutes` mounts post-message-as-user's own guard on that operation.
 registerInternalRoutes(app);
 
+const kiloChatRpcReceiver = createInternalRpcReceiver({
+  receiver: 'kilo-chat',
+  audience: STS_KILO_CHAT_MESSAGES_POST_AS_USER.audience,
+});
+
+const POST_MESSAGE_RPC_ROUTE = {
+  label: 'rpc_post_message_as_user',
+  scope: STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope,
+  workloads: ['cloudflare-webhook-agent-ingest'],
+} as const satisfies InternalRpcRouteContract;
+
+const DESTROY_SANDBOX_RPC_ROUTE = {
+  label: 'rpc_destroy_sandbox_data',
+  scope: STS_KILO_CHAT_SANDBOX_DESTROY.scope,
+  workloads: ['kiloclaw'],
+} as const satisfies InternalRpcRouteContract;
+
+const RPC_CALLER_REFUSED = 'KiloChat RPC caller refused';
+const RPC_AUTH_UNAVAILABLE = 'KiloChat RPC authentication unavailable';
+
 export class KiloChatService extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
     return app.fetch(request, this.env, this.ctx);
@@ -123,31 +151,59 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
 
   /**
    * Internal RPC: post a message into the user-bot conversation on behalf
-   * of the user. Used by webhook-agent-ingest for webhook-to-chat delivery
-   * and reusable for other internal flows (e.g. onboarding warmup).
+   * of the user. Used by webhook-agent-ingest for webhook-to-chat delivery.
    *
    * Auto-creates the conversation by default if the user has never opened
    * one. Pass `autoCreateConversation: false` to fail when none exists.
    */
-  async postMessageAsUser(params: PostMessageAsUserParams): Promise<PostMessageAsUserResult> {
-    // Wrap in withLogTags so logger.setTags inside the helper actually
-    // propagates. Without an active context (HTTP middleware or wrap),
-    // setTags is a silent no-op for AsyncLocalStorage-backed loggers.
-    return await withLogTags({ source: 'kilo-chat-rpc:postMessageAsUser' }, () =>
-      postMessageAsUser(this.env, { waitUntil: p => this.ctx.waitUntil(p) }, params)
+  async postMessageAsUser(
+    params: PostMessageAsUserParams,
+    auth?: unknown
+  ): Promise<PostMessageAsUserResult> {
+    return await withLogTags(
+      { source: 'kilo-chat-rpc:postMessageAsUser' },
+      async (): Promise<PostMessageAsUserResult> => {
+        const options = {
+          waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p),
+          mode: 'enforce',
+          expectedCaller: POST_MESSAGE_RPC_ROUTE.workloads[0],
+        };
+        const admission = await kiloChatRpcReceiver.admit(
+          auth,
+          this.env,
+          POST_MESSAGE_RPC_ROUTE,
+          options
+        );
+        if (admission.status === 'refused') {
+          return { ok: false, code: 'forbidden', error: RPC_CALLER_REFUSED };
+        }
+        if (admission.status === 'unavailable') {
+          return { ok: false, code: 'internal', error: RPC_AUTH_UNAVAILABLE };
+        }
+        return postMessageAsUser(this.env, options, params);
+      }
     );
   }
 
   async destroySandboxData(
-    sandboxId: string
+    sandboxId: string,
+    auth?: unknown
   ): Promise<{ ok: boolean; conversationsDeleted: number; failedConversations: string[] }> {
-    return await withLogTags({ source: 'kilo-chat-rpc:destroySandboxData' }, () => {
+    return await withLogTags({ source: 'kilo-chat-rpc:destroySandboxData' }, async () => {
+      const admission = await kiloChatRpcReceiver.admit(auth, this.env, DESTROY_SANDBOX_RPC_ROUTE, {
+        waitUntil: p => this.ctx.waitUntil(p),
+        mode: 'enforce',
+        expectedCaller: DESTROY_SANDBOX_RPC_ROUTE.workloads[0],
+      });
+      if (admission.status !== 'admitted') {
+        throw new Error(admission.status === 'refused' ? RPC_CALLER_REFUSED : RPC_AUTH_UNAVAILABLE);
+      }
       logger.setTags({ sandboxId });
-      return this.destroySandboxDataImpl(sandboxId);
+      return this.#destroySandboxDataImpl(sandboxId);
     });
   }
 
-  private async destroySandboxDataImpl(
+  async #destroySandboxDataImpl(
     sandboxId: string
   ): Promise<{ ok: boolean; conversationsDeleted: number; failedConversations: string[] }> {
     const botId = `bot:kiloclaw:${sandboxId}`;

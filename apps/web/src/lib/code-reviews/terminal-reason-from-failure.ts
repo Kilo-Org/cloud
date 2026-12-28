@@ -35,6 +35,7 @@ const WORKSPACE_SUBTYPE_REASONS = {
   commit_read_timeout: 'workspace_setup_failed',
   git_rate_limited: 'repository_clone_failed',
   git_network_failed: 'repository_clone_failed',
+  git_remote_server_error: 'repository_clone_failed',
   git_authentication_failed: 'repository_auth_failed',
   git_ip_allow_list_blocked: 'repository_auth_failed',
   git_pack_corrupt: 'repository_checkout_failed',
@@ -76,6 +77,7 @@ const FAILURE_CODE_REASONS = {
   payment_required: 'billing',
   admission_billing_unavailable: 'sandbox_connection',
   container_limit_reached: 'delivery_failed',
+  compute_account_limit_reached: 'compute_account_limit_reached',
   account_blocked: 'account_blocked',
   user_interrupt: 'user_cancelled',
   container_shutdown: 'container_shutdown',
@@ -107,8 +109,9 @@ const ASSISTANT_REASON_REASONS = {
   structured_output: 'assistant_structured_output',
   insufficient_credits: 'billing',
   model_unavailable: 'model_not_found',
-  model_catalog_unavailable: 'assistant_failed',
+  model_catalog_unavailable: 'model_catalog_unavailable',
   chatgpt_usage_limit: 'assistant_chatgpt_usage_limit',
+  account_quota_exceeded: 'assistant_account_quota_exceeded',
   organization_unavailable: 'organization_unavailable',
   variant_unsupported: 'model_variant_unsupported',
   unknown: 'assistant_failed',
@@ -161,6 +164,7 @@ const ASSISTANT_MESSAGE_REASONS = new Map<string, CodeReviewTerminalReason>([
   ['Assistant request timed out', 'assistant_timeout'],
   ['Assistant request was not authorized', 'assistant_unauthorized'],
   ['Assistant request was invalid', 'assistant_invalid_request'],
+  ['The Kilo model catalog could not be loaded', 'model_catalog_unavailable'],
 ]);
 
 /**
@@ -202,6 +206,7 @@ export function terminalReasonFromCloudAgentFailure(
     return (message ? ASSISTANT_MESSAGE_REASONS.get(message) : undefined) ?? 'assistant_failed';
   }
 
+  if (!Object.hasOwn(FAILURE_CODE_REASONS, failure.code)) return undefined;
   const reason = FAILURE_CODE_REASONS[failure.code];
   return reason === 'unknown' ? undefined : reason;
 }

@@ -11,10 +11,10 @@ identity:
   repositoryOwnerId: '201822503'
   environment: release-draft
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main]
   events: [workflow_dispatch]
   directWorkflow: true
   legacySubject: true
-audiences: [uts]
 scopes: [uts:bot-token.mint]
 secrets: []

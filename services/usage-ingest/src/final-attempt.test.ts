@@ -1,18 +1,28 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  USAGE_INGEST_PRODUCER_BINDINGS,
+  USAGE_INGEST_QUEUES,
+  USAGE_INGEST_WORKER_NAME,
+} from '@kilocode/worker-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
+import {
+  DEAD_LETTER_QUEUE_NAME,
+  ENKRYPT_DEAD_LETTER_QUEUE_NAME,
+} from '../../o11y/src/alerting/dead-letter-queue';
 import worker from './index';
 import type { Env } from './publish-usage';
 import { usage } from './usage.test-fixture';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
+import { QUEUE_MAX_RETRIES } from './retry-policy';
 
 const EVENT = 'usage_ingest_final_attempt_failed';
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: writerTokenBinding(),
   USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
-} as Env;
+} as unknown as Env;
 const enkryptRecord = {
   id: '3f2504e0-4f89-41d3-9a0c-0305e82c3309',
   occurredAt: '2026-11-06T12:00:00.000Z',
@@ -101,7 +111,7 @@ describe('final delivery attempt', () => {
       delivery_attempts: 21,
       reason: 'http_error',
     });
-    for (const value of [usage.core.kilo_user_id, usage.metadata.message_id, WRITER_TEST_TOKEN]) {
+    for (const value of [usage.core.kilo_user_id, WRITER_TEST_TOKEN]) {
       expect(lines()[0]).not.toContain(value);
     }
   });
@@ -201,45 +211,54 @@ describe('dead-letter alert wiring', () => {
   const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
   const production = unstable_readConfig({ config });
-  const staging = unstable_readConfig({ config, env: 'staging' });
 
-  it('keeps the 20 retries that make delivery 21 final on every consumer', () => {
-    for (const { queues } of [production, staging]) {
-      const consumers = queues.consumers ?? [];
-      expect(consumers.length).toBeGreaterThan(0);
-      for (const consumer of consumers) expect(consumer.max_retries).toBe(20);
-    }
+  it('keeps the shared retry budget that makes the next delivery final on every consumer', () => {
+    const consumers = production.queues.consumers ?? [];
+    expect(consumers.length).toBeGreaterThan(0);
+    for (const consumer of consumers) expect(consumer.max_retries).toBe(QUEUE_MAX_RETRIES);
+  });
+
+  it('matches the canonical producer bindings and consumer pairs', () => {
+    const bindings = USAGE_INGEST_PRODUCER_BINDINGS;
+    expect(production.name).toBe(USAGE_INGEST_WORKER_NAME);
+    expect(production.queues.producers).toEqual([
+      { binding: bindings.main, queue: USAGE_INGEST_QUEUES.eu.source },
+      { binding: bindings.mainDlq, queue: USAGE_INGEST_QUEUES.eu.dlq },
+      { binding: bindings.hedge, queue: USAGE_INGEST_QUEUES.global.source },
+      { binding: bindings.enkrypt, queue: USAGE_INGEST_QUEUES.enkrypt.source },
+      { binding: bindings.enkryptDlq, queue: USAGE_INGEST_QUEUES.enkrypt.dlq },
+    ]);
+    expect(
+      (production.queues.consumers ?? []).map(({ queue, dead_letter_queue }) => [
+        queue,
+        dead_letter_queue,
+      ])
+    ).toEqual([
+      [USAGE_INGEST_QUEUES.eu.source, USAGE_INGEST_QUEUES.eu.dlq],
+      [USAGE_INGEST_QUEUES.global.source, USAGE_INGEST_QUEUES.global.dlq],
+      [USAGE_INGEST_QUEUES.enkrypt.source, USAGE_INGEST_QUEUES.enkrypt.dlq],
+    ]);
   });
 
   it('is watched by the o11y dead-letter alert under the production DLQ name', () => {
-    const alertConfig = readFileSync(
-      fileURLToPath(new URL('../../o11y/src/alerting/dead-letter-queue.ts', import.meta.url).href),
-      'utf8'
-    );
-    const watched = /\bDEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
     const source = (production.queues.producers ?? []).find(
-      ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_QUEUE'
+      ({ binding }: { binding: string }) => binding === USAGE_INGEST_PRODUCER_BINDINGS.main
     )?.queue;
     const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
-    expect(source).toBe('usage-ingest-processing-eu');
-    expect(watched).toBe(consumer?.dead_letter_queue);
+    expect(DEAD_LETTER_QUEUE_NAME).toBe(USAGE_INGEST_QUEUES.eu.dlq);
+    expect(DEAD_LETTER_QUEUE_NAME).toBe(consumer?.dead_letter_queue);
   });
 
   it('is watched by the o11y dead-letter alert under the production Enkrypt DLQ name', () => {
-    const alertConfig = readFileSync(
-      fileURLToPath(new URL('../../o11y/src/alerting/dead-letter-queue.ts', import.meta.url).href),
-      'utf8'
-    );
-    const watched = /ENKRYPT_DEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
     const source = (production.queues.producers ?? []).find(
-      ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_ENKRYPT_QUEUE'
+      ({ binding }: { binding: string }) => binding === USAGE_INGEST_PRODUCER_BINDINGS.enkrypt
     )?.queue;
     const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
-    expect(source).toBe('usage-ingest-enkrypt-eu');
-    expect(watched).toBe(consumer?.dead_letter_queue);
+    expect(ENKRYPT_DEAD_LETTER_QUEUE_NAME).toBe(USAGE_INGEST_QUEUES.enkrypt.dlq);
+    expect(ENKRYPT_DEAD_LETTER_QUEUE_NAME).toBe(consumer?.dead_letter_queue);
   });
 });

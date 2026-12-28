@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createBotKeyString, createPatString } from '@kilocode/verify';
-import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
+import { decodeSegment, kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
 function compact(header: Record<string, unknown>, payload: unknown = { sub: 'user' }): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -60,6 +61,17 @@ describe('kiloApiBearerFamily', () => {
   });
 });
 
+describe('decodeSegment', () => {
+  test('decodes a canonical base64url JSON segment strictly', () => {
+    expect(decodeSegment(Buffer.from('{"alg":"EdDSA"}').toString('base64url'))).toEqual({
+      alg: 'EdDSA',
+    });
+    expect(decodeSegment('_w')).toBeNull();
+    expect(decodeSegment('not base64url!')).toBeNull();
+    expect(decodeSegment('')).toBeNull();
+  });
+});
+
 describe('prewarmsFeedToken', () => {
   test('a compact access token without an actor starts the feed-token read', () => {
     expect(prewarmsFeedToken(compact(ACCESS_TOKEN_HEADER))).toBe(true);
@@ -72,7 +84,10 @@ describe('prewarmsFeedToken', () => {
     ['a token with four segments', `${compact(ACCESS_TOKEN_HEADER)}.extra`],
     ['an undecodable payload', `${compact(ACCESS_TOKEN_HEADER).split('.')[0]}.not-json.c2ln`],
     ['a payload that is not an object', compact(ACCESS_TOKEN_HEADER, 'sub')],
-    ['a token past the verifier bound', compact(ACCESS_TOKEN_HEADER, { pad: 'x'.repeat(9_000) })],
+    [
+      'a token past the verifier bound',
+      compact(ACCESS_TOKEN_HEADER, { pad: 'x'.repeat(MAX_AUTHORIZATION_LENGTH) }),
+    ],
   ])('%s starts none', (_label, token) => {
     expect(prewarmsFeedToken(token)).toBe(false);
   });

@@ -12,13 +12,57 @@ import {
   RuntimeSkillSchema,
   RuntimeSkillsSchema,
   SessionProfileBundleSchema,
+  StoredEncryptedSecretsSchema,
+  StoredMCPServerConfigSchema,
 } from './schemas.js';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
   MAX_MCP_PLAINTEXT_BYTES,
+  mcpServersRecordSchema,
 } from '../shared/prepare-session-limits.js';
 import type { MCPServerConfig } from './types.js';
+
+describe('stored KMS secret envelopes', () => {
+  const kmsLeaf = (ciphertextLength: number) => ({
+    scheme: 'gcp-kms-aes-256-gcm' as const,
+    version: 1 as const,
+    kmsKeyVersionName:
+      'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1',
+    wrappedDek: Buffer.alloc(48, 1).toString('base64'),
+    iv: Buffer.alloc(12, 2).toString('base64'),
+    tag: Buffer.alloc(16, 3).toString('base64'),
+    ciphertext: 'A'.repeat(ciphertextLength),
+    aad: 'agent-profile-mcp:v1:profile:server:headers:Authorization',
+  });
+
+  it('caps the ciphertext of a stored KMS envelope like a legacy one', () => {
+    expect(
+      StoredEncryptedSecretsSchema.safeParse({ TOKEN: kmsLeaf(MAX_ENCRYPTED_DATA_LENGTH) }).success
+    ).toBe(true);
+    expect(
+      StoredEncryptedSecretsSchema.safeParse({ TOKEN: kmsLeaf(MAX_ENCRYPTED_DATA_LENGTH + 4) })
+        .success
+    ).toBe(false);
+  });
+
+  it('charges KMS leaves their plaintext toward the MCP budget', () => {
+    // 30,000 base64 characters decode to 22,500 plaintext bytes per leaf: three fit the
+    // 80 KiB budget, four do not.
+    const servers = (leaves: number) => ({
+      remote: {
+        type: 'remote' as const,
+        url: 'https://mcp.example.com/x',
+        headers: Object.fromEntries(
+          Array.from({ length: leaves }, (_, index) => [`X-Secret-${index}`, kmsLeaf(30_000)])
+        ),
+      },
+    });
+    const schema = mcpServersRecordSchema(StoredMCPServerConfigSchema);
+    expect(schema.safeParse(servers(3)).success).toBe(true);
+    expect(schema.safeParse(servers(4)).success).toBe(false);
+  });
+});
 
 describe('AttachmentsSchema', () => {
   it('accepts image and document UUID filenames up to the message limit', () => {
@@ -1233,6 +1277,51 @@ describe('prepareSession config caps', () => {
     expect(urlOf(4096)).toHaveLength(4096);
     expect(MCPServerConfigSchema.safeParse(withUrl(urlOf(4096))).success).toBe(true);
     expect(MCPServerConfigSchema.safeParse(withUrl(urlOf(4097))).success).toBe(false);
+  });
+
+  it('rejects fractional and non-positive MCP server timeouts', () => {
+    for (const timeout of [0, -1, 1.5]) {
+      expect(
+        MCPServerConfigSchema.safeParse({ type: 'local', command: ['node'], timeout }).success
+      ).toBe(false);
+      expect(
+        MCPServerConfigSchema.safeParse({
+          type: 'remote',
+          url: 'https://example.com/mcp',
+          timeout,
+        }).success
+      ).toBe(false);
+    }
+    expect(
+      MCPServerConfigSchema.safeParse({ type: 'local', command: ['node'], timeout: 3_600_000 })
+        .success
+    ).toBe(true);
+  });
+
+  it('still reads a stored MCP server with a legacy fractional timeout', () => {
+    const fractional = { type: 'remote' as const, url: 'https://example.test/mcp', timeout: 1.5 };
+    expect(StoredMCPServerConfigSchema.safeParse(fractional).success).toBe(true);
+    expect(MCPServerConfigSchema.safeParse(fractional).success).toBe(false);
+    expect(StoredMCPServerConfigSchema.safeParse({ ...fractional, timeout: 0 }).success).toBe(
+      false
+    );
+    expect(
+      StoredMCPServerConfigSchema.safeParse({ ...fractional, timeout: 3_600_001 }).success
+    ).toBe(false);
+  });
+
+  it('caps plain MCP secret values at 8192 characters like the attach schema', () => {
+    const environment = (value: string) => ({
+      type: 'local' as const,
+      command: ['node'],
+      environment: { KEY: value },
+    });
+    expect(MCPServerConfigSchema.safeParse(environment('x'.repeat(8192))).success).toBe(true);
+    expect(MCPServerConfigSchema.safeParse(environment('x'.repeat(8193))).success).toBe(false);
+    expect(StoredMCPServerConfigSchema.safeParse(environment('x'.repeat(8192))).success).toBe(true);
+    expect(StoredMCPServerConfigSchema.safeParse(environment('x'.repeat(8193))).success).toBe(
+      false
+    );
   });
 
   it('rejects an empty server name and an empty environment or header key', () => {

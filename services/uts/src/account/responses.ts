@@ -1,12 +1,15 @@
-import { UTS_PROTECTED_RESOURCE_METADATA_PATH } from '@kilocode/uts-contracts';
+import { UTS_DPOP_ALGORITHMS, UTS_PROTECTED_RESOURCE_METADATA_PATH } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
 
 /**
  * Error answers of the account API (RFC 6750 section 3, RFC 9728 section 5.1): a JSON body
  * `{ error, error_description }`, `no-store`, and for 401 and 403 a
- * `WWW-Authenticate` challenge that names the resource metadata.
+ * `WWW-Authenticate` challenge. A 403 with no challenge of its own answers
+ * `insufficient_scope` (RFC 6750 section 3.1): the token is valid but may not do this.
  */
+
+const FORBIDDEN_CHALLENGE = 'Bearer realm="uts", error="insufficient_scope"';
 
 export type AccountErrorCode =
   | 'invalid_request'
@@ -16,6 +19,7 @@ export type AccountErrorCode =
   | 'org_mismatch'
   | 'access_denied'
   | 'not_found'
+  | 'bot_user_not_found'
   | 'limit_reached'
   | 'not_flagged'
   | 'lapsed'
@@ -29,7 +33,14 @@ export function accountError(
   description: string,
   headers: Record<string, string> = {}
 ): Response {
-  return jsonResponse({ error, error_description: description }, status, headers);
+  const challenge: Record<string, string> =
+    status === 403 && headers['WWW-Authenticate'] === undefined
+      ? { 'WWW-Authenticate': FORBIDDEN_CHALLENGE }
+      : {};
+  return jsonResponse({ error, error_description: description }, status, {
+    ...challenge,
+    ...headers,
+  });
 }
 
 function resourceMetadata(config: UtsConfig): string {
@@ -46,6 +57,13 @@ export function credentialMissing(config: UtsConfig): Response {
 export function credentialInvalid(config: UtsConfig, description: string): Response {
   return accountError('invalid_token', 401, description, {
     'WWW-Authenticate': `Bearer error="invalid_token", ${resourceMetadata(config)}`,
+  });
+}
+
+/** RFC 9449 section 7.1 DPoP challenge for a bound token or rejected DPoP proof. */
+export function dpopCredentialInvalid(config: UtsConfig, description: string): Response {
+  return accountError('invalid_token', 401, description, {
+    'WWW-Authenticate': `DPoP error="invalid_token", algs="${UTS_DPOP_ALGORITHMS.join(' ')}", ${resourceMetadata(config)}`,
   });
 }
 

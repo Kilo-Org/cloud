@@ -3,29 +3,47 @@ import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
   hostedRunnerInstanceIDSchema,
+  SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_LIVE_PURPOSE,
+  sessionSyncLiveRoleSchema,
   SESSION_SYNC_NOTIFICATION_RESOURCE,
   sessionSyncPresenceResource,
   sessionSyncRelayResource,
   type SessionSyncLiveRole,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { userBearerFamily } from '@kilocode/worker-uts-auth';
+import { STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts/service-names';
+import {
+  isUtsTicket,
+  redeemUtsTicket,
+  UTS_TICKET_REDEEM_TIMEOUT_MS,
+} from '@kilocode/worker-uts-auth/ticket';
+import {
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  userBearerFamily,
+} from '@kilocode/worker-uts-auth';
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   AUTH_CLOCK_SKEW_SECONDS,
   authorizeUtsAccount,
+  exchangeRateLimitKey,
   syncSigningKey,
   verifyGrant,
   type Principal,
   type SyncCredential,
 } from '../auth';
 import type { Env } from '../env';
+import { NOTIFICATION_SOCKET_CONTRACT } from '../notifications/protocol';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
-import { sameTicket } from './protocol';
-import { isOpaqueUtsTicket, redeemUtsTicket } from './uts-ticket';
+import { rateLimit } from '../rate-limit';
+import { requireWebSocketUpgrade, socketTicket } from './protocol';
 
 export type LiveRole = SessionSyncLiveRole;
-export type LiveAudience = 'session-relay' | 'session-presence' | 'session-notifications';
+export type LiveAudience =
+  | 'session-relay'
+  | 'session-presence'
+  | typeof NOTIFICATION_SOCKET_CONTRACT.audience;
 
 const MAX_TICKET_SECONDS = 120;
 const LEGACY_TICKET_TYPE = 'JWT';
@@ -35,13 +53,13 @@ const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const ticketSchema = z
   .strictObject({
     version: z.literal(1),
-    aud: z.enum(['session-relay', 'session-presence', 'session-notifications']),
+    aud: z.enum(['session-relay', 'session-presence', NOTIFICATION_SOCKET_CONTRACT.audience]),
     env: z.string().min(1),
     tenant: tenantSchema,
     sessionID: sessionIDSchema.optional(),
     runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
     userID: userIDSchema,
-    role: z.enum(['runner', 'viewer', 'controller']),
+    role: sessionSyncLiveRoleSchema,
     /**
      * The UTS device/grant the ticket was redeemed from. Only internal upgrade handoffs and
      * socket attachments carry it. A reauthorization must present the same device/grant.
@@ -57,7 +75,11 @@ export const ticketSchema = z
   .refine(ticket =>
     ticket.aud === 'session-relay' ? ticket.sessionID !== undefined : ticket.sessionID === undefined
   )
-  .refine(ticket => ticket.aud !== 'session-notifications' || ticket.role === 'viewer')
+  .refine(
+    ticket =>
+      ticket.aud !== NOTIFICATION_SOCKET_CONTRACT.audience ||
+      ticket.role === NOTIFICATION_SOCKET_CONTRACT.role
+  )
   .refine(
     ticket =>
       ticket.runnerInstanceID === undefined ||
@@ -65,6 +87,35 @@ export const ticketSchema = z
   );
 
 export type LiveTicket = z.infer<typeof ticketSchema>;
+const TICKET_IDENTITY_KEYS = (Object.keys(ticketSchema.shape) as (keyof LiveTicket)[]).filter(
+  key => key !== 'iat' && key !== 'exp'
+);
+
+function sameClaimValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameClaimValue(value, b[index]))
+    );
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  return (
+    aKeys.length === bKeys.length &&
+    aKeys.every(key => Object.hasOwn(bRecord, key) && sameClaimValue(aRecord[key], bRecord[key]))
+  );
+}
+
+/** Reauthorization can extend expiry, never change the socket's identity or capability. */
+export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
+  return TICKET_IDENTITY_KEYS.every(key => sameClaimValue(a[key], b[key]));
+}
 
 export class LiveTicketError extends Error {
   constructor(
@@ -75,6 +126,31 @@ export class LiveTicketError extends Error {
     super(message);
     this.name = 'LiveTicketError';
   }
+}
+
+type LiveTicketOperation =
+  | 'ticket_claims'
+  | 'sign_ticket'
+  | 'mint_ticket'
+  | 'mint_ticket_verify_grant'
+  | 'verify_live_ticket_signing_key'
+  | 'redeem_live_ticket_feed_auth';
+
+/**
+ * Logs a dependency or configuration failure that is translated into a 503/retryable result.
+ * Only bounded fields are emitted: never tickets, tokens, secrets, principals, or raw messages.
+ */
+function logLiveTicketDependencyFailure(operation: LiveTicketOperation, error?: unknown): void {
+  console.error('Session sync live ticket dependency failure', {
+    event: 'session_sync_live_ticket_dependency_failure',
+    operation,
+    errorClass:
+      error === undefined
+        ? 'ConfigurationError'
+        : error instanceof Error
+          ? error.name
+          : typeof error,
+  });
 }
 
 /** What a ticket says about the socket it opens, before it is signed. */
@@ -94,6 +170,7 @@ function ticketClaims(
   expiresAt: number
 ): LiveTicket {
   if (!env.ENVIRONMENT) {
+    logLiveTicketDependencyFailure('ticket_claims');
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
   const now = Math.floor(Date.now() / 1000);
@@ -132,7 +209,8 @@ async function signTicket(
     return await new SignJWT(claims)
       .setProtectedHeader({ alg: 'HS256', typ })
       .sign(await syncSigningKey(env, ctx));
-  } catch {
+  } catch (error) {
+    logLiveTicketDependencyFailure('sign_ticket', error);
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
 }
@@ -188,6 +266,7 @@ export async function mintTicket(
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) throw new LiveTicketError(401, 'unauthenticated', 'A sync grant is required');
   if (!env.ENVIRONMENT) {
+    logLiveTicketDependencyFailure('mint_ticket');
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
   // A UTS grant mints its own one-use ticket at the issuer; a direct access token must never
@@ -196,7 +275,8 @@ export async function mintTicket(
   if (userBearerFamily(token) === 'uts') {
     throw new LiveTicketError(401, 'invalid_grant', 'A legacy sync grant is required');
   }
-  const credential = await verifyGrant(token, env, ctx).catch(() => {
+  const credential = await verifyGrant(token, env, ctx).catch((error: unknown) => {
+    logLiveTicketDependencyFailure('mint_ticket_verify_grant', error);
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   });
   const bound = principalSchema.safeParse(principal);
@@ -269,9 +349,10 @@ export async function redeemLiveTicket(
   token: string,
   audience: LiveAudience,
   role: LiveRole,
-  sessionID?: string
+  sessionID?: string,
+  ctx?: SecretsExecutionContext
 ): Promise<RedeemedLiveTicket> {
-  if (!env.ENVIRONMENT || !isOpaqueUtsTicket(token)) return { ok: false, retryable: false };
+  if (!env.ENVIRONMENT || !isUtsTicket(token)) return { ok: false, retryable: false };
   const resource =
     audience === 'session-relay'
       ? sessionID === undefined
@@ -279,16 +360,52 @@ export async function redeemLiveTicket(
         : await sessionSyncRelayResource(role, sessionID)
       : audience === 'session-presence'
         ? sessionSyncPresenceResource(role)
-        : role === 'viewer'
-          ? SESSION_SYNC_NOTIFICATION_RESOURCE
+        : audience === NOTIFICATION_SOCKET_CONTRACT.audience
+          ? role === NOTIFICATION_SOCKET_CONTRACT.role
+            ? SESSION_SYNC_NOTIFICATION_RESOURCE
+            : undefined
           : undefined;
   if (resource === undefined) return { ok: false, retryable: false };
-  const check = await redeemUtsTicket(env, token, resource);
-  if (!check.ok) return { ok: false, retryable: check.retryable };
+  // A deployment without the binding refuses every ticket: no ticket is ever accepted without
+  // a redemption, and the legacy path is unchanged.
+  const binding = env.UTS_TICKETS;
+  if (binding === undefined) return { ok: false, retryable: false };
+  // Production carries the caller's STS token; a deployment without STS keeps the binding-only call.
+  const mint = stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'session-sync', STS_UTS_TICKETS_REDEEM);
+  let auth: string | undefined;
+  if (mint !== undefined) {
+    const signal = AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS);
+    try {
+      auth =
+        ctx === undefined
+          ? await mint(signal)
+          : await runWithFeedAuthWaitUntil(
+              mint,
+              work => ctx.waitUntil(work),
+              () => mint(signal)
+            );
+    } catch (error) {
+      logLiveTicketDependencyFailure('redeem_live_ticket_feed_auth', error);
+      return { ok: false, retryable: true };
+    }
+  }
+  const check = await redeemUtsTicket(
+    binding,
+    token,
+    {
+      audience: SESSION_SYNC_LIVE_AUDIENCE,
+      purpose: SESSION_SYNC_LIVE_PURPOSE,
+      resource,
+    },
+    auth
+  );
+  if (check.kind === 'invalid') return { ok: false, retryable: false };
+  if (check.kind === 'unavailable') return { ok: false, retryable: check.retryable };
+  if (check.accountId.length > 255) return { ok: false, retryable: false };
   const tenant = tenantSchema.safeParse(
-    check.redemption.org === undefined
-      ? { type: 'user', id: check.redemption.sub }
-      : { type: 'organization', id: check.redemption.org }
+    check.organizationId === null
+      ? { type: 'user', id: check.accountId }
+      : { type: 'organization', id: check.organizationId }
   );
   if (!tenant.success) return { ok: false, retryable: false };
   const now = Math.floor(Date.now() / 1000);
@@ -298,14 +415,101 @@ export async function redeemLiveTicket(
     env: env.ENVIRONMENT,
     tenant: tenant.data,
     ...(audience === 'session-relay' ? { sessionID } : {}),
-    userID: check.redemption.sub,
+    userID: check.accountId,
     role,
-    sid: check.redemption.sid,
+    sid: check.sid,
     exp: now + MAX_TICKET_SECONDS,
     iat: now,
   });
   return claims.success ? { ok: true, ticket: claims.data } : { ok: false, retryable: false };
 }
+
+/** Route-specific socket scope parsed before an opaque ticket is redeemed. */
+export type SocketTicketScope = { role: LiveRole; sessionID?: string };
+
+export type AuthorizedSocketTicket = {
+  ticket: LiveTicket;
+  /** Original request for legacy tickets; signed handoff request for redeemed UTS tickets. */
+  request: Request;
+};
+
+function socketTicketError(code: string, message: string, status: number): Response {
+  return Response.json(
+    { error: { code, message } },
+    { status, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+/**
+ * Authenticates a WebSocket upgrade through the shared ticket pipeline: upgrade check, ticket
+ * extraction, opaque UTS redemption, rate limiting, account authorization, optional
+ * route-specific authorization, and signed handoff forwarding before crossing into a DO.
+ */
+export async function authorizeSocketTicket(
+  request: Request,
+  env: Env,
+  options: {
+    audience: LiveAudience;
+    invalidMessage: string;
+    scope: () => SocketTicketScope | Response;
+    legacySessionID?: string;
+    authorize?: (ticket: LiveTicket) => Promise<Response | undefined>;
+    ctx?: SecretsExecutionContext;
+  }
+): Promise<AuthorizedSocketTicket | Response> {
+  const upgradeRequired = requireWebSocketUpgrade(request);
+  if (upgradeRequired) return upgradeRequired;
+  const token = socketTicket(request);
+  const invalid = () => socketTicketError('invalid_ticket', options.invalidMessage, 401);
+  if (!token) return invalid();
+  const ipDenied = await rateLimit(
+    env.EXCHANGE_IP_LIMITER,
+    `ticket:${exchangeRateLimitKey(request)}`
+  );
+  if (ipDenied) return ipDenied;
+  if (isUtsTicket(token)) {
+    const scope = options.scope();
+    if (scope instanceof Response) return scope;
+    const redeemed = await redeemLiveTicket(
+      env,
+      token,
+      options.audience,
+      scope.role,
+      scope.sessionID,
+      options.ctx
+    );
+    if (!redeemed.ok) {
+      return redeemed.retryable
+        ? socketTicketError('auth_unavailable', 'Authentication is temporarily unavailable', 503)
+        : invalid();
+    }
+    const ticket = redeemed.ticket;
+    const denied =
+      (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
+      (await authorizeUtsAccount(env, ticket)) ??
+      (options.authorize ? await options.authorize(ticket) : undefined);
+    if (denied) return denied;
+    return {
+      ticket,
+      request: await forwardLiveTicket(request, env, ticket, options.ctx),
+    };
+  }
+  const ticket = await verifyTicket(token, env, options.audience, options.ctx);
+  if (!ticket) return invalid();
+  if (options.legacySessionID !== undefined && ticket.sessionID !== options.legacySessionID) {
+    return invalid();
+  }
+  const denied =
+    (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
+    (options.authorize ? await options.authorize(ticket) : undefined);
+  if (denied) return denied;
+  return { ticket, request };
+}
+
+/** A renewal distinguishes definitive credential rejections from transient auth dependency outages. */
+export type VerifiedLiveTicket =
+  | { ok: true; ticket: LiveTicket }
+  | { ok: false; retryable: boolean };
 
 /** A socket renews only in its original credential family, for the same identity and role. */
 export async function verifyLiveTicket(
@@ -313,32 +517,50 @@ export async function verifyLiveTicket(
   env: Env,
   expected: LiveTicket,
   ctx?: SecretsExecutionContext
-): Promise<LiveTicket | undefined> {
+): Promise<VerifiedLiveTicket> {
   if (expected.sid === undefined) {
-    return verifyTicket(token, env, expected.aud, ctx);
+    if (!env.ENVIRONMENT) return { ok: false, retryable: false };
+    let key: Uint8Array;
+    try {
+      key = await syncSigningKey(env, ctx);
+    } catch (error) {
+      logLiveTicketDependencyFailure('verify_live_ticket_signing_key', error);
+      return { ok: false, retryable: true };
+    }
+    const ticket = await verifySignedTicket(token, env, key, expected.aud);
+    return ticket && sameTicket(expected, ticket)
+      ? { ok: true, ticket }
+      : { ok: false, retryable: false };
+  }
+  if (!env.ENVIRONMENT || !isUtsTicket(token) || env.UTS_TICKETS === undefined) {
+    return { ok: false, retryable: false };
   }
   const redeemed = await redeemLiveTicket(
     env,
     token,
     expected.aud,
     expected.role,
-    expected.sessionID
+    expected.sessionID,
+    ctx
   );
-  if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
+  if (!redeemed.ok) return { ok: false, retryable: redeemed.retryable };
+  if (!sameTicket(expected, redeemed.ticket)) return { ok: false, retryable: false };
+  // The account check runs only for a ticket that redeemed and kept expected's Principal, so an
+  // invalid, replayed, or wrong-device ticket never opens an account database connection.
   const denied = await authorizeUtsAccount(env, redeemed.ticket);
-  return denied ? undefined : redeemed.ticket;
+  if (denied) {
+    return { ok: false, retryable: denied.status >= 500 || denied.status === 429 };
+  }
+  return { ok: true, ticket: redeemed.ticket };
 }
 
-/** Public signed tickets are legacy only; handoff types are confined to their internal entrypoints. */
-export async function verifyTicket(
+async function verifySignedTicket(
   token: string,
   env: Env,
+  key: Uint8Array,
   audience: LiveAudience,
-  ctx?: SecretsExecutionContext,
   source: 'client' | 'upgrade' | 'command' = 'client'
 ): Promise<LiveTicket | undefined> {
-  if (!env.ENVIRONMENT) return undefined;
-  const key = await syncSigningKey(env, ctx);
   let payload: unknown;
   let type: string | undefined;
   try {
@@ -369,4 +591,17 @@ export async function verifyTicket(
     return ticket;
   }
   return undefined;
+}
+
+/** Public signed tickets are legacy only; handoff types are confined to their internal entrypoints. */
+export async function verifyTicket(
+  token: string,
+  env: Env,
+  audience: LiveAudience,
+  ctx?: SecretsExecutionContext,
+  source: 'client' | 'upgrade' | 'command' = 'client'
+): Promise<LiveTicket | undefined> {
+  if (!env.ENVIRONMENT) return undefined;
+  const key = await syncSigningKey(env, ctx);
+  return verifySignedTicket(token, env, key, audience, source);
 }

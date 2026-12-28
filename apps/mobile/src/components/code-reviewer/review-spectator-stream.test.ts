@@ -7,7 +7,8 @@ const getAuthTokenForRequestMock = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
 const lifecycleHooksMock = vi.hoisted(() => ({ onVisibilityChange: vi.fn(), onOnline: vi.fn() }));
 
-vi.mock('@kilocode/cloud-agent-sdk', () => ({
+vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   createConnection: createConnectionMock,
 }));
 // The ticket read mints its authorization from the grant, which a Node test has none of.

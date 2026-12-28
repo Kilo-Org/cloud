@@ -2,9 +2,16 @@
 // purpose: the screen's hook imports the app runtime, while the window rule is
 // arithmetic and is tested on its own.
 
-export type UsageRange = '7d' | '30d' | '90d';
+/** The sole registry of usage date ranges: value, day count and picker label key. */
+export const USAGE_RANGE_OPTIONS = [
+  { value: '7d', days: 7, labelKey: 'spendAlerts.window7d' },
+  { value: '30d', days: 30, labelKey: 'spendAlerts.window30d' },
+  { value: '90d', days: 90, labelKey: 'usage.range90d' },
+] as const;
 
-const RANGE_DAYS = { '7d': 7, '30d': 30, '90d': 90 } satisfies Record<UsageRange, number>;
+export type UsageRange = (typeof USAGE_RANGE_OPTIONS)[number]['value'];
+
+export const DEFAULT_USAGE_RANGE: UsageRange = '30d';
 
 /** A half-open window of UTC-day-aligned boundaries, as ISO strings. */
 export type UsageWindow = { startDate: string; endDate: string };
@@ -15,8 +22,12 @@ export type UsageWindow = { startDate: string; endDate: string };
  * minute ago is on the chart.
  */
 export function usageRangeWindow(range: UsageRange, now: Date = new Date()): UsageWindow {
+  const option =
+    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === range) ??
+    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === DEFAULT_USAGE_RANGE) ??
+    USAGE_RANGE_OPTIONS[0];
   const start = new Date(now);
-  start.setUTCDate(start.getUTCDate() - (RANGE_DAYS[range] - 1));
+  start.setUTCDate(start.getUTCDate() - (option.days - 1));
   start.setUTCHours(0, 0, 0, 0);
   return { startDate: start.toISOString(), endDate: now.toISOString() };
 }
@@ -50,6 +61,18 @@ export function clampWindowToCoverage(
  */
 export function isSameUtcDay(a: Date, b: Date): boolean {
   return a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);
+}
+
+/**
+ * The end of the UTC day holding `now`. Usage query keys include the window's
+ * end date, so snapping to the day boundary lets remounts and sibling hooks on
+ * the same UTC day share one cached query instead of fragmenting on the
+ * millisecond they mounted.
+ */
+export function endOfUtcDay(now: Date): Date {
+  const end = new Date(now);
+  end.setUTCHours(23, 59, 59, 999);
+  return end;
 }
 
 /**

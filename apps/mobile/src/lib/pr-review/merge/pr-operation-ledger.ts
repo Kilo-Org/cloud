@@ -6,15 +6,19 @@
 // surface shares.
 
 import { i18n } from '@/i18n';
+import {
+  OPERATION_PERSISTENCE_FAILED_MESSAGE,
+  PR_AMBIGUOUS_MESSAGE,
+  PR_CONFLICT_MESSAGE,
+} from '@kilocode/app-shared/pr-review';
 import { isOperationInProgress } from '@/lib/operation-markers';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
-export const PR_OPERATION_AMBIGUOUS_MESSAGE = "Couldn't confirm — check the PR before retrying.";
+export const PR_OPERATION_AMBIGUOUS_MESSAGE = PR_AMBIGUOUS_MESSAGE;
 // The ambiguous outcome could not be recorded as `reconcile_pending`, so the
 // same key must never be retried: this marker is terminal and rotates the key.
-export const PR_OPERATION_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
+export const PR_OPERATION_PERSISTENCE_FAILED_MESSAGE = OPERATION_PERSISTENCE_FAILED_MESSAGE;
 
 /** The PR mutation surfaces; each has its own existing retryable copy. */
 export type PrMutationSurface =
@@ -78,7 +82,7 @@ export function isPrOperationPersistenceFailed(error: unknown): boolean {
  * `:1481-1488`). The row is over, so the retained key must not survive it. The
  * provider arm settles the same way and throws its own copy instead.
  */
-const SETTLED_MERGE_CONFLICT_MESSAGE = 'GitHub reported a conflict for this PR';
+const SETTLED_MERGE_CONFLICT_MESSAGE = PR_CONFLICT_MESSAGE;
 
 /**
  * A head that moved, or a PR that closed, since the surface loaded it: the

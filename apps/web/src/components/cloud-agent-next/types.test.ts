@@ -4,7 +4,10 @@ import {
   isAmbiguousCloudSessionCreationError,
   isPartStreaming,
   shouldRenderReasoningPart,
+  stripHtmlComments,
+  ToolExecutionSchema,
 } from './types';
+import { ToolExecutionSchema as CanonicalToolExecutionSchema } from '@/components/cloud-agent/types';
 
 function makeReasoningPart(text: string, ended = true): ReasoningPart {
   return {
@@ -155,6 +158,51 @@ describe('shouldRenderReasoningPart', () => {
     const part = makeReasoningPart('thinking');
     delete (part as { text?: unknown }).text;
     expect(shouldRenderReasoningPart(part)).toBe(false);
+  });
+
+  it('renders large reasoning with repeated unclosed HTML comment openers in linear time', () => {
+    const text = '<!--'.repeat(50_000) + ' visible';
+    const startedAt = performance.now();
+    expect(shouldRenderReasoningPart(makeReasoningPart(text))).toBe(true);
+    expect(performance.now() - startedAt).toBeLessThan(250);
+  });
+});
+
+describe('stripHtmlComments', () => {
+  it.each([
+    ['', ''],
+    ['plain text', 'plain text'],
+    ['<!-- -->', ''],
+    ['<!---->', ''],
+    ['before<!-- a -->after', 'beforeafter'],
+    ['<!-- first\nsecond -->', ''],
+    ['<!--a--><!--b-->', ''],
+    ['<!--->', '<!--->'],
+    ['<!-- unclosed', '<!-- unclosed'],
+    ['<!--a-->before<!-- unclosed', 'before<!-- unclosed'],
+    ['<!---><!-- -->', ''],
+    ['a<!--b-->c<!--d-->e', 'ace'],
+  ])('strips comments from %j', (input, expected) => {
+    expect(stripHtmlComments(input)).toBe(expected);
+    expect(stripHtmlComments(input)).toBe(input.replace(/<!--[\s\S]*?-->/g, ''));
+  });
+});
+
+describe('ToolExecutionSchema', () => {
+  it('re-exports the canonical schema from the shared cloud-agent types module', () => {
+    expect(ToolExecutionSchema).toBe(CanonicalToolExecutionSchema);
+  });
+
+  it('validates tool execution records', () => {
+    const execution = {
+      toolName: 'bash',
+      input: { command: 'ls' },
+      timestamp: '2026-01-01T00:00:00.000Z',
+    };
+    expect(ToolExecutionSchema.parse(execution)).toEqual(execution);
+
+    const invalid = { toolName: 'bash', input: {}, timestamp: 1 };
+    expect(() => ToolExecutionSchema.parse(invalid)).toThrow();
   });
 });
 

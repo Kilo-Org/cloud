@@ -1,24 +1,34 @@
 import {
+  brokerProofFromEnv,
   ServiceTokenError,
   workerServiceTokensFor,
   type MintBinding,
 } from '@kilocode/service-token-client';
 import {
   KILO_MCP_AUDIENCE,
-  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ENDPOINTS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsEnvironmentSchema,
   feedReaderSources,
   resourceOriginOf,
+  utsGrantScopesForAudience,
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import {
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  type FeedAuth,
+} from '@kilocode/worker-uts-auth';
 import { AUTH_PATHS } from '../auth/http';
 import { isUtsBearer } from './bearer';
-import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
+import {
+  createKiloMcpUts,
+  misconfiguredResponse,
+  resourceMetadataUrlOf,
+  type KiloMcpUtsDeployment,
+} from './reader';
 import { createUtsTokenExchange } from './exchange';
 import type { UtsForwardedAuth } from '../types';
 import type { DelegationRefusal } from './delegation';
@@ -28,6 +38,7 @@ export type McpUtsEnv = {
   KILO_MCP_ORG_PENDING_INTERACTIONS?: string;
   WORKER_ENV?: string;
   UTS_FEED?: FeedReaderBinding;
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: MintBinding;
 };
 
@@ -59,13 +70,19 @@ function configuration(env: McpUtsEnv) {
   };
 }
 
-const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
-  const config = configuration(env);
-  if (config === null) return null;
-  const sources = feedReaderSources(config.feed);
+type UtsConfiguration = NonNullable<ReturnType<typeof configuration>>;
+
+function deploymentFor(
+  config: UtsConfiguration,
+  env: McpUtsEnv,
+  feedAuth: FeedAuth | undefined,
+  waitUntil: (promise: Promise<unknown>) => void
+): KiloMcpUtsDeployment {
+  const sources = feedReaderSources(config.feed, feedAuth);
   return {
     environment: config.environment,
     issuer: config.issuer,
+    resource: config.resource,
     scopeRegistry: utsScopeEntry,
     orgPendingInteractionsEnabled: usesOrgPendingInteractions(env),
     sources: { jwks: sources.jwks, revocation: sources.feed, bootstrap: sources.bootstrap },
@@ -73,9 +90,11 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
       environment: config.environment,
       async callerToken(signal) {
         try {
-          const token = await workerServiceTokensFor(config.sts).get(
+          const token = await workerServiceTokensFor(config.sts, {
+            brokerProof: brokerProofFromEnv(env, 'kilo-mcp', config.environment),
+          }).get(
             { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
-            waitUntil ? { waitUntil } : undefined,
+            { waitUntil },
             { signal }
           );
           signal.throwIfAborted();
@@ -93,27 +112,51 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
       },
     }),
   };
-});
+}
+
+const reader = createKiloMcpUts();
+
+const PRM_CORS_HEADERS: Readonly<Record<string, string>> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+  'access-control-allow-headers': 'Content-Type, Accept',
+};
 
 export function utsMetadata(request: Request, env: McpUtsEnv): Response {
-  const config = configuration(env);
-  if (config === null) return Response.json({ error: 'server_error' }, { status: 503 });
-  if (request.url !== resourceMetadataUrlOf(config.resource)) {
-    return new Response(null, { status: 404 });
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: PRM_CORS_HEADERS });
   }
-  return Response.json(
-    {
-      resource: config.resource,
-      authorization_servers: [config.issuer],
-      scopes_supported: [
-        KILO_MCP_CATALOG_READ_SCOPE,
-        KILO_MCP_CATALOG_INVOKE_SCOPE,
-        ...(usesOrgPendingInteractions(env) ? [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE] : []),
-      ],
-      bearer_methods_supported: ['header'],
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method not allowed', {
+      status: 405,
+      headers: { ...PRM_CORS_HEADERS, allow: 'GET, HEAD, OPTIONS' },
+    });
+  }
+  const config = configuration(env);
+  if (config === null) {
+    return Response.json({ error: 'server_error' }, { status: 503, headers: PRM_CORS_HEADERS });
+  }
+  if (request.url !== resourceMetadataUrlOf(config.resource)) {
+    return new Response(null, { status: 404, headers: PRM_CORS_HEADERS });
+  }
+  const body = JSON.stringify({
+    resource: config.resource,
+    resource_name: 'Kilo MCP',
+    resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
+    authorization_servers: [config.issuer],
+    scopes_supported: utsGrantScopesForAudience(KILO_MCP_AUDIENCE, {
+      mcpOrgPendingInteractions: usesOrgPendingInteractions(env),
+    }),
+    bearer_methods_supported: ['header'],
+  });
+  return new Response(request.method === 'HEAD' ? null : body, {
+    status: 200,
+    headers: {
+      ...PRM_CORS_HEADERS,
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
     },
-    { headers: { 'cache-control': 'no-store' } }
-  );
+  });
 }
 
 export async function readUtsRequest(
@@ -123,18 +166,30 @@ export async function readUtsRequest(
 ): Promise<UtsForwardedAuth | Response | null> {
   const bearer = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!bearer || !isUtsBearer(bearer)) return null;
-  const result = await reader.read(bearer, request, env, promise => ctx.waitUntil(promise));
-  if (result.kind === 'refused') return result.response;
-  return (
-    reader.forwardedAuth(result.props, env, promise => ctx.waitUntil(promise)) ??
-    new Response(null, { status: 503 })
-  );
+  const config = configuration(env);
+  if (config === null) return misconfiguredResponse('uts_not_wired');
+  const feedAuth = stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp');
+  const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
+  const deployment = deploymentFor(config, env, feedAuth, waitUntil);
+  return await runWithFeedAuthWaitUntil(feedAuth, waitUntil, async () => {
+    const result = await reader.read(bearer, request, deployment, waitUntil);
+    if (result.kind === 'refused') return result.response;
+    const forwarded = reader.forwardedAuth(result.props, deployment, waitUntil);
+    return {
+      ...forwarded,
+      kiloApiAuthorization: target =>
+        runWithFeedAuthWaitUntil(feedAuth, waitUntil, () => forwarded.kiloApiAuthorization(target)),
+    };
+  });
 }
 
 export function utsChallenge(request: Request, env: McpUtsEnv, response: Response): Response {
   const config = configuration(env);
   if (config === null) return Response.json({ error: 'server_error' }, { status: 503 });
-  if (request.url !== config.resource) return new Response(null, { status: 404 });
+  const url = new URL(request.url);
+  if (`${url.origin}${url.pathname}` !== config.resource) {
+    return new Response(null, { status: 404 });
+  }
   const headers = new Headers(response.headers);
   const providerChallenge = headers.get('www-authenticate') ?? '';
   const error = /(?:^Bearer\s+|,\s*)error="invalid_token"(?:\s*,|$)/i.test(providerChallenge)
@@ -170,7 +225,13 @@ export function delegationRefusalResponse(
 
 export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Response | null {
   const { pathname } = new URL(request.url);
+  // Keep the literal pathname on the GET guard so `apps/web`'s
+  // `trpc-parity-manifest.test.ts` static route scanner registers
+  // `GET /.well-known/oauth-protected-resource/mcp`.
   if (pathname === '/.well-known/oauth-protected-resource/mcp' && request.method === 'GET') {
+    return utsMetadata(request, env);
+  }
+  if (pathname === `${AUTH_PATHS.protectedResource}/mcp`) {
     return utsMetadata(request, env);
   }
   // UTS owns authorization: every legacy consent UI route, including the
@@ -181,8 +242,8 @@ export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Respons
     pathname === AUTH_PATHS.authorize ||
     pathname === AUTH_PATHS.pairingStatus ||
     pathname === AUTH_PATHS.orgPicker ||
-    pathname === '/register' ||
-    pathname === '/.well-known/oauth-protected-resource'
+    pathname === AUTH_PATHS.register ||
+    pathname === AUTH_PATHS.protectedResource
   ) {
     return new Response(null, { status: 404 });
   }

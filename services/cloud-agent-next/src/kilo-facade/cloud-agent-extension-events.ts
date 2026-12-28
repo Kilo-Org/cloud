@@ -1,20 +1,11 @@
-import type { StoredEvent } from '../websocket/types.js';
+import {
+  CLOUD_STATUS_TYPES,
+  PREPARING_STEPS,
+  type CloudStatusType,
+  type PreparingStep,
+} from '../shared/protocol.js';
 
-export type PublicCloudAgentStatusStep =
-  | 'disk_check'
-  | 'workspace_setup'
-  | 'cloning'
-  | 'branch'
-  | 'devcontainer_setup'
-  | 'setup_commands'
-  | 'session_setup_commands'
-  | 'start_commands'
-  | 'sandbox_provision'
-  | 'sandbox_boot'
-  | 'kilo_server'
-  | 'kilo_session'
-  | 'ready'
-  | 'failed';
+export type PublicCloudAgentStatusStep = PreparingStep;
 
 /**
  * Stable public Cloud Agent extension events carried by the global feed and by
@@ -63,7 +54,7 @@ export type PublicCloudAgentExtensionEvent =
       properties: {
         sessionID: string;
         cloudStatus: {
-          type: 'preparing' | 'ready' | 'finalizing' | 'error';
+          type: CloudStatusType;
           step?: PublicCloudAgentStatusStep;
         };
       };
@@ -85,52 +76,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function parsePayload(payload: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(payload);
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function messageIdFromPayload(payload: Record<string, unknown>): string | undefined {
   return typeof payload.messageId === 'string' && payload.messageId.length > 0
     ? payload.messageId
     : undefined;
 }
 
-function isCloudStatusType(
-  value: unknown
-): value is 'preparing' | 'ready' | 'finalizing' | 'error' {
-  return value === 'preparing' || value === 'ready' || value === 'finalizing' || value === 'error';
+const CLOUD_STATUS_TYPE_SET: ReadonlySet<unknown> = new Set(CLOUD_STATUS_TYPES);
+const PREPARING_STEP_SET: ReadonlySet<unknown> = new Set(PREPARING_STEPS);
+
+function isCloudStatusType(value: unknown): value is CloudStatusType {
+  return CLOUD_STATUS_TYPE_SET.has(value);
 }
 
 function isCloudStatusStep(value: unknown): value is PublicCloudAgentStatusStep {
-  return (
-    value === 'disk_check' ||
-    value === 'workspace_setup' ||
-    value === 'cloning' ||
-    value === 'branch' ||
-    value === 'devcontainer_setup' ||
-    value === 'setup_commands' ||
-    value === 'session_setup_commands' ||
-    value === 'start_commands' ||
-    value === 'sandbox_provision' ||
-    value === 'sandbox_boot' ||
-    value === 'kilo_server' ||
-    value === 'kilo_session' ||
-    value === 'ready' ||
-    value === 'failed'
-  );
+  return PREPARING_STEP_SET.has(value);
 }
 
 export function projectPublicCloudAgentExtensionEvent(
-  event: Pick<StoredEvent, 'stream_event_type' | 'payload'>,
+  event: { stream_event_type: string; payload: unknown },
   kiloSessionId: string
 ): PublicCloudAgentExtensionEvent | null {
-  const payload = parsePayload(event.payload);
-  if (!payload) return null;
+  const payload = event.payload;
+  if (!isRecord(payload)) return null;
 
   if (event.stream_event_type === 'cloud.status') {
     const cloudStatus = payload.cloudStatus;

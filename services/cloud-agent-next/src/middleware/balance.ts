@@ -1,7 +1,9 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
+import { TRPCError } from '@trpc/server';
 import {
   INTERNAL_CALLER_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
@@ -19,17 +21,29 @@ import {
   BALANCE_REQUIRED_MUTATIONS,
   type BalanceOnlyResult,
 } from '../balance-validation.js';
-import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
+import {
+  projectSessionAccessHttpError,
+  requireCurrentSessionAccess,
+  withValidatedSessionAccessCache,
+} from '../session-access.js';
+import { canonicalOrganizationId, sameOrganizationId } from '../shared/organization-id.js';
 import { requestContext } from '../request-context.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   workspaceSpawnContextSchema,
 } from '../cloud-agent-authority.js';
-import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-service-auth.js';
+import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  INTERNAL_PROCEDURES,
+  SKIP_BALANCE_CHECK_HEADER,
+  decideBalanceBypass,
+  verifyServiceToken,
+} from '../internal-service-auth.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
-import { validateUtsWriteAdmission } from '../uts-write-admission.js';
+import { validateUtsPrepareAdmission, validateUtsWriteAdmission } from '../uts-write-admission.js';
 import { SendMessageV2Input } from '../router/schemas.js';
+import { effectiveHostedTenant } from '../hosted-tenant.js';
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -47,8 +61,27 @@ const SESSION_SCOPED_MUTATIONS = new Set([
  */
 const HANDLER_VALIDATED_BALANCE_MUTATIONS = new Set(['continueHostedWorkspace']);
 
+const MAX_CONCURRENT_CALL_VALIDATIONS = 4;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Preparation only queues an initial turn when it initiates immediately. A
+ * split preparation (no autoInitiate) and a workspace continuation create no
+ * billable turn here, so they stay outside balance validation.
+ */
+function requiresPrepareSessionInitiationBalance(call: {
+  procedure: string;
+  input: unknown;
+}): boolean {
+  return (
+    call.procedure === 'prepareSession' &&
+    isRecord(call.input) &&
+    call.input.autoInitiate === true &&
+    call.input.workspaceContinuation !== true
+  );
 }
 
 /**
@@ -80,9 +113,12 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     }
 
     const utsWriteBearer = c.get('utsWriteBearer');
+    const utsPrepareBearer = c.get('utsPrepareBearer');
     if (
       utsWriteBearer === undefined &&
-      !procedures.some(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure))
+      utsPrepareBearer === undefined &&
+      !procedures.some(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure)) &&
+      !procedures.includes('prepareSession')
     ) {
       await next();
       return;
@@ -108,18 +144,6 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       if (userId === undefined) {
         return buildTrpcErrorResponse(401, 'Authentication required', call.procedure);
       }
-      let access: AccessibleCloudAgentSession;
-      try {
-        access = await requireCurrentSessionAccess({
-          env: c.env,
-          kiloUserId: userId,
-          cloudAgentSessionId: sessionId,
-          expectedOrganizationId: c.get('utsSessionReaderOrganizationId'),
-        });
-      } catch (error) {
-        const response = projectSessionAccessHttpError(error);
-        return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
-      }
       const requiresBalance = BALANCE_REQUIRED_MUTATIONS.has(call.procedure);
       let modelId: string | undefined;
       if (call.procedure === 'sendMessageV2') {
@@ -129,30 +153,137 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         // A slash command can select a different model from the request's model.
         if (!('payload' in send.data)) modelId = send.data.model;
       }
-      const admission = await validateUtsWriteAdmission({
+
+      const expectedOrganizationId = c.get('utsSessionReaderOrganizationId');
+      const accessResultPromise = requireCurrentSessionAccess({
+        env: c.env,
+        kiloUserId: userId,
+        cloudAgentSessionId: sessionId,
+        expectedOrganizationId,
+      }).then(
+        access => ({ ok: true as const, access }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
+      const admissionParams = {
         env: c.env,
         bearer: utsWriteBearer,
         cloudAgentSessionId: sessionId,
-        organizationId: access.organizationId,
         requiresBalance,
         modelId,
-      });
-      if (!admission.success) {
-        return buildTrpcErrorResponse(admission.status, admission.message, call.procedure);
+      };
+      const runWriteAdmission = (organizationId: string | null) =>
+        validateUtsWriteAdmission({
+          ...admissionParams,
+          organizationId,
+        }).then(
+          admission => admission,
+          () => ({
+            success: false as const,
+            status: 503 as const,
+            message: 'Cloud Agent write admission is unavailable',
+          })
+        );
+
+      let access: AccessibleCloudAgentSession;
+      if (expectedOrganizationId !== undefined) {
+        const admissionResultPromise = runWriteAdmission(expectedOrganizationId);
+        const [accessResult, admission] = await Promise.all([
+          accessResultPromise,
+          admissionResultPromise,
+        ]);
+        if (!accessResult.ok) {
+          const response = projectSessionAccessHttpError(accessResult.error);
+          return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
+        }
+        if (!admission.success) {
+          return buildTrpcErrorResponse(admission.status, admission.message, call.procedure);
+        }
+        access = accessResult.access;
+      } else {
+        const accessResult = await accessResultPromise;
+        if (!accessResult.ok) {
+          const response = projectSessionAccessHttpError(accessResult.error);
+          return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
+        }
+        access = accessResult.access;
+        const admission = await runWriteAdmission(access.organizationId);
+        if (!admission.success) {
+          return buildTrpcErrorResponse(admission.status, admission.message, call.procedure);
+        }
       }
+
       if (modelId !== undefined) c.set('utsAdmittedModelId', modelId);
-      c.set('validatedSessionAccess', {
+      const validatedAccess: ValidatedSessionAccess = {
         kiloUserId: userId,
         cloudAgentSessionId: sessionId,
         ...access,
-      });
+      };
+      c.set('validatedSessionAccess', validatedAccess);
+      await withValidatedSessionAccessCache([validatedAccess], () => next());
+      return;
+    }
+
+    const cloudAgentAuthority = c.get('cloudAgentAuthority');
+    if (utsPrepareBearer !== undefined) {
+      const [call] = parsed.calls;
+      if (
+        cloudAgentAuthority === undefined &&
+        call !== undefined &&
+        parsed.calls.length === 1 &&
+        requiresPrepareSessionInitiationBalance(call)
+      ) {
+        const organizationId = extractBalanceRequestScope(call.procedure, call.input).orgId;
+        const expectedOrganizationId = c.get('utsSessionReaderOrganizationId');
+        if (!sameOrganizationId(expectedOrganizationId, organizationId)) {
+          return buildTrpcErrorResponse(
+            403,
+            'Organization does not match the credential',
+            call.procedure
+          );
+        }
+        // A slash command can select a different model from the request's model.
+        const commandInitialPayload =
+          isRecord(call.input) &&
+          isRecord(call.input.initialPayload) &&
+          call.input.initialPayload.type === 'command';
+        const modelId =
+          !commandInitialPayload && isRecord(call.input) && typeof call.input.model === 'string'
+            ? call.input.model
+            : undefined;
+        const result = await validateUtsPrepareAdmission({
+          env: c.env,
+          bearer: utsPrepareBearer,
+          organizationId: organizationId ?? null,
+          requiresBalance: true,
+          modelId,
+        }).then(
+          admission => admission,
+          () => ({
+            success: false as const,
+            status: 503 as const,
+            message: 'Cloud Agent write admission is unavailable',
+          })
+        );
+        if (!result.success) {
+          logger
+            .withFields({ status: result.status, procedure: call.procedure })
+            .warn('Pre-flight balance validation failed');
+          return buildTrpcErrorResponse(result.status, result.message, call.procedure);
+        }
+      }
       await next();
       return;
     }
 
-    const balanceCalls = parsed.calls.filter(call =>
-      BALANCE_REQUIRED_MUTATIONS.has(call.procedure)
+    const balanceCalls = parsed.calls.filter(
+      call =>
+        BALANCE_REQUIRED_MUTATIONS.has(call.procedure) ||
+        (cloudAgentAuthority === undefined && requiresPrepareSessionInitiationBalance(call))
     );
+    if (balanceCalls.length === 0) {
+      await next();
+      return;
+    }
     // Procedures that own their own balance check are excluded from the
     // middleware charge but still count for authorization/classification.
     const billedCalls = balanceCalls.filter(
@@ -162,6 +293,25 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
+      // Preparation carries the prepare action beside the user credential, so its
+      // free/BYOK balance skip needs that verified action before admission.
+      let actionWorkload: string | undefined;
+      if (
+        !parsed.isBatch &&
+        parsed.calls.length === 1 &&
+        parsed.calls[0]?.procedure === 'prepareSession'
+      ) {
+        const actionCredential = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+        if (actionCredential !== undefined) {
+          const action = await verifyServiceToken(
+            c.env,
+            actionCredential,
+            INTERNAL_PROCEDURES.prepareSession,
+            requestContext(c)
+          );
+          if (action.ok) actionWorkload = action.workload;
+        }
+      }
       const bypass = await decideBalanceBypass({
         site: 'balance',
         procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
@@ -171,6 +321,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         userId: c.get('userId'),
         authToken: c.get('authToken'),
         delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
+        actionWorkload,
       });
       if (bypass.kind === 'legacy' && !bypass.admitted) {
         logger
@@ -202,7 +353,11 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     if (!authToken || !userId) {
       return buildTrpcErrorResponse(401, 'Missing auth token', procedureLabel);
     }
-    const cloudAgentAuthority = c.get('cloudAgentAuthority');
+    const hostedTenant = c.get('hostedTenant');
+    const tenant = effectiveHostedTenant({
+      hostedTenant,
+      legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
+    });
 
     const validationCache = new Map<string, Promise<BalanceOnlyResult>>();
     const validateScope = (
@@ -218,9 +373,201 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       return pending;
     };
 
-    let validatedSessionAccess: ValidatedSessionAccess | undefined;
-    let sessionAccessCount = 0;
+    const spawnContextCache = new Map<string, Promise<string>>();
+    const parentTokenFor = (authority: CloudAgentAuthority): Promise<string> => {
+      const key = JSON.stringify(authority);
+      const cached = spawnContextCache.get(key);
+      if (cached) return cached;
+      const pending = (async () => {
+        const context = await Promise.resolve(
+          getWorkspaceStub(c.env, userId, authority.parentSessionId).getSpawnContext(authority)
+        );
+        return workspaceSpawnContextSchema.pick({ token: true }).parse(context).token;
+      })();
+      spawnContextCache.set(key, pending);
+      return pending;
+    };
 
+    type SessionAccessResult =
+      | {
+          ok: true;
+          access: AccessibleCloudAgentSession;
+          cloudAgentSessionId: string;
+        }
+      | { ok: false; error: unknown };
+
+    type BalanceOutcome =
+      | { ok: true }
+      | {
+          ok: false;
+          failure:
+            | { kind: 'balance'; result: Extract<BalanceOnlyResult, { success: false }> }
+            | { kind: 'throw'; error: unknown };
+        };
+
+    type CallFailure =
+      | { kind: 'sessionAccess'; error: unknown }
+      | { kind: 'parentToken'; error: unknown }
+      | { kind: 'balance'; result: Extract<BalanceOnlyResult, { success: false }> }
+      | { kind: 'throw'; error: unknown };
+
+    type CallOutcome =
+      | {
+          ok: true;
+          sessionAccess?: {
+            cloudAgentSessionId: string;
+            access: AccessibleCloudAgentSession;
+          };
+        }
+      | { ok: false; failure: CallFailure };
+
+    type PreparedCall = {
+      call: { procedure: string; input: unknown };
+      authority: CloudAgentAuthority | undefined;
+      scope: ReturnType<typeof extractBalanceRequestScope>;
+      sessionScoped: boolean;
+    };
+
+    const balanceFailureOf = (outcome: BalanceOutcome): CallFailure | undefined => {
+      if (outcome.ok) return undefined;
+      return outcome.failure.kind === 'balance'
+        ? { kind: 'balance', result: outcome.failure.result }
+        : { kind: 'throw', error: outcome.failure.error };
+    };
+
+    const checkBalance = async (
+      token: string,
+      orgId: string | undefined,
+      tokenScope: 'user' | 'parent'
+    ): Promise<BalanceOutcome> => {
+      try {
+        const result = await validateScope(token, orgId, tokenScope);
+        if (result.success) return { ok: true };
+        return { ok: false, failure: { kind: 'balance', result } };
+      } catch (error) {
+        return { ok: false, failure: { kind: 'throw', error } };
+      }
+    };
+
+    const sessionAccessCache = new Map<string, Promise<SessionAccessResult>>();
+    const startSessionAccess = (
+      cloudAgentSessionId: string,
+      expectedOrganizationId: string | null | undefined
+    ): Promise<SessionAccessResult> => {
+      // Keep absent, null, and organization-scoped expectations distinct while treating
+      // organization IDs case-insensitively.
+      const scopeKey =
+        expectedOrganizationId === undefined
+          ? 'undefined'
+          : expectedOrganizationId === null
+            ? 'null'
+            : `org:${canonicalOrganizationId(expectedOrganizationId)}`;
+      const key = `${cloudAgentSessionId}\0${scopeKey}`;
+      const cached = sessionAccessCache.get(key);
+      if (cached) return cached;
+      const pending = requireCurrentSessionAccess({
+        env: c.env,
+        kiloUserId: userId,
+        cloudAgentSessionId,
+        // A hosted CLI credential is bound to its verified personal tenant, so the session
+        // must be personal before any balance lookup or queue admission.
+        expectedOrganizationId,
+      }).then(
+        access => ({ ok: true as const, access, cloudAgentSessionId }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
+      sessionAccessCache.set(key, pending);
+      return pending;
+    };
+
+    const evaluateCall = (prepared: PreparedCall): Promise<CallOutcome> => {
+      const { authority, scope, sessionScoped } = prepared;
+      const accessPromise =
+        sessionScoped && scope.sessionId
+          ? startSessionAccess(
+              scope.sessionId,
+              authority !== undefined
+                ? authority.organizationId
+                : tenant !== undefined
+                  ? tenant.organizationId
+                  : scope.orgId
+            )
+          : undefined;
+
+      if (authority !== undefined) {
+        const parentPromise = parentTokenFor(authority).then(
+          token =>
+            checkBalance(token, authority.organizationId ?? undefined, 'parent').then(outcome => ({
+              kind: 'balance' as const,
+              outcome,
+            })),
+          (error: unknown) => ({ kind: 'tokenError' as const, error })
+        );
+
+        if (accessPromise === undefined) {
+          return parentPromise.then((parent): CallOutcome => {
+            if (parent.kind === 'tokenError') {
+              return { ok: false, failure: { kind: 'parentToken', error: parent.error } };
+            }
+            const balanceFailure = balanceFailureOf(parent.outcome);
+            return balanceFailure ? { ok: false, failure: balanceFailure } : { ok: true };
+          });
+        }
+
+        return Promise.all([accessPromise, parentPromise]).then(([access, parent]): CallOutcome => {
+          if (!access.ok) {
+            return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };
+          }
+          if (parent.kind === 'tokenError') {
+            return { ok: false, failure: { kind: 'parentToken', error: parent.error } };
+          }
+          const balanceFailure = balanceFailureOf(parent.outcome);
+          if (balanceFailure) return { ok: false, failure: balanceFailure };
+          return {
+            ok: true,
+            sessionAccess: {
+              cloudAgentSessionId: access.cloudAgentSessionId,
+              access: access.access,
+            },
+          };
+        });
+      }
+
+      if (accessPromise !== undefined) {
+        return accessPromise.then(async (access): Promise<CallOutcome> => {
+          if (!access.ok) {
+            return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };
+          }
+          const balanceOutcome = await checkBalance(
+            authToken,
+            access.access.organizationId ?? undefined,
+            'user'
+          );
+          const balanceFailure = balanceFailureOf(balanceOutcome);
+          if (balanceFailure) return { ok: false, failure: balanceFailure };
+          return {
+            ok: true,
+            sessionAccess: {
+              cloudAgentSessionId: access.cloudAgentSessionId,
+              access: access.access,
+            },
+          };
+        });
+      }
+
+      return checkBalance(
+        authToken,
+        tenant !== undefined ? (tenant.organizationId ?? undefined) : scope.orgId,
+        'user'
+      ).then((balanceOutcome): CallOutcome => {
+        const balanceFailure = balanceFailureOf(balanceOutcome);
+        return balanceFailure ? { ok: false, failure: balanceFailure } : { ok: true };
+      });
+    };
+
+    // Validate every call synchronously before starting any database, Durable
+    // Object, or balance I/O.
+    const preparedCalls: PreparedCall[] = [];
     for (const call of billedCalls) {
       if (!isRecord(call.input)) {
         return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
@@ -230,80 +577,111 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         cloudAgentAuthority !== undefined && call.procedure === 'sendMessageV2'
           ? cloudAgentAuthority
           : undefined;
-      const scopedFollowUp = authority !== undefined;
       if (authority !== undefined && userId !== authority.ownerId) {
         return buildTrpcErrorResponse(403, 'Cloud Agent parent binding mismatch', call.procedure);
       }
 
       const scope = extractBalanceRequestScope(call.procedure, call.input);
-      let orgId = scope.orgId;
-
-      if (SESSION_SCOPED_MUTATIONS.has(call.procedure)) {
-        if (!scope.sessionId) {
-          return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
-        }
-
-        try {
-          const access = await requireCurrentSessionAccess({
-            env: c.env,
-            kiloUserId: userId,
-            cloudAgentSessionId: scope.sessionId,
-            expectedOrganizationId: authority === undefined ? orgId : authority.organizationId,
-          });
-          sessionAccessCount += 1;
-          validatedSessionAccess = {
-            kiloUserId: userId,
-            cloudAgentSessionId: scope.sessionId,
-            ...access,
-          };
-          orgId = access.organizationId ?? undefined;
-        } catch (error) {
-          const response = projectSessionAccessHttpError(error);
-          return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
-        }
+      const sessionScoped = SESSION_SCOPED_MUTATIONS.has(call.procedure);
+      if (sessionScoped && !scope.sessionId) {
+        return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
       }
-
-      let token = authToken;
-      if (authority !== undefined) {
-        try {
-          token = workspaceSpawnContextSchema
-            .pick({ token: true })
-            .parse(
-              await Promise.resolve(
-                getWorkspaceStub(c.env, userId, authority.parentSessionId).getSpawnContext(
-                  authority
-                )
-              )
-            ).token;
-        } catch (error) {
-          const denied =
-            error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+      if (tenant !== undefined && !sessionScoped && authority === undefined) {
+        const requestedOrganizationId = scope.orgId ?? null;
+        const boundOrganizationId =
+          tenant.organizationId === null ? null : tenant.organizationId.toLowerCase();
+        const matches =
+          requestedOrganizationId === null
+            ? boundOrganizationId === null
+            : boundOrganizationId !== null &&
+              requestedOrganizationId.toLowerCase() === boundOrganizationId;
+        if (!matches) {
           return buildTrpcErrorResponse(
-            denied ? 403 : 503,
-            denied
-              ? 'Cloud Agent parent authorization unavailable'
-              : 'Cloud Agent parent authorization is temporarily unavailable',
+            403,
+            'Credential is bound to another organization',
             call.procedure
           );
         }
-        orgId = authority.organizationId ?? undefined;
       }
+      preparedCalls.push({ call, authority, scope, sessionScoped });
+    }
 
-      const validationResult = await validateScope(
-        token,
-        orgId,
-        scopedFollowUp ? 'parent' : 'user'
+    let validatedSessionAccess: ValidatedSessionAccess | undefined;
+    let sessionAccessCount = 0;
+    const validatedSessionAccessBySessionId = new Map<string, ValidatedSessionAccess>();
+
+    for (
+      let chunkStart = 0;
+      chunkStart < preparedCalls.length;
+      chunkStart += MAX_CONCURRENT_CALL_VALIDATIONS
+    ) {
+      const chunk = preparedCalls.slice(chunkStart, chunkStart + MAX_CONCURRENT_CALL_VALIDATIONS);
+      const outcomes = await Promise.all(
+        chunk.map(async prepared => ({
+          call: prepared.call,
+          outcome: await evaluateCall(prepared),
+        }))
       );
-      if (!validationResult.success) {
-        logger
-          .withFields({ status: validationResult.status, procedure: call.procedure })
-          .warn('Pre-flight balance validation failed');
 
-        return buildTrpcErrorResponse(
-          validationResult.status,
-          validationResult.message,
-          call.procedure
-        );
+      for (const { call, outcome } of outcomes) {
+        if (outcome.ok) {
+          if (outcome.sessionAccess) {
+            sessionAccessCount += 1;
+            validatedSessionAccess = {
+              kiloUserId: userId,
+              cloudAgentSessionId: outcome.sessionAccess.cloudAgentSessionId,
+              ...outcome.sessionAccess.access,
+            };
+            validatedSessionAccessBySessionId.set(
+              outcome.sessionAccess.cloudAgentSessionId,
+              validatedSessionAccess
+            );
+          }
+          continue;
+        }
+
+        const failure = outcome.failure;
+        switch (failure.kind) {
+          case 'sessionAccess': {
+            if (hostedTenant !== undefined) {
+              const refused =
+                failure.error instanceof TRPCError && failure.error.code === 'FORBIDDEN';
+              logger
+                .withFields({
+                  event: refused
+                    ? 'cloud_agent_next_hosted_cli_send_refused'
+                    : 'cloud_agent_next_hosted_cli_send_failed',
+                  reason: refused ? 'session_access_denied' : 'session_access_unavailable',
+                })
+                .warn('Hosted CLI send was not admitted');
+            }
+            const response = projectSessionAccessHttpError(failure.error);
+            return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
+          }
+          case 'parentToken': {
+            const denied =
+              failure.error instanceof Error &&
+              failure.error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+            return buildTrpcErrorResponse(
+              denied ? 403 : 503,
+              denied
+                ? 'Cloud Agent parent authorization unavailable'
+                : 'Cloud Agent parent authorization is temporarily unavailable',
+              call.procedure
+            );
+          }
+          case 'balance':
+            logger
+              .withFields({ status: failure.result.status, procedure: call.procedure })
+              .warn('Pre-flight balance validation failed');
+            return buildTrpcErrorResponse(
+              failure.result.status,
+              failure.result.message,
+              call.procedure
+            );
+          case 'throw':
+            throw failure.error;
+        }
       }
     }
 
@@ -313,6 +691,8 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       c.set('validatedSessionAccess', validatedSessionAccess);
     }
 
-    await next();
+    await withValidatedSessionAccessCache([...validatedSessionAccessBySessionId.values()], () =>
+      next()
+    );
   }
 );

@@ -18,6 +18,15 @@ export type ExpoPushMessage = ExpoServerPushMessage & { threadId?: string };
 export type TicketTokenPair = {
   ticketId: string;
   token: string;
+  /** The push-token row the send observed; absent on messages queued before versioning. */
+  registrationId?: string;
+  /** That row's `updated_at` as epoch text, so stale cleanup deletes only this version. */
+  registrationUpdatedAt?: string;
+};
+
+/** Queue envelope for receipt checks; the single source of truth for producer and consumer. */
+export type ReceiptCheckMessage = {
+  ticketTokenPairs: TicketTokenPair[];
 };
 
 export type PushTicketError = {
@@ -40,6 +49,8 @@ export type SendResult = {
 
 export type ReceiptCheckResult = {
   staleTokens: string[];
+  /** The full pairs Expo reported stale, carrying their registration versions. */
+  staleRegistrations: TicketTokenPair[];
   receiptErrors: PushReceiptError[];
 };
 
@@ -171,14 +182,16 @@ export async function checkPushReceipts(
   ticketTokenPairs: TicketTokenPair[],
   accessToken: string
 ): Promise<ReceiptCheckResult> {
-  if (ticketTokenPairs.length === 0) return { staleTokens: [], receiptErrors: [] };
+  if (ticketTokenPairs.length === 0)
+    return { staleTokens: [], staleRegistrations: [], receiptErrors: [] };
 
   const expo = new Expo({ accessToken });
   const ticketIds = ticketTokenPairs.map(p => p.ticketId);
   const chunks = expo.chunkPushNotificationReceiptIds(ticketIds);
 
-  const ticketToToken = new Map(ticketTokenPairs.map(p => [p.ticketId, p.token]));
+  const ticketToPair = new Map(ticketTokenPairs.map(p => [p.ticketId, p]));
   const staleTokens: string[] = [];
+  const staleRegistrations: TicketTokenPair[] = [];
   const receiptErrors: PushReceiptError[] = [];
 
   for (const chunk of chunks) {
@@ -187,13 +200,16 @@ export async function checkPushReceipts(
 
     for (const [ticketId, receipt] of Object.entries(receipts)) {
       if (receipt.status === 'error' && receipt.details?.error === 'DeviceNotRegistered') {
-        const token = ticketToToken.get(ticketId);
-        if (token) staleTokens.push(token);
+        const pair = ticketToPair.get(ticketId);
+        if (pair) {
+          staleTokens.push(pair.token);
+          staleRegistrations.push(pair);
+        }
       } else if (receipt.status === 'error') {
         receiptErrors.push({ ticketId, errorCode: receipt.details?.error });
       }
     }
   }
 
-  return { staleTokens, receiptErrors };
+  return { staleTokens, staleRegistrations, receiptErrors };
 }

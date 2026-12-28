@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   estimateRequestCostUsd,
   benchmarkPairKey,
@@ -14,7 +13,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -24,18 +23,23 @@ import {
   listReadyCurrentProfilesForEntries,
   savePolicyComputed,
 } from './db';
+import { formatError } from './error-log';
 import { catalogCandidatePrices, fetchBenchmarkModelCatalog } from './platform-models';
+import { hasMeasuringRun } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
-import { computeEngineIdentity } from './run';
+import { currentProfileContextFromConfig } from './profiles';
 import {
   PLATFORM_SUBSCRIPTION_OWNER,
   loadSubscriptionSnapshot,
   snapshotPairs,
 } from './subscriptions';
-import { isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
+import { caseSplitForId, isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
 import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
+import { dropIneligibleAgenticResults, pairsMissingProbeResults } from './probe/eligibility';
+import { routingTablePolicyKnobs, shrinkRouteAccuracy } from './routing-table-builder';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
 export const ACCURACY_NOISE_BAND_GRID = [0, 0.02, 0.05, 0.08, 0.1] as const;
@@ -55,11 +59,6 @@ export type ThresholdOptimization = {
   evidence: string;
 };
 
-/** Same deterministic train/held-out split the offline sweep uses. */
-export function caseSplitForId(caseId: string): 'train' | 'heldOut' {
-  return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
-}
-
 type GridPoint = {
   minAccuracy: number;
   accuracyNoiseBand: number;
@@ -76,6 +75,9 @@ type GridPoint = {
 export function optimizeThresholdPolicy(params: {
   router: AutoRouter;
   referencePolicy: { minAccuracy: number; accuracyNoiseBand: number };
+  // Same shrinkage formula and k as buildRoutingTable, applied on the train
+  // split only: the train-only prior avoids leaking held-out cases into evaluation.
+  accuracyShrinkK?: number;
   pairs: OfflineSweep['pairs'];
   profile: ProductionTokenProfile | null;
   pricing: ReadonlyMap<string, CandidatePricing | null>;
@@ -84,7 +86,9 @@ export function optimizeThresholdPolicy(params: {
     ...pair,
     results: pair.results.map(result => ({ ...result, split: caseSplitForId(result.caseId) })),
   }));
-  const expectedRoutes = new Set(splitPairs[0]?.results.map(result => result.routeKey) ?? []);
+  // Probe-ineligible pairs are absent from the agentic routes only, so coverage
+  // is per route: every pair present on a route must cover that route's exact
+  // case set, but no pair must be present on every route.
   const supportByRoute = new Map<string, string>();
   for (const pair of splitPairs) {
     const casesByRoute = new Map<string, string[]>();
@@ -96,10 +100,6 @@ export function optimizeThresholdPolicy(params: {
         casesByRoute.set(result.routeKey, cases);
       }
       cases.push(JSON.stringify([result.split, result.caseId, result.rep]));
-    }
-    if (casesByRoute.size !== expectedRoutes.size) return null;
-    for (const route of expectedRoutes) {
-      if (!casesByRoute.has(route)) return null;
     }
     for (const [route, cases] of casesByRoute) {
       if (new Set(cases).size !== cases.length) return null;
@@ -159,6 +159,33 @@ export function optimizeThresholdPolicy(params: {
     return null;
   }
 
+  const routeCandidates = [...byRoute.values()];
+  const trainCandidatesByRoute = shrinkRouteAccuracy(
+    routeCandidates.map(candidates =>
+      [...candidates.values()].flatMap(entry =>
+        entry.train &&
+        entry.train.cases > 0 &&
+        entry.train.accuracy !== null &&
+        entry.train.avgCostUsd !== null
+          ? [
+              {
+                model: entry.train.model,
+                variant: entry.train.variant,
+                accuracy: entry.train.accuracy,
+                cases: entry.train.cases,
+                avgCostUsd: entry.train.avgCostUsd,
+                p50LatencyMs: entry.train.p50LatencyMs,
+                p50TtftMs: entry.train.p50TtftMs,
+                pricing: params.pricing.get(entry.train.model) ?? null,
+              },
+            ]
+          : []
+      )
+    ),
+    params.accuracyShrinkK ?? 0
+  );
+  if (trainCandidatesByRoute.some(trainCandidates => trainCandidates.length === 0)) return null;
+
   const points: GridPoint[] = [];
   const thresholds = new Set([...MIN_ACCURACY_GRID, params.referencePolicy.minAccuracy]);
   const noiseBands = new Set([
@@ -171,28 +198,8 @@ export function optimizeThresholdPolicy(params: {
       let costSum = 0;
       let cases = 0;
       let routes = 0;
-      for (const candidates of byRoute.values()) {
-        const trainCandidates = [...candidates.values()].flatMap(entry =>
-          entry.train &&
-          entry.train.cases > 0 &&
-          entry.train.accuracy !== null &&
-          entry.train.avgCostUsd !== null
-            ? [
-                {
-                  model: entry.train.model,
-                  variant: entry.train.variant,
-                  accuracy: entry.train.accuracy,
-                  cases: entry.train.cases,
-                  avgCostUsd: entry.train.avgCostUsd,
-                  p50LatencyMs: entry.train.p50LatencyMs,
-                  p50TtftMs: entry.train.p50TtftMs,
-                  pricing: params.pricing.get(entry.train.model) ?? null,
-                },
-              ]
-            : []
-        );
-        if (trainCandidates.length === 0) return null;
-        const pick = rankCandidates(trainCandidates, minAccuracy, {
+      for (const [index, candidates] of routeCandidates.entries()) {
+        const pick = rankCandidates(trainCandidatesByRoute[index] ?? [], minAccuracy, {
           profile: params.profile,
           accuracyNoiseBand,
         })[0];
@@ -281,19 +288,20 @@ export async function fetchProductionAutoMetrics(
   ctx?: SecretsExecutionContext
 ): Promise<ProductionAutoMetrics | null> {
   try {
-    // The route reads a bearer either way: production pins an STS
-    // `web:auto-routing.production-profile.read` token; elsewhere `WEB_INTERNAL_AUTH` selects it
-    // or the internal secret.
+    // The route reads a bearer either way: production and the local stack send an STS
+    // `web:auto-routing.production-profile.read` token; any other development deployment sends
+    // the internal secret.
     const url = `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`;
     const credential = await webInternalCredential(
-      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+      webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
       {
         header: 'authorization',
         secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
         format: secret => `Bearer ${secret}`,
       },
-      url
+      url,
+      { brokerProof: () => stsBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') return null;
     const response = await fetch(url, {
@@ -316,7 +324,7 @@ export async function fetchProductionAutoMetrics(
     console.warn(
       JSON.stringify({
         event: 'production_auto_metrics_failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
     return null;
@@ -371,7 +379,7 @@ export async function reevaluateSystemOptimalSettings(
         JSON.stringify({
           event: 'system_optimal_thresholds_skipped',
           router,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
       return null;
@@ -404,11 +412,7 @@ async function optimizeRegistryThresholds(
   router: AutoRouter,
   profile: ProductionTokenProfile | null
 ): Promise<ThresholdOptimization | null> {
-  const current = {
-    router,
-    engineIdentity: computeEngineIdentity('decider', router),
-    repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-  };
+  const current = currentProfileContextFromConfig(config);
   const catalog = await fetchBenchmarkModelCatalog(env);
   const desired = snapshotPairs(
     await loadSubscriptionSnapshot(env.BENCH_DB, router, PLATFORM_SUBSCRIPTION_OWNER),
@@ -416,23 +420,33 @@ async function optimizeRegistryThresholds(
   );
   const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, desired);
   const readyEntries = readyRows
-    .filter((row): row is typeof row & { run_id: string } => Boolean(row.run_id))
+    .filter((row): row is typeof row & { run_id: string } => hasMeasuringRun(row.run_id))
     .map(row => ({
       entry: { model: row.model, variant: variantFromStorage(row.variant) },
       runId: row.run_id,
     }));
   if (readyEntries.length === 0) return null;
   const policy = resolveEffectivePolicy(config);
+  const knobs = routingTablePolicyKnobs(config, router);
+  const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
+  const [ineligible, results] = await Promise.all([
+    probesActive
+      ? pairsMissingProbeResults(env.BENCH_DB, {
+          entries: readyEntries,
+          revision: PROBE_REVISION,
+        })
+      : Promise.resolve(new Set<string>()),
+    getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
+  ]);
+  const pairs = dropIneligibleAgenticResults(results, ineligible);
   return optimizeThresholdPolicy({
     router,
     referencePolicy: {
-      minAccuracy: Math.min(
-        1,
-        policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-      ),
-      accuracyNoiseBand: policy.accuracyNoiseBand,
+      minAccuracy: knobs.minAccuracy,
+      accuracyNoiseBand: knobs.accuracyNoiseBand,
     },
-    pairs: await getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
+    accuracyShrinkK: policy.accuracyShrinkK,
+    pairs,
     profile,
     pricing: catalogCandidatePrices(catalog),
   });

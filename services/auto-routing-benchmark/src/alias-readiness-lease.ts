@@ -1,11 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
+import { ALIAS_READINESS_LEASE_ID } from './scheduler-dispatch-lock.js';
 
-/**
- * Dedicated `scheduler_dispatch_lock` row of the alias-promotion readiness fence. Rows 1-3
- * belong to dispatch passes, run initialization and a deploy's intent; this row is only ever
- * written by the promotion that holds it, so neither side waits on the other's token.
- */
-export const ALIAS_READINESS_LEASE_ID = 4;
+export { ALIAS_READINESS_LEASE_ID };
 
 /**
  * SQLite's own clock in epoch milliseconds. It is read once per publication, before the
@@ -15,6 +11,14 @@ export const ALIAS_READINESS_LEASE_ID = 4;
  */
 export const ALIAS_READINESS_DB_NOW_MS_SQL = `CAST(unixepoch('subsec') * 1000 AS INTEGER)`;
 
+const FENCE_PREFIX = `NOT EXISTS (
+  SELECT 1 FROM scheduler_dispatch_lock
+  WHERE id = ${ALIAS_READINESS_LEASE_ID}
+    AND token IS NOT NULL
+    AND lease_until > `;
+const FENCE_SUFFIX = `
+)`;
+
 /**
  * True while no unexpired readiness lease is held, as of a fixed cutoff bound to `?1`. A null
  * token is a released row and an expired lease is one nobody holds, so both admit.
@@ -23,12 +27,7 @@ export const ALIAS_READINESS_DB_NOW_MS_SQL = `CAST(unixepoch('subsec') * 1000 AS
  * the whole batch: the conservative direction, because the promotion's readiness scan cannot
  * have seen this publication. A lease expired before the cutoff admits the whole batch.
  */
-export const ALIAS_READINESS_CLEAR_SQL = `NOT EXISTS (
-  SELECT 1 FROM scheduler_dispatch_lock
-  WHERE id = ${ALIAS_READINESS_LEASE_ID}
-    AND token IS NOT NULL
-    AND lease_until > ?1
-)`;
+export const ALIAS_READINESS_CLEAR_SQL = `${FENCE_PREFIX}?1${FENCE_SUFFIX}`;
 
 /** The one clock read a publication makes before its batch. */
 export function aliasReadinessSampleClockStatement(db: D1Database): D1PreparedStatement {
@@ -37,12 +36,7 @@ export function aliasReadinessSampleClockStatement(db: D1Database): D1PreparedSt
 
 /** {@link ALIAS_READINESS_CLEAR_SQL} for a drizzle WHERE clause, bound to the sampled cutoff. */
 export function aliasReadinessClearSql(nowMs: number): SQL {
-  return sql`NOT EXISTS (
-    SELECT 1 FROM scheduler_dispatch_lock
-    WHERE id = ${ALIAS_READINESS_LEASE_ID}
-      AND token IS NOT NULL
-      AND lease_until > ${nowMs}
-  )`;
+  return sql`${sql.raw(FENCE_PREFIX)}${nowMs}${sql.raw(FENCE_SUFFIX)}`;
 }
 
 /** The single-row read a publication batches first: `free` is 1 while it may publish. */

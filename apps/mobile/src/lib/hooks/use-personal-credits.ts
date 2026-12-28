@@ -2,8 +2,9 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
+import { creditDeductionHistoryQueryFn } from '@/lib/credits/credit-deduction-history-read';
 import { creditGrantHistoryQueryFn } from '@/lib/credits/credit-grant-history-read';
-import { type CreditPurchaseEntry } from '@/lib/credits/credit-history';
+import { type CreditDeduction, type CreditPurchaseEntry } from '@/lib/credits/credit-history';
 import {
   hasRetentionBudget,
   stoppedAtRetentionBound,
@@ -18,17 +19,49 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type PersonalInvoice = RouterOutputs['user']['invoicesPage']['entries'][number];
 
 /**
- * The balance, its blocks, and the deductions the personal credit history
- * shows. The profile credits card reads the same key, so both surfaces share
- * one cache entry and the history opens on what the card already loaded.
+ * Build the deduction-history infinite-query options. The server pages by
+ * `(createdAt, id)` keyset cursor and reports `hasMore`, so page one starts
+ * without a cursor and each next page passes the cursor the server returned.
+ * A server that predates the procedure answers `NOT_FOUND` on page one, which
+ * the wrapper reads as an empty page so the rest of the history still renders.
  */
-export function usePersonalCreditBlocks(enabled: boolean) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.user.getCreditBlocks.queryOptions({}),
-    enabled,
-    ...SETTLE_WHILE_OFFLINE,
+function buildCreditDeductionHistoryQueryOptions(trpc: ReturnType<typeof useTRPC>) {
+  const options = trpc.user.getCreditDeductionHistory.infiniteQueryOptions(
+    {},
+    {
+      getNextPageParam: (lastPage, pages) =>
+        lastPage.hasMore && hasRetentionBudget(pages.length)
+          ? (lastPage.nextCursor ?? undefined)
+          : undefined,
+      ...SETTLE_WHILE_OFFLINE,
+    }
+  );
+  const queryFn = options.queryFn;
+  return withInfiniteRetention({
+    ...options,
+    queryFn: queryFn && creditDeductionHistoryQueryFn(queryFn),
   });
+}
+
+/** Cursor-paginated personal deductions, flattened across loaded pages. */
+export function useCreditDeductionHistory(enabled: boolean) {
+  const trpc = useTRPC();
+  const query = useInfiniteQuery({
+    ...buildCreditDeductionHistoryQueryOptions(trpc),
+    enabled,
+  });
+
+  const pages = query.data?.pages;
+  const deductions = useMemo<CreditDeduction[]>(
+    () => (pages ?? []).flatMap(page => page.deductions),
+    [pages]
+  );
+  const isRetentionLimited = stoppedAtRetentionBound(
+    pages?.length ?? 0,
+    pages?.at(-1)?.hasMore === true
+  );
+
+  return { query, deductions, hasMore: query.hasNextPage, isRetentionLimited };
 }
 
 /**

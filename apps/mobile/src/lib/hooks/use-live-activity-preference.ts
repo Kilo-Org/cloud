@@ -1,5 +1,8 @@
+import * as SecureStore from 'expo-secure-store';
 import { useSyncExternalStore } from 'react';
 
+import { readGatedValueForUpdate } from '@/lib/auth/secure-store-gated';
+import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import { setLiveActivityEnabledValue } from '@/lib/glanceable/live-activity-switch';
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { LIVE_ACTIVITY_KEY } from '@/lib/storage-keys';
@@ -18,11 +21,25 @@ function parseLiveActivityEnabled(raw: string | null): boolean {
   return raw !== 'false';
 }
 
+/**
+ * Read the stored switch the way a background press does: through the widget
+ * store's marker proof, so an item written with its class is readable while
+ * the device is locked and an absence is trusted only once the upgrade covers
+ * it. An unreadable answer leaves the value unconfirmed.
+ */
+function readStoredLiveActivityEnabled(): Promise<StoredValueRead> {
+  return readGatedValueForUpdate(
+    () => ({ getItemAsync: key => SecureStore.getItemAsync(key) }),
+    LIVE_ACTIVITY_KEY
+  );
+}
+
 const store = createSecureStorePreference<boolean>({
   key: LIVE_ACTIVITY_KEY,
   defaultValue: true,
   parse: parseLiveActivityEnabled,
   serialize: value => (value ? 'true' : 'false'),
+  read: readStoredLiveActivityEnabled,
 });
 
 // Mirror the persisted value into the React-Native-free holder the sink reads.
@@ -45,6 +62,20 @@ export function setLiveActivityEnabled(value: boolean) {
 /** The stored Live Activity value for callers with no React tree (the settings registry). */
 export function getLiveActivityEnabled(): boolean {
   return store.getRequested();
+}
+
+/**
+ * Await the stored switch and report whether its value was confirmed from
+ * storage. A locked keychain, a failed read, or an absence the upgrade marker
+ * does not yet cover resolves `false`; a caller gating an action must refuse
+ * unless this is `true`.
+ */
+export async function whenLiveActivityPreferenceLoaded(): Promise<boolean> {
+  await store.whenLoaded();
+  if (!store.getIsConfirmed()) {
+    await store.refresh();
+  }
+  return store.getIsConfirmed();
 }
 
 export function useLiveActivityPreference() {

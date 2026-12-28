@@ -32,29 +32,14 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import Link from 'next/link';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
+import {
+  KILO_PASS_BULK_CANCEL_MAX_EMAILS as MAX_EMAILS,
+  KILO_PASS_BULK_CANCEL_MAX_REASON_LENGTH as MAX_REASON_LENGTH,
+  type KiloPassBulkCancelResultRow as ResultRow,
+  type KiloPassBulkCancelResultStatus as BulkResultStatus,
+} from '@/lib/admin/kilo-pass-bulk-cancel';
 
-const MAX_EMAILS = 500;
-const MAX_REASON_LENGTH = 500;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-type BulkResultStatus =
-  | 'cancelled'
-  | 'cancelled_and_refunded'
-  | 'skipped_no_user'
-  | 'skipped_no_subscription'
-  | 'skipped_already_canceled'
-  | 'skipped_store_managed'
-  | 'error';
-
-type ResultRow = {
-  email: string;
-  userId: string | null;
-  status: BulkResultStatus;
-  refundedAmountCents: number | null;
-  balanceResetAmountUsd: number | null;
-  alreadyBlocked: boolean;
-  error: string | null;
-};
 
 function parseEmails(raw: string): { valid: string[]; invalid: string[] } {
   const tokens = raw
@@ -345,9 +330,15 @@ export function KiloPassBulkCancel() {
                                 </span>
                               ) : (row.status === 'cancelled' ||
                                   row.status === 'cancelled_and_refunded') &&
-                                row.alreadyBlocked ? (
+                                row.blockOutcome === 'already_blocked' ? (
                                 <span className="text-muted-foreground">
                                   Account was already blocked
+                                </span>
+                              ) : (row.status === 'cancelled' ||
+                                  row.status === 'cancelled_and_refunded') &&
+                                row.blockOutcome === 'superadmin_not_blocked' ? (
+                                <span className="text-muted-foreground">
+                                  Account is a superadmin and was not blocked
                                 </span>
                               ) : (
                                 ''

@@ -144,6 +144,72 @@ async function startAndStop(harness: ReturnType<typeof buildEngine>): Promise<vo
   harness.engine.stop();
 }
 
+type PendingUpload = {
+  uri: string;
+  resolve: (result: TranscribeRecordingResult) => void;
+};
+
+/**
+ * Build a session whose third rotation is held while preparing its successor,
+ * leaving the first two segment uploads in flight and one rotation pending.
+ */
+function buildPendingRotationHarness(): {
+  engine: ReturnType<typeof createGatewayVoiceInputEngine>;
+  events: RecordedEvent[];
+  pending: PendingUpload[];
+  recorders: FakeRecorder[];
+  releaseRotation: () => void;
+  rejectRotation: (error: Error) => void;
+} {
+  let sequence = 0;
+  const pending: PendingUpload[] = [];
+  const recorders: FakeRecorder[] = [];
+  const rotation: { release?: () => void; reject?: (error: Error) => void } = {};
+  const { engine, events } = buildEngine({
+    createRecorder: () => {
+      sequence += 1;
+      const recorder = makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+      recorders.push(recorder);
+      if (sequence === 4) {
+        recorder.prepareToRecordAsync.mockImplementation(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              rotation.release = resolve;
+              rotation.reject = reject;
+            })
+        );
+      }
+      return recorder;
+    },
+    segmentDurationMs: 30,
+    upload: async input =>
+      new Promise<TranscribeRecordingResult>(resolve => {
+        pending.push({ uri: input.recordingUri, resolve });
+      }),
+  });
+  return {
+    engine,
+    events,
+    pending,
+    recorders,
+    releaseRotation: () => {
+      rotation.release?.();
+    },
+    rejectRotation: (error: Error) => {
+      rotation.reject?.(error);
+    },
+  };
+}
+
+async function advanceToPendingRotation(): Promise<void> {
+  for (let i = 0; i < 3; i += 1) {
+    // eslint-disable-next-line no-await-in-loop -- each rotation enqueues one segment
+    await vi.advanceTimersByTimeAsync(30);
+    // eslint-disable-next-line no-await-in-loop -- let the rotation handoff settle
+    await settle();
+  }
+}
+
 beforeEach(() => {
   audioMock.getRecordingPermissionsAsync.mockReset();
   audioMock.requestRecordingPermissionsAsync.mockReset();
@@ -717,6 +783,7 @@ describe('progressive segment rotation', () => {
           return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
         },
         segmentDurationMs: 30,
+        maxConcurrentUploads: 1,
         upload: async input =>
           new Promise<TranscribeRecordingResult>(resolve => {
             pending.push({ uri: input.recordingUri, resolve });
@@ -733,7 +800,7 @@ describe('progressive segment rotation', () => {
       engine.stop();
       await settle();
 
-      // Uploads are serialized: only the first starts until it resolves.
+      // With maxConcurrentUploads 1 only the first starts until it resolves.
       expect(pending.map(entry => entry.uri)).toEqual(['file:///recordings/segment-1.m4a']);
 
       pending[0]?.resolve({ ok: true, text: 'one' });
@@ -767,6 +834,698 @@ describe('progressive segment rotation', () => {
         'result',
         'end',
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds concurrent uploads by default and starts queued segments as slots free', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const { engine, events } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      for (let i = 0; i < 4; i += 1) {
+        // eslint-disable-next-line no-await-in-loop -- each rotation enqueues one segment
+        await vi.advanceTimersByTimeAsync(30);
+        // eslint-disable-next-line no-await-in-loop -- let the rotation handoff settle
+        await settle();
+      }
+      // Four segments are queued but only three uploads may run at once.
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+        'file:///recordings/segment-3.m4a',
+      ]);
+
+      // stop() enqueues the fifth segment behind the full pool.
+      engine.stop();
+      await settle();
+      expect(pending).toHaveLength(3);
+
+      pending[0]?.resolve({ ok: true, text: 'one' });
+      await settle();
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+        'file:///recordings/segment-3.m4a',
+        'file:///recordings/segment-4.m4a',
+      ]);
+
+      pending[1]?.resolve({ ok: true, text: 'two' });
+      await settle();
+      expect(pending).toHaveLength(5);
+      expect(pending[4]?.uri).toBe('file:///recordings/segment-5.m4a');
+
+      pending[2]?.resolve({ ok: true, text: 'three' });
+      pending[3]?.resolve({ ok: true, text: 'four' });
+      pending[4]?.resolve({ ok: true, text: 'five' });
+      await settle();
+
+      const transcripts = events
+        .filter(entry => entry.event === 'result')
+        .map(entry => (entry.payload as VoiceInputNativeEvent['result']).results[0]?.transcript);
+      expect(transcripts).toEqual(['one', 'two', 'three', 'four', 'five']);
+      expect(events.at(-1)?.event).toBe('end');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clamps maxConcurrentUploads below one to a single in-flight upload', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const { engine } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        maxConcurrentUploads: 0,
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      await vi.advanceTimersByTimeAsync(30);
+      await settle();
+      engine.stop();
+      await settle();
+
+      expect(pending.map(entry => entry.uri)).toEqual(['file:///recordings/segment-1.m4a']);
+      pending[0]?.resolve({ ok: true, text: 'one' });
+      await settle();
+      pending[1]?.resolve({ ok: true, text: 'two' });
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses an upload slot and emits a result before a slow file deletion settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const pendingDelete: { resolve?: () => void } = {};
+      const deleteRecording = vi.fn((uri: string): Promise<void> => {
+        if (uri === 'file:///recordings/segment-1.m4a') {
+          return new Promise<void>(resolve => {
+            pendingDelete.resolve = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+      const { engine, events } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        deleteRecording,
+        maxConcurrentUploads: 2,
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      for (let i = 0; i < 3; i += 1) {
+        // eslint-disable-next-line no-await-in-loop -- each rotation enqueues one segment
+        await vi.advanceTimersByTimeAsync(30);
+        // eslint-disable-next-line no-await-in-loop -- let the rotation handoff settle
+        await settle();
+      }
+      // Two uploads are in flight and a third segment is queued behind them.
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+      ]);
+
+      pending[0]?.resolve({ ok: true, text: 'one' });
+      await settle();
+
+      // Segment 1's deletion is still pending, but its result landed and the
+      // freed slot already started the queued third segment.
+      expect(events.map(entry => entry.event)).toEqual(['start', 'result']);
+      expect(deleteRecording).toHaveBeenCalledWith('file:///recordings/segment-1.m4a');
+      expect(pendingDelete.resolve).toBeDefined();
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+        'file:///recordings/segment-3.m4a',
+      ]);
+
+      pendingDelete.resolve?.();
+      engine.abort();
+      pending[1]?.resolve({ ok: true, text: 'two' });
+      pending[2]?.resolve({ ok: true, text: 'three' });
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records a failure and discards queued segments before a slow file deletion settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const pendingDelete: { resolve?: () => void } = {};
+      const deleteRecording = vi.fn((uri: string): Promise<void> => {
+        if (uri === 'file:///recordings/segment-1.m4a') {
+          return new Promise<void>(resolve => {
+            pendingDelete.resolve = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+      const { engine, events } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        deleteRecording,
+        maxConcurrentUploads: 2,
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      for (let i = 0; i < 3; i += 1) {
+        // eslint-disable-next-line no-await-in-loop -- each rotation enqueues one segment
+        await vi.advanceTimersByTimeAsync(30);
+        // eslint-disable-next-line no-await-in-loop -- let the rotation handoff settle
+        await settle();
+      }
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+      ]);
+
+      // The first active segment fails while its file deletion is held open.
+      pending[0]?.resolve({ ok: false, isTimeout: false, isNetworkError: true });
+      await settle();
+
+      // The failure terminalized immediately and the queued segment never
+      // started, even though cleanup of the failed segment is still pending.
+      expect(events.map(entry => entry.event)).toEqual(['start', 'error', 'end']);
+      expect(deleteRecording).toHaveBeenCalledWith('file:///recordings/segment-1.m4a');
+      expect(deleteRecording).toHaveBeenCalledWith('file:///recordings/segment-3.m4a');
+      expect(pendingDelete.resolve).toBeDefined();
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+      ]);
+
+      // Settling the second active upload still does not start the queued one.
+      pending[1]?.resolve({ ok: true, text: 'two' });
+      await settle();
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+      ]);
+
+      pendingDelete.resolve?.();
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('emits concurrently completed segment results in recording order', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const { engine, events } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      await vi.advanceTimersByTimeAsync(30);
+      await settle();
+      await vi.advanceTimersByTimeAsync(30);
+      await settle();
+      engine.stop();
+      await settle();
+
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+        'file:///recordings/segment-3.m4a',
+      ]);
+
+      pending[1]?.resolve({ ok: true, text: 'second' });
+      await settle();
+      pending[2]?.resolve({ ok: true, text: 'third' });
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+
+      pending[0]?.resolve({ ok: true, text: 'first' });
+      await settle();
+
+      const transcripts = events
+        .filter(entry => entry.event === 'result')
+        .map(entry => (entry.payload as VoiceInputNativeEvent['result']).results[0]?.transcript);
+      expect(transcripts).toEqual(['first', 'second', 'third']);
+      expect(events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'result',
+        'result',
+        'end',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('emits an earlier in-flight result before terminalizing a later segment failure', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const { engine, events } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      await vi.advanceTimersByTimeAsync(30);
+      await settle();
+      engine.stop();
+      await settle();
+      expect(pending).toHaveLength(2);
+
+      // The later segment fails while the earlier one is still uploading.
+      pending[1]?.resolve({ ok: false, isTimeout: false, isNetworkError: true });
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+
+      pending[0]?.resolve({ ok: true, text: 'first words' });
+      await settle();
+
+      expect(events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'error',
+        'end',
+      ]);
+      const resultPayload = events[2]?.payload as VoiceInputNativeEvent['result'];
+      expect(resultPayload.results[0]?.transcript).toBe('first words');
+      const errorPayload = events[3]?.payload as VoiceInputNativeEvent['error'];
+      expect(errorPayload.error).toBe('gateway-unreachable');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('emits transcribing on stop after a later segment failure and drains the earlier result in order', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const { engine, events } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      await vi.advanceTimersByTimeAsync(30);
+      await settle();
+      await vi.advanceTimersByTimeAsync(30);
+      await settle();
+      expect(pending).toHaveLength(2);
+
+      // Segment 2 fails while segment 1 is still uploading and segment 3 is
+      // still recording.
+      pending[1]?.resolve({ ok: false, isTimeout: false, isNetworkError: true });
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual(['start']);
+
+      engine.stop();
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+      expect(pending).toHaveLength(2);
+
+      pending[0]?.resolve({ ok: true, text: 'first words' });
+      await settle();
+
+      expect(events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'error',
+        'end',
+      ]);
+      const resultPayload = events[2]?.payload as VoiceInputNativeEvent['result'];
+      expect(resultPayload.results[0]?.transcript).toBe('first words');
+      const errorPayload = events[3]?.payload as VoiceInputNativeEvent['error'];
+      expect(errorPayload.error).toBe('gateway-unreachable');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('emits transcribing on stop after a known failure without waiting for a pending rotation', async () => {
+    vi.useFakeTimers();
+    try {
+      const { engine, events, pending, releaseRotation } = buildPendingRotationHarness();
+      engine.start(START_OPTIONS);
+      await settle();
+      await advanceToPendingRotation();
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+      ]);
+
+      // Segment 2 fails while the third rotation is still held.
+      pending[1]?.resolve({ ok: false, isTimeout: false, isNetworkError: true });
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual(['start']);
+
+      engine.stop();
+      expect(events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+
+      // Segment 1 succeeds and terminalizes the session before the rotation
+      // ever resumes.
+      pending[0]?.resolve({ ok: true, text: 'first words' });
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'error',
+        'end',
+      ]);
+
+      // The late rotation must not emit after the session ended.
+      releaseRotation();
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'error',
+        'end',
+      ]);
+      expect(events.filter(entry => entry.event === 'transcribing')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('emits transcribing once when a pending rotation resumes during a known-failure drain', async () => {
+    vi.useFakeTimers();
+    try {
+      const { engine, events, pending, recorders, releaseRotation } = buildPendingRotationHarness();
+      engine.start(START_OPTIONS);
+      await settle();
+      await advanceToPendingRotation();
+
+      pending[1]?.resolve({ ok: false, isTimeout: false, isNetworkError: true });
+      await settle();
+      engine.stop();
+      expect(events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+
+      // Rotation resumes while the earlier upload is still draining; it must
+      // release the successor without calling record() or starting a new upload.
+      releaseRotation();
+      await settle();
+      expect(recorders[3]?.record).not.toHaveBeenCalled();
+      expect(recorders[3]?.release).toHaveBeenCalledTimes(1);
+      expect(events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+      expect(pending).toHaveLength(2);
+
+      pending[0]?.resolve({ ok: true, text: 'first words' });
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'error',
+        'end',
+      ]);
+      const errorPayload = events[3]?.payload as VoiceInputNativeEvent['error'];
+      expect(errorPayload.error).toBe('gateway-unreachable');
+      expect(events.filter(entry => entry.event === 'transcribing')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not override a pending segment error when a pending rotation fails to prepare or stop during drain', async () => {
+    vi.useFakeTimers();
+    try {
+      // Case 1: successor preparation rejects after a later segment already failed.
+      const prepHarness = buildPendingRotationHarness();
+      prepHarness.engine.start(START_OPTIONS);
+      await settle();
+      await advanceToPendingRotation();
+
+      prepHarness.pending[1]?.resolve({ ok: false, isTimeout: false, isNetworkError: true });
+      await settle();
+      prepHarness.rejectRotation(new Error('prepare failed'));
+      await settle();
+
+      expect(prepHarness.recorders[3]?.record).not.toHaveBeenCalled();
+      expect(prepHarness.recorders[3]?.release).toHaveBeenCalledTimes(1);
+      expect(prepHarness.events.map(entry => entry.event)).toEqual(['start']);
+
+      prepHarness.pending[0]?.resolve({ ok: true, text: 'first words' });
+      await settle();
+      expect(prepHarness.events.map(entry => entry.event)).toEqual([
+        'start',
+        'result',
+        'error',
+        'end',
+      ]);
+      const prepResult = prepHarness.events[1]?.payload as VoiceInputNativeEvent['result'];
+      expect(prepResult.results[0]?.transcript).toBe('first words');
+      const prepError = prepHarness.events[2]?.payload as VoiceInputNativeEvent['error'];
+      expect(prepError.error).toBe('gateway-unreachable');
+
+      // Case 2: previous.stop() rejects during rotation handoff after a later segment already failed.
+      let sequence = 0;
+      const recorders: FakeRecorder[] = [];
+      const pending: PendingUpload[] = [];
+      const stopControl: { reject?: (error: Error) => void } = {};
+      const { engine, events } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          const recorder = makeRecorder(`file:///recordings/stop-fail-${sequence}.m4a`);
+          recorders.push(recorder);
+          if (sequence === 3) {
+            recorder.stop.mockImplementation(
+              () =>
+                new Promise<void>((_resolve, reject) => {
+                  stopControl.reject = reject;
+                })
+            );
+          }
+          return recorder;
+        },
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      await advanceToPendingRotation();
+      expect(pending).toHaveLength(2);
+      expect(stopControl.reject).toBeDefined();
+
+      // Segment 2 fails while segment 3's stop() is still awaiting handoff.
+      pending[1]?.resolve({ ok: false, isTimeout: false, isNetworkError: true });
+      await settle();
+      stopControl.reject?.(new Error('stop failed'));
+      await settle();
+
+      expect(recorders[3]?.record).not.toHaveBeenCalled();
+      expect(recorders[3]?.release).toHaveBeenCalledTimes(1);
+      expect(events.map(entry => entry.event)).toEqual(['start']);
+
+      pending[0]?.resolve({ ok: true, text: 'earlier words' });
+      await settle();
+      expect(events.map(entry => entry.event)).toEqual(['start', 'result', 'error', 'end']);
+      const stopResult = events[1]?.payload as VoiceInputNativeEvent['result'];
+      expect(stopResult.results[0]?.transcript).toBe('earlier words');
+      const stopError = events[2]?.payload as VoiceInputNativeEvent['error'];
+      expect(stopError.error).toBe('gateway-unreachable');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads session credentials once across concurrent uploads', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: { uri: string; resolve: (result: TranscribeRecordingResult) => void }[] = [];
+      const modelRead: { resolve?: (model: { id: string; name: string }) => void } = {};
+      const readModelId = vi.fn(
+        () =>
+          new Promise<{ id: string; name: string }>(resolve => {
+            modelRead.resolve = resolve;
+          })
+      );
+      const readAuthToken = vi.fn(async (): Promise<string | null> => 'token-1');
+      const readOrganizationId = vi.fn(async (): Promise<string | null> => 'org-1');
+      const { engine } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        readModelId,
+        readAuthToken,
+        readOrganizationId,
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      await vi.advanceTimersByTimeAsync(30);
+      await settle();
+      // The first upload is blocked on the shared model read.
+      expect(readModelId).toHaveBeenCalledTimes(1);
+      expect(readAuthToken).not.toHaveBeenCalled();
+      expect(pending).toHaveLength(0);
+
+      engine.stop();
+      await settle();
+      // The second segment joins the same in-flight credential resolution
+      // instead of issuing another read.
+      expect(readModelId).toHaveBeenCalledTimes(1);
+      expect(readAuthToken).not.toHaveBeenCalled();
+      expect(pending).toHaveLength(0);
+
+      modelRead.resolve?.({ id: 'whisper-large-v3', name: 'Whisper Large v3' });
+      await settle();
+      expect(pending.map(entry => entry.uri)).toEqual([
+        'file:///recordings/segment-1.m4a',
+        'file:///recordings/segment-2.m4a',
+      ]);
+      expect(readModelId).toHaveBeenCalledTimes(1);
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
+
+      pending[0]?.resolve({ ok: true, text: 'one' });
+      pending[1]?.resolve({ ok: true, text: 'two' });
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('abort aborts every in-flight upload and deletes queued segment files', async () => {
+    vi.useFakeTimers();
+    try {
+      let sequence = 0;
+      const pending: {
+        uri: string;
+        signal: AbortSignal | undefined;
+        resolve: (result: TranscribeRecordingResult) => void;
+      }[] = [];
+      const { engine, events, deleteRecording } = buildEngine({
+        createRecorder: () => {
+          sequence += 1;
+          return makeRecorder(`file:///recordings/segment-${sequence}.m4a`);
+        },
+        segmentDurationMs: 30,
+        upload: async input =>
+          new Promise<TranscribeRecordingResult>(resolve => {
+            pending.push({ uri: input.recordingUri, signal: input.signal, resolve });
+          }),
+      });
+
+      engine.start(START_OPTIONS);
+      await settle();
+      for (let i = 0; i < 4; i += 1) {
+        // eslint-disable-next-line no-await-in-loop -- each rotation enqueues one segment
+        await vi.advanceTimersByTimeAsync(30);
+        // eslint-disable-next-line no-await-in-loop -- let the rotation handoff settle
+        await settle();
+      }
+      engine.stop();
+      await settle();
+      expect(pending).toHaveLength(3);
+
+      engine.abort();
+      expect(events.map(entry => entry.event)).toEqual(['start', 'transcribing', 'end']);
+      expect(pending.every(entry => entry.signal?.aborted === true)).toBe(true);
+
+      // Segments that never started are deleted right away.
+      await settle();
+      expect(deleteRecording).toHaveBeenCalledWith('file:///recordings/segment-4.m4a');
+      expect(deleteRecording).toHaveBeenCalledWith('file:///recordings/segment-5.m4a');
+
+      // In-flight segments delete their files once their uploads settle.
+      for (const entry of pending) {
+        entry.resolve({ ok: true, text: 'too late' });
+      }
+      await settle();
+      for (let i = 1; i <= 5; i += 1) {
+        expect(deleteRecording).toHaveBeenCalledWith(`file:///recordings/segment-${i}.m4a`);
+      }
     } finally {
       vi.useRealTimers();
     }

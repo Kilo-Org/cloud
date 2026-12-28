@@ -1,11 +1,12 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { afterEach, beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
+import { and, eq, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   admin_action_audit_logs,
   kilo_pass_subscriptions,
   kilocode_users,
+  internal_read_proxy_revocations,
   organization_sso_domains,
   passkey_credentials,
   session_step_up_proofs,
@@ -15,6 +16,8 @@ import {
 } from '@kilocode/db/schema';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import {
   createDeletionInProgressBlockedReason,
   createSoftDeletedBlockedReason,
@@ -28,10 +31,58 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  resetAccountToMagicLink,
+  SuperadminRecoveryForbiddenError,
+} from '@/lib/user/account-recovery';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
+  utsBrowserSessionServingEnvironment: jest.fn(() => 'development'),
+}));
+
+const mockDeliverReadProxyRevocationRow = jest.fn<
+  Promise<'delivered'>,
+  [unknown, { deadlineMs?: number }?]
+>(async () => 'delivered' as const);
+const mockDrainPendingReadProxyRevocations = jest.fn<
+  Promise<{ attempted: number; delivered: number; failed: number }>,
+  [number?, { deadlineMs?: number }?]
+>(async () => ({
+  attempted: 0,
+  delivered: 0,
+  failed: 0,
+}));
+const mockAfterCallbacks: Array<() => Promise<void>> = [];
+
+jest.mock('@/lib/internal-read-proxy/revocation-outbox', () => ({
+  deliverReadProxyRevocationRow: (row: unknown, options?: { deadlineMs?: number }) =>
+    mockDeliverReadProxyRevocationRow(row, options),
+  drainPendingReadProxyRevocations: (limit?: number, options?: { deadlineMs?: number }) =>
+    mockDrainPendingReadProxyRevocations(limit, options),
+}));
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: (callback: () => Promise<void>) => {
+    mockAfterCallbacks.push(callback);
+  },
+}));
 
 async function kiloPassAuditRows(targetUserId: string, outcome: 'success' | 'failure' = 'success') {
   const rows = await db
@@ -99,6 +150,45 @@ describe('admin.users.updateBlockStatus', () => {
     expect(after?.blocked_by_kilo_user_id).toBeNull();
     // Unblock must not rotate the pepper (it is not a revocation event).
     expect(after?.api_token_pepper).toBe('blocked-pepper');
+  });
+
+  test('refuses to block a superadmin account', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-pepper',
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.users.updateBlockStatus({
+        userId: superadmin.id,
+        blocked_reason: 'abuse',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const after = await getBlockState(superadmin.id);
+    expect(after?.blocked_reason).toBeNull();
+    expect(after?.blocked_at).toBeNull();
+    expect(after?.api_token_pepper).toBe('super-pepper');
+  });
+
+  test('refuses to block with a reserved account-deletion prefix', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.users.updateBlockStatus({
+        userId: user.id,
+        blocked_reason: createDeletionInProgressBlockedReason(new Date()),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const after = await getBlockState(user.id);
+    expect(after?.blocked_reason).toBeNull();
+    expect(after?.api_token_pepper).toBe('initial-pepper');
   });
 
   test('blocking an already-blocked user preserves the original block and pepper', async () => {
@@ -247,6 +337,18 @@ describe('admin action audit logging', () => {
     ]);
   });
 
+  test('unblocking a timestamp-only block invalidates the cached connector result', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ blocked_at: '2025-01-01T00:00:00.000Z' });
+    writeOpenAiChatGptConnectorCache(user.id, true, openAiChatGptConnectorCacheGeneration());
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBe(true);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await caller.admin.users.updateBlockStatus({ userId: user.id, blocked_reason: null });
+
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
+  });
+
   test('bulk unblock records one audit row per unblocked user', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const blockedAt = '2026-01-15T12:00:00.000Z';
@@ -271,6 +373,89 @@ describe('admin action audit logging', () => {
     const audits = await getAdminActionAudits(admin.id);
     expect(audits.map(audit => audit.target_id).sort()).toEqual(users.map(u => u.id).sort());
     expect(audits.every(audit => audit.action === 'user.unblock')).toBe(true);
+  });
+
+  test('bulk unblock skips blocked admin and superadmin accounts', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const blockedAt = '2026-01-15T12:00:00.000Z';
+    const blockedAdmin = await insertTestUser({
+      is_admin: true,
+      blocked_reason: 'bulk spam wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    const blockedSuperadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      blocked_reason: 'bulk spam wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    const regular = await insertTestUser({
+      blocked_reason: 'bulk spam wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.bulkBlock.unblockRecentBlock({
+      blocked_reason: 'bulk spam wave',
+      date: '2026-01-15',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(result).toEqual({ updatedCount: 1 });
+
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits.map(audit => audit.target_id)).toEqual([regular.id]);
+    const blockedAdminState = await getBlockState(blockedAdmin.id);
+    expect(blockedAdminState).toMatchObject({
+      blocked_reason: 'bulk spam wave',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(new Date(blockedAdminState!.blocked_at!).toISOString()).toBe(blockedAt);
+    const blockedSuperadminState = await getBlockState(blockedSuperadmin.id);
+    expect(blockedSuperadminState).toMatchObject({
+      blocked_reason: 'bulk spam wave',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(new Date(blockedSuperadminState!.blocked_at!).toISOString()).toBe(blockedAt);
+    expect(await getBlockState(regular.id)).toMatchObject({
+      blocked_reason: null,
+      blocked_at: null,
+      blocked_by_kilo_user_id: null,
+    });
+  });
+
+  test('bulk unblock of only admin accounts records one summary row', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const blockedAt = '2026-01-15T12:00:00.000Z';
+    await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      blocked_reason: 'only privileged wave',
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.bulkBlock.unblockRecentBlock({
+      blocked_reason: 'only privileged wave',
+      date: '2026-01-15',
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(result).toEqual({ updatedCount: 0 });
+
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits).toEqual([
+      expect.objectContaining({
+        action: 'user.unblock',
+        outcome: 'success',
+        target_type: null,
+        target_id: null,
+        message: 'Unblocked users via bulk unblock: no users affected',
+        metadata: expect.objectContaining({ previousBlockedReason: 'only privileged wave' }),
+      }),
+    ]);
   });
 
   test('a bulk unblock that matches no users records one summary row', async () => {
@@ -350,6 +535,227 @@ describe('admin action audit logging', () => {
     expect(notices.some(notice => notice.userId === admin.id)).toBe(false);
     // The outbox rows reference the user; a later suite in this worker that
     // deletes every user would hit them.
+    await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
+  test('an unconfirmed UTS browser sign-out leaves the pepper and the success audit untouched', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const updated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(updated?.web_session_pepper).toBe('pepper-before-sign-out');
+    // The completion row and its message are written only after the withdrawal is confirmed.
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits.filter(audit => audit.outcome === 'success')).toEqual([]);
+  });
+
+  test('keys staff sign-outs by the target primary pepper so a retry republishes the same batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+
+    // UTS committed the batch but its publication failed: the pepper and the success audit stay.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const untouched = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(untouched?.web_session_pepper).toBe('pepper-before-sign-out');
+    expect((await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')).toEqual(
+      []
+    );
+
+    // The retry names the exact batch the first attempt committed, so UTS republishes it.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const rotated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(rotated?.web_session_pepper).not.toBe('pepper-before-sign-out');
+
+    // The pepper rotated, so a later staff sign-out names its own batch instead of replaying one
+    // that already ended.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:${rotated?.web_session_pepper}`,
+    ]);
+    expect(
+      (await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')
+    ).toHaveLength(2);
+  });
+
+  test('reuses one attempt id for a retry and gives a separate staff confirmation its own batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    // Two staff confirmations fail to publish while the target's pepper stays unchanged.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(
+      (await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) }))
+        ?.web_session_pepper
+    ).toBe('pepper-before-sign-out');
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `staff:${admin.id}:attempt:${attemptA}`,
+      `staff:${admin.id}:attempt:${attemptB}`,
+      `staff:${admin.id}:attempt:${attemptA}`,
+    ]);
+    expect(endedSessions[2]).toBe(endedSessions[0]);
+    expect(endedSessions[1]).not.toBe(endedSessions[0]);
+  });
+
+  test('replays a staff attempt id without rotating the pepper again or sending a second notice', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+    const pepper = async () =>
+      (
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: { web_session_pepper: true },
+        })
+      )?.web_session_pepper;
+    const notices = async () =>
+      (
+        await db
+          .select({ id: transactional_email_log.id })
+          .from(transactional_email_log)
+          .where(
+            and(
+              eq(transactional_email_log.user_id, user.id),
+              eq(transactional_email_log.email_type, 'security_notice')
+            )
+          )
+      ).length;
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    const rotated = await pepper();
+    expect(rotated).not.toBe('pepper-before-sign-out');
+    expect(await notices()).toBe(1);
+
+    // The response was lost, so staff retry the same confirmation: the durable Web receipt
+    // short-circuits before calling UTS (even if UTS is unavailable), keeps the target's pepper,
+    // and sends no second notice.
+    endSessions.mockResolvedValue(false);
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    expect(endSessions).toHaveBeenCalledTimes(1);
+    expect(await pepper()).toBe(rotated);
+    expect(await notices()).toBe(1);
+
+    // A separate staff confirmation calls UTS, rotates, and notices again.
+    endSessions.mockResolvedValue(true);
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
+    expect(endSessions).toHaveBeenCalledTimes(2);
+    expect(await pepper()).not.toBe(rotated);
+    expect(await notices()).toBe(2);
+    await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
+  test('leaves a session created after a later staff attempt alive when an earlier attempt retries', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+    const pepper = async () =>
+      (
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: { web_session_pepper: true },
+        })
+      )?.web_session_pepper;
+    const notices = async () =>
+      (
+        await db
+          .select({ id: transactional_email_log.id })
+          .from(transactional_email_log)
+          .where(
+            and(
+              eq(transactional_email_log.user_id, user.id),
+              eq(transactional_email_log.email_type, 'security_notice')
+            )
+          )
+      ).length;
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
+    const pepperAfterB = await pepper();
+    expect(pepperAfterB).not.toBe('pepper-before-sign-out');
+    expect(await notices()).toBe(2);
+
+    // A fresh sign-in after B owns a new step-up proof bound to the pepper B installed.
+    const [credential] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: user.id,
+        credential_id: `attempt-retry-${crypto.randomUUID()}`,
+        public_key: 'unused',
+      })
+      .returning({ id: passkey_credentials.id });
+    if (!credential) throw new Error('Failed to insert test passkey credential');
+    const [proof] = await db
+      .insert(session_step_up_proofs)
+      .values({
+        kilo_user_id: user.id,
+        session_id_hash: hashWebSessionId('attempt-retry-session'),
+        method: 'webauthn_uv',
+        passkey_credential_id: credential.id,
+        purpose: 'session',
+        verified_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      })
+      .returning({ id: session_step_up_proofs.id });
+    if (!proof) throw new Error('Failed to insert test step-up proof');
+
+    // A's response was lost; the delayed retry must not rotate B's pepper, revoke the new proof,
+    // or send the owner a third notice.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    expect(await pepper()).toBe(pepperAfterB);
+    const [storedProof] = await db
+      .select({ revokedAt: session_step_up_proofs.revoked_at })
+      .from(session_step_up_proofs)
+      .where(eq(session_step_up_proofs.id, proof.id));
+    expect(storedProof?.revokedAt).toBeNull();
+    expect(await notices()).toBe(2);
     await deleteTransactionalEmailLogForUsers([user.id]);
   });
 
@@ -537,6 +943,60 @@ describe('admin.users.releaseEmailAddress', () => {
     await expect(
       db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, target.id) })
     ).resolves.toMatchObject({ google_user_email: target.google_user_email });
+  });
+
+  test('blocks a release behind the primary-mailbox advisory lock held by a claim', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const email = `Locked.Release.${crypto.randomUUID()}@example.com`;
+    const normalizedEmail = normalizeEmail(email);
+    await insertTestUser({
+      google_user_email: email,
+      normalized_email: normalizedEmail,
+      hosted_domain: hosted_domain_specials.email,
+    });
+    const duplicate = await insertTestUser({
+      id: crypto.randomUUID(),
+      google_user_email: email.toUpperCase(),
+      normalized_email: normalizedEmail,
+      email_domain: 'example.com',
+      hosted_domain: hosted_domain_specials.email,
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    let signalAcquired!: () => void;
+    const acquired = new Promise<void>(resolve => {
+      signalAcquired = resolve;
+    });
+    let releaseHolder!: () => void;
+    const holderGate = new Promise<void>(resolve => {
+      releaseHolder = resolve;
+    });
+    const holder = db.transaction(async tx => {
+      await lockAndFindConflictingPrimaryMailbox(tx, email, normalizedEmail);
+      signalAcquired();
+      await holderGate;
+    });
+
+    await acquired;
+    const release = caller.admin.users.releaseEmailAddress({
+      userId: duplicate.id,
+      expectedEmail: duplicate.google_user_email,
+    });
+    let outcome: string;
+    try {
+      outcome = await Promise.race([
+        release.then(
+          () => 'settled',
+          () => 'settled'
+        ),
+        new Promise<string>(resolve => setTimeout(() => resolve('blocked'), 500)),
+      ]);
+      expect(outcome).toBe('blocked');
+    } finally {
+      releaseHolder();
+      await holder;
+    }
+    await expect(release).resolves.toEqual({ success: true });
   });
 
   test('serializes simultaneous releases for the same normalized email', async () => {
@@ -745,6 +1205,7 @@ describe('admin.cancelAndRefundKiloPass', () => {
       refundedAmountCents: 1900,
       balanceResetAmountUsd: null,
       alreadyBlocked: false,
+      blockOutcome: 'blocked',
     });
 
     const audits = await kiloPassAuditRows(target.id);
@@ -790,6 +1251,7 @@ describe('admin.cancelAndRefundKiloPass', () => {
       refundedAmountCents: null,
       balanceResetAmountUsd: null,
       alreadyBlocked: false,
+      blockOutcome: 'blocked',
     });
 
     const audits = await kiloPassAuditRows(target.id);
@@ -799,6 +1261,84 @@ describe('admin.cancelAndRefundKiloPass', () => {
         message: 'Cancelled Kilo Pass with no refundable payment',
       }),
     ]);
+  });
+
+  test('does not block a superadmin target and records the outcome', async () => {
+    const actor = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser({ is_admin: true, is_super_admin: true });
+    await insertActiveKiloPass(target.id, `sub_target_super_${crypto.randomUUID()}`);
+
+    jest.spyOn(stripeClient.subscriptions, 'cancel').mockResolvedValue({} as never);
+    jest.spyOn(stripeClient.invoices, 'list').mockResolvedValue({ data: [] } as never);
+
+    const caller = await createSessionCallerForUser(actor.id);
+    const result = await caller.admin.users.cancelAndRefundKiloPass({
+      userId: target.id,
+      reason: 'policy',
+    });
+
+    expect(result).toEqual({
+      success: true,
+      refundedAmountCents: null,
+      balanceResetAmountUsd: null,
+      alreadyBlocked: false,
+      blockOutcome: 'superadmin_not_blocked',
+    });
+
+    const blockState = await getBlockState(target.id);
+    expect(blockState?.blocked_reason).toBeNull();
+    expect(blockState?.blocked_at).toBeNull();
+    const notes = await db
+      .select()
+      .from(user_admin_notes)
+      .where(eq(user_admin_notes.kilo_user_id, target.id));
+    expect(notes[0]?.note_content).toContain('Account is a superadmin and was not blocked.');
+
+    const audits = await kiloPassAuditRows(target.id);
+    expect(audits).toEqual([
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          alreadyBlocked: false,
+          blockOutcome: 'superadmin_not_blocked',
+        }),
+      }),
+    ]);
+  });
+
+  test('refuses a reserved account-deletion prefix before calling Stripe', async () => {
+    const actor = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser();
+    const subscriptionId = `sub_reserved_${crypto.randomUUID()}`;
+    await insertActiveKiloPass(target.id, subscriptionId);
+
+    const cancelMock = jest
+      .spyOn(stripeClient.subscriptions, 'cancel')
+      .mockResolvedValue({} as never);
+    const refundMock = jest
+      .spyOn(stripeClient.refunds, 'create')
+      .mockResolvedValue({ amount: 1900 } as never);
+
+    const caller = await createSessionCallerForUser(actor.id);
+    await expect(
+      caller.admin.users.cancelAndRefundKiloPass({
+        userId: target.id,
+        reason: createDeletionInProgressBlockedReason(new Date()),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(refundMock).not.toHaveBeenCalled();
+    const [subRow] = await db
+      .select()
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.stripe_subscription_id, subscriptionId));
+    expect(subRow?.status).toBe('active');
+    expect(await getBlockState(target.id)).toEqual({
+      blocked_reason: null,
+      blocked_at: null,
+      blocked_by_kilo_user_id: null,
+      api_token_pepper: target.api_token_pepper,
+    });
   });
 
   test('a refund that fails after the subscription was cancelled records only a failure row', async () => {
@@ -909,6 +1449,31 @@ describe('admin.syncProviders manual sync', () => {
   });
 });
 
+describe('admin.modelStats.triggerSync', () => {
+  test('preserves summary fields returned by the sync endpoint', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    const summary = {
+      success: true,
+      duration: '42ms',
+      newModels: 2,
+      updatedModels: 3,
+      totalProcessed: 5,
+      newModelIds: ['model-a', 'model-b'],
+      timestamp: '2026-01-01T00:00:00.000Z',
+    };
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(Response.json(summary, { status: 200 }));
+
+    try {
+      await expect(caller.admin.modelStats.triggerSync()).resolves.toEqual(summary);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
 describe('admin.users.addNote', () => {
   test('returns the note author without credential or token columns', async () => {
     const appStoreAccountToken = crypto.randomUUID();
@@ -941,13 +1506,12 @@ describe('admin.users.addNote', () => {
 
 describe('admin.users.deleteNote step-up binding', () => {
   const webSessionId = 'delete-note-web-session';
-  const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
 
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabledForTest(true);
   });
   afterEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+    setAdminStepUpEnabledForTest(undefined);
   });
 
   async function insertNote(adminId: string, ownerId: string) {
@@ -1084,10 +1648,7 @@ describe('admin.users.deleteNote step-up binding', () => {
 });
 
 test('CI bot provisioning requires step-up', async () => {
-  const env = jest.replaceProperty(process, 'env', {
-    ...process.env,
-    ADMIN_STEP_UP_ENABLED: 'true',
-  });
+  setAdminStepUpEnabledForTest(true);
   try {
     const admin = await insertTestUser({ is_admin: true });
     await db.insert(passkey_credentials).values({
@@ -1103,47 +1664,31 @@ test('CI bot provisioning requires step-up', async () => {
         binding: expect.objectContaining({
           actionClass: 'sensitive_write',
           route: 'admin.internalBotUsers.provisionCiBots',
-          targetKind: 'user',
-          targetId: null,
+          // The proof binds the requested limits and overwrite flag (here
+          // the empty request) as a digest, never an unbound target.
+          targetKind: 'none',
+          targetId: expect.stringMatching(/^[0-9a-f]{64}$/),
         }),
       }),
     });
   } finally {
-    env.restore();
+    setAdminStepUpEnabledForTest(undefined);
   }
 });
 
-test('internal bot ensure is refused while off, before any bot row, and binds step-up to the bot key', async () => {
+test('internal bot ensure binds step-up to the bot key and writes no bot row before eligibility', async () => {
   const botRows = () =>
     db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, 'bot-internal-bouncer-watch'));
   const admin = await insertTestUser({ is_admin: true });
-  const caller = await createSessionCallerForUser(admin.id);
   const before = await botRows();
-  for (const mode of [undefined, 'off', 'true']) {
-    const env = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      INTERNAL_BOT_ENSURE_MODE: mode,
-    });
-    try {
-      await expect(
-        caller.admin.internalBotUsers.ensureInternalBot({ bot: 'bouncer-watch' })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    } finally {
-      env.restore();
-    }
-  }
-  expect(await botRows()).toEqual(before);
 
-  const env = jest.replaceProperty(process, 'env', {
-    ...process.env,
-    ADMIN_STEP_UP_ENABLED: 'true',
-    INTERNAL_BOT_ENSURE_MODE: 'on',
-  });
+  setAdminStepUpEnabledForTest(true);
   try {
     const [credential] = await db
+
       .insert(passkey_credentials)
       .values({
         kilo_user_id: admin.id,
@@ -1196,16 +1741,12 @@ test('internal bot ensure is refused while off, before any bot row, and binds st
     });
     expect(await botRows()).toEqual(before);
   } finally {
-    env.restore();
+    setAdminStepUpEnabledForTest(undefined);
   }
 });
 
 test('internal bot ensure requires both an admin session and enabled admin step-up', async () => {
-  const env = jest.replaceProperty(process, 'env', {
-    ...process.env,
-    ADMIN_STEP_UP_ENABLED: 'false',
-    INTERNAL_BOT_ENSURE_MODE: 'on',
-  });
+  setAdminStepUpEnabledForTest(false);
   try {
     const user = await insertTestUser();
     const caller = await createSessionCallerForUser(user.id);
@@ -1222,6 +1763,273 @@ test('internal bot ensure requires both an admin session and enabled admin step-
       message: 'Admin step-up must be enabled',
     });
   } finally {
-    env.restore();
+    setAdminStepUpEnabledForTest(undefined);
   }
+});
+
+describe('admin.users read-proxy revocation delivery', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDeliverReadProxyRevocationRow.mockResolvedValue('delivered');
+    mockDrainPendingReadProxyRevocations.mockResolvedValue({
+      attempted: 0,
+      delivered: 0,
+      failed: 0,
+    });
+    mockAfterCallbacks.length = 0;
+  });
+
+  async function runAfterCallbacks() {
+    const callbacks = [...mockAfterCallbacks];
+    mockAfterCallbacks.length = 0;
+    for (const callback of callbacks) {
+      await callback();
+    }
+  }
+
+  async function revocationRowsFor(userId: string) {
+    return db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(eq(internal_read_proxy_revocations.user_id, userId));
+  }
+
+  test('demotion delivers the exact inserted revocation row via after(), not a backlog drain', async () => {
+    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+    });
+    const caller = await createSessionCallerForUser(superadmin.id);
+
+    const before = Date.now();
+    const result = await caller.admin.users.setPlatformAdminAccess({
+      userId: target.id,
+      isAdmin: false,
+    });
+    expect(result.changed).toBe(true);
+
+    const rows = await revocationRowsFor(target.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'admin_demoted',
+    });
+    expect(mockDeliverReadProxyRevocationRow).not.toHaveBeenCalled();
+
+    await runAfterCallbacks();
+
+    expect(mockDrainPendingReadProxyRevocations).not.toHaveBeenCalled();
+    expect(mockDeliverReadProxyRevocationRow).toHaveBeenCalledTimes(1);
+    const [rowArg, optionsArg] = mockDeliverReadProxyRevocationRow.mock.calls[0] ?? [];
+    expect(rowArg).toEqual({
+      id: rows[0]?.id,
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'admin_demoted',
+    });
+    expect(optionsArg?.deadlineMs).toBeGreaterThanOrEqual(before + 8_000);
+    expect(optionsArg?.deadlineMs).toBeLessThanOrEqual(Date.now() + 8_000);
+  });
+
+  test('permission removal delivers the exact inserted revocation row via after(), not a backlog drain', async () => {
+    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+    });
+    const caller = await createSessionCallerForUser(superadmin.id);
+
+    const result = await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: false },
+    });
+    expect(result.changed).toBe(true);
+
+    const rows = await revocationRowsFor(target.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'permission_revoked',
+    });
+    expect(mockDeliverReadProxyRevocationRow).not.toHaveBeenCalled();
+
+    await runAfterCallbacks();
+
+    expect(mockDrainPendingReadProxyRevocations).not.toHaveBeenCalled();
+    expect(mockDeliverReadProxyRevocationRow).toHaveBeenCalledTimes(1);
+    const [rowArg] = mockDeliverReadProxyRevocationRow.mock.calls[0] ?? [];
+    expect(rowArg).toEqual({
+      id: rows[0]?.id,
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'permission_revoked',
+    });
+  });
+});
+
+describe('superadmin credential-reset protection', () => {
+  test('ordinary admin cannot reset credentials, sessions, or email of a superadmin account', async () => {
+    const ordinaryAdmin = await insertTestUser({ is_admin: true, is_super_admin: false });
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-api-pepper',
+      web_session_pepper: 'super-web-pepper',
+      google_user_email: `super-${crypto.randomUUID()}@example.com`,
+    });
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: superadmin.id,
+      provider: 'google',
+      provider_account_id: `google-${crypto.randomUUID()}`,
+      email: superadmin.google_user_email,
+      avatar_url: '',
+    });
+
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+
+    await expect(caller.admin.users.resetAPIKey({ userId: superadmin.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: superadmin.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.admin.users.resetToMagicLinkLogin({ userId: superadmin.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.admin.users.releaseEmailAddress({
+        userId: superadmin.id,
+        expectedEmail: superadmin.google_user_email,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const unchanged = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, superadmin.id),
+    });
+    expect(unchanged?.api_token_pepper).toBe('super-api-pepper');
+    expect(unchanged?.web_session_pepper).toBe('super-web-pepper');
+    expect(unchanged?.google_user_email).toBe(superadmin.google_user_email);
+    const providers = await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, superadmin.id));
+    expect(providers.map(provider => provider.provider)).toContain('google');
+  });
+
+  test('resetAccountToMagicLink helper rejects a superadmin target unless allowSuperadmin is true', async () => {
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'helper-api-pepper',
+      web_session_pepper: 'helper-web-pepper',
+    });
+
+    await expect(resetAccountToMagicLink(superadmin.id)).rejects.toBeInstanceOf(
+      SuperadminRecoveryForbiddenError
+    );
+
+    const unchanged = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, superadmin.id),
+    });
+    expect(unchanged?.api_token_pepper).toBe('helper-api-pepper');
+    expect(unchanged?.web_session_pepper).toBe('helper-web-pepper');
+  });
+
+  test('superadmin can reset API key, browser sessions, and login method of a superadmin account', async () => {
+    const actorSuperadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const targetSuperadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'before-api-pepper',
+      web_session_pepper: 'before-web-pepper',
+      google_user_email: `target-super-${crypto.randomUUID()}@example.com`,
+    });
+
+    const caller = await createSessionCallerForUser(actorSuperadmin.id);
+
+    try {
+      await expect(
+        caller.admin.users.resetAPIKey({ userId: targetSuperadmin.id })
+      ).resolves.toMatchObject({ success: true });
+      await expect(
+        caller.admin.users.signOutBrowserSessions({ userId: targetSuperadmin.id })
+      ).resolves.toMatchObject({ success: true });
+      await expect(
+        caller.admin.users.resetToMagicLinkLogin({ userId: targetSuperadmin.id })
+      ).resolves.toMatchObject({ success: true });
+
+      const updated = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, targetSuperadmin.id),
+      });
+      expect(updated?.api_token_pepper).not.toBe('before-api-pepper');
+      expect(updated?.web_session_pepper).not.toBe('before-web-pepper');
+    } finally {
+      await deleteTransactionalEmailLogForUsers([targetSuperadmin.id]);
+    }
+  });
+
+  test('signOutBrowserSessions rechecks superadmin status under row lock before ending UTS sessions', async () => {
+    const ordinaryAdmin = await insertTestUser({ is_admin: true, is_super_admin: false });
+    const target = await insertTestUser({
+      is_admin: true,
+      is_super_admin: false,
+      web_session_pepper: 'before-concurrent-promotion',
+    });
+
+    jest.mocked(endUtsBrowserSessionsOf).mockClear();
+
+    // Hold a concurrent transaction locking the target row FOR UPDATE so the
+    // pre-read succeeds while is_super_admin is still false, then wait until
+    // signOutBrowserSessions is blocked on our transaction's row lock before
+    // promoting the target and committing.
+    const locked = Promise.withResolvers<number>();
+    const gate = Promise.withResolvers<void>();
+
+    const promotionTx = db.transaction(async tx => {
+      const pidResult = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, target.id))
+        .for('update');
+      locked.resolve(pidResult.rows[0]!.pid);
+      await gate.promise;
+      await tx
+        .update(kilocode_users)
+        .set({ is_super_admin: true })
+        .where(eq(kilocode_users.id, target.id));
+    });
+
+    const holderPid = await locked.promise;
+
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+    const signOutPromise = caller.admin.users.signOutBrowserSessions({ userId: target.id });
+
+    // Deterministically wait until Postgres reports signOutBrowserSessions is
+    // blocked on holderPid's row lock (proving the pre-read already passed).
+    for (;;) {
+      const waiting = await db.execute<{ waiting: boolean }>(sql`
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_stat_activity
+          WHERE pid <> ${holderPid}
+            AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        ) AS waiting
+      `);
+      if (waiting.rows[0]?.waiting) break;
+    }
+    gate.resolve();
+    await promotionTx;
+
+    await expect(signOutPromise).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+
+    const unchanged = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, target.id),
+    });
+    expect(unchanged?.web_session_pepper).toBe('before-concurrent-promotion');
+  });
 });

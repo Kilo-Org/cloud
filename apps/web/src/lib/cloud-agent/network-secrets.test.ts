@@ -17,6 +17,7 @@ import {
   listVars,
   mergeProfileConfiguration,
   type AwsNetworkSecretStore,
+  type EnvironmentOwner,
   type NetworkSecretWrites,
 } from '@kilocode/cloud-agent-profile';
 import { z } from 'zod';
@@ -266,7 +267,7 @@ describe('network secret storage and configuration', () => {
 describe('EC2 network secrets', () => {
   const installation = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
   /** An invented stack SSM: it keeps every version and records deletions. */
-  function fakeStack() {
+  function fakeStack(owner: EnvironmentOwner) {
     const versions = new Map<string, string[]>();
     const removed: string[] = [];
     let created = 0;
@@ -284,7 +285,7 @@ describe('EC2 network secrets', () => {
       },
     };
     const save = <T>(write: (writes: NetworkSecretWrites) => Promise<T>) => {
-      const writes = networkSecretWrites(store);
+      const writes = networkSecretWrites(store, owner);
       return writes.settle(db, () => write(writes));
     };
     return { versions, removed, save };
@@ -292,7 +293,7 @@ describe('EC2 network secrets', () => {
   async function ec2Fixture() {
     const user = await insertTestUser();
     const owner = { type: 'user' as const, id: user.id };
-    const stack = fakeStack();
+    const stack = fakeStack(owner);
     const { id } = await stack.save(writes =>
       db.transaction(tx =>
         createEnvironment(

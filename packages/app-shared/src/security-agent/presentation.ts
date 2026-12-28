@@ -2,6 +2,10 @@
    whole security-agent surface (list/deadline + details/analysis/remediation);
    splitting it would scatter one ported semantic mapping across files. */
 import { firstNonEmpty, parseTimestamp } from '../utils';
+import { isActiveRemediationStatus } from './remediation-status';
+import { parseSupersededFindingId } from './supersession';
+
+export { isActiveRemediationStatus } from './remediation-status';
 
 // Ported from apps/web/src/components/security-agent/security-finding-list-presentation.ts,
 // FindingDetailDialog.tsx, and remediation-unavailable-copy.ts. The web
@@ -67,6 +71,24 @@ export type SecurityFindingAnalysis = {
   };
 };
 
+// Structural shapes for the remediation fields the row and analysis action
+// helpers read. Optional so both web's decorated DB row and mobile's tRPC
+// finding/analysis responses satisfy them.
+export type SecurityFindingRemediationSummary = {
+  status?: string | null;
+  prUrl?: string | null;
+  latestAttemptId?: string | null;
+  latestAttempt?: { id?: string | null } | null;
+};
+
+export type SecurityFindingRemediationCapability = {
+  canStart?: boolean | null;
+  canRetry?: boolean | null;
+  canCancel?: boolean | null;
+  startReason?: string | null;
+  retryReason?: string | null;
+};
+
 // Structural shape of a security finding — only the fields this module
 // reads, kept permissive so both web's DB row type and mobile's tRPC output
 // type satisfy it.
@@ -79,6 +101,8 @@ export type SecurityFinding = {
   fixed_at: string | null;
   sla_due_at: string | null;
   updated_at: string;
+  remediationSummary?: SecurityFindingRemediationSummary | null;
+  remediationCapability?: SecurityFindingRemediationCapability | null;
 };
 
 export type SecurityFindingAnalysisState =
@@ -266,15 +290,9 @@ export function getSecurityAnalysisPresentation(
   }
 }
 
-const SUPERSEDED_PREFIX = 'superseded:';
-
 // Ported from FindingDetailDialog.tsx:272 (getSupersedingFindingId).
 export function getSupersedingFindingId(finding: SecurityFinding): string | null {
-  if (!finding.ignored_reason?.startsWith(SUPERSEDED_PREFIX)) {
-    return null;
-  }
-  const findingId = finding.ignored_reason.slice(SUPERSEDED_PREFIX.length);
-  return findingId || null;
+  return parseSupersededFindingId(finding.ignored_reason);
 }
 
 /**
@@ -472,13 +490,33 @@ export function getFindingLifecycleStatusPresentation(finding: SecurityFinding):
   return { label: finding.status, tone: 'neutral' };
 }
 
+export const SECURITY_DISMISSAL_REASONS = [
+  'fix_started',
+  'no_bandwidth',
+  'tolerable_risk',
+  'inaccurate',
+  'not_used',
+] as const;
+export type SecurityDismissalReason = (typeof SECURITY_DISMISSAL_REASONS)[number];
+
+export const MAX_DISMISS_COMMENT_LENGTH = 280;
+
+export function truncateDismissComment(comment: string): string {
+  if (comment.length <= MAX_DISMISS_COMMENT_LENGTH) return comment;
+  return `${comment.slice(0, MAX_DISMISS_COMMENT_LENGTH - 1)}…`;
+}
+
 const DISMISSAL_REASON_LABELS = {
   fix_started: 'a fix has already started',
   no_bandwidth: 'no bandwidth is available',
   tolerable_risk: 'the risk is tolerable',
   inaccurate: 'the finding is inaccurate',
   not_used: 'vulnerable code is not used',
-} as const;
+} as const satisfies Record<SecurityDismissalReason, string>;
+
+const SYSTEM_DISMISSAL_REASON_LABELS: Record<string, string> = {
+  withdrawn: 'the Dependabot advisory was withdrawn',
+};
 
 /** Own-property lookup so inherited names such as 'constructor' cannot leak. */
 function ownLabel<T extends Record<string, string>>(table: T, key: string): string | undefined {
@@ -489,7 +527,11 @@ export function getDismissalReasonLabel(reason: string | null): string {
   if (!reason) {
     return 'after review';
   }
-  return ownLabel(DISMISSAL_REASON_LABELS, reason) ?? reason.replaceAll('_', ' ');
+  return (
+    ownLabel(DISMISSAL_REASON_LABELS, reason) ??
+    ownLabel(SYSTEM_DISMISSAL_REASON_LABELS, reason) ??
+    reason.replaceAll('_', ' ')
+  );
 }
 
 export function getFindingSourceLabel(source: string): string {
@@ -503,156 +545,141 @@ export function getFindingSourceLabel(source: string): string {
 // Analysis panel (ported from FindingDetailDialog.tsx:985).
 // ---------------------------------------------------------------------------
 
-type SecurityAnalysisDetailPresentation = {
-  title: string;
-  description: string;
-  tone: FindingTone;
-  icon: FindingIconKey;
-  spinning?: boolean;
-};
-
 export function getSecurityAnalysisDetailPresentation(
   analysisStatus: string | null,
-  analysis: SecurityFinding['analysis'],
-  analysisError: string | null
-): SecurityAnalysisDetailPresentation {
-  const analysisState = getSecurityFindingAnalysisState(analysisStatus, analysis);
-  const sandbox = analysis?.sandboxAnalysis;
-  const triage = analysis?.triage;
+  analysis: SecurityFinding['analysis']
+): AnalysisStateVisual {
+  return ANALYSIS_STATE_VISUALS[getSecurityFindingAnalysisState(analysisStatus, analysis)];
+}
 
-  switch (analysisState) {
-    case 'queued': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.queued,
-        title: 'Analysis queued',
-        description: 'Waiting for analysis capacity to become available.',
-      };
-    }
-    case 'analyzing': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.analyzing,
-        title: 'Analyzing',
-        description: 'Checking whether application code can reach the affected feature.',
-      };
-    }
-    case 'failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.failed,
-        title: 'Analysis failed',
-        description: firstNonEmpty(
-          analysisError,
-          'Security Agent could not complete the analysis.'
-        ),
-      };
-    }
-    case 'extraction-failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['extraction-failed'],
-        title: 'Needs review',
-        description: 'The technical report could not be turned into a structured result.',
-      };
-    }
-    case 'exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.exploitable,
-        title: 'Exploitable',
-        description: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'Application code can reach the affected feature.'
-        ),
-      };
-    }
-    case 'not-exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['not-exploitable'],
-        title: 'Unreachable',
-        description: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'No reachable path was found in this repository.'
-        ),
-      };
-    }
-    case 'unknown': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.unknown,
-        title: 'Needs review',
-        description: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'Analysis could not confirm whether the vulnerable feature is reachable.'
-        ),
-      };
-    }
-    case 'safe-to-dismiss': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['safe-to-dismiss'],
-        title: 'Safe to dismiss',
-        description: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage determined this can be safely dismissed without codebase analysis.'
-        ),
-      };
-    }
-    case 'manual-review': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['manual-review'],
-        title: 'Needs manual review',
-        description: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage flagged this finding for manual review.'
-        ),
-      };
-    }
-    case 'analysis-required': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['analysis-required'],
-        title: 'Codebase analysis required',
-        description: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage recommends analyzing the repository before deciding a response.'
-        ),
-      };
-    }
-    case 'completed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.completed,
-        title: 'Analyzed',
-        description: 'Analysis completed with no specific outcome recorded.',
-      };
-    }
-    case 'not-analyzed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['not-analyzed'],
-        title: 'Not analyzed',
-        description: 'Codebase analysis has not run for this finding yet.',
-      };
-    }
-    default: {
-      const exhaustiveCheck: never = analysisState;
-      throw new Error(`Unhandled security finding analysis state: ${String(exhaustiveCheck)}`);
-    }
+// ---------------------------------------------------------------------------
+// Finding row next action and analysis eligibility.
+// ---------------------------------------------------------------------------
+
+/**
+ * The URL of an opened remediation PR, or null when remediation has not opened
+ * a PR (or the summary has no URL yet). Shared so an open PR suppresses
+ * analysis start across row and detail surfaces.
+ */
+export function getOpenRemediationPrUrl(
+  finding: Pick<SecurityFinding, 'remediationSummary'>
+): string | null {
+  const summary = finding.remediationSummary;
+  return summary?.status === 'pr_opened' && summary.prUrl ? summary.prUrl : null;
+}
+
+export type SecurityFindingAnalysisEligibility = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status' | 'remediationSummary'
+>;
+
+/**
+ * Whether the finding may start (or retry) codebase analysis: an open finding
+ * that was never analyzed or whose analysis failed, with no open remediation PR
+ * (those rows offer View PR instead).
+ */
+export function canStartSecurityAnalysis(finding: SecurityFindingAnalysisEligibility): boolean {
+  return (
+    !getOpenRemediationPrUrl(finding) &&
+    finding.status === 'open' &&
+    (!finding.analysis_status || finding.analysis_status === 'failed')
+  );
+}
+
+/**
+ * Whether a running analysis may be restarted: only an open finding's active
+ * analysis can be restarted.
+ */
+export function canRestartSecurityAnalysis(
+  findingStatus: string | null | undefined,
+  analysisStatus: string | null | undefined
+): boolean {
+  return findingStatus === 'open' && analysisStatus === 'running';
+}
+
+export type SecurityFindingNextActionInput = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status' | 'analysis' | 'remediationSummary' | 'remediationCapability'
+>;
+
+export type SecurityFindingNextActionOptions = {
+  /** Defaults to true for every action; callers clear a flag when no handler is wired. */
+  canViewRemediationPr?: boolean;
+  canCancelRemediation?: boolean;
+  canRetryRemediation?: boolean;
+  canStartRemediation?: boolean;
+  canStartAnalysis?: boolean;
+  canManualReview?: boolean;
+  canViewDetails?: boolean;
+};
+
+export type SecurityFindingNextAction =
+  | { kind: 'view-pr'; prUrl: string }
+  | { kind: 'cancel-remediation' }
+  | { kind: 'retry-remediation' }
+  | { kind: 'start-remediation' }
+  | { kind: 'retry-analysis' }
+  | { kind: 'start-analysis' }
+  | { kind: 'manual-review' }
+  | { kind: 'view-details' };
+
+/**
+ * Single source of the finding row's next-action precedence. Runtime-neutral so
+ * web and mobile map the returned kind to their own controls and labels while
+ * keeping app-specific availability (transient states and handlers) local.
+ */
+export function getSecurityFindingNextAction(
+  finding: SecurityFindingNextActionInput,
+  options: SecurityFindingNextActionOptions = {}
+): SecurityFindingNextAction | null {
+  const prUrl = getOpenRemediationPrUrl(finding);
+  if ((options.canViewRemediationPr ?? true) && prUrl) {
+    return { kind: 'view-pr', prUrl };
   }
+
+  const capability = finding.remediationCapability;
+  if ((options.canCancelRemediation ?? true) && capability?.canCancel) {
+    return { kind: 'cancel-remediation' };
+  }
+  if ((options.canRetryRemediation ?? true) && capability?.canRetry) {
+    return { kind: 'retry-remediation' };
+  }
+  if ((options.canStartRemediation ?? true) && capability?.canStart) {
+    return { kind: 'start-remediation' };
+  }
+
+  if ((options.canStartAnalysis ?? true) && canStartSecurityAnalysis(finding)) {
+    return { kind: finding.analysis_status === 'failed' ? 'retry-analysis' : 'start-analysis' };
+  }
+
+  if (
+    (options.canManualReview ?? true) &&
+    finding.status === 'open' &&
+    finding.analysis?.triage?.suggestedAction === 'manual_review'
+  ) {
+    return { kind: 'manual-review' };
+  }
+
+  if (
+    (options.canViewDetails ?? true) &&
+    (finding.status === 'fixed' || finding.status === 'ignored')
+  ) {
+    return { kind: 'view-details' };
+  }
+
+  return null;
 }
 
 // ---------------------------------------------------------------------------
 // Remediation panel (ported from FindingDetailDialog.tsx:1849).
 // ---------------------------------------------------------------------------
 
-export function isActiveRemediationStatus(status: string | null | undefined): boolean {
-  return status === 'queued' || status === 'launching' || status === 'running';
-}
-
 /** The remediation fields the stale-analysis rule reads, permissive so both
  *  web's finding/analysis response and mobile's getAnalysis output satisfy it. */
 export type SecurityRemediationSignal = {
   remediationAttempts: readonly unknown[];
-  remediationCapability?: { startReason: string | null; retryReason: string | null } | null;
-  remediationSummary?: {
-    latestAttemptId?: string | null;
-    latestAttempt?: { id?: string | null } | null;
-  } | null;
+  remediationCapability?: SecurityFindingRemediationCapability | null;
+  remediationSummary?: SecurityFindingRemediationSummary | null;
 };
 
 /** The server's own record that a remediation attempt already exists. */
@@ -679,17 +706,74 @@ export function remediationNeedsAnalysisRefresh(analysis: SecurityRemediationSig
   );
 }
 
+export const SECURITY_REMEDIATION_ORIGINS = ['auto_policy', 'bulk_existing', 'manual'] as const;
+export type SecurityRemediationOrigin = (typeof SECURITY_REMEDIATION_ORIGINS)[number];
+
+const REMEDIATION_ORIGIN_LABELS: Record<SecurityRemediationOrigin, string> = {
+  auto_policy: 'Automatic policy',
+  bulk_existing: 'Include existing policy',
+  manual: 'Manual',
+};
+
 export function formatRemediationOrigin(origin: string): string {
-  if (origin === 'auto_policy') {
-    return 'Automatic policy';
+  return ownLabel(REMEDIATION_ORIGIN_LABELS, origin) ?? origin.replaceAll('_', ' ');
+}
+
+export const REMEDIATION_STATUS_KINDS = [
+  'cancellation_requested',
+  'not_started',
+  'queued',
+  'launching',
+  'running',
+  'pr_opened',
+  'draft_pr_opened',
+  'blocked',
+  'failed',
+  'no_changes_needed',
+  'cancelled',
+  'unknown',
+] as const;
+export type RemediationStatusKind = (typeof REMEDIATION_STATUS_KINDS)[number];
+
+export function getRemediationStatusKind(
+  status: string | null | undefined,
+  options: { cancellationRequestedAt?: string | null; prDraft?: boolean | null } = {}
+): RemediationStatusKind {
+  if (options.cancellationRequestedAt && isActiveRemediationStatus(status)) {
+    return 'cancellation_requested';
   }
-  if (origin === 'bulk_existing') {
-    return 'Include existing policy';
+  if (!status) {
+    return 'not_started';
   }
-  if (origin === 'manual') {
-    return 'Manual';
+  switch (status) {
+    case 'queued': {
+      return 'queued';
+    }
+    case 'launching': {
+      return 'launching';
+    }
+    case 'running': {
+      return 'running';
+    }
+    case 'pr_opened': {
+      return options.prDraft ? 'draft_pr_opened' : 'pr_opened';
+    }
+    case 'blocked': {
+      return 'blocked';
+    }
+    case 'failed': {
+      return 'failed';
+    }
+    case 'no_changes_needed': {
+      return 'no_changes_needed';
+    }
+    case 'cancelled': {
+      return 'cancelled';
+    }
+    default: {
+      return 'unknown';
+    }
   }
-  return origin.replaceAll('_', ' ');
 }
 
 type RemediationStatusPresentation = FindingStatusPresentation;
@@ -698,39 +782,49 @@ export function getRemediationStatusPresentation(
   status: string | null,
   options: { cancellationRequestedAt?: string | null; prDraft?: boolean | null } = {}
 ): RemediationStatusPresentation {
-  if (options.cancellationRequestedAt && isActiveRemediationStatus(status)) {
-    return { label: 'Cancellation requested', tone: 'warning', icon: 'loader', spinning: true };
+  const kind = getRemediationStatusKind(status, options);
+  switch (kind) {
+    case 'cancellation_requested': {
+      return { label: 'Cancellation requested', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'not_started': {
+      return { label: 'Not started', tone: 'neutral', icon: 'clock' };
+    }
+    case 'queued': {
+      return { label: 'Queued', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'launching': {
+      return { label: 'Starting', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'running': {
+      return { label: 'In progress', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'pr_opened': {
+      return { label: 'PR opened', tone: 'success', icon: 'check-circle' };
+    }
+    case 'draft_pr_opened': {
+      return { label: 'Draft PR opened', tone: 'warning', icon: 'eye' };
+    }
+    case 'blocked': {
+      return { label: 'Blocked', tone: 'warning', icon: 'alert-triangle' };
+    }
+    case 'failed': {
+      return { label: 'Failed', tone: 'danger', icon: 'x-circle' };
+    }
+    case 'no_changes_needed': {
+      return { label: 'No changes needed', tone: 'neutral', icon: 'check-circle' };
+    }
+    case 'cancelled': {
+      return { label: 'Cancelled', tone: 'neutral', icon: 'x-circle' };
+    }
+    case 'unknown': {
+      return { label: (status ?? '').replaceAll('_', ' '), tone: 'neutral', icon: 'clock' };
+    }
+    default: {
+      const exhaustiveCheck: never = kind;
+      throw new Error(`Unhandled remediation status kind: ${String(exhaustiveCheck)}`);
+    }
   }
-  if (!status) {
-    return { label: 'Not started', tone: 'neutral', icon: 'clock' };
-  }
-  if (status === 'queued') {
-    return { label: 'Queued', tone: 'warning', icon: 'loader', spinning: true };
-  }
-  if (status === 'launching') {
-    return { label: 'Starting', tone: 'warning', icon: 'loader', spinning: true };
-  }
-  if (status === 'running') {
-    return { label: 'In progress', tone: 'warning', icon: 'loader', spinning: true };
-  }
-  if (status === 'pr_opened') {
-    return options.prDraft
-      ? { label: 'Draft PR opened', tone: 'warning', icon: 'eye' }
-      : { label: 'PR opened', tone: 'success', icon: 'check-circle' };
-  }
-  if (status === 'blocked') {
-    return { label: 'Blocked', tone: 'warning', icon: 'alert-triangle' };
-  }
-  if (status === 'failed') {
-    return { label: 'Failed', tone: 'danger', icon: 'x-circle' };
-  }
-  if (status === 'no_changes_needed') {
-    return { label: 'No changes needed', tone: 'neutral', icon: 'check-circle' };
-  }
-  if (status === 'cancelled') {
-    return { label: 'Cancelled', tone: 'neutral', icon: 'x-circle' };
-  }
-  return { label: status.replaceAll('_', ' '), tone: 'neutral', icon: 'clock' };
 }
 
 function getValidationRecordString(record: Record<string, unknown>, key: string): string | null {
@@ -740,13 +834,15 @@ function getValidationRecordString(record: Record<string, unknown>, key: string)
 
 export function formatValidationEvidenceEntry(
   record: Record<string, unknown>,
-  index: number
+  index: number,
+  fallbackLabel?: string
 ): string {
   const label =
     getValidationRecordString(record, 'name') ??
     getValidationRecordString(record, 'title') ??
     getValidationRecordString(record, 'command') ??
     getValidationRecordString(record, 'check') ??
+    fallbackLabel ??
     `Validation check ${index + 1}`;
   const result =
     getValidationRecordString(record, 'result') ??
@@ -755,14 +851,37 @@ export function formatValidationEvidenceEntry(
   return result ? `${label}: ${result}` : label;
 }
 
-// Ported verbatim from remediation-unavailable-copy.ts:6-33. Mobile doesn't
-// depend on @kilocode/worker-utils, so the reason union is derived locally
-// from this table's own keys rather than importing
-// SecurityRemediationAdmissionRejectionReason — this table is still the only
-// copy in the mobile tree (use-security-findings.ts imports it from here).
-// Exported so the mobile security-agent copy test derives its expected reasons
-// from this table instead of a hand-maintained fixture that cannot notice a
-// reason added here.
+export const SECURITY_REMEDIATION_REJECTION_REASONS = [
+  'finding_not_open',
+  'repo_not_in_scope',
+  'analysis_required',
+  'sandbox_analysis_required',
+  'stale_analysis',
+  'not_exploitable',
+  'exploitability_unknown',
+  'manual_review_required',
+  'monitor_required',
+  'triage_only',
+  'action_not_concrete',
+  'remediation_active',
+  'pr_already_opened',
+  'duplicate_analysis_result',
+  'retry_not_allowed',
+  'security_agent_disabled',
+  'auto_remediation_disabled',
+  'include_existing_disabled',
+  'below_threshold',
+  'before_enablement',
+] as const;
+export type SecurityRemediationRejectionReason =
+  (typeof SECURITY_REMEDIATION_REJECTION_REASONS)[number];
+export const SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS = [
+  ...SECURITY_REMEDIATION_REJECTION_REASONS,
+  'finding_not_found',
+  'approval_required',
+] as const;
+export type SecurityRemediationAdmissionRejectionReason =
+  (typeof SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS)[number];
 export const REMEDIATION_UNAVAILABLE_COPY = {
   finding_not_found: 'Security finding no longer exists.',
   approval_required:
@@ -792,7 +911,7 @@ export const REMEDIATION_UNAVAILABLE_COPY = {
     'Finding is below automatic severity threshold. Manual remediation can still start when safety gates pass.',
   before_enablement:
     'Analysis completed before Auto Remediation was enabled. Manual remediation can still start when safety gates pass.',
-} as const;
+} as const satisfies Record<SecurityRemediationAdmissionRejectionReason, string>;
 
 export function getRemediationUnavailableCopy(reason: string | null | undefined): string | null {
   if (!reason || reason === 'eligible') {

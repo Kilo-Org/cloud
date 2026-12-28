@@ -205,6 +205,35 @@ describe('verifySessionPullRequestLink - accepts', () => {
     ).toEqual({ verified: true, evidence: 'head_ref' });
   });
 
+  it('trims stored head SHA whitespace before comparing', () => {
+    expect(
+      verify(
+        sessionRepo(),
+        sessionLink({ headSha: '  ABC123  ' }),
+        pullRequest({ headSha: 'abc123' })
+      )
+    ).toEqual({ verified: true, evidence: 'head_sha' });
+  });
+
+  it.each(['', '   '])(
+    'treats a blank stored head SHA (%j) like an older CLI without one',
+    headSha => {
+      expect(
+        verify(
+          sessionRepo(),
+          sessionLink({ headSha }),
+          pullRequest({ headSha: 'whoever-else-sha' })
+        )
+      ).toEqual({ verified: true, evidence: 'head_ref' });
+    }
+  );
+
+  it('falls back to the stored branch when the reported head ref is blank', () => {
+    expect(
+      verify(sessionRepo(), sessionLink({ headRef: '', headSha: null }), pullRequest())
+    ).toEqual({ verified: true, evidence: 'head_ref' });
+  });
+
   it('accepts a commit SHA only when the commit list was actually fetched', () => {
     expect(
       verify(
@@ -269,6 +298,22 @@ describe('verifySessionPullRequestLink - rejects', () => {
         pullRequest()
       )
     ).toEqual({ verified: false, reason: 'pr_url_not_session_repo' });
+  });
+
+  it('rejects a stored link that is not a pull request URL on the session repository', () => {
+    expect(
+      verify(sessionRepo(), sessionLink({ prUrl: 'https://github.com/kilo/repo' }), pullRequest())
+    ).toEqual({ verified: false, reason: 'pr_url_not_session_repo' });
+  });
+
+  it('rejects a stored link URL whose PR number differs from the pull request', () => {
+    expect(
+      verify(
+        sessionRepo(),
+        sessionLink({ prUrl: 'https://github.com/kilo/repo/pull/8', prNumber: 7 }),
+        pullRequest({ number: 7 })
+      )
+    ).toEqual({ verified: false, reason: 'pr_number_mismatch' });
   });
 
   it('rejects a same-named branch PR from another repository', () => {

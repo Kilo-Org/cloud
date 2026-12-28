@@ -2,6 +2,7 @@ import {
   GLANCEABLE_TERMINAL_MS,
   type GlanceableAgentsSnapshot,
   isStartableGlanceableWork,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type AgentNotificationKind,
@@ -9,19 +10,19 @@ import {
   agentNotificationKindForGlanceableSnapshot,
   androidChannelIdForAgentKind,
 } from '@kilocode/notifications/schemas';
+import {
+  getActionNotice,
+  pruneActionNotice,
+  setGlanceableActionApproving,
+  setGlanceableActionNotice,
+} from '@/lib/glanceable/action-notice';
 import { getLiveActivityEnabled } from '@/lib/glanceable/live-activity-switch';
 import {
   getGlanceableDelivery,
   type GlanceableSink,
   type GlanceableSinkContext,
 } from '@/lib/glanceable/sink-registry';
-
-import {
-  getActionNotice,
-  pruneActionNotice,
-  setGlanceableActionApproving,
-  setGlanceableActionNotice,
-} from './action-notice';
+import { parseTimestamp } from '@/lib/utils';
 import { ensureAndroidNotificationChannels } from './ensure-notification-channels';
 import {
   end as endLiveUpdate,
@@ -34,16 +35,23 @@ import {
 import { cardAction, cardFor } from './notification-card';
 import { isNotificationPermissionGranted } from './permission';
 import {
-  _resetWidgetRenderForTests,
+  invalidateWidgetPropsCache,
   lastWidgetSnapshot,
-  noteWidgetSnapshot,
   renderWidgetNow,
   translate,
   widgetPropsFor,
 } from './widget-render';
 
+// Import side effect: installs the real token delivery. The root layout's
+// `@/glanceable-ios/register` used to pull it in through `adopt-activity.ts`,
+// but that module is empty-stubbed on Android and headless Android processes
+// (push, periodic refresh, widget and approve tasks) load this sink without a
+// route tree. Without this import the Android ongoing token never registers
+// and scope cleanup stays on the no-op delivery.
+import '@/lib/glanceable/delivery-registration';
+
 // Re-exported because the approve task and the widget suite import them from the
-// sink; the notice state itself lives in `./action-notice`.
+// sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
 export { setGlanceableActionApproving, setGlanceableActionNotice };
 
 /**
@@ -124,7 +132,7 @@ function hasCurrentWork(snapshot: GlanceableAgentsSnapshot): boolean {
   return (
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
     isStartableGlanceableWork(snapshot) &&
-    Date.parse(snapshot.expiresAt) > Date.now()
+    parseTimestamp(snapshot.expiresAt).getTime() > Date.now()
   );
 }
 
@@ -259,22 +267,27 @@ export function refreshPostedCardAction(): void {
 /** Retry a pending start after permission turns granted. Caller owns the check. */
 async function retryPendingStart(): Promise<void> {
   const p = pending;
-  if (
-    p === null ||
-    notificationActive ||
-    !getLiveActivityEnabled() ||
-    !hasCurrentWork(p.snapshot)
-  ) {
+  if (p === null || notificationActive || !getLiveActivityEnabled()) {
+    return;
+  }
+  // Native storage is authoritative: a newer publication (or another process's
+  // task) may have replaced the snapshot since this start was deferred. Fall
+  // back to the deferred snapshot only when storage is empty.
+  const currentSnapshot = getStoredWidgetSnapshot() ?? p.snapshot;
+  if (!hasCurrentWork(currentSnapshot)) {
     return;
   }
   // Same fence as the first start: the channel must exist before the post.
   const epoch = startEpoch;
   const channelsReady = await ensureAndroidNotificationChannels();
+  // Re-resolve after awaiting channel setup so one snapshot serves both the
+  // eligibility fence and the post.
+  const snapshot = getStoredWidgetSnapshot() ?? p.snapshot;
   if (
     epoch !== startEpoch ||
     pending !== p ||
     !getLiveActivityEnabled() ||
-    !hasCurrentWork(p.snapshot)
+    !hasCurrentWork(snapshot)
   ) {
     return;
   }
@@ -287,11 +300,11 @@ async function retryPendingStart(): Promise<void> {
   if (notificationActive) {
     return;
   }
-  postNotification(p.snapshot, 'start');
+  postNotification(snapshot, 'start');
   notificationActive = true;
   terminalExpiresAt = null;
   pending = null;
-  getGlanceableDelivery().registerTokens(p.snapshot, p.ctx.organizationId, p.ctx.userId);
+  getGlanceableDelivery().registerTokens(snapshot, p.ctx.organizationId, p.ctx.userId);
 }
 
 /**
@@ -310,7 +323,6 @@ export const androidSink: GlanceableSink = {
   publish(snapshot) {
     // A zero needs-input snapshot ends the ask the notice belongs to.
     pruneActionNotice(snapshot);
-    noteWidgetSnapshot(snapshot);
     // The native card survives a JS restart. Read the durable posted-channel
     // marker before it is overwritten and adopt the kind it recorded, so a
     // needs-input card that is already in the shade does not alert again on the
@@ -336,11 +348,7 @@ export const androidSink: GlanceableSink = {
     } else {
       pending = null;
       startEpoch += 1;
-      if (
-        snapshot.status === 'privacy' ||
-        snapshot.status === 'signed_out' ||
-        !notificationActive
-      ) {
+      if (isTerminalGlanceableStatus(snapshot.status) || !notificationActive) {
         // Also dismiss the fixed native id after a JS restart, without starting an empty ongoing.
         endNotification();
         return;
@@ -379,7 +387,6 @@ export const androidSink: GlanceableSink = {
 
 /** Test-only: drop JS state without touching Android-owned storage or deadlines. */
 export function _resetAndroidSinkForTests(): void {
-  _resetWidgetRenderForTests();
   notificationActive = false;
   notificationKind = null;
   storedKindAdopted = false;
@@ -389,6 +396,7 @@ export function _resetAndroidSinkForTests(): void {
   terminalExpiresAt = null;
   inflightStart = null;
   postedAction = NO_ACTION;
+  invalidateWidgetPropsCache();
   setGlanceableActionNotice(null);
   setGlanceableActionApproving(false);
 }

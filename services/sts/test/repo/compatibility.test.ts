@@ -15,7 +15,6 @@ const compatibility = (path: string, env?: string) => {
 // that verifies with JOSE resolves the same compatibility settings, so it gets the same behaviour.
 it.each([
   ['wrangler.jsonc', undefined],
-  ['wrangler.jsonc', 'staging'],
   ['wrangler.jsonc', 'local'],
   ['test/fixtures/e2e/wrangler.sts.jsonc', undefined],
   ['test/fixtures/runtime/wrangler.jsonc', undefined],

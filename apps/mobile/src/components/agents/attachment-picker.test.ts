@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeImageAsset, pickAgentAttachments, pickAgentPicture } from './attachment-picker';
 import { type ThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { PICKER_LAUNCH_CONTEXT_KEY, PICKER_RESTORE_RECORD_KEY } from '@/lib/storage-keys';
+import { setBreadcrumbSink, type TelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 
 const reactNativeMock = vi.hoisted(() => ({
   alert: vi.fn(),
@@ -24,6 +25,9 @@ vi.mock('react-native', () => ({
 
 const expoFileSystemMock = vi.hoisted(() => {
   const files = new Map<string, string>();
+  const writeSync = vi.fn((uri: string, content: string) => {
+    files.set(uri, content);
+  });
   const File = vi.fn(function FileMock(_base: unknown, ...rest: unknown[]) {
     const uri =
       rest.length > 0 ? `${(_base as { uri: string }).uri}/${String(rest[0])}` : String(_base);
@@ -33,7 +37,7 @@ const expoFileSystemMock = vi.hoisted(() => {
         return files.has(uri);
       },
       writeSync(content: string) {
-        files.set(uri, content);
+        writeSync(uri, content);
       },
       textSync() {
         return files.get(uri) ?? '';
@@ -45,6 +49,7 @@ const expoFileSystemMock = vi.hoisted(() => {
   });
   return {
     File,
+    writeSync,
     Paths: { cache: { uri: 'file:///cache' } },
   };
 });
@@ -83,7 +88,24 @@ const getDocumentAsyncMock = vi.mocked(DocumentPicker.getDocumentAsync);
 
 type OnFrame = (time: number) => void;
 
+let breadcrumbs: TelemetryBreadcrumb[] = [];
+
+async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
 beforeEach(() => {
+  breadcrumbs = [];
+  setBreadcrumbSink(breadcrumb => {
+    breadcrumbs.push(breadcrumb);
+  });
   // Every source launch waits one frame for the sheet's modal to close; run
   // that frame at once unless a test holds it.
   vi.stubGlobal('requestAnimationFrame', (onFrame: OnFrame) => {
@@ -94,6 +116,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  setBreadcrumbSink(null);
 });
 
 type ShowActionSheet = ActionSheetProps['showActionSheetWithOptions'];
@@ -262,6 +285,28 @@ describe('agent attachment picker', () => {
     expect(await pickWithSheetSelection(1)).toEqual([]);
   });
 
+  it('registers a multi-file library selection with a single registry write', async () => {
+    const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
+      canceled: false,
+      assets: [
+        { uri: 'file:///cache/one.jpg', width: 100, height: 100 },
+        { uri: 'file:///cache/two.jpg', width: 100, height: 100 },
+        { uri: 'file:///cache/three.jpg', width: 100, height: 100 },
+      ],
+    };
+    vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(result);
+    const writesBefore = expoFileSystemMock.writeSync.mock.calls.length;
+
+    const candidates = await pickWithSheetSelection(1);
+
+    expect(candidates.map(candidate => candidate.uri)).toEqual([
+      'file:///cache/one.jpg',
+      'file:///cache/two.jpg',
+      'file:///cache/three.jpg',
+    ]);
+    expect(expoFileSystemMock.writeSync.mock.calls.length - writesBefore).toBe(1);
+  });
+
   it('launches the picker when the launch context write fails', async () => {
     vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('store write failed'));
     const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
@@ -280,6 +325,30 @@ describe('agent attachment picker', () => {
       },
       extra: { source: 'library', surface: 'agent-chat', hasSession: true },
     });
+  });
+
+  it('writes one canonical launch record and never the legacy restore key', async () => {
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    vi.mocked(SecureStore.deleteItemAsync).mockClear();
+    const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
+      canceled: false,
+      assets: [{ uri: 'file:///cache/photo.jpg', width: 100, height: 100 }],
+    };
+    vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(result);
+
+    await pickWithSheetSelection(1);
+    await settle();
+
+    const writes = vi.mocked(SecureStore.setItemAsync).mock.calls;
+    expect(writes.map(([key]) => key)).toEqual([PICKER_LAUNCH_CONTEXT_KEY]);
+    expect(JSON.parse(writes[0]?.[1] ?? '')).toMatchObject({
+      userId: 'user-1',
+      surface: 'agent-chat',
+      sessionId: 'sess-1',
+      launchPending: true,
+      restorePending: true,
+    });
+    expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
   });
 });
 
@@ -366,8 +435,55 @@ describe('agent attachment picker (document MIME derivation)', () => {
       'Failed to open file. Please try again.'
     );
     expect(Sentry.captureException).toHaveBeenCalledWith(failure, {
+      level: 'warning',
+      fingerprint: ['agent-attachments', 'pick-agent-documents'],
       tags: { 'error.subsystem': 'agent-attachments', 'error.operation': 'pick-agent-documents' },
     });
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('records only a breadcrumb and toasts when the selected document URI vanished', async () => {
+    announcingToastMock.error.mockClear();
+    vi.mocked(Sentry.captureException).mockClear();
+    const failure = new Error(
+      'java.io.IOException: Failed to read document details for URI: content://com.example.provider/document/secret-name.pdf'
+    );
+    getDocumentAsyncMock.mockRejectedValueOnce(failure);
+
+    await expect(pickWithSheetSelection(2)).resolves.toEqual([]);
+
+    expect(announcingToastMock.error).toHaveBeenCalledTimes(1);
+    expect(announcingToastMock.error).toHaveBeenCalledWith(
+      'Failed to open file. Please try again.'
+    );
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'agent-attachments',
+        level: 'warning',
+        message: 'document picker could not read selected URI',
+        data: { operation: 'pick-agent-documents' },
+      },
+    ]);
+    expect(JSON.stringify(breadcrumbs)).not.toContain('secret-name');
+    expect(JSON.stringify(breadcrumbs)).not.toContain('content://');
+  });
+
+  it('records only a breadcrumb when the unreadable URI sits in the cause', async () => {
+    announcingToastMock.error.mockClear();
+    vi.mocked(Sentry.captureException).mockClear();
+    const failure = new Error('picker failed', {
+      cause: new Error(
+        'java.io.IOException: Failed to read document details for URI: content://com.example.provider/document/gone.pdf'
+      ),
+    });
+    getDocumentAsyncMock.mockRejectedValueOnce(failure);
+
+    await expect(pickWithSheetSelection(2)).resolves.toEqual([]);
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toHaveLength(1);
+    expect(announcingToastMock.error).toHaveBeenCalledTimes(1);
   });
 
   // KILO-APP-3BF: a picker presented before the sheet's modal closes is
@@ -460,6 +576,7 @@ describe('agent picture picker', () => {
     vi.mocked(ImagePicker.launchCameraAsync).mockResolvedValueOnce(result);
 
     expect(await pickPictureWithSheetSelection(0)).toEqual([]);
+    await settle();
 
     const writes = vi.mocked(SecureStore.setItemAsync).mock.calls;
     const contextWrite = writes.findLast(([key]) => key === PICKER_LAUNCH_CONTEXT_KEY);
@@ -467,11 +584,12 @@ describe('agent picture picker', () => {
       userId: 'user-1',
       surface: 'agent-picture',
       sessionId: null,
+      launchPending: true,
+      restorePending: true,
     });
-    // The composer record is written beside it and retired when the picker
-    // comes back, so the next app start has nothing to reopen.
-    const recordWrite = writes.findLast(([key]) => key === PICKER_RESTORE_RECORD_KEY);
-    expect(recordWrite?.[1]).toEqual(contextWrite?.[1]);
+    // The legacy composer record is never written; clearing the restore side
+    // removes the legacy key so the next app start has nothing to reopen.
+    expect(writes.some(([key]) => key === PICKER_RESTORE_RECORD_KEY)).toBe(false);
     expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
   });
 

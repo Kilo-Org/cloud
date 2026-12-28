@@ -1,8 +1,9 @@
 jest.mock('@/lib/auth/auth-audit', () => ({
+  authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/callback' }),
   recordAuthEvent: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getBrowserSessionState: jest.fn(),
+  getBrowserSessionStateWithAuthority: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
@@ -15,7 +16,7 @@ import { web_browser_authorities } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -37,7 +38,6 @@ const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
 const SWITCHES = [
   'UTS_BROWSER_SESSIONS',
   'UTS_KILO_WEB_CLIENT_KEY',
-  'UTS_SSO_IDP_INITIATE',
   'VERCEL',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
@@ -52,7 +52,6 @@ beforeAll(async () => {
   key = await generateKiloWebTestKey();
   process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
-  process.env.UTS_SSO_IDP_INITIATE = 'on';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
   process.env.VERCEL_ENV = 'development';
@@ -75,7 +74,9 @@ afterAll(() => {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
-  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
+  jest.mocked(getBrowserSessionStateWithAuthority).mockResolvedValue({
+    state: { status: 'signed_out' },
+  });
   uts = createFakeUts(key);
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
 });
@@ -146,17 +147,15 @@ test('a fresh unbound browser completes the IdP start and the real callback', as
   const user = await insertTestUser();
   const first = await initiate(initiateRequest());
   expect(first.status).toBe(303);
-  const bindingCookie = cookiePair(first.headers.getSetCookie()[0] ?? '');
-  expect(bindingCookie).toMatch(/^kilo-web-binding-[0-9a-f]{64}=/);
-
-  const second = await initiate(initiateRequest(bindingCookie));
-  expect(second.status).toBe(303);
-  const location = new URL(second.headers.get('location') ?? '');
+  const location = new URL(first.headers.get('location') ?? '');
   expect(location.origin).toBe(setup().issuer);
   expect(location.searchParams.get('connection_id')).toBe(CONNECTION);
   const state = location.searchParams.get('state') ?? '';
-  const transactionCookie = cookiePair(second.headers.getSetCookie()[0] ?? '');
+  const cookies = first.headers.getSetCookie().map(cookiePair);
+  const transactionCookie = cookies.find(pair => pair.startsWith('kilo-web-tx-')) ?? '';
+  const bindingCookie = cookies.find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
   expect(transactionCookie).toMatch(/^kilo-web-tx-[A-Za-z0-9_-]{43}=/);
+  expect(bindingCookie).toMatch(/^kilo-web-binding-[0-9a-f]{64}=/);
 
   const response = await callback(
     callbackRequest(

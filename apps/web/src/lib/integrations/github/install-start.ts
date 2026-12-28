@@ -7,7 +7,10 @@ import {
   getGitHubAppName,
   getGitHubAppTypeForOrganization,
 } from '@/lib/integrations/platforms/github/app-selector';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOrganizationSso,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import type { Owner } from '@/lib/integrations/core/types';
 import { canOrganizationUseMultipleGitHubInstallations } from '@/lib/integrations/github/multiple-installations';
 import { getPrimaryGitHubIntegrationForOrganization } from '@/lib/integrations/db/platform-integrations';
@@ -22,11 +25,15 @@ import { createInstallState } from '@/lib/integrations/github/install-state';
  * so it is membership-only and the install state never carries staff authority.
  */
 export async function beginGitHubAppInstall(
-  ctx: Pick<TRPCContext, 'user'>,
+  ctx: Pick<
+    TRPCContext,
+    'user' | 'userBearerFamily' | 'signedOrganizationId' | 'utsInteractiveSso' | 'browserSso'
+  >,
   input: { organizationId?: string; returnTo: string | null; flow?: 'shell' }
 ): Promise<{ token: string; appType: GitHubAppType }> {
   if (input.organizationId) {
     await ensureMemberOrganizationAccess(ctx.user, input.organizationId, ORGANIZATION_MANAGE_ROLES);
+    await assertOrganizationSso(ctx, input.organizationId.toLowerCase());
   }
   const owner: Owner = input.organizationId
     ? { type: 'org', id: input.organizationId }

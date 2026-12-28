@@ -15,6 +15,7 @@ import {
   OrganizationIdInputSchema,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 /**
  * The model list an organization member may choose from, with the organization's
@@ -27,38 +28,44 @@ export async function loadAvailableModelsForOrganization(params: {
   userId: string;
   organizationId: string;
   audience: OrganizationModelAudience;
+  scopeProvidersToMember?: boolean;
   allowNonMember?: boolean;
   headersList?: Headers;
   fromDb?: ModelStatsLoadClient;
 }): Promise<OpenRouterModelsResponse> {
   const { userId, organizationId, audience, headersList, fromDb, allowNonMember = true } = params;
 
-  const result = await getAvailableModelsForOrganization(
-    organizationId,
-    {
-      type: 'member',
-      kiloUserId: userId,
-      // `ensureOrganizationAccess` also admits Kilo admins and parent-organization
-      // owners, who hold no membership row and belong to no group; they resolve
-      // against organization-level policy instead of being rejected.
-      allowNonMember,
-    },
-    audience,
-    {
-      countryCode: requestCountryCode(headersList),
-      fromDb,
-    }
-  );
-  const routers = await listUsableCustomRouters({
-    userId,
-    organizationId,
-  }).catch(error => {
-    captureException(error, {
-      tags: { endpoint: 'organizations/models' },
-      extra: { action: 'listing_custom_routers', organizationId },
-    });
-    return [];
-  });
+  // The caller is already admitted, and the custom router list does not depend
+  // on the catalog, so both loads overlap.
+  const [result, routers] = await Promise.all([
+    getAvailableModelsForOrganization(
+      organizationId,
+      {
+        type: 'member',
+        kiloUserId: userId,
+        // `ensureOrganizationAccess` also admits Kilo admins and parent-organization
+        // owners, who hold no membership row and belong to no group; they resolve
+        // against organization-level policy instead of being rejected.
+        allowNonMember,
+      },
+      audience,
+      {
+        countryCode: requestCountryCode(headersList),
+        fromDb,
+        scopeProvidersToMember: params.scopeProvidersToMember,
+      }
+    ),
+    listUsableCustomRouters({
+      userId,
+      organizationId,
+    }).catch(error => {
+      captureException(error, {
+        tags: { endpoint: 'organizations/models' },
+        extra: { action: 'listing_custom_routers', organizationId },
+      });
+      return [];
+    }),
+  ]);
   return {
     ...result,
     data: addCustomRouterModels(
@@ -71,23 +78,32 @@ export async function loadAvailableModelsForOrganization(params: {
 // Its own module so the gateway's organization model routes can mount this
 // procedure without the rest of the settings router, and so `models.selectorList`
 // can answer the same list over the shell's tRPC entry point.
-export const listAvailableModelsProcedure = organizationMemberProcedure
-  .meta({
-    uts: KILO_API_UTS_SCOPES.organizationsRead,
-    utsOrganizationBound: true,
-  })
-  .input(
-    OrganizationIdInputSchema.extend({
-      audience: z.enum(ORGANIZATION_MODEL_AUDIENCES).default('member'),
+export function createListAvailableModelsProcedure(
+  beforeLoad?: (ctx: TRPCContext, organizationId: string) => Promise<void>
+) {
+  return organizationMemberProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.organizationsRead,
+      utsOrganizationBound: true,
     })
-  )
-  .output(z.custom<OpenRouterModelsResponse>())
-  .query(async ({ input, ctx }) =>
-    loadAvailableModelsForOrganization({
-      userId: ctx.user.id,
-      organizationId: input.organizationId,
-      audience: input.audience,
-      headersList: ctx.headersList,
-      fromDb: ctx.fromDb,
-    })
-  );
+    .input(
+      OrganizationIdInputSchema.extend({
+        audience: z.enum(ORGANIZATION_MODEL_AUDIENCES).default('member'),
+        scopeProvidersToMember: z.boolean().optional(),
+      })
+    )
+    .output(z.custom<OpenRouterModelsResponse>())
+    .query(async ({ input, ctx }) => {
+      if (beforeLoad) await beforeLoad(ctx, input.organizationId);
+      return loadAvailableModelsForOrganization({
+        userId: ctx.user.id,
+        organizationId: input.organizationId,
+        audience: input.audience,
+        scopeProvidersToMember: input.scopeProvidersToMember,
+        headersList: ctx.headersList,
+        fromDb: ctx.fromDb,
+      });
+    });
+}
+
+export const listAvailableModelsProcedure = createListAvailableModelsProcedure();

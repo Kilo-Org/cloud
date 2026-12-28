@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "dev:test": "wrangler dev --config wrangler.test.jsonc",
     "deploy": "wrangler deploy",
     "test": "vitest run",
@@ -25,12 +25,13 @@
     "@octokit/auth-app": "catalog:",
     "@octokit/rest": "22.0.1",
     "drizzle-orm": "catalog:",
-    "graphql": "16.14.2",
+    "graphql": "17.1.0",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",
     "wrangler": "catalog:"

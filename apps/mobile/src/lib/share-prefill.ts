@@ -1,7 +1,8 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'expo-router';
+import { useNavigationContainerRef, useRouter } from 'expo-router';
 
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { useRootNavigationReady } from '@/lib/navigation-ready';
 import { clearSharePayload, restoreSharePayload, takeSharePayload } from '@/lib/share-payload';
 import { applyVoiceDraftToInput } from '@/lib/voice-input/voice-input-draft';
 
@@ -112,7 +113,8 @@ export async function applySharePrefill(options: ApplySharePrefillOptions): Prom
   // composer arms its auto-send while autoSend is still on the URL.
   options.onDelivered?.();
 
-  // URL hygiene only — nothing depends on clearing the param.
+  // Clear the route params once navigation is ready; a skipped clear is
+  // deferred by the hook so a later share cannot inherit a stale autoSend.
   options.clearShareIdParam();
   return true;
 }
@@ -124,6 +126,12 @@ type UseSharePrefillOptions = {
   onChangeText: (text: string) => void;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
   onDelivered?: () => void;
+  /**
+   * Whether the route's rendered `autoSend` param is set. Used to hold a newer
+   * share's delivery until a stale `autoSend` from an older share has left the
+   * rendered params, so its `onDelivered` cannot arm auto-send.
+   */
+  autoSend?: boolean;
 };
 
 /**
@@ -154,8 +162,74 @@ export function useSharePrefill({
   onChangeText,
   addCandidates,
   onDelivered,
+  autoSend,
 }: UseSharePrefillOptions): SharePrefillControl {
   const router = useRouter();
+  const navigationRef = useNavigationContainerRef();
+  const navigationReady = useRootNavigationReady();
+  // The root container may not be ready yet on mount or may have detached
+  // during an async delivery, and `setParams` asserts readiness. A skipped
+  // clear is deferred until readiness returns: leaving `autoSend` on the URL
+  // would arm auto-send for a later share delivered to this same route.
+  const pendingClearRef = useRef<{
+    shareId: string | undefined;
+    clearShareId: boolean;
+  } | null>(null);
+  const autoSendRef = useRef(autoSend === true);
+  autoSendRef.current = autoSend === true;
+  // Set when a newer share takes over while the older share's deferred clear
+  // still has to strip the rendered route's stale autoSend. The newer share's
+  // delivery waits until the composer renders with autoSend gone, so its
+  // synchronous text-only onDelivered cannot arm auto-send for this share.
+  const waitingForAutoSendClearRef = useRef(false);
+  const deferredDeliveryRef = useRef<string | null>(null);
+  const [deliveryEpoch, setDeliveryEpoch] = useState(0);
+  const applyRouteClear = useCallback(
+    (clearShareId: boolean): void => {
+      router.setParams(
+        clearShareId ? { shareId: undefined, autoSend: undefined } : { autoSend: undefined }
+      );
+    },
+    [router]
+  );
+  const clearShareParams = useCallback((): void => {
+    if (!navigationRef.isReady()) {
+      pendingClearRef.current = { shareId, clearShareId: true };
+      return;
+    }
+    pendingClearRef.current = null;
+    applyRouteClear(true);
+  }, [applyRouteClear, navigationRef, shareId]);
+  useEffect(() => {
+    const pending = pendingClearRef.current;
+    if (pending === null) {
+      return;
+    }
+    // A newer share owns shareId now, but the older share's autoSend can still
+    // be on the route and would arm auto-send for the newer share. Carry only
+    // that clear forward; an absent share id owns nothing, so the full clear
+    // still runs.
+    if (
+      pending.clearShareId &&
+      shareId !== undefined &&
+      shareId !== '' &&
+      pending.shareId !== shareId
+    ) {
+      pendingClearRef.current = { shareId: undefined, clearShareId: false };
+      if (autoSendRef.current) {
+        waitingForAutoSendClearRef.current = true;
+      }
+    }
+    if (!navigationReady || !navigationRef.isReady()) {
+      return;
+    }
+    const toApply = pendingClearRef.current;
+    if (toApply === null) {
+      return;
+    }
+    pendingClearRef.current = null;
+    applyRouteClear(toApply.clearShareId);
+  }, [applyRouteClear, navigationReady, navigationRef, shareId]);
   // The share whose delivery failed. Keyed on the id so a later share never
   // inherits the row, and a retry of this one still shows it after the state
   // that re-runs the effect moves.
@@ -179,8 +253,14 @@ export function useSharePrefill({
 
   useEffect(() => {
     if (shareId === undefined || shareId === '') {
+      deferredDeliveryRef.current = null;
       return undefined;
     }
+    if (waitingForAutoSendClearRef.current && autoSendRef.current) {
+      deferredDeliveryRef.current = shareId;
+      return undefined;
+    }
+    deferredDeliveryRef.current = null;
 
     runRef.current += 1;
     const run = runRef.current;
@@ -196,9 +276,7 @@ export function useSharePrefill({
         addCandidates: async candidates => {
           await addCandidatesRef.current(candidates);
         },
-        clearShareIdParam: () => {
-          router.setParams({ shareId: undefined, autoSend: undefined });
-        },
+        clearShareIdParam: clearShareParams,
         onDelivered: onDeliveredRef.current,
         applyText,
         isCurrent: () => run === runRef.current,
@@ -216,7 +294,17 @@ export function useSharePrefill({
         runRef.current += 1;
       }
     };
-  }, [shareId, inputRef, router, attempt]);
+  }, [shareId, inputRef, clearShareParams, attempt, deliveryEpoch]);
+  useEffect(() => {
+    if (!waitingForAutoSendClearRef.current || autoSend === true) {
+      return;
+    }
+    waitingForAutoSendClearRef.current = false;
+    if (deferredDeliveryRef.current !== null) {
+      deferredDeliveryRef.current = null;
+      setDeliveryEpoch(previous => previous + 1);
+    }
+  }, [autoSend]);
 
   const failed = failedShareId !== null && failedShareId === shareId;
 
@@ -230,8 +318,8 @@ export function useSharePrefill({
       clearSharePayload(shareId);
     }
     setFailedShareId(null);
-    router.setParams({ shareId: undefined, autoSend: undefined });
-  }, [router, shareId]);
+    clearShareParams();
+  }, [clearShareParams, shareId]);
 
   return { failed, retry, dismiss };
 }

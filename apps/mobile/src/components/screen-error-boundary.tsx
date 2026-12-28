@@ -14,12 +14,10 @@ import { useRefetchBeforeRemount } from '@/lib/hooks/use-refetch-before-remount'
 import { getRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 
 /** Where a route with no back stack lands: the authenticated stack's anchor. */
 const AUTHENTICATED_ENTRY_HREF = '/(app)/(tabs)' as Href;
-
-/** Fallback fingerprint part for a throw that carries no name or message. */
-const UNKNOWN_FINGERPRINT_PART = 'unknown';
 
 /**
  * Error instances already reported. Module-scoped, so a remount of the fallback
@@ -37,14 +35,6 @@ const reportedErrors = new WeakSet<Error>();
  */
 function routeSubsystem(segments: readonly string[]): string {
   return segments.find(segment => !segment.startsWith('(')) ?? 'authenticated_route';
-}
-
-function fingerprintPart(error: unknown, part: 'name' | 'message'): string {
-  if (!(error instanceof Error)) {
-    return UNKNOWN_FINGERPRINT_PART;
-  }
-  const value = error[part];
-  return value.length > 0 ? value : UNKNOWN_FINGERPRINT_PART;
 }
 
 /**
@@ -89,12 +79,7 @@ export function ScreenErrorBoundary({ error, retry }: ErrorBoundaryProps) {
           'error.subsystem': subsystem,
           'error.operation': 'render_screen',
         },
-        fingerprint: [
-          subsystem,
-          'render_screen',
-          fingerprintPart(error, 'name'),
-          fingerprintPart(error, 'message'),
-        ],
+        fingerprint: [subsystem, 'render_screen', ...errorFingerprintParts(error)],
       });
       // Recorded after the capture, so a thrown value that cannot be a WeakSet
       // key still reports it.

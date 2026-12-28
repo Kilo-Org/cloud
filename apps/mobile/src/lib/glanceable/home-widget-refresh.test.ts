@@ -8,12 +8,16 @@
  * pinned here as well as in the policy's own suite.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MobileUtsError } from '@/lib/auth/uts-error';
 
 import { configuredPayload, CONTEXT, mocks } from './home-widget-refresh-test-helpers';
-import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
+import {
+  clearHomeWidgetRefresh,
+  subscribeHomeWidgetRefreshCleared,
+  syncHomeWidgetRefresh,
+} from './home-widget-refresh';
 
 describe('syncHomeWidgetRefresh', () => {
   it('lets a clear that starts while provisioning win the operation epoch', async () => {
@@ -21,6 +25,24 @@ describe('syncHomeWidgetRefresh', () => {
     await clearHomeWidgetRefresh();
     await pending;
     expect(mocks.configure).not.toHaveBeenCalled();
+  });
+
+  it('restores the grant before reading its owner again after an unlock', async () => {
+    const restored = Promise.withResolvers<boolean>();
+    mocks.ensureRestored.mockReturnValueOnce(restored.promise);
+
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await vi.waitFor(() => {
+      expect(mocks.ensureRestored).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.owner).not.toHaveBeenCalled();
+
+    restored.resolve(true);
+    await pending;
+
+    expect(mocks.ensureRestored).toHaveBeenCalledTimes(1);
+    expect(mocks.owner).toHaveBeenCalledTimes(1);
+    expect(mocks.configure).toHaveBeenCalledTimes(1);
   });
 
   it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
@@ -109,5 +131,21 @@ describe('UTS Home widget refresh', () => {
     await pending;
     expect(mocks.revoke).toHaveBeenCalledExactlyOnceWith(child.refreshToken);
     expect(mocks.configure).not.toHaveBeenCalled();
+  });
+
+  it('notifies clear subscribers after each successful sequential clear and skips failed clears', async () => {
+    const onCleared = vi.fn<() => void>();
+    const unsubscribe = subscribeHomeWidgetRefreshCleared(onCleared);
+    try {
+      await clearHomeWidgetRefresh();
+      await clearHomeWidgetRefresh();
+      expect(onCleared).toHaveBeenCalledTimes(2);
+
+      mocks.clear.mockRejectedValueOnce(new Error('clear failed'));
+      await clearHomeWidgetRefresh();
+      expect(onCleared).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
   });
 });

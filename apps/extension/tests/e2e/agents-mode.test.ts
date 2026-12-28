@@ -1,11 +1,7 @@
 /* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
-import {
-  launchExtensionContext,
-  seedExtensionAuth,
-  startFixtureServer,
-} from './extension-context-fixture';
+import { launchExtensionContext, seedExtensionAuth } from './extension-context-fixture';
 import {
   buildPermissionCloudAgentStream,
   buildQuestionCloudAgentStream,
@@ -20,26 +16,20 @@ import {
 import type { AgentsFixtureOptions } from './agents-fixture';
 
 const setupAgentsTest = async (mockOptions?: AgentsFixtureOptions) => {
-  const fixture = await startFixtureServer();
   const { context, extensionId, userDataDir } = await launchExtensionContext();
 
   // Install default mock before page creation so Settings always appears.
   const mockResult = await mockAgentsApi(context, mockOptions);
 
-  // eslint-disable-next-line init-declarations
-  let sidePanel: Awaited<ReturnType<(typeof context)['newPage']>>;
-
   return {
     cleanup: async () => {
       await context.close();
-      await fixture.close();
       await rm(userDataDir, { force: true, recursive: true });
     },
     context,
     extensionId,
-    fixture,
     getSidePanel: async () => {
-      sidePanel = await context.newPage();
+      const sidePanel = await context.newPage();
       await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
       await seedExtensionAuth(sidePanel);
       await sidePanel.reload();
@@ -47,7 +37,6 @@ const setupAgentsTest = async (mockOptions?: AgentsFixtureOptions) => {
       return sidePanel;
     },
     mockResult,
-    userDataDir,
   };
 };
 
@@ -302,12 +291,9 @@ test('Agents cloud session shows question card and can answer', async () => {
     await expect(sidePanel.getByText('Deployment target')).toBeVisible({ timeout: 10_000 });
     await expect(sidePanel.getByText('Which environment?')).toBeVisible();
 
-    // Pick an option
+    // A single-select, single-question prompt submits on option click and hides Answer.
+    await expect(sidePanel.getByRole('button', { name: 'Answer' })).toHaveCount(0);
     await sidePanel.getByRole('button', { name: /Staging/ }).click();
-    await expect(sidePanel.getByText('Selected: Staging')).toBeVisible();
-
-    // Answer
-    await sidePanel.getByRole('button', { name: 'Answer' }).click();
 
     // Prove answerQuestion mutation fired
     const answerCalls = () =>
@@ -690,82 +676,6 @@ test('Agents composer queues a send while the agent runs', async () => {
         { timeout: 10_000 }
       )
       .toBeGreaterThan(0);
-  } finally {
-    await cleanup();
-  }
-});
-
-// eslint-disable-next-line no-warning-comments -- Keep the re-enable condition beside the skipped test.
-// TODO: Stabilize the flaky initial scroll assertion in CI, then re-enable this test.
-test.skip('Agents session transcript opens pinned to the bottom', async () => {
-  const sessionId = 'ses_cloudsession00000000001';
-  let eventCounter = 0;
-  const ev = (streamEventType: string, data: unknown): Record<string, unknown> => ({
-    data,
-    eventId: ++eventCounter,
-    executionId: 'exec-scroll',
-    sessionId,
-    streamEventType,
-    timestamp: new Date().toISOString(),
-  });
-  const kilocode = (type: string, properties: unknown): Record<string, unknown> =>
-    ev('kilocode', { properties, type });
-  const events: Record<string, unknown>[] = [
-    kilocode('session.created', { info: { id: sessionId } }),
-  ];
-  for (let index = 1; index <= 12; index++) {
-    events.push(
-      kilocode('message.updated', {
-        info: {
-          agent: 'build',
-          cost: 0,
-          id: `msg-${String(index).padStart(3, '0')}`,
-          mode: 'code',
-          modelID: 'm',
-          path: { cwd: '/', root: '/' },
-          providerID: 'p',
-          role: 'assistant',
-          sessionID: sessionId,
-          time: { completed: Date.now(), created: Date.now() },
-          tokens: { cache: { read: 0, write: 0 }, input: 0, output: 0, reasoning: 0 },
-        },
-      }),
-      kilocode('message.part.updated', {
-        part: {
-          id: `part-${String(index).padStart(3, '0')}`,
-          messageID: `msg-${String(index).padStart(3, '0')}`,
-          sessionID: sessionId,
-          text: `Long transcript row ${index}: this line wraps across the panel and consumes vertical space so the list must scroll.`,
-          type: 'text',
-        },
-      })
-    );
-  }
-  events.push(ev('complete', { currentBranch: 'main' }));
-
-  const { cleanup, getSidePanel } = await setupAgentsTest({ cloudAgentWsEvents: events });
-  try {
-    const sidePanel = await getSidePanel();
-    await navigateToAgentsMode(sidePanel);
-    await sidePanel.getByText('Fix login bug').click();
-    await expect(sidePanel.getByText('Long transcript row 12', { exact: false })).toBeVisible({
-      timeout: 15_000,
-    });
-
-    const scrollState = await sidePanel.evaluate(() => {
-      const panes = document.querySelectorAll('.agent-conversation-scrollbar');
-      const pane = [...panes].at(-1);
-      if (!(pane instanceof HTMLElement)) {
-        return null;
-      }
-      return {
-        atBottom: pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 48,
-        scrollable: pane.scrollHeight > pane.clientHeight,
-      };
-    });
-    expect(scrollState).not.toBeNull();
-    expect(scrollState!.scrollable).toBe(true);
-    expect(scrollState!.atBottom).toBe(true);
   } finally {
     await cleanup();
   }

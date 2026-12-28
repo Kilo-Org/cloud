@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
-import { taggedQueueMessageSchema } from './queue-envelope';
+import {
+  EXA_USAGE_QUEUE_KIND,
+  createTaggedQueueMessage,
+  taggedQueueMessageSchema,
+} from './queue-envelope';
 
 export const EXA_USAGE_WRITE_PATH = '/api/internal/exa-usage/record';
 
@@ -39,6 +43,9 @@ export const EXA_USAGE_TYPE_MAX_LENGTH = 128;
  * request never produces a record this schema rejects.
  */
 export const EXA_MAX_COST_MICRODOLLARS_PER_CALL = 100_000_000;
+
+/** Most Exa usage records one batch write may carry. */
+export const MAX_EXA_USAGE_BATCH_SIZE = 32;
 
 /**
  * Wire contract for `POST /api/internal/exa-usage/record`.
@@ -82,10 +89,31 @@ export const ExaUsageWriteResponseSchema = z.strictObject({
 
 export type ExaUsageWriteResponse = z.infer<typeof ExaUsageWriteResponseSchema>;
 
+/** Wire contract for a bounded batch of Exa usage records written together. */
+export const ExaUsageBatchWriteSchema = z.strictObject({
+  records: z.array(ExaUsageRecordSchema).min(1).max(MAX_EXA_USAGE_BATCH_SIZE),
+});
+
+export type ExaUsageBatchWrite = z.infer<typeof ExaUsageBatchWriteSchema>;
+
+export type ExaUsageBatchWriteInput = z.input<typeof ExaUsageBatchWriteSchema>;
+
+/** One status per batch record, in the request's record order. */
+export const ExaUsageBatchWriteResponseSchema = z.strictObject({
+  results: z.array(ExaUsageWriteResponseSchema).min(1).max(MAX_EXA_USAGE_BATCH_SIZE),
+});
+
+export type ExaUsageBatchWriteResponse = z.infer<typeof ExaUsageBatchWriteResponseSchema>;
+
 /** Envelope carrying an `ExaUsageRecordSchema` record on the shared usage queue. */
 export const ExaUsageQueueMessageSchema = taggedQueueMessageSchema(
-  'exa_usage',
+  EXA_USAGE_QUEUE_KIND,
   ExaUsageRecordSchema
 );
 
 export type ExaUsageQueueMessage = z.infer<typeof ExaUsageQueueMessageSchema>;
+
+/** Builds the canonical queue envelope for one Exa usage record. */
+export function createExaUsageQueueMessage(record: ExaUsageRecord): ExaUsageQueueMessage {
+  return createTaggedQueueMessage(EXA_USAGE_QUEUE_KIND, record);
+}

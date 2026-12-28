@@ -8,14 +8,11 @@ import { describe, expect, it } from 'vitest';
 import {
   PgDbMigrationClient,
   buildMigrationConnectionUrl,
+  newMigrationRoleName,
   type DbMigrationIssuerConnection,
   type DbMigrationTargetConfig,
 } from '../../src/db-migration-leases/postgres';
-import {
-  newMigrationPassword,
-  newMigrationRoleName,
-  scramVerifier,
-} from '../../src/db-migration-leases/scram';
+import { randomPostgresPassword, scramVerifier } from '@kilocode/worker-utils';
 import { repoRoot, serviceRoot } from './repo';
 
 /**
@@ -251,9 +248,75 @@ describe.skipIf(!PG15_SUPER_URL)(
               created_at timestamptz NOT NULL
             )
           `);
+        await admin.query(`
+            CREATE TABLE public.user_push_tokens (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              user_id text NOT NULL REFERENCES public.kilocode_users(id) ON DELETE CASCADE,
+              token text NOT NULL,
+              platform text NOT NULL,
+              app_version text,
+              locale text,
+              uts_sid text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now()
+            )
+          `);
+        await admin.query(`
+            CREATE TABLE public.user_activity_tokens (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              user_id text NOT NULL REFERENCES public.kilocode_users(id) ON DELETE CASCADE,
+              token text NOT NULL,
+              kind text NOT NULL,
+              platform text NOT NULL,
+              organization_id text,
+              session_id text,
+              grant_id text,
+              grant_revision bigint,
+              grant_expires_at timestamptz,
+              retired_at timestamptz,
+              operation_sequence bigint NOT NULL DEFAULT 0,
+              uts_sid text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now(),
+              superseded_at timestamptz
+            )
+          `);
+        await admin.query(`
+            CREATE TABLE public.device_session_realtime_closes (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              kilo_user_id text NOT NULL,
+              device_session_id uuid,
+              receiver text NOT NULL CHECK (receiver IN ('session-ingest', 'event-service')),
+              status text NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'sending', 'delivered', 'failed')),
+              attempts integer NOT NULL DEFAULT 0,
+              next_attempt_at timestamptz,
+              claimed_at timestamptz,
+              last_error text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              delivered_at timestamptz
+            )
+          `);
+        await admin.query(`
+            CREATE UNIQUE INDEX uq_device_session_realtime_closes_active_close
+              ON public.device_session_realtime_closes
+                (receiver, kilo_user_id, coalesce(device_session_id, '00000000-0000-0000-0000-000000000000'::uuid))
+              WHERE status IN ('pending', 'sending')
+          `);
+        await admin.query(`
+            CREATE TABLE public.organization_membership_removals (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              organization_id uuid NOT NULL,
+              kilo_user_id text NOT NULL,
+              removed_at timestamptz NOT NULL,
+              previous_role text NOT NULL DEFAULT 'member'
+            )
+          `);
 
         await admin.query(
-          "INSERT INTO public.kilocode_users (id, google_user_email) VALUES ('user-legacy', 'ops@example.test')"
+          `INSERT INTO public.kilocode_users (id, google_user_email)
+             VALUES ('user-legacy', 'ops@example.test'),
+                    ('user-removed', 'removed@example.test')`
         );
         const organizationId = randomUUID();
         const backfillOrganizationId = randomUUID();
@@ -267,6 +330,19 @@ describe.skipIf(!PG15_SUPER_URL)(
           `INSERT INTO public.organization_memberships (organization_id, kilo_user_id, role)
              VALUES ($1, 'user-legacy', 'owner')`,
           [organizationId]
+        );
+        await admin.query(
+          `INSERT INTO public.organization_membership_removals
+               (organization_id, kilo_user_id, removed_at, previous_role)
+             VALUES ($1, 'user-legacy', $3, 'member'),
+                    ($1, 'user-removed', $3, 'member'),
+                    ($2, 'user-legacy', $4, 'member')`,
+          [organizationId, backfillOrganizationId, PRE_CUTOFF, POST_CUTOFF]
+        );
+        await admin.query(
+          `INSERT INTO public.organization_memberships (organization_id, kilo_user_id, role)
+             VALUES ($1, 'user-legacy', 'member')`,
+          [backfillOrganizationId]
         );
         await admin.query(
           `INSERT INTO public.auto_routing_custom_routers
@@ -286,6 +362,21 @@ describe.skipIf(!PG15_SUPER_URL)(
              VALUES ('hash-pre', $1, '2027-01-01T00:00:00Z', $2)`,
           [preSession, PRE_CUTOFF]
         );
+        await admin.query(`
+          INSERT INTO public.user_push_tokens (user_id, token, platform, uts_sid) VALUES
+            ('user-legacy', 'legacy-push', 'ios', NULL),
+            ('user-legacy', 'grant-push', 'ios', 'sid-grant'),
+            ('user-removed', 'bystander-push', 'ios', NULL)
+        `);
+        await admin.query(`
+          INSERT INTO public.user_activity_tokens
+            (user_id, token, kind, platform, grant_id, retired_at, operation_sequence, uts_sid)
+             VALUES
+            ('user-legacy', 'legacy-activity', 'ios_activity', 'ios', NULL, NULL, 0, NULL),
+            ('user-legacy', 'retired-widget', 'ios_widget', 'ios', NULL, '2026-11-01T00:00:00Z', 2, NULL),
+            ('user-legacy', 'grant-widget', 'ios_widget', 'ios', 'grant-1', NULL, 0, NULL),
+            ('user-legacy', 'grant-activity', 'ios_push_to_start', 'ios', NULL, NULL, 0, 'sid-grant')
+        `);
         await admin.query('RESET ROLE');
       });
 
@@ -312,7 +403,7 @@ describe.skipIf(!PG15_SUPER_URL)(
         validUntil: Date
       ): Promise<IssuedLease> => {
         const roleName = newMigrationRoleName(String(Date.now()).slice(-8), target);
-        const password = newMigrationPassword();
+        const password = randomPostgresPassword();
         const created = await pgClient.createLease(issuerConn(DB_NAME), {
           roleName,
           passwordVerifier: await scramVerifier(password),
@@ -475,12 +566,30 @@ describe.skipIf(!PG15_SUPER_URL)(
           deviceAuthSessionsBefore: 0,
         });
 
-        const beforeApply = await withClient(appPgUrl, admin =>
-          admin.query<{ revoked: string }>(
+        await withClient(appPgUrl, async admin => {
+          const sessions = await admin.query<{ revoked: string }>(
             `SELECT count(*)::text AS revoked FROM public.device_sessions WHERE revoked_at IS NOT NULL`
-          )
-        );
-        expect(beforeApply.rows[0]?.revoked).toBe('0');
+          );
+          expect(sessions.rows[0]?.revoked).toBe('0');
+          // The read-lane dry run must leave every legacy delivery row in place.
+          const pushes = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_push_tokens ORDER BY token'
+          );
+          expect(pushes.rows.map(row => row.token)).toEqual([
+            'bystander-push',
+            'grant-push',
+            'legacy-push',
+          ]);
+          const activities = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_activity_tokens ORDER BY token'
+          );
+          expect(activities.rows.map(row => row.token)).toEqual([
+            'grant-activity',
+            'grant-widget',
+            'legacy-activity',
+            'retired-widget',
+          ]);
+        });
 
         const revokeApply = runOperator(revokeArgs('apply', 'write'), leaseEnv(writeLease, 900));
         expect(revokeApply.status, revokeApply.stderr).toBe(0);
@@ -492,6 +601,10 @@ describe.skipIf(!PG15_SUPER_URL)(
           batches: 1,
           liveSessionsRemaining: 0,
           totalSecretRotationRevoked: 1,
+          realtimeClosesEnqueued: 2,
+          realtimeClosesPending: 2,
+          realtimeClosesSending: 0,
+          realtimeClosesFailed: 0,
         });
 
         await withClient(appPgUrl, async admin => {
@@ -505,6 +618,28 @@ describe.skipIf(!PG15_SUPER_URL)(
           expect(sessions.rows.map(row => row.revoked_reason)).toEqual(['secret_rotation', null]);
           expect(sessions.rows[0]?.revoked_at).not.toBeNull();
           expect(sessions.rows[1]?.revoked_at).toBeNull();
+          // Apply enqueues one durable realtime close per receiver for the
+          // revoked session under the app-dml lease (the lease-issuer setup
+          // grants every public table dynamically, so no allowlist change).
+          const closes = await admin.query<{ receiver: string; status: string }>(
+            'SELECT receiver, status FROM public.device_session_realtime_closes ORDER BY receiver'
+          );
+          expect(closes.rows).toEqual([
+            { receiver: 'event-service', status: 'pending' },
+            { receiver: 'session-ingest', status: 'pending' },
+          ]);
+          const pushes = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_push_tokens ORDER BY token'
+          );
+          expect(pushes.rows.map(row => row.token)).toEqual(['bystander-push', 'grant-push']);
+          const activities = await admin.query<{ token: string }>(
+            'SELECT token FROM public.user_activity_tokens ORDER BY token'
+          );
+          expect(activities.rows.map(row => row.token)).toEqual([
+            'grant-activity',
+            'grant-widget',
+            'retired-widget',
+          ]);
         });
 
         // 4. Free-trial backfill in the write lane; exactly one null row is filled.
@@ -528,6 +663,50 @@ describe.skipIf(!PG15_SUPER_URL)(
           const untouched = rows.rows.find(row => row.name === 'Backfill Already Set');
           expect(backfilled?.free_trial_end_at?.toISOString()).toBe('2026-01-15T00:00:00.000Z');
           expect(untouched?.free_trial_end_at?.toISOString()).toBe('2026-02-01T00:00:00.000Z');
+        });
+
+        // 5. Stale membership-removal tombstone cleanup: dry-run counts only, apply deletes only
+        // pre-cutoff rows that have an active membership, keeping genuine removals and post-cutoff rows.
+        const cleanupArgs = (mode: 'dry-run' | 'apply', lane: 'read' | 'write') =>
+          operatorArgs(
+            'cleanup-stale-membership-removals',
+            mode,
+            lane,
+            JSON.stringify([`--removed-before=${CUTOFF}`]),
+            120_000,
+            900
+          );
+        const cleanupDry = runOperator(cleanupArgs('dry-run', 'read'), leaseEnv(readLease, 900));
+        expect(cleanupDry.status, cleanupDry.stderr).toBe(0);
+        expect(cleanupDry.summary?.result).toEqual({
+          mode: 'dry-run',
+          removedBefore: CUTOFF,
+          staleRemovalsBefore: 1,
+          affectedOrganizationsBefore: 1,
+          deletedTotal: null,
+          staleRemovalsRemaining: null,
+        });
+
+        const cleanupApply = runOperator(cleanupArgs('apply', 'write'), leaseEnv(writeLease, 900));
+        expect(cleanupApply.status, cleanupApply.stderr).toBe(0);
+        expect(cleanupApply.summary?.result).toEqual({
+          mode: 'apply',
+          removedBefore: CUTOFF,
+          staleRemovalsBefore: 1,
+          affectedOrganizationsBefore: 1,
+          deletedTotal: 1,
+          staleRemovalsRemaining: 0,
+        });
+
+        await withClient(appPgUrl, async admin => {
+          const remaining = await admin.query<{ kilo_user_id: string; removed_at: Date }>(
+            'SELECT kilo_user_id, removed_at FROM public.organization_membership_removals ORDER BY removed_at'
+          );
+          expect(remaining.rows.map(row => row.kilo_user_id)).toEqual([
+            'user-removed',
+            'user-legacy',
+          ]);
+          expect(remaining.rows[1]?.removed_at.toISOString()).toBe(POST_CUTOFF);
         });
 
         expect(stepSummary.length).toBeGreaterThan(0);

@@ -150,6 +150,99 @@ describe('organization billing details router', () => {
     });
   });
 
+  it('dispatches tax ID retrieval concurrently with the customer retrieval', async () => {
+    let resolveRetrieve!: (value: Stripe.Customer) => void;
+    let markRetrieveCalled!: () => void;
+    const retrieveCalled = new Promise<void>(resolve => {
+      markRetrieveCalled = resolve;
+    });
+    jest.mocked(client.customers.retrieve).mockImplementation(() => {
+      markRetrieveCalled();
+      return new Promise<Stripe.Customer>(resolve => {
+        resolveRetrieve = resolve;
+      }) as never;
+    });
+    jest.mocked(client.customers.listTaxIds).mockResolvedValue({
+      object: 'list',
+      url: '/v1/customers/cus_billing_details_org/tax_ids',
+      has_more: false,
+      data: [taxId('txi_org', organizationCustomerId)],
+    } as never);
+
+    const caller = await createCallerForUser(owner.id);
+    const pending = caller.organizations.billingDetails.get({
+      organizationId: organization.id,
+    });
+
+    await retrieveCalled;
+    expect(client.customers.listTaxIds).toHaveBeenCalledWith(organizationCustomerId, {
+      limit: 5,
+    });
+
+    resolveRetrieve(customer(organizationCustomerId, { name: 'Acme Inc' }));
+    await expect(pending).resolves.toMatchObject({
+      name: 'Acme Inc',
+      taxIds: [{ id: 'txi_org', type: 'eu_vat', value: 'DE123456789' }],
+    });
+  });
+
+  it('returns NOT_FOUND for a deleted customer even if tax ID retrieval fails', async () => {
+    jest.mocked(client.customers.retrieve).mockResolvedValue({
+      id: organizationCustomerId,
+      object: 'customer',
+      deleted: true,
+    } as never);
+    jest.mocked(client.customers.listTaxIds).mockRejectedValue(
+      new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        message: 'Tax ID lookups are not allowed',
+      })
+    );
+
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.billingDetails.get({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Stripe customer not found' });
+    expect(client.customers.listTaxIds).toHaveBeenCalledWith(organizationCustomerId, {
+      limit: 5,
+    });
+  });
+
+  it('prefers a customer retrieval error over a concurrent tax ID retrieval error', async () => {
+    jest.mocked(client.customers.retrieve).mockRejectedValue(
+      new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        message: 'Customer lookup failed',
+      })
+    );
+    jest.mocked(client.customers.listTaxIds).mockRejectedValue(new Error('Tax ID lookup failed'));
+
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.billingDetails.get({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Customer lookup failed' });
+  });
+
+  it('maps a failed tax ID retrieval for an active customer to BAD_REQUEST', async () => {
+    jest
+      .mocked(client.customers.retrieve)
+      .mockResolvedValue(customer(organizationCustomerId, { name: 'Acme Inc' }) as never);
+    jest.mocked(client.customers.listTaxIds).mockRejectedValue(
+      new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        message: 'Tax ID lookups are not allowed',
+      })
+    );
+
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.billingDetails.get({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Tax ID lookups are not allowed' });
+  });
+
   it('rejects an ordinary member', async () => {
     const caller = await createCallerForUser(member.id);
 

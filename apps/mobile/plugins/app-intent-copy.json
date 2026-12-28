@@ -64,11 +64,11 @@
     "openNeedsInput": "Բացիր պատասխան սպասող գործակալը",
     "openSession": "Բացիր նիստը",
     "openSessionByName": "Բացիր նիստը ըստ անվան",
-    "openPullRequest": "Բացիր միավորման հարցումը",
+    "openPullRequest": "Բացիր ձգման հարցումը",
     "promptParam": "Հուշում",
     "repositoryParam": "Պահոց",
     "sessionParam": "Նիստ",
-    "pullRequestParam": "Միավորման հարցում",
+    "pullRequestParam": "Ձգման հարցում",
     "startFailedFallback": "Գործակալը չհաջողվեց մեկնարկել։ Բացիր Kilo-ն և փորձիր նորից։"
   },
   "az": {

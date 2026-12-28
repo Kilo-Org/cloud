@@ -8,6 +8,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { z } from 'zod';
 import {
+  ACCOUNT_STORE_KEYS,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+} from '../../src/shared/account-scope';
+import {
   applyPosthogE2eBrowserWorkarounds,
   EXTENSION_E2E_LAUNCH_ARGS,
   EXTENSION_E2E_USER_AGENT,
@@ -16,6 +20,13 @@ import {
 import type { NormalizedPosthogEvent } from './posthog-fixture';
 
 export const extensionPath = resolvePath(import.meta.dirname, '../../.output-e2e/chrome-mv3-e2e');
+
+const ACCOUNT_SCOPED_BARE_STORE_KEYS = Object.values(ACCOUNT_STORE_KEYS).map(key =>
+  key.slice('local:'.length)
+);
+const AGENT_CONVERSATION_ITEM_BARE_STORE_KEY = AGENT_CONVERSATION_ITEM_STORE_KEY.slice(
+  'local:'.length
+);
 
 /** A running fixture HTTP server: its base URL and a teardown that force-closes connections. */
 export interface FixtureServer {
@@ -233,7 +244,7 @@ export const launchExtensionContext = async (
   const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-extension-e2e-'));
   // The normal state is the optional permissions granted: the switch asks for them, and an agent page load without the guard is refused.
   const loadedExtensionPath = await copyExtensionWithGrantedPermissions(
-    options.grantPermissions ?? ['downloads']
+    options.grantPermissions ?? ['downloads', 'webNavigation']
   );
   await access(join(loadedExtensionPath, 'manifest.json'));
   const isHeaded = process.env['EXTENSION_E2E_HEADED'] === '1';
@@ -328,6 +339,7 @@ export const extensionUtsAccessToken = (identity: ExtensionUtsIdentity, scope: s
 
 interface UtsRouteState {
   identity: ExtensionUtsIdentity;
+  ready: Promise<void>;
 }
 
 const utsRouteStates = new WeakMap<BrowserContext, UtsRouteState>();
@@ -402,18 +414,21 @@ export const clearExtensionStorage = async (
   );
 };
 
-const installUtsRoutes = (context: BrowserContext, identity: ExtensionUtsIdentity): void => {
+const installUtsRoutes = (
+  context: BrowserContext,
+  identity: ExtensionUtsIdentity
+): Promise<void> => {
   const existing = utsRouteStates.get(context);
 
   if (existing !== undefined) {
     existing.identity = identity;
-    return;
+    return existing.ready;
   }
 
-  const state: UtsRouteState = { identity };
+  const state: UtsRouteState = { identity, ready: Promise.resolve() };
   utsRouteStates.set(context, state);
 
-  void context.route(`${UTS_PRODUCTION_ORIGIN}/token`, async route => {
+  const tokenRoute = context.route(`${UTS_PRODUCTION_ORIGIN}/token`, async route => {
     const fields = new URLSearchParams(route.request().postData() ?? '');
     const scopes = (fields.get('scope') ?? '').split(' ').filter(Boolean);
     const tokens = issuedTokens(state.identity, scopes);
@@ -438,17 +453,20 @@ const installUtsRoutes = (context: BrowserContext, identity: ExtensionUtsIdentit
       status: 200,
     });
   });
-
-  void context.route(`${UTS_PRODUCTION_ORIGIN}/revoke`, route =>
+  const revokeRoute = context.route(`${UTS_PRODUCTION_ORIGIN}/revoke`, route =>
     route.fulfill({ body: '', status: 200 })
   );
-
-  void context.route(`${KILO_API_PRODUCTION_ORIGIN}/api/profile`, route =>
+  const profileRoute = context.route(`${KILO_API_PRODUCTION_ORIGIN}/api/profile`, route =>
     route.fulfill({
       json: { user: { email: state.identity.email, id: state.identity.subject } },
       status: 200,
     })
   );
+  state.ready = (async () => {
+    await Promise.all([tokenRoute, revokeRoute, profileRoute]);
+  })();
+
+  return state.ready;
 };
 
 /** Seeds storage and reloads in the same page task, so the live panel cannot write its own
@@ -457,37 +475,51 @@ export const seedExtensionStorageAndReload = async (
   page: Page,
   items: Record<string, unknown>
 ): Promise<void> => {
-  await page.evaluate(async storageItems => {
-    const subject =
-      (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-      'user-1';
-    const scoped = new Set([
-      'kiloAgentConversation',
-      'kiloAgentConversations',
-      'kiloAgentDrafts',
-      'kiloRemoteMcpServers',
-    ]);
-    const mirrored: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(storageItems)) {
-      if (scoped.has(key)) {
-        mirrored[`${key}:${subject}`] = value;
-      } else {
-        mirrored[key] = value;
+  await page.evaluate(
+    async ({
+      conversationItemKey,
+      scopedKeys,
+      storageItems,
+    }: {
+      conversationItemKey: string;
+      scopedKeys: readonly string[];
+      storageItems: Record<string, unknown>;
+    }) => {
+      const subject =
+        (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
+        'user-1';
+      const scoped = new Set(scopedKeys);
+      const mirrored: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(storageItems)) {
+        if (scoped.has(key)) {
+          mirrored[`${key}:${subject}`] = value;
+        } else if (key.startsWith(`${conversationItemKey}::`)) {
+          mirrored[
+            `${conversationItemKey}:${encodeURIComponent(subject)}${key.slice(conversationItemKey.length)}`
+          ] = value;
+        } else {
+          mirrored[key] = value;
+        }
       }
-    }
-    const local = (
-      globalThis as typeof globalThis & {
-        chrome?: {
-          storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
-        };
+      const local = (
+        globalThis as typeof globalThis & {
+          chrome?: {
+            storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
+          };
+        }
+      ).chrome?.storage?.local;
+      if (local === undefined) {
+        throw new Error('Extension runtime storage is unavailable.');
       }
-    ).chrome?.storage?.local;
-    if (local === undefined) {
-      throw new Error('Extension runtime storage is unavailable.');
+      await local.set(mirrored);
+      globalThis.location.reload();
+    },
+    {
+      conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
+      scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
+      storageItems: items,
     }
-    await local.set(mirrored);
-    globalThis.location.reload();
-  }, items);
+  );
 };
 
 export const setExtensionStorage = async (
@@ -495,7 +527,15 @@ export const setExtensionStorage = async (
   items: Record<string, unknown>
 ): Promise<void> => {
   await page.evaluate(
-    storageItems =>
+    ({
+      conversationItemKey,
+      scopedKeys,
+      storageItems,
+    }: {
+      conversationItemKey: string;
+      scopedKeys: readonly string[];
+      storageItems: Record<string, unknown>;
+    }) =>
       new Promise<void>((resolve, reject) => {
         const chromeApi = (
           globalThis as typeof globalThis & {
@@ -521,16 +561,15 @@ export const setExtensionStorage = async (
         const subject =
           (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
           'user-1';
-        const scoped = new Set([
-          'kiloAgentConversation',
-          'kiloAgentConversations',
-          'kiloAgentDrafts',
-          'kiloRemoteMcpServers',
-        ]);
+        const scoped = new Set(scopedKeys);
         const mirrored: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(storageItems)) {
           if (scoped.has(key)) {
             mirrored[`${key}:${subject}`] = value;
+          } else if (key.startsWith(`${conversationItemKey}::`)) {
+            mirrored[
+              `${conversationItemKey}:${encodeURIComponent(subject)}${key.slice(conversationItemKey.length)}`
+            ] = value;
           } else {
             mirrored[key] = value;
           }
@@ -547,7 +586,11 @@ export const setExtensionStorage = async (
           resolve();
         });
       }),
-    items
+    {
+      conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
+      scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
+      storageItems: items,
+    }
   );
 };
 
@@ -560,7 +603,7 @@ export const seedExtensionAuth = async (
   page: Page,
   identity: ExtensionUtsIdentity = DEFAULT_UTS_IDENTITY
 ): Promise<void> => {
-  installUtsRoutes(page.context(), identity);
+  await installUtsRoutes(page.context(), identity);
   await page.evaluate(
     async ({
       account,
@@ -769,7 +812,7 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
                     storage?: {
                       local?: {
                         get: (
-                          keys: string[],
+                          keys: string[] | null,
                           callback: (items: Record<string, unknown>) => void
                         ) => void;
                       };
@@ -786,29 +829,24 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
                 return;
               }
 
-              storage.get(
-                [
-                  'kiloAgentConversation',
-                  'kiloAgentConversations',
-                  'kiloAgentConversations:user-1',
-                ],
-                items => {
-                  const message = runtime.lastError?.message;
+              storage.get(null, items => {
+                const message = runtime.lastError?.message;
 
-                  if (message !== undefined && message !== '') {
-                    reject(new Error(message));
-                    return;
-                  }
-
-                  resolve(
-                    JSON.stringify({
-                      conversations: items['kiloAgentConversations'] ?? null,
-                      legacyConversation: items['kiloAgentConversation'] ?? null,
-                      scopedConversations: items['kiloAgentConversations:user-1'] ?? null,
-                    }).includes(expectedText)
-                  );
+                if (message !== undefined && message !== '') {
+                  reject(new Error(message));
+                  return;
                 }
-              );
+
+                resolve(
+                  JSON.stringify(
+                    Object.fromEntries(
+                      Object.entries(items).filter(([key]) =>
+                        key.startsWith('kiloAgentConversation')
+                      )
+                    )
+                  ).includes(expectedText)
+                );
+              });
             }),
           text
         ),

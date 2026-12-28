@@ -11,18 +11,17 @@
  * stays importable anywhere.
  */
 
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
+
 import type * as toolSummaryTranslationClient from './tool-summary-translation-client';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type CachedToolSummaryTranslation } from '@/lib/persist/tool-summary-translation-cache';
 
-import { persistTranslation, readStoredTranslations } from './tool-summary-translation-store';
+import { persistTranslations, readStoredTranslations } from './tool-summary-translation-store';
 
 /** The default translation model: matches the web `kilo-auto/small` entry. */
-export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = {
-  id: 'kilo-auto/small',
-  name: 'Auto Small',
-} as const;
+export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = KILO_AUTO_MODEL_TIERS.small;
 
 /**
  * How long a resolved translation may be reused before it is re-fetched: the
@@ -72,6 +71,26 @@ type QueueItem = {
   authEpoch: number;
 };
 
+/**
+ * One unresolved summary's canonical work record. The record owns the work
+ * item identity, queue membership, and failure budget together, so a duplicate
+ * ensure can reuse the item a running batch compares against instead of
+ * storing a second copy that breaks failure counting.
+ */
+type PendingTranslation = {
+  item: QueueItem;
+  /** Consecutive failed batch outcomes charged to this unresolved work. */
+  failureCount: number;
+  /** Whether the item is waiting in the queue for a concurrency slot. */
+  queued: boolean;
+  /**
+   * Whether this record counts toward the bounded retry memory. Overflow work
+   * may still be queued or in flight once, but eviction drops it from the
+   * retry set without removing the canonical record its batch still serves.
+   */
+  remembered: boolean;
+};
+
 /** One request's worth of queued work: one language and model, unique texts. */
 type FlushBatch = {
   /**
@@ -104,8 +123,8 @@ type CacheEntry = {
   expiresAt: number;
 };
 
-/** A resolved translation: the cached entry plus the key it belongs to. */
-type ResolvedTranslation = CachedToolSummaryTranslation & { key: string };
+/** A resolved translation: the cached entry plus the key and item it belongs to. */
+type ResolvedTranslation = CachedToolSummaryTranslation & { key: string; item: QueueItem };
 
 const CACHE_CAP = 500;
 /**
@@ -115,6 +134,10 @@ const CACHE_CAP = 500;
 export const BATCH_WINDOW_MS = 40;
 /** One request carries at most this many distinct texts. */
 const MAX_BATCH_TEXTS = 20;
+/** Longest single summary text the translator will queue; longer rows stay in the source language. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
+/** Total source characters one request may carry; overflow texts wait for the next batch. */
+const MAX_BATCH_CHARS = 4000;
 /** At most this many requests are in flight; the rest wait in the queue. */
 const MAX_IN_FLIGHT_BATCHES = 2;
 /**
@@ -144,31 +167,16 @@ const cache = new Map<string, CacheEntry>();
 // `finally` can tell whether an entry is still its own. A config change clears
 // the map, so a stale batch must not delete the entry its replacement stored.
 const inFlight = new Map<string, symbol>();
-const queue: QueueItem[] = [];
-// Every summary that was asked for but has not resolved, keyed like the cache.
-// A failed batch leaves its items here so `retryUnresolvedTranslations` can
-// re-queue them when the session transport comes back; a resolving batch
-// removes them. `ensureTranslation` drops another source text of the same part
-// once no mounted surface still asks for it, so the memory holds one entry per
-// text a surface renders. Insertion order is oldest-first, so eviction is
+// Every summary that was asked for and has not resolved, keyed like the cache.
+// One canonical record owns the work item, queue membership, and failure count
+// so a duplicate ensure reuses the item identity a batch compares against.
+// A failed batch leaves its record here so `retryUnresolvedTranslations` can
+// re-queue it when the session transport comes back; a resolving batch removes
+// it. `ensureTranslation` drops another source text of the same part once no
+// mounted surface still asks for it, so the memory holds one entry per text a
+// surface renders. Insertion order is oldest-first, so eviction is
 // `keys().next()`.
-const retryable = new Map<string, QueueItem>();
-// Consecutive failed batch outcomes per key. `runBatch` bumps each served
-// key's count when the batch produced no translation for it and clears it on
-// success. A count reaching {@link TOOL_SUMMARY_TRANSLATION_MAX_FAILURES}
-// marks the key exhausted: mounted rows render the localized failure state
-// instead of an unbounded silent wait. Cleared on success, on the surface
-// releasing the summary (remount or supersede), on a config change, and on
-// sign-out — a reconnect re-queue does not reset the budget.
-const failureCounts = new Map<string, number>();
-// The keys the queue currently holds. A mounted row re-asks on its own cadence
-// while its summary is unresolved, and a summary parked behind the batch window
-// or the in-flight cap is neither cached nor in flight, so without this each
-// ask of every waiting row would stack another copy of it: the queue would grow
-// without bound during an outage, and the copies would replay as extra store
-// writes once a slot freed. `ensureTranslation` treats a queued key like an
-// in-flight one, and `takeBatch` resyncs the set to the queue it leaves behind.
-const queued = new Set<string>();
+const pending = new Map<string, PendingTranslation>();
 // The client module loads through one memoized dynamic import, like the
 // store's: concurrent batches share the single in-flight load instead of each
 // re-importing, and a failed load is retried by the next batch.
@@ -186,6 +194,33 @@ let clientPromise: Promise<typeof toolSummaryTranslationClient> | null = null;
  * session.
  */
 const pendingPersists = new Map<Promise<void>, number>();
+
+/**
+ * Barrier shared by account-switch cleanup and cold-start ownership
+ * resolution. While armed, disk hydration waits before reading or seeding the
+ * shared translation cache, and newly remembered translations stay in memory
+ * immediately while deferring disk writes until the last barrier token
+ * releases (dropping writes if an account reset or auth-epoch bump landed
+ * meanwhile).
+ */
+type CleanupBarrierState =
+  | { kind: 'idle' }
+  | { kind: 'armed'; depth: number; promise: Promise<void>; resolve: () => void };
+
+let cleanupBarrier: CleanupBarrierState = { kind: 'idle' };
+type DeferredPersist = {
+  entry: CachedToolSummaryTranslation;
+  accountResetEpoch: number;
+  authEpoch: number;
+};
+const deferredPersists: DeferredPersist[] = [];
+
+async function waitForCleanupBarrier(): Promise<void> {
+  while (cleanupBarrier.kind === 'armed') {
+    // eslint-disable-next-line no-await-in-loop -- a second barrier may arm before the previous release resumes this waiter
+    await cleanupBarrier.promise;
+  }
+}
 
 /** Tracks one fire-and-forget store write until it settles or ages out. */
 function trackPersist(write: Promise<void>): void {
@@ -210,11 +245,11 @@ function trackPersist(write: Promise<void>): void {
 }
 
 async function loadClient(): Promise<typeof toolSummaryTranslationClient> {
-  const pending = (clientPromise ??= import('./tool-summary-translation-client'));
+  const pendingClient = (clientPromise ??= import('./tool-summary-translation-client'));
   try {
-    return await pending;
+    return await pendingClient;
   } catch (error) {
-    if (clientPromise === pending) {
+    if (clientPromise === pendingClient) {
       clientPromise = null;
     }
     throw error;
@@ -306,17 +341,49 @@ function removeSurfaceInterest(key: string): void {
   }
 }
 
+/** True when a key has spent its retry budget and must not be dispatched again. */
+function isExhausted(key: string): boolean {
+  return (pending.get(key)?.failureCount ?? 0) >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES;
+}
+
 /**
- * Re-derives {@link queued} from the queue a pass just rewrote. `takeBatch`
- * rebuilds the queue (dropping resolved and stale items and keeping the copies
- * a retry left queued), so the set must follow it exactly; otherwise a later
- * `ensureTranslation` would miss a key that is still queued and stack a second
- * copy of it.
+ * Deletes a record once it neither counts toward the retry memory nor has
+ * queued or in-flight work to serve, so evicted work cannot retain its item
+ * and source text for the rest of the session. An exhausted record is kept
+ * until its surface releases the summary, the configuration changes, or
+ * account memory is cleared: eviction from the bounded retry set must not
+ * discard the failure state a mounted row still reports.
  */
-function syncQueuedKeys(): void {
-  queued.clear();
-  for (const item of queue) {
-    queued.add(item.key);
+function retireIfUnused(entry: PendingTranslation): void {
+  if (
+    !entry.remembered &&
+    !entry.queued &&
+    !inFlight.has(entry.item.key) &&
+    entry.failureCount < TOOL_SUMMARY_TRANSLATION_MAX_FAILURES &&
+    pending.get(entry.item.key) === entry
+  ) {
+    pending.delete(entry.item.key);
+  }
+}
+
+/**
+ * Drops the oldest remembered record from the retry set when the cap is full.
+ * The canonical record stays in place if it is still queued or in flight, so
+ * its one dispatch can finish without leaving an orphaned queue entry, and is
+ * deleted as soon as that work settles.
+ */
+function evictOldestRemembered(): void {
+  let rememberedCount = 0;
+  let oldest: PendingTranslation | undefined = undefined;
+  for (const entry of pending.values()) {
+    if (entry.remembered) {
+      oldest ??= entry;
+      rememberedCount += 1;
+    }
+  }
+  if (rememberedCount >= MAX_RETRYABLE_ENTRIES && oldest !== undefined) {
+    oldest.remembered = false;
+    retireIfUnused(oldest);
   }
 }
 
@@ -338,26 +405,13 @@ function forgetSupersededEntries(
   key: string
 ): void {
   const partPrefix = `${language}\u0000${modelId}\u0000${itemId}\u0000`;
-  for (const remembered of retryable.keys()) {
+  for (const remembered of pending.keys()) {
     if (
       remembered !== key &&
       remembered.startsWith(partPrefix) &&
       !surfaceInterest.has(remembered)
     ) {
-      retryable.delete(remembered);
-      failureCounts.delete(remembered);
-    }
-  }
-  for (let index = queue.length - 1; index >= 0; index -= 1) {
-    const candidate = queue[index];
-    if (
-      candidate !== undefined &&
-      candidate.key !== key &&
-      candidate.key.startsWith(partPrefix) &&
-      !surfaceInterest.has(candidate.key)
-    ) {
-      queue.splice(index, 1);
-      queued.delete(candidate.key);
+      pending.delete(remembered);
     }
   }
 }
@@ -426,7 +480,16 @@ function startHydration(): void {
   const epochAtStart = accountResetEpoch;
   void (async () => {
     try {
+      if (cleanupBarrier.kind === 'armed') {
+        await waitForCleanupBarrier();
+        if (epochAtStart !== accountResetEpoch) {
+          return;
+        }
+      }
       const entries = await readStoredTranslationsWithinTimeout();
+      if (cleanupBarrier.kind === 'armed') {
+        await waitForCleanupBarrier();
+      }
       if (epochAtStart !== accountResetEpoch) {
         return;
       }
@@ -472,7 +535,13 @@ export function getVersion(): number {
  * would grow the queue with every tick of every mounted row.
  */
 export function getQueueSize(): number {
-  return queue.length;
+  let size = 0;
+  for (const entry of pending.values()) {
+    if (entry.queued) {
+      size += 1;
+    }
+  }
+  return size;
 }
 
 export function getConfig(): ToolSummaryTranslationConfig {
@@ -504,11 +573,8 @@ export function setConfig(next: ToolSummaryTranslationConfig): void {
   // never sends, and one already on the wire is cancelled instead of landing
   // after the user turned translation off.
   abortActiveBatches();
-  queue.length = 0;
-  queued.clear();
+  pending.clear();
   inFlight.clear();
-  retryable.clear();
-  failureCounts.clear();
   // The hook effect re-runs for every active row (its deps carry the config),
   // so interest re-registers under the new generation.
   surfaceInterest.clear();
@@ -536,7 +602,7 @@ export function isTranslationFailed(
   modelId: string
 ): boolean {
   return (
-    (failureCounts.get(translationKey(language, modelId, itemId, text)) ?? 0) >=
+    (pending.get(translationKey(language, modelId, itemId, text))?.failureCount ?? 0) >=
     TOOL_SUMMARY_TRANSLATION_MAX_FAILURES
   );
 }
@@ -564,16 +630,25 @@ function remember(resolved: ResolvedTranslation[]): void {
     return;
   }
   const expiresAt = Date.now() + TOOL_SUMMARY_TRANSLATION_TTL_MS;
-  for (const { key, text, translation } of resolved) {
+  for (const { key, text, translation, item } of resolved) {
     makeCacheRoom();
     cache.set(key, { translation, text, expiresAt });
-    retryable.delete(key);
-    failureCounts.delete(key);
+    // Only the attempt the pending record still belongs to clears it: a stale
+    // attempt cannot remove a replacement that is already queued for the same
+    // key. The cache write above still satisfies a same-scope remount's item.
+    if (pending.get(key)?.item === item) {
+      pending.delete(key);
+    }
   }
   version += 1;
   emit();
-  for (const entry of resolved) {
-    trackPersist(persistTranslation(entry));
+  if (cleanupBarrier.kind === 'armed') {
+    const authEpoch = currentAuthEpoch();
+    for (const entry of resolved) {
+      deferredPersists.push({ entry, accountResetEpoch, authEpoch });
+    }
+  } else {
+    trackPersist(persistTranslations(resolved));
   }
 }
 
@@ -597,60 +672,68 @@ function takeBatch(): FlushBatch | null {
   // A batch carries only work queued under the current configuration
   // generation and account epoch; work from an earlier epoch is dropped here.
   const epoch = currentAuthEpoch();
-  const current = queue.filter(item => item.generation === generation && item.authEpoch === epoch);
-  const eligible: QueueItem[] = [];
-  const owned: QueueItem[] = [];
-  for (const item of current) {
-    if (isFreshCacheEntry(item.key, item.text, now)) {
-      retryable.delete(item.key);
-    } else if (inFlight.has(item.key)) {
-      // A retry re-queued this row while the attempt it races is still
-      // pending, so the row's re-request would be lost here. Kept, it is
-      // dispatched when that attempt settles unresolved. The part must still
-      // ask for this text: `ensureTranslation` prunes a superseded source
-      // text from the queue and the retry memory together once no surface
-      // asks for it, so an owned key the part no longer asks for is gone
-      // from the queue, and one that resolved while it waited (no longer in
-      // `retryable`) is dropped here instead of being dispatched by a later
-      // flush.
-      if (retryable.has(item.key)) {
-        owned.push(item);
+  const eligible: PendingTranslation[] = [];
+  for (const entry of pending.values()) {
+    if (entry.queued) {
+      const { item } = entry;
+      if (item.generation !== generation || item.authEpoch !== epoch) {
+        entry.queued = false;
+        retireIfUnused(entry);
+      } else if (entry.failureCount >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES) {
+        // A key whose failure budget is spent stays parked until its surface
+        // releases it; a stale queued copy must not dispatch or linger in memory.
+        entry.queued = false;
+        retireIfUnused(entry);
+      } else if (isFreshCacheEntry(item.key, item.text, now)) {
+        pending.delete(item.key);
+      } else if (inFlight.has(item.key)) {
+        // A retry re-queued this row while the attempt it races is still
+        // pending, so the row's re-request would be lost here. Kept queued, it
+        // is dispatched when that attempt settles unresolved. The part must
+        // still ask for this text: `ensureTranslation` prunes a superseded
+        // source text from the pending record once no surface asks for it, so
+        // an owned key the part no longer asks for is gone from the map, and one
+        // that resolved while it waited is dropped here instead of being
+        // dispatched by a later flush. An evicted record has left the retry
+        // memory, so it must not stay queued that way either: the serving
+        // attempt still holds its lease, and the record retires once it settles.
+        if (!entry.remembered) {
+          entry.queued = false;
+        }
+      } else {
+        eligible.push(entry);
       }
-    } else {
-      eligible.push(item);
     }
   }
   const head = eligible[0];
   if (head === undefined) {
-    queue.length = 0;
-    queue.push(...owned);
-    syncQueuedKeys();
     return null;
   }
-  const { language } = head;
-  const modelId = head.model.id;
+  const { language } = head.item;
+  const modelId = head.item.model.id;
   const texts: string[] = [];
   const items: QueueItem[] = [];
-  const remaining: QueueItem[] = [...owned];
   const seenTexts = new Set<string>();
+  let batchChars = 0;
 
-  for (const item of eligible) {
+  for (const entry of eligible) {
+    const { item } = entry;
     const isForeign = item.language !== language || item.model.id !== modelId;
-    const isOverflow = !seenTexts.has(item.text) && texts.length >= MAX_BATCH_TEXTS;
-    if (isForeign || isOverflow) {
-      remaining.push(item);
-    } else {
-      if (!seenTexts.has(item.text)) {
+    const isNewText = !seenTexts.has(item.text);
+    const isOverflow =
+      isNewText &&
+      (texts.length >= MAX_BATCH_TEXTS || batchChars + item.text.length > MAX_BATCH_CHARS);
+    if (!isForeign && !isOverflow) {
+      entry.queued = false;
+      if (isNewText) {
         seenTexts.add(item.text);
         texts.push(item.text);
+        batchChars += item.text.length;
       }
       items.push(item);
     }
   }
 
-  queue.length = 0;
-  queue.push(...remaining);
-  syncQueuedKeys();
   if (texts.length === 0) {
     return null;
   }
@@ -692,14 +775,18 @@ async function runBatch(batch: FlushBatch): Promise<void> {
   // outcome still counts.
   const countFailures = (resolvedKeys: ReadonlySet<string>): void => {
     let exhausted = false;
+    const epoch = currentAuthEpoch();
     for (const item of batch.items) {
+      const entry = pending.get(item.key);
       if (
         item.generation === generation &&
-        retryable.get(item.key) === item &&
+        item.authEpoch === epoch &&
+        entry?.item === item &&
+        entry.remembered &&
         !resolvedKeys.has(item.key)
       ) {
-        const next = (failureCounts.get(item.key) ?? 0) + 1;
-        failureCounts.set(item.key, next);
+        const next = entry.failureCount + 1;
+        entry.failureCount = next;
         if (next >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES) {
           exhausted = true;
         }
@@ -723,10 +810,15 @@ async function runBatch(batch: FlushBatch): Promise<void> {
       byText.set(text, results[index] ?? null);
     }
     const resolved: ResolvedTranslation[] = [];
+    const epoch = currentAuthEpoch();
     for (const item of batch.items) {
-      // Results that resolve after the opt-in or model changed are discarded:
-      // the summary belongs to a prior generation.
-      if (item.generation === generation) {
+      // Results that resolve after the opt-in, model or account changed are
+      // discarded: the summary belongs to a prior scope. A same-scope result
+      // is still valid when the row unmounted or remounted while the request
+      // was in flight: the key carries the source text, so the replacement
+      // asks for exactly this translation, and `remember` clears the pending
+      // record only if it is still this batch's item.
+      if (item.generation === generation && item.authEpoch === epoch) {
         const translation = byText.get(item.text);
         if (translation !== null && translation !== undefined) {
           resolved.push({
@@ -737,6 +829,7 @@ async function runBatch(batch: FlushBatch): Promise<void> {
             text: item.text,
             translation,
             storedAt: Date.now(),
+            item,
           });
         }
       }
@@ -753,6 +846,10 @@ async function runBatch(batch: FlushBatch): Promise<void> {
     for (const item of batch.items) {
       if (inFlight.get(item.key) === token) {
         inFlight.delete(item.key);
+      }
+      const entry = pending.get(item.key);
+      if (entry !== undefined) {
+        retireIfUnused(entry);
       }
     }
     flush();
@@ -801,7 +898,7 @@ export function ensureTranslation(input: {
   model: { id: string; name: string };
 }): void {
   const { itemId, text, language, model } = input;
-  if (text.trim() === '') {
+  if (text.trim() === '' || text.length > TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
     return;
   }
   // Start the disk read now, before the batch window closes, so a hydrated
@@ -820,15 +917,6 @@ export function ensureTranslation(input: {
   if (isFreshCacheEntry(key, text, Date.now())) {
     return;
   }
-  const item: QueueItem = {
-    key,
-    itemId,
-    text,
-    language,
-    model,
-    generation,
-    authEpoch: currentAuthEpoch(),
-  };
   // Remember the unresolved summary before the in-flight and queued guards
   // return, so `retryUnresolvedTranslations` can re-queue it after a connection
   // recovery. A mounted row's retry tick releases its interest and re-asks on
@@ -837,29 +925,65 @@ export function ensureTranslation(input: {
   // below, so only re-remembering it here keeps the row re-queueable for the
   // whole attempt. Resolution removes it (`remember`) and the map is capped, so
   // failures cannot grow without bound.
-  if (retryable.size >= MAX_RETRYABLE_ENTRIES && !retryable.has(key)) {
-    const oldest = retryable.keys().next().value;
-    if (oldest !== undefined) {
-      retryable.delete(oldest);
-    }
+  const authEpoch = currentAuthEpoch();
+  let entry = pending.get(key);
+  // A stale record from an earlier generation or account epoch is replaced
+  // atomically, even while an attempt under the old scope is still in flight:
+  // the symbol lease in `inFlight` keeps that attempt isolated and the item
+  // identity check in `runBatch` stops it from charging the replacement. The
+  // replacement is queued below and waits for the old lease to settle.
+  let replacesInFlight = false;
+  if (
+    entry !== undefined &&
+    (entry.item.generation !== generation || entry.item.authEpoch !== authEpoch)
+  ) {
+    replacesInFlight = inFlight.has(key);
+    pending.delete(key);
+    entry = undefined;
   }
-  // A re-ask under a fresh surface (row remount, config change) gets a fresh
-  // failure budget — but only when the failure memory was released in between.
-  // A continuously mounted row re-asks on its own retry tick while the runtime
-  // still remembers the unresolved summary; resetting there would spend the
-  // budget anew on every tick and exhaustion would never be reached. The
-  // release path (`releaseTranslationInterest`) drops the count, so a genuine
-  // remount starts from zero.
-  const wasRemembered = retryable.has(key);
-  retryable.set(key, item);
-  if (!wasRemembered) {
-    failureCounts.delete(key);
-  }
-  if (inFlight.has(key) || queued.has(key)) {
+  // Exhausted keys stay parked until the surface releases the summary,
+  // the configuration changes, or account memory is cleared: a mounted row
+  // re-asking on its own retry tick must not spend more gateway requests.
+  if (isExhausted(key)) {
     return;
   }
-  queue.push(item);
-  queued.add(key);
+  if (entry === undefined) {
+    evictOldestRemembered();
+    // A re-ask under a fresh surface (row remount, config change) gets a fresh
+    // failure budget because release dropped the pending record in between. A
+    // duplicate ensure for work that is still remembered reuses the canonical
+    // record (and its item identity) so a batch's failure outcome can still be
+    // charged to it.
+    entry = {
+      item: {
+        key,
+        itemId,
+        text,
+        language,
+        model,
+        generation,
+        authEpoch,
+      },
+      failureCount: 0,
+      queued: false,
+      remembered: true,
+    };
+    pending.set(key, entry);
+  } else if (!entry.remembered) {
+    // An evicted key that asks again rejoins the retry memory at the tail
+    // (preserving FIFO eviction order) with a fresh failure budget, as it did
+    // when the retry map and failure counts were separate structures. Its
+    // canonical item stays the same so any active lease still matches it.
+    evictOldestRemembered();
+    pending.delete(key);
+    entry.remembered = true;
+    entry.failureCount = 0;
+    pending.set(key, entry);
+  }
+  if (entry.queued || (inFlight.has(key) && !replacesInFlight)) {
+    return;
+  }
+  entry.queued = true;
   scheduleFlush();
 }
 
@@ -888,21 +1012,13 @@ export function releaseTranslationInterest(input: {
     // Another mounted surface still renders this text: it is not superseded.
     return;
   }
-  retryable.delete(key);
-  failureCounts.delete(key);
-  if (queued.delete(key)) {
-    for (let index = queue.length - 1; index >= 0; index -= 1) {
-      if (queue[index]?.key === key) {
-        queue.splice(index, 1);
-      }
-    }
-  }
+  pending.delete(key);
 }
 
 /**
  * Re-queue every summary that was asked for but never resolved. The session
  * transport calls this when it reconnects: a batch that failed while the
- * gateway was unreachable left its items in `retryable`, and re-entering an
+ * gateway was unreachable left its records in `pending`, and re-entering an
  * already-mounted transcript is a navigation no-op, so no remount would
  * re-request them and the rows would keep showing the source language.
  * Idempotent while a request is still in flight or already waiting: `takeBatch`
@@ -916,13 +1032,16 @@ export function releaseTranslationInterest(input: {
  * the surface releases the summary, or the configuration changes.
  */
 export function retryUnresolvedTranslations(): void {
-  if (retryable.size === 0) {
+  if (pending.size === 0) {
     return;
   }
-  for (const item of retryable.values()) {
-    if (!queued.has(item.key)) {
-      queue.push(item);
-      queued.add(item.key);
+  for (const entry of pending.values()) {
+    if (
+      entry.remembered &&
+      entry.failureCount < TOOL_SUMMARY_TRANSLATION_MAX_FAILURES &&
+      !entry.queued
+    ) {
+      entry.queued = true;
     }
   }
   scheduleFlush();
@@ -946,11 +1065,14 @@ export function clearToolSummaryTranslationMemory(): void {
   generation += 1;
   abortActiveBatches();
   accountResetEpoch += 1;
-  queue.length = 0;
-  queued.clear();
+  // Hydration is settled synchronously so the next account can never start a
+  // disk read that seeds the previous account's on-disk tool summaries before
+  // its scope clear finishes.
+  hydrationStarted = true;
+  hydrated = true;
+  deferredPersists.length = 0;
+  pending.clear();
   inFlight.clear();
-  retryable.clear();
-  failureCounts.clear();
   cache.clear();
   surfaceInterest.clear();
   version += 1;
@@ -973,6 +1095,9 @@ async function drainPendingPersists(): Promise<void> {
   if (pendingPersists.size === 0) {
     return;
   }
+  // Snapshot the pre-reset writes this drain covers: a newer account's write
+  // dispatched while the drain runs must stay tracked if this drain times out.
+  const drainedPersists = [...pendingPersists.keys()];
   let resolveTimeout: () => void = noopVoidResolution;
   const timeout = new Promise<'timeout'>(resolve => {
     resolveTimeout = () => {
@@ -983,14 +1108,16 @@ async function drainPendingPersists(): Promise<void> {
   try {
     const outcome = await Promise.race([
       // `allSettled` never rejects, so no write outcome can abort sign-out.
-      Promise.allSettled(pendingPersists.keys()).then(() => 'settled' as const),
+      Promise.allSettled(drainedPersists).then(() => 'settled' as const),
       timeout,
     ]);
     // A write the bound gave up on can hang forever, so drop the abandoned
     // writes here: the next sign-out must not see them as still pending and
     // re-pay the whole bound for work already written off.
     if (outcome === 'timeout') {
-      pendingPersists.clear();
+      for (const write of drainedPersists) {
+        pendingPersists.delete(write);
+      }
     }
   } finally {
     clearTimeout(timeoutId);
@@ -1013,4 +1140,80 @@ async function drainPendingPersists(): Promise<void> {
 export async function clearToolSummaryTranslationMemoryForSignOut(): Promise<void> {
   clearToolSummaryTranslationMemory();
   await drainPendingPersists();
+}
+
+/**
+ * Arms the account-switch cleanup write barrier and returns an idempotent
+ * release callback for it. The barrier is reference-counted so overlapping
+ * cleanups (a direct switch and a sign-out, or two rapid switches) keep it
+ * armed until every cleanup has settled. Translations remembered while it is
+ * armed stay in memory immediately but persist only once the last cleanup
+ * releases its token, and only if no account reset or auth-epoch bump landed
+ * in the meantime.
+ */
+export function beginToolSummaryTranslationCleanupBarrier(): () => void {
+  if (cleanupBarrier.kind === 'idle') {
+    let resolveBarrier: () => void = noopVoidResolution;
+    const promise = new Promise<void>(resolve => {
+      resolveBarrier = resolve;
+    });
+    cleanupBarrier = { kind: 'armed', depth: 1, promise, resolve: resolveBarrier };
+  } else {
+    cleanupBarrier.depth += 1;
+  }
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (cleanupBarrier.kind !== 'armed') {
+      return;
+    }
+    cleanupBarrier.depth -= 1;
+    if (cleanupBarrier.depth > 0) {
+      return;
+    }
+    const { resolve } = cleanupBarrier;
+    cleanupBarrier = { kind: 'idle' };
+    resolve();
+    const deferred = deferredPersists.splice(0);
+    const resetEpoch = accountResetEpoch;
+    const authEpoch = currentAuthEpoch();
+    const eligible = deferred
+      .filter(item => item.accountResetEpoch === resetEpoch && item.authEpoch === authEpoch)
+      .map(item => item.entry);
+    if (eligible.length > 0) {
+      trackPersist(persistTranslations(eligible));
+    }
+  };
+}
+
+// Test-only: resets the module-scoped hydration, cache, and barrier state so
+// cross-module lifecycle tests can drive each cold start from a clean runtime.
+export function resetToolSummaryTranslationRuntimeForTests(): void {
+  abortActiveBatches();
+  activeBatches = 0;
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (cleanupBarrier.kind === 'armed') {
+    const { resolve } = cleanupBarrier;
+    cleanupBarrier = { kind: 'idle' };
+    resolve();
+  }
+  config = { enabled: false, model: DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL };
+  cache.clear();
+  inFlight.clear();
+  pending.clear();
+  pendingPersists.clear();
+  deferredPersists.length = 0;
+  surfaceInterest.clear();
+  listeners.clear();
+  version = 0;
+  generation = 0;
+  hydrationStarted = false;
+  hydrated = false;
+  accountResetEpoch = 0;
 }

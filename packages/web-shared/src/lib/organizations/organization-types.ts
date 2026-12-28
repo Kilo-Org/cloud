@@ -1,5 +1,8 @@
 import * as z from 'zod';
 import {
+  MODE_NAME_MAX_LENGTH,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
   ORGANIZATION_NAME_MAX_LENGTH,
   ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
@@ -29,6 +32,17 @@ import type { OrganizationRole, OrganizationPlan } from './organization-base-typ
 import { OrganizationPlanSchema, OrganizationSettingsSchema } from './organization-base-types';
 
 export const OrganizationRoleSchema = z.enum(ORGANIZATION_ROLES);
+
+export const OrganizationModeNameSchema = z
+  .string()
+  .min(1, 'Mode name is required')
+  .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`);
+
+export const OrganizationModeSlugSchema = z
+  .string()
+  .min(1, 'Mode slug is required')
+  .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
+  .regex(MODE_SLUG_PATTERN, 'Mode slug must contain only lowercase letters, numbers, and hyphens');
 
 // The DB stores 'yearly' instead of 'annual'; Stripe uses 'year'/'month'.
 export const BillingCycleSchema = z.enum(['monthly', 'annual']);
@@ -152,10 +166,15 @@ export const InvitedOrganizationMemberSchema = z.object({
   email: z.string(),
   role: OrganizationRoleSchema,
   inviteDate: z.string().nullable(),
-  inviteToken: z.string(),
+  /**
+   * The raw accept-invite token and its URL. Only rows written before the
+   * digest cutover still hold the token; a new invitation shows its URL once,
+   * when it is created.
+   */
+  inviteToken: z.string().optional(),
   inviteId: z.string(),
   status: z.literal('invited'),
-  inviteUrl: z.string(),
+  inviteUrl: z.string().optional(),
   emailStatus: z.enum(['pending', 'sending', 'delivered', 'failed']).nullable(),
   dailyUsageLimitUsd: z.number().nullable(),
   currentDailyUsageUsd: z.number().nullable(),
@@ -214,6 +233,8 @@ export const PublicOrganizationMemberSchema = z.discriminatedUnion('status', [
 ]);
 
 export const PublicOrganizationMembersSchema = z.array(PublicOrganizationMemberSchema);
+
+export type PublicOrganizationMember = z.infer<typeof PublicOrganizationMemberSchema>;
 
 // Member-visible variants returned by `organizations.withMembers` for `member`
 // callers. The member response omits the Stripe customer id, the invite

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback } from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import type { SettingsSection } from './CloudAgentSettingsDialog';
 
 export type SettingsDeepLink = {
@@ -30,27 +30,29 @@ export function resolveSettingsDeepLink(settings: string | null): SettingsDeepLi
  * produce the same shareable URL.
  */
 export function useCloudAgentSettingsDeepLink() {
-  const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
   const { open, initialSection } = resolveSettingsDeepLink(searchParams.get('settings'));
 
-  const setSection = useCallback(
-    (section: SettingsSection) => {
-      const params = new URLSearchParams(searchParams.toString());
-      params.set('settings', section);
-      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
-    },
-    [pathname, router, searchParams]
-  );
+  const setSection = useCallback((section: SettingsSection) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('settings', section);
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${url.pathname}${url.search}${url.hash}`
+    );
+  }, []);
 
   const clearSection = useCallback(() => {
-    const params = new URLSearchParams(searchParams.toString());
-    if (!params.has('settings')) return;
-    params.delete('settings');
-    const query = params.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  }, [pathname, router, searchParams]);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('settings')) return;
+    url.searchParams.delete('settings');
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${url.pathname}${url.search}${url.hash}`
+    );
+  }, []);
 
   return { open, initialSection, setSection, clearSection };
 }

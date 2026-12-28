@@ -27,15 +27,15 @@
     // Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
-    // Production pins the balance-alert sender to STS; WEB_INTERNAL_AUTH governs a
-    // non-production deployment only (a development deployment keeps the shared secret).
+    // Production and the local stack send the balance alert with STS; any other development
+    // deployment keeps the shared secret (`webInternalSender`).
     "CONTAINER_BILLING_SERVICES": "cloud-agent-next",
     "CONTAINER_BILLING_USER_IDS": "",
     "CONTAINER_BILLING_ORG_IDS": "",
     "CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS": "10000000",
+    "CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS": "",
   },
-  // STS serves CONTAINER_BILLING_CLOUD_AGENT_USER_IDS (personal Cloud Agent payers).
   "triggers": {
     "crons": ["*/5 * * * *"],
   },

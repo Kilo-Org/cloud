@@ -1,20 +1,44 @@
 import { describe, expect, it } from 'bun:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   checkoutSyntheticReviewRef,
   isSyntheticReviewRef,
   type ReviewCheckoutProbe,
+  type ReviewCheckoutSnapshot,
   type ReviewCheckoutTimings,
 } from './git-review-ref';
-import type { ExecResult, ProcessOptions } from './utils';
+import { git as realGit, type ExecResult, type ProcessOptions } from './utils';
 
 const GITATTRIBUTES_ENTRY = `100644 blob ${'a'.repeat(40)}\t.gitattributes\0`;
+
+const REAL_GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_LFS_SKIP_SMUDGE: '1',
+};
 
 function result(exitCode = 0, stdout = '', stderr = ''): ExecResult {
   return { exitCode, stdout, stderr };
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+async function requireGit(cwd: string, args: string[]): Promise<ExecResult> {
+  const result = await realGit(args, {
+    cwd,
+    timeoutMs: 10_000,
+    env: REAL_GIT_ENV,
+    inheritEnv: false,
+  });
+  if (result.exitCode !== 0) throw new Error(`git ${args[0] ?? ''} failed: ${result.stderr}`);
+  return result;
 }
 
 function reviewGit(
@@ -22,7 +46,7 @@ function reviewGit(
     checkout?: ExecResult;
     checkoutOutputs?: string[];
     attributes?: string;
-    probeDelayMs?: number;
+    probeGate?: Promise<void>;
     onCall?: (args: string[], processOptions?: ProcessOptions) => void;
   } = {}
 ) {
@@ -30,7 +54,7 @@ function reviewGit(
     options.onCall?.(args, processOptions);
     if (args[0] === 'fetch') return result();
     if (args[0] === '--no-lazy-fetch') {
-      if (options.probeDelayMs !== undefined) await delay(options.probeDelayMs);
+      if (options.probeGate !== undefined) await options.probeGate;
       if (args[1] === 'ls-tree' && args.includes('-r')) {
         processOptions?.onOutput?.('stdout', 'blob\0blob\0tree\0');
         return result(0, 'blob\0blob\0tree\0');
@@ -48,7 +72,7 @@ function reviewGit(
 async function collectDiagnostics(
   runGit: (args: string[], processOptions?: ProcessOptions) => Promise<ExecResult>
 ): Promise<{ timings: ReviewCheckoutTimings; probe: ReviewCheckoutProbe }> {
-  let timings: ReviewCheckoutTimings | undefined;
+  let snapshot: ReviewCheckoutSnapshot | undefined;
   let probe: ReviewCheckoutProbe | undefined;
   const settled = Promise.withResolvers<ReviewCheckoutProbe>();
   await checkoutSyntheticReviewRef({
@@ -56,15 +80,15 @@ async function collectDiagnostics(
     workspacePath: '/workspace',
     branchName: 'refs/pull/7/head',
     onReviewCheckout: value => {
-      timings = value;
+      snapshot = value;
     },
     onReviewCheckoutProbe: value => {
       probe = value;
       settled.resolve(value);
     },
   });
-  if (timings === undefined) throw new Error('missing checkout timings');
-  return { timings, probe: probe ?? (await settled.promise) };
+  if (snapshot === undefined) throw new Error('missing checkout timings');
+  return { timings: snapshot().timings, probe: probe ?? (await settled.promise) };
 }
 
 describe('git review refs', () => {
@@ -133,6 +157,321 @@ describe('git review refs', () => {
     expect(detail).not.toContain(secret);
     expect(detail).toContain('[redacted]');
     expect(detail).not.toContain('\u001b[');
+  });
+
+  it('checks out the stored expected head commit when the pull ref is missing', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: string[][] = [];
+    const probeCalls: string[][] = [];
+    const probeSettled = Promise.withResolvers<ReviewCheckoutProbe>();
+    let snapshot: ReviewCheckoutSnapshot | undefined;
+    await checkoutSyntheticReviewRef({
+      runGit: async args => {
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'ls-tree') {
+          probeCalls.push(args);
+          return result();
+        }
+        calls.push(args);
+        if (args[0] === 'fetch') {
+          return result(128, '', "fatal: couldn't find remote ref refs/pull/404/head");
+        }
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'rev-parse') {
+          return result(0, `${expectedHeadSha}\n`);
+        }
+        return result();
+      },
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/404/head',
+      expectedHeadSha,
+      onReviewCheckout: value => {
+        snapshot = value;
+      },
+      onReviewCheckoutProbe: value => probeSettled.resolve(value),
+    });
+
+    expect(calls).toEqual([
+      ['fetch', '--progress', 'origin', 'refs/pull/404/head'],
+      ['--no-lazy-fetch', 'rev-parse', '--verify', '--quiet', `${expectedHeadSha}^{commit}`],
+      ['checkout', '--progress', '-B', 'refs/pull/404/head', expectedHeadSha],
+    ]);
+    expect(await probeSettled.promise).toEqual({
+      treeEntryCount: 0,
+      rootLfsRule: 'not_declared',
+    });
+    expect(probeCalls.length).toBeGreaterThan(0);
+    for (const args of probeCalls) {
+      expect(args).toContain(expectedHeadSha);
+      expect(args).not.toContain('FETCH_HEAD');
+    }
+    expect(snapshot?.().timings).toMatchObject({
+      reviewRefFetchMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+      expectedHeadFallback: 'used',
+    });
+  });
+
+  it('keeps the primary FETCH_HEAD checkout when the pull ref fetch succeeds', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: string[][] = [];
+    await checkoutSyntheticReviewRef({
+      runGit: async args => {
+        calls.push(args);
+        return result();
+      },
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/404/head',
+      expectedHeadSha,
+    });
+
+    expect(calls).toEqual([
+      ['fetch', '--progress', 'origin', 'refs/pull/404/head'],
+      ['checkout', '--progress', '-B', 'refs/pull/404/head', 'FETCH_HEAD'],
+    ]);
+  });
+
+  it.each([1, 128])(
+    'does not deepen complete or broken history (merge-base exit %i)',
+    async exitCode => {
+      const fetches: string[][] = [];
+      const checkout = checkoutSyntheticReviewRef({
+        workspacePath: '/workspace',
+        branchName: 'refs/pull/42/head',
+        singleBranchClone: true,
+        reviewBaseBranch: 'release',
+        runGit: async args => {
+          if (args[0] === 'fetch') fetches.push(args);
+          if (args.includes('merge-base')) return result(exitCode);
+          if (args.includes('--is-shallow-repository')) return result(0, 'false\n');
+          return result();
+        },
+      });
+      const failure = await checkout.catch((error: unknown) => error);
+      if (exitCode === 1) expect(failure).toBeUndefined();
+      else expect(failure).toMatchObject({ message: 'Repository checkout failed' });
+      expect(fetches).toHaveLength(1);
+      expect(fetches[0]).toContain('refs/pull/42/head');
+    }
+  );
+
+  it.each([
+    ['an invalid SHA', 'abc123'],
+    ['an uppercase SHA', 'A'.repeat(40)],
+    ['a short SHA', 'a'.repeat(39)],
+  ])(
+    'keeps git_branch_missing for %s without local verification',
+    async (_label, expectedHeadSha) => {
+      const calls: string[][] = [];
+      let failure: unknown;
+      try {
+        await checkoutSyntheticReviewRef({
+          runGit: async args => {
+            calls.push(args);
+            return result(128, '', "fatal: couldn't find remote ref refs/pull/404/head");
+          },
+          workspacePath: '/workspace',
+          branchName: 'refs/pull/404/head',
+          expectedHeadSha,
+        });
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure).toMatchObject({
+        subtype: 'git_branch_missing',
+        retryable: false,
+        detail: expect.stringContaining("couldn't find remote ref"),
+      });
+      expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/pull/404/head']]);
+    }
+  );
+
+  it.each([
+    ['an absent commit', (): ExecResult => result(128, '', 'fatal: Needed a single revision')],
+    ['a resolved commit ID mismatch', (): ExecResult => result(0, `${'b'.repeat(40)}\n`)],
+    [
+      'a failed verification',
+      (): ExecResult => ({
+        stdout: '',
+        stderr: 'fatal: verification failed',
+        exitCode: 124,
+        terminationReason: 'hard_timeout',
+      }),
+    ],
+  ])(
+    'keeps git_branch_missing when local verification returns %s',
+    async (_label, verificationResult) => {
+      const expectedHeadSha = 'a'.repeat(40);
+      const calls: string[][] = [];
+      let failure: unknown;
+      let snapshot: ReviewCheckoutSnapshot | undefined;
+      try {
+        await checkoutSyntheticReviewRef({
+          runGit: async args => {
+            calls.push(args);
+            if (args[0] === 'fetch') {
+              return result(128, '', "fatal: couldn't find remote ref refs/pull/404/head");
+            }
+            return verificationResult();
+          },
+          workspacePath: '/workspace',
+          branchName: 'refs/pull/404/head',
+          expectedHeadSha,
+          onReviewCheckout: value => {
+            snapshot = value;
+          },
+        });
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure).toMatchObject({
+        subtype: 'git_branch_missing',
+        retryable: false,
+        detail: expect.stringContaining("couldn't find remote ref"),
+      });
+      expect(calls).toEqual([
+        ['fetch', '--progress', 'origin', 'refs/pull/404/head'],
+        ['--no-lazy-fetch', 'rev-parse', '--verify', '--quiet', `${expectedHeadSha}^{commit}`],
+      ]);
+      expect(snapshot?.().timings).toEqual({
+        reviewRefFetchMs: expect.any(Number),
+        checkoutMs: 0,
+        expectedHeadFallback: 'verification_failed',
+      });
+    }
+  );
+
+  it('classifies a missing remote ref reported only on stdout', async () => {
+    const calls: string[][] = [];
+    let failure: unknown;
+    try {
+      await checkoutSyntheticReviewRef({
+        runGit: async args => {
+          calls.push(args);
+          if (args[0] === 'fetch') {
+            return result(128, "fatal: couldn't find remote ref refs/pull/404/head", '');
+          }
+          return result();
+        },
+        workspacePath: '/workspace',
+        branchName: 'refs/pull/404/head',
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toMatchObject({
+      subtype: 'git_branch_missing',
+      retryable: false,
+      detail: expect.stringContaining("output: fatal: couldn't find remote ref"),
+    });
+    expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/pull/404/head']]);
+  });
+
+  it('keeps a missing GitLab merge-request ref without using the GitHub head fallback', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: string[][] = [];
+    let failure: unknown;
+    try {
+      await checkoutSyntheticReviewRef({
+        runGit: async args => {
+          calls.push(args);
+          if (args[0] === 'fetch') {
+            return result(128, '', "fatal: couldn't find remote ref refs/merge-requests/7/head");
+          }
+          return result(0, `${expectedHeadSha}\n`);
+        },
+        workspacePath: '/workspace',
+        branchName: 'refs/merge-requests/7/head',
+        expectedHeadSha,
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toMatchObject({
+      subtype: 'git_branch_missing',
+      retryable: false,
+      detail: expect.stringContaining("couldn't find remote ref"),
+    });
+    expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/merge-requests/7/head']]);
+  });
+
+  it('keeps git_branch_missing for a no-such-remote-ref fetch failure without fallback', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: string[][] = [];
+    let failure: unknown;
+    try {
+      await checkoutSyntheticReviewRef({
+        runGit: async args => {
+          calls.push(args);
+          if (args[0] === 'fetch') {
+            return result(128, '', 'fatal: no such remote ref refs/merge-requests/7/head');
+          }
+          return result(0, `${expectedHeadSha}\n`);
+        },
+        workspacePath: '/workspace',
+        branchName: 'refs/merge-requests/7/head',
+        expectedHeadSha,
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toMatchObject({
+      subtype: 'git_branch_missing',
+      retryable: false,
+      detail: expect.stringContaining('output: fatal: no such remote ref'),
+    });
+    expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/merge-requests/7/head']]);
+  });
+
+  it('rejects a mismatched-width tag name in a real SHA-1 repository', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'git-review-ref-real-'));
+    const workspace = path.join(root, 'workspace');
+    const remote = path.join(root, 'remote.git');
+    try {
+      await fs.mkdir(workspace);
+      await fs.mkdir(remote);
+      await requireGit(workspace, ['init', '--object-format=sha1', '-q']);
+      await requireGit(workspace, ['commit', '--allow-empty', '-m', 'initial']);
+      const tagName = 'a'.repeat(64);
+      await requireGit(workspace, ['tag', tagName, 'HEAD']);
+      await requireGit(remote, ['init', '--bare', '--object-format=sha1', '-q']);
+      await requireGit(workspace, ['remote', 'add', 'origin', remote]);
+
+      let failure: unknown;
+      try {
+        await checkoutSyntheticReviewRef({
+          runGit: (args, options) =>
+            realGit(args, {
+              ...options,
+              cwd: workspace,
+              timeoutMs: 10_000,
+              env: REAL_GIT_ENV,
+              inheritEnv: false,
+            }),
+          workspacePath: workspace,
+          branchName: 'refs/pull/7/head',
+          expectedHeadSha: tagName,
+        });
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure).toMatchObject({
+        subtype: 'git_branch_missing',
+        retryable: false,
+        detail: expect.stringContaining("couldn't find remote ref"),
+      });
+      const created = await realGit(
+        ['show-ref', '--verify', '--quiet', 'refs/heads/refs/pull/7/head'],
+        { cwd: workspace, timeoutMs: 10_000, env: REAL_GIT_ENV, inheritEnv: false }
+      );
+      expect(created.exitCode).not.toBe(0);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('carries the diagnostic route class into a classified fetch failure', async () => {
@@ -207,7 +546,7 @@ describe('git review refs', () => {
   });
 
   it('reports timings and the settled probe when the checkout hits its timeout', async () => {
-    let timings: ReviewCheckoutTimings | undefined;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
     let probe: ReviewCheckoutProbe | undefined;
     const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     let failure: unknown;
@@ -219,7 +558,7 @@ describe('git review refs', () => {
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
         onReviewCheckout: value => {
-          timings = value;
+          snapshot = value;
         },
         onReviewCheckoutProbe: value => {
           probe = value;
@@ -231,7 +570,7 @@ describe('git review refs', () => {
     }
 
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
-    expect(timings).toMatchObject({
+    expect(snapshot?.().timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
     });
@@ -242,52 +581,62 @@ describe('git review refs', () => {
   });
 
   it('does not wait for a slow probe before returning the checkout result', async () => {
-    let timings: ReviewCheckoutTimings | undefined;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
+    let probeSettled = false;
+    const probeGate = Promise.withResolvers<void>();
     const settled = Promise.withResolvers<ReviewCheckoutProbe>();
-    const startedAt = performance.now();
     await checkoutSyntheticReviewRef({
-      runGit: reviewGit({ probeDelayMs: 150 }),
+      runGit: reviewGit({ probeGate: probeGate.promise }),
       workspacePath: '/workspace',
       branchName: 'refs/pull/7/head',
       onReviewCheckout: value => {
-        timings = value;
+        snapshot = value;
       },
-      onReviewCheckoutProbe: value => settled.resolve(value),
+      onReviewCheckoutProbe: value => {
+        probeSettled = true;
+        settled.resolve(value);
+      },
     });
-    const elapsedMs = performance.now() - startedAt;
 
-    expect(elapsedMs).toBeLessThan(100);
-    expect(timings).toBeDefined();
+    expect(probeSettled).toBe(false);
+    expect(snapshot?.().timings).toBeDefined();
+    probeGate.resolve();
     expect((await settled.promise).rootLfsRule).toBe('declared');
+    expect(probeSettled).toBe(true);
   });
 
   it('keeps a slow probe from changing the checkout timeout classification', async () => {
-    let timings: ReviewCheckoutTimings | undefined;
-    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
+    let snapshot: ReviewCheckoutSnapshot | undefined;
+    let probeSettled = false;
     let failure: unknown;
-    const startedAt = performance.now();
+    const probeGate = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     try {
       await checkoutSyntheticReviewRef({
         runGit: reviewGit({
-          probeDelayMs: 150,
+          probeGate: probeGate.promise,
           checkout: { exitCode: 124, stdout: '', stderr: '', terminationReason: 'hard_timeout' },
         }),
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
         onReviewCheckout: value => {
-          timings = value;
+          snapshot = value;
         },
-        onReviewCheckoutProbe: value => settled.resolve(value),
+        onReviewCheckoutProbe: value => {
+          probeSettled = true;
+          settled.resolve(value);
+        },
       });
     } catch (error) {
       failure = error;
     }
-    const elapsedMs = performance.now() - startedAt;
 
-    expect(elapsedMs).toBeLessThan(100);
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
-    expect(timings).toBeDefined();
+    expect(probeSettled).toBe(false);
+    expect(snapshot?.().timings).toBeDefined();
+    probeGate.resolve();
     expect((await settled.promise).rootLfsRule).toBe('declared');
+    expect(probeSettled).toBe(true);
   });
 
   it('records the last phase before the UI report throttle', async () => {
@@ -309,5 +658,62 @@ describe('git review refs', () => {
   it.each(lfsCases)('parses the root LFS rule %j as %s', async (attributes, expected) => {
     const { probe } = await collectDiagnostics(reviewGit({ attributes }));
     expect(probe.rootLfsRule).toBe(expected);
+  });
+
+  it('fetches branch heads bloblessly for a single-branch missing pull-ref fallback when expectedHeadSha is not on default branch', async () => {
+    const expectedHeadSha = 'a'.repeat(40);
+    const gitCalls: string[][] = [];
+    let branchHeadsFetched = false;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
+    await checkoutSyntheticReviewRef({
+      runGit: async args => {
+        gitCalls.push(args);
+        if (args[0] === 'fetch' && args.includes('refs/pull/42/head')) {
+          return {
+            exitCode: 128,
+            stdout: '',
+            stderr: "fatal: couldn't find remote ref refs/pull/42/head",
+          };
+        }
+        if (
+          args[0] === 'fetch' &&
+          args.includes('--filter=blob:none') &&
+          args.includes('+refs/heads/*:refs/remotes/origin/*')
+        ) {
+          branchHeadsFetched = true;
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }
+        if (args.includes('rev-parse') && args.includes(`${expectedHeadSha}^{commit}`)) {
+          return branchHeadsFetched
+            ? { exitCode: 0, stdout: `${expectedHeadSha}\n`, stderr: '' }
+            : { exitCode: 128, stdout: '', stderr: 'fatal: Needed a single revision' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/42/head',
+      expectedHeadSha,
+      singleBranchClone: true,
+      onReviewCheckout: value => {
+        snapshot = value;
+      },
+    });
+    expect(branchHeadsFetched).toBe(true);
+    expect(gitCalls).toContainEqual([
+      'fetch',
+      '--progress',
+      '--no-tags',
+      '--filter=blob:none',
+      'origin',
+      '+refs/heads/*:refs/remotes/origin/*',
+    ]);
+    expect(gitCalls).toContainEqual([
+      'checkout',
+      '--progress',
+      '-B',
+      'refs/pull/42/head',
+      expectedHeadSha,
+    ]);
+    expect(snapshot?.().timings.expectedHeadFallback).toBe('used');
   });
 });

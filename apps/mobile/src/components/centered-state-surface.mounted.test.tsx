@@ -1,153 +1,18 @@
-import {
-  act,
-  type ComponentProps,
-  type ComponentPropsWithRef,
-  createElement,
-  createRef,
-  type ReactNode,
-  StrictMode,
-  useImperativeHandle,
-  useState,
-} from 'react';
-import { type LayoutChangeEvent, type View, type ViewInstance } from 'react-native';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, createElement, createRef } from 'react';
+import { type LayoutChangeEvent, type ViewInstance } from 'react-native';
+import { describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/render-with-providers';
 
+import {
+  createHarness,
+  geometryHook,
+  type NativeProps,
+  platform,
+  type SurfaceProps,
+} from './centered-state-surface.mounted.test-helpers';
+
 import { NativeStateSurface, StateSurface, useStateSurface } from './centered-state-surface';
-
-type SurfaceProps = ComponentProps<typeof NativeStateSurface>;
-type Options = SurfaceProps['options'];
-type NativeProps = NonNullable<Options['unstable_nativeProps']>;
-type Measurement = Parameters<ViewInstance['measureInWindow']>[0];
-
-const geometryHook = vi.hoisted(() => vi.fn(() => ({ status: 'unavailable', geometry: null })));
-vi.mock('@/lib/hooks/use-native-state-geometry', () => ({ useNativeStateGeometry: geometryHook }));
-
-const platform = vi.hoisted(() => ({ OS: 'ios' }));
-vi.mock('react-native', () => ({
-  Platform: platform,
-  useWindowDimensions: () => ({ width: 400, height: 800 }),
-  View: ({ ref, ...props }: ComponentPropsWithRef<typeof View>) => {
-    useImperativeHandle(ref, () => {
-      const handle: Partial<ViewInstance> = {
-        measureInWindow: vi.fn<ViewInstance['measureInWindow']>(),
-      };
-      return handle as ViewInstance;
-    }, []);
-    return createElement('View', props);
-  },
-}));
-
-function createHarness(initialOptions: Options = {}, strict = false) {
-  const measurements: Measurement[] = [];
-  const nodeMock: Partial<ViewInstance> = {
-    measureInWindow: vi.fn((onMeasure: Measurement) => {
-      measurements.push(onMeasure);
-    }),
-    scrollTop: 0,
-  };
-  const node = nodeMock as ViewInstance;
-  const listeners = new Map<string, () => void>();
-  let updateOptions: ((options: Options) => void) | undefined = undefined;
-  let currentOptions = initialOptions;
-  let geometry: ReturnType<typeof useStateSurface> = null;
-  const navigation = {
-    isFocused: () => true,
-    setOptions: vi.fn((options: Options) => {
-      updateOptions?.(options);
-    }),
-    addListener: vi.fn((event: string, listener: () => void) => {
-      listeners.set(event, listener);
-      return () => {
-        listeners.delete(event);
-      };
-    }),
-  };
-  function Probe() {
-    geometry = useStateSurface();
-    return null;
-  }
-  function NativeScreen({
-    children,
-    nativeProps,
-  }: {
-    children: ReactNode;
-    nativeProps?: NativeProps;
-  }): ReactNode {
-    useImperativeHandle(nativeProps?.ref, () => node);
-    return children;
-  }
-  function Harness() {
-    const [options, setOptions] = useState(initialOptions);
-    currentOptions = options;
-    updateOptions = next => {
-      setOptions(previous => ({ ...previous, ...next }));
-    };
-    const navigationMock = navigation as Partial<SurfaceProps['navigation']>;
-    const props: Partial<SurfaceProps> = {
-      options,
-      navigation: navigationMock as SurfaceProps['navigation'],
-    };
-    return (
-      <NativeScreen nativeProps={options.unstable_nativeProps}>
-        <NativeStateSurface {...(props as SurfaceProps)}>
-          <Probe />
-        </NativeStateSurface>
-      </NativeScreen>
-    );
-  }
-  return {
-    mount: async () => {
-      const mounted = await renderWithProviders(createElement('Root'));
-      await act(async () => {
-        await Promise.resolve();
-        mounted.renderer.update(
-          createElement(strict ? StrictMode : 'Root', null, createElement(Harness))
-        );
-      });
-      return mounted;
-    },
-    node,
-    navigation,
-    listeners,
-    measurements,
-    geometry: () => geometry,
-    props: () => currentOptions.unstable_nativeProps,
-    update: async (options: Options) => {
-      await act(async () => {
-        await Promise.resolve();
-        updateOptions?.(options);
-      });
-    },
-    settle: async (top = 0, height = 800) => {
-      await act(async () => {
-        await Promise.resolve();
-        for (const onMeasure of measurements.splice(0)) {
-          onMeasure(0, top, 400, height);
-        }
-      });
-    },
-  };
-}
-
-beforeEach(() => {
-  geometryHook.mockClear();
-  platform.OS = 'ios';
-  vi.useFakeTimers();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('requestAnimationFrame', (onFrame: FrameRequestCallback) =>
-    setTimeout(() => {
-      onFrame(0);
-    }, 16)
-  );
-  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
-});
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
 
 describe('NativeStateSurface refs', () => {
   it('observes native geometry only while a centered state is present', async () => {
@@ -303,15 +168,35 @@ describe('native viewport policy', () => {
   });
 
   it('does not apply native fill to an explicit surface inside a modal', async () => {
-    let geometry: ReturnType<typeof useStateSurface> = null;
-    function Probe() {
-      geometry = useStateSurface();
+    const outer: { geometry: ReturnType<typeof useStateSurface> } = { geometry: null };
+    const inner: { geometry: ReturnType<typeof useStateSurface> } = { geometry: null };
+    const navigation = {
+      isFocused: () => true,
+      setOptions: vi.fn(),
+      addListener: vi.fn(() => () => undefined),
+    } as unknown as SurfaceProps['navigation'];
+    function OuterProbe() {
+      outer.geometry = useStateSurface();
       return null;
     }
+    function InnerProbe() {
+      inner.geometry = useStateSurface();
+      return null;
+    }
+    const props: Partial<SurfaceProps> = {
+      options: { presentation: 'formSheet' },
+      navigation,
+    };
     const mounted = await renderWithProviders(
-      createElement(StateSurface, null, createElement(Probe))
+      createElement(
+        NativeStateSurface,
+        props as SurfaceProps,
+        createElement(OuterProbe),
+        createElement(StateSurface, null, createElement(InnerProbe))
+      )
     );
-    expect(geometry).toMatchObject({ nativeViewportFillsSurface: false });
+    expect(outer.geometry).toMatchObject({ nativeViewportFillsSurface: true });
+    expect(inner.geometry).toMatchObject({ nativeViewportFillsSurface: false });
     mounted.unmount();
   });
 });

@@ -1,8 +1,9 @@
 import 'server-only';
 import { cookies } from 'next/headers';
-
-const RETURN_URL_COOKIE_NAME = 'payment-return-url';
-const RETURN_URL_COOKIE_MAX_AGE = 60 * 30; // 30 minutes
+import {
+  PAYMENT_RETURN_URL_COOKIE_NAME,
+  paymentReturnUrlCookieOptions,
+} from './payment-return-url-cookie';
 
 /**
  * Validates that a return URL resolves to the application origin and returns
@@ -50,17 +51,33 @@ export async function setPaymentReturnUrl(returnUrl: string): Promise<boolean> {
   }
 
   const cookieStore = await cookies();
-  const isDev = process.env.NODE_ENV === 'development';
 
-  cookieStore.set(RETURN_URL_COOKIE_NAME, safeReturnUrl, {
-    httpOnly: true,
-    secure: !isDev,
-    sameSite: isDev ? 'lax' : 'none',
-    maxAge: RETURN_URL_COOKIE_MAX_AGE,
-    path: '/',
-  });
+  cookieStore.set(PAYMENT_RETURN_URL_COOKIE_NAME, safeReturnUrl, paymentReturnUrlCookieOptions());
 
   return true;
+}
+
+function validateReturnUrlCookie(value: string): string | null {
+  const safeReturnUrl = getSafeReturnUrlPath(value);
+  if (safeReturnUrl === null) {
+    console.warn('[PAYMENT-RETURN-URL] Invalid return URL in cookie:', value);
+  }
+  return safeReturnUrl;
+}
+
+/**
+ * Reads the payment return URL cookie without clearing it.
+ * Returns null if no valid return URL is found.
+ */
+export async function readPaymentReturnUrl(): Promise<string | null> {
+  const cookieStore = await cookies();
+  const returnUrlCookie = cookieStore.get(PAYMENT_RETURN_URL_COOKIE_NAME);
+
+  if (!returnUrlCookie?.value) {
+    return null;
+  }
+
+  return validateReturnUrlCookie(returnUrlCookie.value);
 }
 
 /**
@@ -69,23 +86,17 @@ export async function setPaymentReturnUrl(returnUrl: string): Promise<boolean> {
  */
 export async function getAndClearPaymentReturnUrl(): Promise<string | null> {
   const cookieStore = await cookies();
-  const returnUrlCookie = cookieStore.get(RETURN_URL_COOKIE_NAME);
+  const returnUrlCookie = cookieStore.get(PAYMENT_RETURN_URL_COOKIE_NAME);
 
   if (!returnUrlCookie?.value) {
     return null;
   }
 
   // Clear the cookie immediately
-  cookieStore.delete(RETURN_URL_COOKIE_NAME);
+  cookieStore.delete(PAYMENT_RETURN_URL_COOKIE_NAME);
 
   // Validate and normalize the URL before returning it
-  const safeReturnUrl = getSafeReturnUrlPath(returnUrlCookie.value);
-  if (safeReturnUrl === null) {
-    console.warn('[PAYMENT-RETURN-URL] Invalid return URL in cookie:', returnUrlCookie.value);
-    return null;
-  }
-
-  return safeReturnUrl;
+  return validateReturnUrlCookie(returnUrlCookie.value);
 }
 
 /**
@@ -93,5 +104,5 @@ export async function getAndClearPaymentReturnUrl(): Promise<string | null> {
  */
 export async function clearPaymentReturnUrl(): Promise<void> {
   const cookieStore = await cookies();
-  cookieStore.delete(RETURN_URL_COOKIE_NAME);
+  cookieStore.delete(PAYMENT_RETURN_URL_COOKIE_NAME);
 }

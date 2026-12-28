@@ -35,7 +35,7 @@ import {
 } from '../src/plugins/tools/question.js';
 import { kilo, models, room } from './setup.js';
 import { passed, under, wrongIf } from './report.js';
-import { refused, watch, type Round } from './rounds.js';
+import { watch, type Round } from './rounds.js';
 
 const system =
   'You are a test harness with tools. Call a tool whenever the person names ' +
@@ -125,7 +125,7 @@ const program = (model: string) =>
     const last = yield* session.queue(after);
     const both = yield* session.queued;
     const rounds = yield* watching.done;
-    return { first, long, last, waiting, both, rounds };
+    return { first, long, last, waiting, both, rounds, refused: watching.refused };
   });
 /** The models that put a question out and left it out. The floor is that one did. */
 const asked: string[] = [];
@@ -257,8 +257,8 @@ for (const model of models) {
   );
 
   wrongIf(
-    refused.length > 0,
-    `the session was refused ${String(refused.length)} of the rounds it ran on its own`
+    got.refused.length > 0,
+    `the session was refused ${String(got.refused.length)} of the rounds it ran on its own`
   );
 }
 

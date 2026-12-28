@@ -1,10 +1,8 @@
 import { logger } from '../logger.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ZodError } from 'zod';
 import jwt from 'jsonwebtoken';
 import type {
   RuntimeAuthorization,
-  RuntimeTokenAudienceMode,
   RuntimeTokenDestination,
   RuntimeTokens,
 } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -13,10 +11,6 @@ import {
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
 import {
-  getRuntimeAuthorizationStatus,
-  inspectRuntimeAuthorizationRecoveryLock,
-  runtimeAuthorizationRecoveryLockSchema,
-  RUNTIME_AUTHORIZATION_RECOVERY_WARNING_MS,
   getRuntimeAuthorizationRecoveryState,
   renewStoredRuntimeAuthorization,
   runtimeTokenAuth,
@@ -66,17 +60,11 @@ const sameTokens = (token: string): RuntimeTokens => ({
 });
 
 const request = {
-  audienceMode: (): RuntimeTokenAudienceMode => 'per-destination',
   destination: 'kilo-api',
 } as const;
 
-/** A reader that refuses, as a deployment-time configuration error would. */
-const invalidMode = (): RuntimeTokenAudienceMode => {
-  throw new ZodError([]);
-};
-
 describe('runtime authorization persistence', () => {
-  it('leaves legacy tokens unchanged and reports legacy without a private record', async () => {
+  it('leaves a legacy token without a private record unchanged', async () => {
     const stored = metadata('legacy-token');
     const token = await renewStoredRuntimeAuthorization({
       ...request,
@@ -89,9 +77,35 @@ describe('runtime authorization persistence', () => {
     });
 
     expect(token).toBe('legacy-token');
+  });
+
+  it('refuses a destinationless caller holding a reusable combined token', async () => {
+    const record = authorization('00000000-0000-4000-8000-000000000013');
+    const now = Date.UTC(2026, 0, 1);
+    const combined = jwt.sign(
+      {
+        runtimeAuthorization: { id: record.id },
+        aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
+        exp: Math.floor((now + 10 * 60_000) / 1000),
+      },
+      'test-secret',
+      { noTimestamp: true }
+    );
+    const renew = vi.fn();
+
     await expect(
-      getRuntimeAuthorizationStatus({ metadata: stored, getAuthorization: async () => undefined })
-    ).resolves.toBe('legacy');
+      renewStoredRuntimeAuthorization({
+        metadata: metadata(combined),
+        destination: undefined,
+        getAuthorization: async () => record,
+        putAuthorization: async () => {},
+        getMetadata: async () => metadata(combined),
+        putMetadata: async () => {},
+        renew,
+        now,
+      })
+    ).rejects.toBeInstanceOf(RuntimeTokenDestinationRequiredError);
+    expect(renew).not.toHaveBeenCalled();
   });
 
   it('does not publish a renewal after a newer authorization replaces the record', async () => {
@@ -331,24 +345,14 @@ describe('per-destination runtime tokens', () => {
 
   async function serve(input: {
     stored: SessionMetadata;
-    audienceMode: RuntimeTokenAudienceMode | 'invalid';
     destination: RuntimeTokenDestination | undefined;
     renewed?: RuntimeTokens;
     authorization?: RuntimeAuthorization;
-    renew?: (authorization: RuntimeAuthorization, mode: RuntimeTokenAudienceMode) => unknown;
   }) {
     let stored = input.stored;
-    const renew = vi.fn(
-      async (authorization: RuntimeAuthorization, audienceMode: RuntimeTokenAudienceMode) => {
-        input.renew?.(authorization, audienceMode);
-        return { tokens: input.renewed ?? perDestinationTokens() };
-      }
-    );
-    const mode = input.audienceMode;
-    const readMode = vi.fn(() => (mode === 'invalid' ? invalidMode() : mode));
+    const renew = vi.fn(async () => ({ tokens: input.renewed ?? perDestinationTokens() }));
     const token = await renewStoredRuntimeAuthorization({
       metadata: stored,
-      audienceMode: readMode,
       destination: input.destination,
       getAuthorization: async () => input.authorization ?? record,
       putAuthorization: async () => {},
@@ -359,7 +363,7 @@ describe('per-destination runtime tokens', () => {
       renew,
       now,
     });
-    return { token, renew, readMode, stored };
+    return { token, renew, stored };
   }
 
   it('serves each destination only its own stored token', async () => {
@@ -367,7 +371,6 @@ describe('per-destination runtime tokens', () => {
     for (const destination of destinations) {
       const result = await serve({
         stored: metadata(tokens['kilo-api'], tokens),
-        audienceMode: 'per-destination',
         destination,
       });
       expect(result.token).toBe(tokens[destination]);
@@ -379,36 +382,23 @@ describe('per-destination runtime tokens', () => {
     }
   });
 
-  it('does not renew early on a flip in either direction', async () => {
+  it('does not renew a legacy combined token for an explicit destination before its due renewal', async () => {
     const combined = signed(combinedAudience);
-    const tokens = perDestinationTokens();
     for (const destination of destinations) {
-      const toSplit = await serve({
-        stored: metadata(combined),
-        audienceMode: 'per-destination',
-        destination,
-      });
-      expect(toSplit.token).toBe(combined);
-      expect(toSplit.renew).not.toHaveBeenCalled();
-      const toCombined = await serve({
-        stored: metadata(tokens['kilo-api'], tokens),
-        audienceMode: 'combined',
-        destination,
-      });
-      expect(toCombined.token).toBe(tokens[destination]);
-      expect(toCombined.renew).not.toHaveBeenCalled();
+      const result = await serve({ stored: metadata(combined), destination });
+      expect(result.token).toBe(combined);
+      expect(result.renew).not.toHaveBeenCalled();
     }
   });
 
-  it('switches a stored combined token to per-destination tokens at its due renewal', async () => {
+  it('renews a legacy combined token into per-destination tokens at its due renewal', async () => {
     const renewed = perDestinationTokens();
     const result = await serve({
       stored: metadata(signed(combinedAudience, dueMs)),
-      audienceMode: 'per-destination',
       destination: 'kilo-gateway',
       renewed,
     });
-    expect(result.renew).toHaveBeenCalledExactlyOnceWith(record, 'per-destination');
+    expect(result.renew).toHaveBeenCalledExactlyOnceWith(record);
     expect(result.token).toBe(renewed['kilo-gateway']);
     expect(result.stored.auth).toEqual({
       kilocodeToken: renewed['kilo-api'],
@@ -416,22 +406,24 @@ describe('per-destination runtime tokens', () => {
     });
   });
 
-  it('switches stored per-destination tokens back to the combined layout at their due renewal', async () => {
+  it('renews due per-destination tokens and keeps the kilo-api token in kilocodeToken', async () => {
     const tokens: RuntimeTokens = {
       'kilo-api': signed('kilo-api', dueMs),
       'kilo-gateway': signed('kilo-gateway', dueMs),
       'session-ingest': signed('session-ingest', dueMs),
     };
-    const combined = signed(combinedAudience);
+    const renewed = perDestinationTokens();
     const result = await serve({
       stored: metadata(tokens['kilo-api'], tokens),
-      audienceMode: 'combined',
       destination: 'session-ingest',
-      renewed: sameTokens(combined),
+      renewed,
     });
-    expect(result.renew).toHaveBeenCalledExactlyOnceWith(record, 'combined');
-    expect(result.token).toBe(combined);
-    expect(result.stored.auth).toEqual({ kilocodeToken: combined });
+    expect(result.renew).toHaveBeenCalledExactlyOnceWith(record);
+    expect(result.token).toBe(renewed['session-ingest']);
+    expect(result.stored.auth).toEqual({
+      kilocodeToken: renewed['kilo-api'],
+      runtimeTokens: renewed,
+    });
   });
 
   it.each([
@@ -440,86 +432,52 @@ describe('per-destination runtime tokens', () => {
     ['a reordered claim', ['kilo-gateway', 'kilo-api', 'session-ingest']],
     ['no audience', undefined],
   ])('renews instead of serving a stored token with %s', async (_label, aud) => {
-    for (const audienceMode of ['combined', 'per-destination'] as const) {
-      const tokens = { ...perDestinationTokens(), 'kilo-gateway': signed(aud) };
-      const renewed = perDestinationTokens();
-      const result = await serve({
-        stored: metadata(tokens['kilo-api'], tokens),
-        audienceMode,
-        destination: 'kilo-gateway',
-        renewed,
-      });
-      expect(result.renew).toHaveBeenCalledTimes(1);
-      expect(result.token).toBe(renewed['kilo-gateway']);
-    }
-  });
-
-  it('serves a caller without a destination only the exact combined token in combined mode', async () => {
-    const combined = signed(combinedAudience);
-    const served = await serve({
-      stored: metadata(combined),
-      audienceMode: 'combined',
-      destination: undefined,
-    });
-    expect(served.token).toBe(combined);
-    expect(served.renew).not.toHaveBeenCalled();
-    const tokens = perDestinationTokens();
-    const renewed = await serve({
+    const tokens = { ...perDestinationTokens(), 'kilo-gateway': signed(aud) };
+    const renewed = perDestinationTokens();
+    const result = await serve({
       stored: metadata(tokens['kilo-api'], tokens),
-      audienceMode: 'combined',
-      destination: undefined,
-      renewed: sameTokens(combined),
+      destination: 'kilo-gateway',
+      renewed,
     });
-    expect(renewed.renew).toHaveBeenCalledExactlyOnceWith(record, 'combined');
-    expect(renewed.token).toBe(combined);
+    expect(result.renew).toHaveBeenCalledTimes(1);
+    expect(result.token).toBe(renewed['kilo-gateway']);
   });
 
   it.each([
+    ['a reusable combined token', () => metadata(signed(combinedAudience))],
+    ['a combined token due for renewal', () => metadata(signed(combinedAudience, dueMs))],
     [
-      'split',
-      'per-destination',
-      RuntimeTokenDestinationRequiredError,
-      'Runtime token destination required',
+      'per-destination tokens',
+      () => {
+        const tokens = perDestinationTokens();
+        return metadata(tokens['kilo-api'], tokens);
+      },
     ],
-    ['invalid', 'invalid', ZodError, undefined],
-  ] as const)(
-    'refuses a caller without a destination under %s configuration, even from a reusable combined token',
-    async (_label, audienceMode, errorClass, message) => {
-      const tokens = perDestinationTokens();
-      for (const stored of [
-        metadata(signed(combinedAudience)),
-        metadata(signed(combinedAudience, dueMs)),
-        metadata(tokens['kilo-api'], tokens),
-      ]) {
-        const renew = vi.fn();
-        const refused = serve({ stored, audienceMode, destination: undefined, renew });
-        await expect(refused).rejects.toBeInstanceOf(errorClass);
-        if (message) await expect(refused).rejects.toThrow(message);
-        expect(renew).not.toHaveBeenCalled();
-      }
+  ])(
+    'refuses a caller without a destination holding %s, even a reusable one',
+    async (_label, stored) => {
+      const renew = vi.fn();
+      const refused = renewStoredRuntimeAuthorization({
+        metadata: stored(),
+        destination: undefined,
+        getAuthorization: async () => record,
+        putAuthorization: async () => {},
+        getMetadata: async () => stored(),
+        putMetadata: async () => {},
+        renew,
+        now,
+      });
+      await expect(refused).rejects.toBeInstanceOf(RuntimeTokenDestinationRequiredError);
+      await expect(refused).rejects.toThrow('Runtime token destination required');
+      expect(renew).not.toHaveBeenCalled();
     }
   );
 
-  it('keeps serving a reusable stored token to an explicit destination under an invalid issuer mode', async () => {
-    const tokens = perDestinationTokens();
-    const combined = signed(combinedAudience);
-    for (const destination of destinations) {
-      for (const stored of [metadata(tokens['kilo-api'], tokens), metadata(combined)]) {
-        const result = await serve({ stored, audienceMode: 'invalid', destination });
-        expect(result.token).toBe(stored.auth.runtimeTokens?.[destination] ?? combined);
-        expect(result.readMode).not.toHaveBeenCalled();
-        expect(result.renew).not.toHaveBeenCalled();
-      }
-    }
-  });
-
-  it('keeps a legacy session without a destination unchanged under an invalid issuer mode', async () => {
+  it('keeps a legacy session without a destination unchanged', async () => {
     const stored = metadata('legacy-token');
-    const readMode = vi.fn(invalidMode);
     await expect(
       renewStoredRuntimeAuthorization({
         metadata: stored,
-        audienceMode: readMode,
         destination: undefined,
         getAuthorization: async () => undefined,
         putAuthorization: async () => {},
@@ -528,33 +486,9 @@ describe('per-destination runtime tokens', () => {
         renew: async () => ({ tokens: sameTokens('unexpected') }),
       })
     ).resolves.toBe('legacy-token');
-    expect(readMode).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['due for renewal', dueMs],
-    ['expired', -60_000],
-  ])('refuses to mint under an invalid issuer mode for a token %s', async (_label, expiresIn) => {
-    const tokens: RuntimeTokens = {
-      'kilo-api': signed('kilo-api', expiresIn),
-      'kilo-gateway': signed('kilo-gateway', expiresIn),
-      'session-ingest': signed('session-ingest', expiresIn),
-    };
-    for (const stored of [
-      metadata(tokens['kilo-api'], tokens),
-      metadata(signed(combinedAudience, expiresIn)),
-    ]) {
-      for (const destination of destinations) {
-        const renew = vi.fn();
-        await expect(
-          serve({ stored, audienceMode: 'invalid', destination, renew })
-        ).rejects.toBeInstanceOf(ZodError);
-        expect(renew).not.toHaveBeenCalled();
-      }
-    }
-  });
-
-  it('checks revocation and the delegation deadline before reusing a token under an invalid issuer mode', async () => {
+  it('checks revocation and the delegation deadline before refusing or reusing a token', async () => {
     const tokens = perDestinationTokens();
     for (const stored of [
       metadata(tokens['kilo-api'], tokens),
@@ -564,7 +498,6 @@ describe('per-destination runtime tokens', () => {
         await expect(
           serve({
             stored,
-            audienceMode: 'invalid',
             destination,
             authorization: { ...record, state: 'revoked' },
           })
@@ -572,7 +505,6 @@ describe('per-destination runtime tokens', () => {
         await expect(
           serve({
             stored,
-            audienceMode: 'invalid',
             destination,
             authorization: {
               ...record,
@@ -585,10 +517,10 @@ describe('per-destination runtime tokens', () => {
     }
   });
 
-  it('stores a combined issuance in the earlier single-token layout', () => {
+  it('stores per-destination tokens alongside the kilo-api credential', () => {
     expect(runtimeTokenAuth(sameTokens('combined'))).toEqual({
       kilocodeToken: 'combined',
-      runtimeTokens: undefined,
+      runtimeTokens: sameTokens('combined'),
     });
     const tokens = perDestinationTokens();
     expect(runtimeTokenAuth(tokens)).toEqual({
@@ -608,71 +540,6 @@ describe('per-destination runtime tokens', () => {
     expect(runtimeTokenFitsDestination(signed(undefined), 'kilo-api')).toBe(true);
     expect(runtimeTokenFitsDestination('not-a-jwt', 'kilo-api')).toBe(true);
   });
-});
-
-describe('recovery lock diagnostics', () => {
-  const lock = {
-    expectedOldId: '00000000-0000-4000-8000-000000000001',
-    recoveryId: '00000000-0000-4000-8000-000000000002',
-  };
-  const start = 1_000;
-  const threshold = RUNTIME_AUTHORIZATION_RECOVERY_WARNING_MS;
-
-  it('starts aging legacy locks without modifying their strict two-field contract', () => {
-    const original = { ...lock };
-    const first = inspectRuntimeAuthorizationRecoveryLock(lock, undefined, start);
-    expect(first).toEqual({
-      diagnostics: { ...lock, startedAt: start },
-      changed: true,
-      warn: false,
-    });
-    expect(lock).toEqual(original);
-    expect(runtimeAuthorizationRecoveryLockSchema.parse(lock)).toEqual(original);
-  });
-
-  it('preserves the durable start and warning cadence across repeated inspections', () => {
-    const first = inspectRuntimeAuthorizationRecoveryLock(lock, undefined, start);
-    const early = inspectRuntimeAuthorizationRecoveryLock(
-      lock,
-      first.diagnostics,
-      start + threshold - 1
-    );
-    expect(early.changed).toBe(false);
-    expect(early.warn).toBe(false);
-    const warning = inspectRuntimeAuthorizationRecoveryLock(
-      lock,
-      early.diagnostics,
-      start + threshold
-    );
-    expect(warning.warn).toBe(true);
-    // Round-trip storage as on a new DO instance; warnings are not an in-memory timer.
-    const stored = JSON.parse(JSON.stringify(warning.diagnostics));
-    expect(
-      inspectRuntimeAuthorizationRecoveryLock(lock, stored, start + 2 * threshold - 1).warn
-    ).toBe(false);
-    const next = inspectRuntimeAuthorizationRecoveryLock(lock, stored, start + 2 * threshold);
-    expect(next.warn).toBe(true);
-    expect(next.diagnostics.startedAt).toBe(start);
-    expect(lock).toEqual({ expectedOldId: lock.expectedOldId, recoveryId: lock.recoveryId });
-  });
-
-  it.each([
-    undefined,
-    { ...lock, startedAt: 'invalid' },
-    { ...lock, recoveryId: '00000000-0000-4000-8000-000000000003', startedAt: 0 },
-    { ...lock, expectedOldId: '00000000-0000-4000-8000-000000000003', startedAt: 0 },
-  ])(
-    'does not inherit age from missing, malformed or differently bound diagnostics: %j',
-    diagnostics => {
-      expect(inspectRuntimeAuthorizationRecoveryLock(lock, diagnostics, start + threshold)).toEqual(
-        {
-          diagnostics: { ...lock, startedAt: start + threshold },
-          changed: true,
-          warn: false,
-        }
-      );
-    }
-  );
 });
 
 describe('runtime authorization diagnostics', () => {

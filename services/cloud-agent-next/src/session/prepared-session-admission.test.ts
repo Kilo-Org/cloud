@@ -61,6 +61,26 @@ describe('retained prepared admission on the control plane', () => {
     );
   });
 
+  it('replays the initial send once after a confirmed reset and returns the queued ack', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    send.mockRejectedValueOnce(reset).mockResolvedValue({ type: 'ok' });
+
+    const ack = await admitPreparedInitialMessage(input, {
+      ...ctx,
+      replayBudget: createDOReplayBudget(),
+    });
+
+    expect(ack).toEqual({
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${input.cloudAgentSessionId}`,
+      messageId: 'msg_prepared_1',
+      delivery: 'queued',
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toBe(send.mock.calls[0]?.[0]);
+  });
+
   it('replays an already-admitted initial turn from the message result', async () => {
     getMessageResult.mockResolvedValue({
       type: 'found',
@@ -103,5 +123,50 @@ describe('retained prepared admission on the control plane', () => {
     await expect(replayPreparedInitialMessageIfAlreadyAdmitted(input, ctx)).resolves.toBe(
       undefined
     );
+  });
+
+  it('reuses prefetched metadata without fetching for replay and admission', async () => {
+    getMessageResult.mockResolvedValue({ type: 'message-not-found' });
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, {
+        ...ctx,
+        prefetchedMetadata: storedMetadata,
+      })
+    ).resolves.toBeUndefined();
+
+    const ack = await admitPreparedInitialMessage(input, {
+      ...ctx,
+      prefetchedMetadata: storedMetadata,
+    });
+    expect(ack.messageId).toBe('msg_prepared_1');
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('treats null prefetched metadata as a missing session without fetching', async () => {
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, { ...ctx, prefetchedMetadata: null })
+    ).resolves.toBeUndefined();
+    await expect(
+      admitPreparedInitialMessage(input, { ...ctx, prefetchedMetadata: null })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('rejects prefetched metadata with a mismatched identity', async () => {
+    const mismatched = {
+      ...storedMetadata,
+      identity: { ...storedMetadata.identity, userId: 'usr_2' },
+    } as SessionMetadata;
+
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, {
+        ...ctx,
+        prefetchedMetadata: mismatched,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      admitPreparedInitialMessage(input, { ...ctx, prefetchedMetadata: mismatched })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
   });
 });

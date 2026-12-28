@@ -18,6 +18,7 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://kilo.test' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: navigation.push }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/ui/icons', () => ({
+  Code: 'Code',
   FileText: 'FileText',
   Receipt: 'Receipt',
 }));
@@ -44,21 +45,29 @@ describe('PersonalCreditsLinks', () => {
 
     const historyRow = rows.rendered.find(entry => entry.title === 'Credit history');
     const invoicesRow = rows.rendered.find(entry => entry.title === 'Invoices');
+    const codingPlansRow = rows.rendered.find(entry => entry.title === 'Coding Plans');
     expect(historyRow).toBeDefined();
     expect(invoicesRow).toBeDefined();
+    expect(codingPlansRow).toBeDefined();
 
     act(() => {
       historyRow?.onPress?.();
       invoicesRow?.onPress?.();
+      codingPlansRow?.onPress?.();
     });
     expect(navigation.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/credit-history');
     expect(navigation.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/invoices');
+    expect(navigation.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/coding-plans');
   });
 
   it('offers no web billing destination: personal credits are bought in the app', async () => {
     await renderLinks();
 
-    expect(rows.rendered.map(row => row.title)).toEqual(['Credit history', 'Invoices']);
+    expect(rows.rendered.map(row => row.title)).toEqual([
+      'Credit history',
+      'Invoices',
+      'Coding Plans',
+    ]);
     expect(links.openExternalUrl).not.toHaveBeenCalled();
   });
 });

@@ -9,112 +9,41 @@ import {
   type UsageContext,
 } from '@kilocode/container-usage';
 import { z } from 'zod';
-import {
-  getSandboxAllocationResources,
-  type CloudflareContainersInstance,
-  type SandboxAllocation,
-  type VercelSandboxResources,
-} from '@kilocode/worker-utils/sandbox-allocation';
+import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 import { isIsolatedSandboxId, isValidSandboxId, type SandboxIdClass } from './sandbox-id.js';
 import { resolveSandboxIdClass, sandboxKindSchema, type SandboxKind } from './sandbox-placement.js';
-import {
-  CODE_REVIEW_CONTAINERS_INSTANCE,
-  CODE_REVIEW_CONTAINERS_RESOURCES,
-} from './sandbox-containers/instance-size.js';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { CODE_REVIEW_CONTAINERS_INSTANCE } from './sandbox-containers/instance-size.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { SandboxId } from './types.js';
 import {
   CLOUD_AGENT_CONTAINER_CLASSES,
+  CLOUD_AGENT_SERVICE,
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  CONTAINERS_BILLING_CAPACITIES,
+  SANDBOX_CAPACITIES,
   SANDBOX_USAGE_SKUS,
+  billingCapacityForSandboxClass,
+  isContainersBillingClassName,
+  usageServiceForSandboxClass,
+  type ContainersBillingClassName,
+  type LegacySandboxClassName,
+  type SandboxCapacity,
+  type SandboxClassName,
 } from '@kilocode/worker-utils/cloud-agent-compute';
-export { SANDBOX_USAGE_SKUS };
-
-export type SandboxClassName = keyof typeof SANDBOX_USAGE_SKUS;
-
-export type SandboxCapacity = { vcpu: number; memoryMiB: number; diskMB: number };
-
-export type ContainersBillingClassName =
-  | 'SandboxContainersStandard3'
-  | 'SandboxContainersStandard4'
-  | 'SandboxContainersCodeReview';
-
-export type VercelBillingClassName = 'SandboxVercelSmall' | 'SandboxVercelLarge';
-
-export type LegacySandboxClassName = Exclude<
-  SandboxClassName,
-  ContainersBillingClassName | VercelBillingClassName
->;
-
-// Production values mirror this service's top-level wrangler.jsonc entries and
-// apps/web/src/lib/cloudflare/container-capacity.ts. Keep all three in sync manually.
-// Development intentionally uses different named instance types and does not query Analytics.
-export const SANDBOX_CAPACITIES: Record<LegacySandboxClassName, SandboxCapacity> = {
-  SandboxContainment: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
-  SandboxSmallContainment: { vcpu: 2, memoryMiB: 6_144, diskMB: 20_000 },
+export {
+  CONTAINERS_BILLING_CAPACITIES,
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  SANDBOX_CAPACITIES,
+  SANDBOX_USAGE_SKUS,
+  billingCapacityForSandboxClass,
+  isContainersBillingClassName,
+  usageServiceForSandboxClass,
+  type ContainersBillingClassName,
+  type LegacySandboxClassName,
+  type SandboxCapacity,
+  type SandboxClassName,
 };
-
-// One `SandboxContainers` Durable Object serves every instance size, so there is no per-size
-// wrangler class; these billing classes carry the instance-keyed metering capacity.
-export const CONTAINERS_BILLING_CAPACITIES: Record<ContainersBillingClassName, SandboxCapacity> = {
-  SandboxContainersStandard3: { vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 },
-  SandboxContainersStandard4: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
-  SandboxContainersCodeReview: {
-    vcpu: CODE_REVIEW_CONTAINERS_RESOURCES.vcpu,
-    memoryMiB: CODE_REVIEW_CONTAINERS_RESOURCES.memoryMib,
-    diskMB: CODE_REVIEW_CONTAINERS_RESOURCES.diskMb,
-  },
-};
-
-/** Vercel presets have no disk; the session schema carries `vcpus` and `memory` only. */
-export type VercelBillingCapacity = { vcpu: number; memoryMiB: number };
-
-/** The Vercel preset each billing class measures; `sandbox-allocation` owns the dimensions. */
-const VERCEL_ALLOCATION_BY_CLASS: Record<VercelBillingClassName, SandboxAllocation> = {
-  SandboxVercelSmall: 'vercel-small',
-  SandboxVercelLarge: 'vercel-large',
-};
-
-export const VERCEL_BILLING_CAPACITIES: Record<VercelBillingClassName, VercelBillingCapacity> =
-  Object.fromEntries(
-    Object.entries(VERCEL_ALLOCATION_BY_CLASS).map(([className, allocation]) => {
-      const resources = getSandboxAllocationResources(allocation);
-      if (resources === undefined) {
-        throw new Error(`Vercel billing allocation has no resources: ${allocation}`);
-      }
-      return [className, { vcpu: resources.vcpus, memoryMiB: resources.memory }];
-    })
-  ) as Record<VercelBillingClassName, VercelBillingCapacity>;
-
-const USAGE_SERVICE_ROOT = 'cloud-agent-next';
-
-export function usageServiceForSandboxClass(sandboxClassName: SandboxClassName): string {
-  const suffix = sandboxClassName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
-  return `${USAGE_SERVICE_ROOT}-${suffix}`;
-}
-
-export function isContainersBillingClassName(
-  sandboxClassName: SandboxClassName
-): sandboxClassName is ContainersBillingClassName {
-  return Object.hasOwn(CONTAINERS_BILLING_CAPACITIES, sandboxClassName);
-}
-
-export function isVercelBillingClassName(
-  sandboxClassName: SandboxClassName
-): sandboxClassName is VercelBillingClassName {
-  return Object.hasOwn(VERCEL_BILLING_CAPACITIES, sandboxClassName);
-}
-
-export function billingCapacityForSandboxClass(
-  sandboxClassName: SandboxClassName
-): SandboxCapacity | VercelBillingCapacity {
-  if (isVercelBillingClassName(sandboxClassName)) {
-    return VERCEL_BILLING_CAPACITIES[sandboxClassName];
-  }
-  if (isContainersBillingClassName(sandboxClassName)) {
-    return CONTAINERS_BILLING_CAPACITIES[sandboxClassName];
-  }
-  return SANDBOX_CAPACITIES[sandboxClassName];
-}
 
 export type ContainersBillingIdentity = {
   className: ContainersBillingClassName;
@@ -146,39 +75,36 @@ export function containersBillingIdentity(instance: string): ContainersBillingId
   };
 }
 
-export type VercelBillingIdentity = {
-  className: VercelBillingClassName;
-  service: string;
-  sku: string;
-  capacity: VercelBillingCapacity;
-};
-
-export function vercelBillingIdentity(resources: VercelSandboxResources): VercelBillingIdentity {
-  const matchingClass = (Object.keys(VERCEL_BILLING_CAPACITIES) as VercelBillingClassName[]).find(
-    className =>
-      VERCEL_BILLING_CAPACITIES[className].vcpu === resources.vcpus &&
-      VERCEL_BILLING_CAPACITIES[className].memoryMiB === resources.memory
-  );
-  if (matchingClass === undefined) {
-    throw new Error(
-      `Vercel billing is unsupported for resources: ${resources.vcpus}:${resources.memory}`
-    );
-  }
-  return {
-    className: matchingClass,
-    service: usageServiceForSandboxClass(matchingClass),
-    sku: SANDBOX_USAGE_SKUS[matchingClass],
-    capacity: VERCEL_BILLING_CAPACITIES[matchingClass],
-  };
-}
-
 export type SandboxBillingInput = Omit<UsageContext, 'service' | 'instanceId' | 'sku'> & {
   sandboxId: SandboxId;
   /** Present for a placed key, whose prefix does not say which pool may bill it. */
   sandboxKind?: SandboxKind;
 };
+
+/**
+ * Billing attribution for a workspace that has no chat. Compute is billed to the
+ * workspace's payer and owner, never to a synthetic session identity.
+ */
+export function buildWorkspaceSandboxBillingInput(input: {
+  sandboxId: SandboxId;
+  workspaceId: string;
+  subject: { type: 'user' | 'org'; id: string };
+  actor: { type: 'user' | 'bot'; id: string };
+  origin: 'sandbox-v1';
+  sandboxKind?: SandboxKind;
+}): SandboxBillingInput {
+  return {
+    sandboxId: input.sandboxId,
+    ...(input.sandboxKind === undefined ? {} : { sandboxKind: input.sandboxKind }),
+    subject: input.subject,
+    actor: input.actor,
+    ...(input.actor.type === 'bot' ? { onBehalfOf: input.subject } : {}),
+    workspaceId: input.workspaceId,
+    metadata: { origin: input.origin },
+  };
+}
 export type SandboxBillingAdmissionResult =
-  | { success: true }
+  | { success: true; billingGeneration?: string }
   | {
       success: false;
       code:
@@ -204,6 +130,7 @@ export const sandboxBillingInputEnvelopeSchema = z
     actor: billingActorSchema,
     onBehalfOf: billingSubjectSchema.optional(),
     sessionId: z.string().min(1).max(256).optional(),
+    workspaceId: z.string().min(1).max(256).optional(),
     metadata: z
       .record(z.string().min(1).max(64), z.string().max(512))
       .refine(metadata => Object.keys(metadata).length <= 16, {
@@ -225,7 +152,8 @@ const KNOWN_ORIGINS = new Set([
   'github',
   'linear',
   'scheduled',
-  'security-agent',
+  'sandbox-v1',
+  SECURITY_AGENT_PLATFORM,
   'security-remediation',
   'slack',
   'webhook',
@@ -274,9 +202,13 @@ export function buildSandboxBillingInput(
 export function parseSandboxBillingInput(input: unknown): SandboxBillingInput {
   const parsed = sandboxBillingInputEnvelopeSchema.parse(input);
   delete parsed.enforcementRequested;
-  const { sandboxId, sandboxKind, ...usageInput } = parsed;
+  // Validate the attribution fields together before either is stripped: the
+  // usage schema sees one of them only, so the mutual exclusion is enforced here.
+  if (parsed.sessionId !== undefined && parsed.workspaceId !== undefined)
+    throw new Error('Usage is attributed to a session or a workspace, never both');
+  const { sandboxId, sandboxKind, workspaceId, ...usageInput } = parsed;
   const validated = usageContextSchema.parse({
-    service: USAGE_SERVICE_ROOT,
+    service: CLOUD_AGENT_SERVICE,
     instanceId: 'validation',
     sku: 'validation',
     ...usageInput,
@@ -285,6 +217,7 @@ export function parseSandboxBillingInput(input: unknown): SandboxBillingInput {
   return {
     sandboxId,
     ...(sandboxKind ? { sandboxKind } : {}),
+    ...(workspaceId === undefined ? {} : { workspaceId }),
     ...billingInput,
   };
 }
@@ -324,8 +257,11 @@ export function assertSandboxBillingAllocation(
   if (!expectedIsolatedSandboxIdClasses(sandboxClassName).includes(sandboxIdClass)) {
     throw new Error(`${sandboxClassName} billing received an incompatible sandbox ID`);
   }
-  if (!input.sessionId) {
-    throw new Error('Isolated sandbox billing requires session attribution');
+  if (!input.sessionId && !input.workspaceId) {
+    throw new Error('Isolated sandbox billing requires session or workspace attribution');
+  }
+  if (input.sessionId && input.workspaceId) {
+    throw new Error('Isolated sandbox billing cannot carry both session and workspace attribution');
   }
   const metadata = input.metadata;
   if (!metadata) {

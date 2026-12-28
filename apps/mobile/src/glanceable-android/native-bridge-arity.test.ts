@@ -117,6 +117,7 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   it('keeps every native Function within Expo’s eight-argument builder limit', () => {
     for (const name of [
       'isPromotionCapable',
+      'isDeviceLocked',
       'start',
       'update',
       'end',
@@ -136,6 +137,15 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   it('passes exactly the arguments the native Function declares', () => {
     expect(bridgedArity('start')).toBe(declaredArity('start'));
     expect(bridgedArity('update')).toBe(declaredArity('update'));
+  });
+
+  it('exposes the device-lock read synchronously with no arguments', () => {
+    expect(declaredArity('isDeviceLocked')).toBe(0);
+    expect(bridgedArity('isDeviceLocked')).toBe(0);
+    const block = registration('isDeviceLocked');
+    expect(block).toContain('Function("isDeviceLocked") {');
+    expect(block).toContain('ApprovalGate.isDeviceLocked(context)');
+    expect(block).not.toContain('.runOnQueue(');
   });
 
   /**
@@ -218,13 +228,33 @@ describe('ActiveAgentsLiveUpdate durable write queue', () => {
     expect(write, 'setWidgetSnapshot must stay a synchronous Function').toMatch(
       /^Function\("setWidgetSnapshot"\)/
     );
-    expect(write, 'setWidgetSnapshot must submit its durable body to the module queue').toContain(
+    expect(write, 'setWidgetSnapshot must hand its durable body to the coalescer').toContain(
+      'WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong())'
+    );
+    expect(write, 'setWidgetSnapshot must not schedule one task per call').not.toContain(
       'DurableWrites.queue.execute'
     );
     expect(write, 'the JS thread must not run the prefs commit itself').not.toContain('.commit()');
     expect(write, 'setWidgetSnapshot must not stay on the default or main queue').not.toContain(
       'Queues.'
     );
+  });
+
+  it('coalesces burst widget snapshots through one process-wide drain task', () => {
+    const coalescer = MODULE_SOURCE.slice(
+      MODULE_SOURCE.indexOf('internal object WidgetSnapshotWriteQueue')
+    );
+    expect(coalescer, 'the coalescer must be a process-wide top-level object').toContain(
+      'internal object WidgetSnapshotWriteQueue'
+    );
+    expect(coalescer).toContain('@Synchronized');
+    expect(coalescer).toContain('pending = PendingSnapshot(context, snapshot, expiresAt)');
+    expect(coalescer).toContain('if (scheduled) {');
+    expect(coalescer).toContain('scheduled = true');
+    expect(coalescer.match(/DurableWrites\.queue\.execute/g) ?? []).toHaveLength(1);
+    expect(coalescer).toMatch(/while \(true\) \{\s*val next = takePending\(\) \?: return/);
+    expect(coalescer).toMatch(/if \(item == null\) \{\s*scheduled = false/);
+    expect(coalescer).toContain('DurableWrites.durable {');
   });
 
   it('answers a read with the write the JS side last issued', () => {

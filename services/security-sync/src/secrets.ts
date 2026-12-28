@@ -1,22 +1,32 @@
-import { z } from 'zod';
+import {
+  createWorkerBrokerProof,
+  secretsSource as sharedSecretsSource,
+  type SecretsSource,
+} from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = Partial<
+  Pick<CloudflareEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'ENVIRONMENT'>
+>;
+
+export type Env = CloudflareEnv & StsBrokerEnv;
+
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'cloudflare-security-sync',
+  env => env.ENVIRONMENT
+);
 
 /**
  * What Security Sync reads. Its dispatch credential is a `web:security-notifications.dispatch`
  * token over the `STS` binding in production; the legacy `INTERNAL_API_SECRET` Secrets Store
  * binding is read only by the non-production profile.
  */
-const SecretsSourceSchema = z.enum(['secrets-store', 'sts']);
-
-export type SecuritySyncSecretsSource = z.infer<typeof SecretsSourceSchema>;
+export type SecuritySyncSecretsSource = SecretsSource;
 
 /**
  * Production uses only STS. Outside production, `SECRETS_SOURCE` still selects the existing
  * Secrets Store or isolated STS binding.
  */
-export type SecuritySyncSecretsEnv = {
-  ENVIRONMENT?: string;
-  SECRETS_SOURCE?: string;
-};
+export type SecuritySyncSecretsEnv = StsBrokerEnv & Pick<CloudflareEnv, 'SECRETS_SOURCE'>;
 
 /**
  * The source for this deployment. An unknown non-production selector fails closed.
@@ -24,7 +34,8 @@ export type SecuritySyncSecretsEnv = {
 export function secretsSource(
   env: Pick<SecuritySyncSecretsEnv, 'ENVIRONMENT' | 'SECRETS_SOURCE'>
 ): SecuritySyncSecretsSource | undefined {
-  if (env.ENVIRONMENT === 'production') return 'sts';
-  const parsed = SecretsSourceSchema.safeParse(env.SECRETS_SOURCE ?? 'secrets-store');
-  return parsed.success ? parsed.data : undefined;
+  return sharedSecretsSource({
+    ENVIRONMENT: env.ENVIRONMENT,
+    SECRETS_SOURCE: env.SECRETS_SOURCE ?? 'secrets-store',
+  });
 }

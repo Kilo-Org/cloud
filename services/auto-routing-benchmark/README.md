@@ -68,17 +68,29 @@ the result on the router's `benchmark_config` row (`policy_computed`) with its `
 falls back to the system value. Publishing reads effective values only.
 
 - `minAccuracy` and `accuracyNoiseBand`: chosen from a grid over the registry's measured
-  summaries, scored on held-out cases (a deterministic sha256 train/held-out split of the case
-  ids). The objective is mean held-out accuracy per estimated request dollar, subject to a
-  quality floor, and the chosen point is the middle of the stable plateau rather than its edge.
-  Insufficient held-out data (`< 20` distinct graded held-out cases summed over routes, or `< 2`
-  evaluated routes) leaves the current value in place, as does a catalog or registry failure;
-  production-derived settings are still saved in that case.
+  summaries and scored on held-out cases (a deterministic sha256 train/held-out split of the
+  case ids). Each grid point is evaluated on the train split, then the selected candidate is
+  scored on held-out cases. Efficient requires held-out accuracy at least equal to the
+  reference point and minimizes estimated request cost (ties favor higher accuracy). Frontier
+  requires estimated request cost at most equal to the reference point and maximizes held-out
+  accuracy (ties favor lower cost). Remaining ties prefer the grid point closest to the
+  reference thresholds (smallest `|minAccuracy - reference.minAccuracy| +
+  |accuracyNoiseBand - reference.accuracyNoiseBand|`), then lower `minAccuracy`, then lower
+  `accuracyNoiseBand`. The reference point is always in the grid. Insufficient held-out data
+  (`< 20` distinct graded held-out cases summed over routes, or `< 2` evaluable routes) leaves
+  the current value in place, as does a catalog or registry failure; production-derived
+  settings are still saved in that case.
 - `productionTokenProfile` and `switchHorizonTurns`: derived from production auto-request usage.
   The worker has no Postgres access, so it reads mean uncached/cached input tokens and the
   median requests per auto session from `GET /api/internal/auto-routing-benchmark/production-profile`
   on apps/web over a 6-hour window, with a 10-second timeout. An unavailable or slow endpoint
   leaves the previous computed values.
+- `accuracyShrinkK`: a fixed per-router constant (`15` for Efficient, `30` for Frontier), like
+  decider repetitions. It pools each pair's route accuracy toward that pair's case-weighted
+  accuracy over every scored route, `(route correct + k × pooled accuracy) / (route cases + k)`,
+  and applies when building routing tables and when optimizing thresholds, before ranking,
+  thresholds and sticky checks. The published `accuracy` is the pooled value. The
+  effort-by-complexity mapping and custom routers keep measured accuracy.
 - Each setting has its own value schema. `PUT /admin/config` rejects an override that does not
   fit its setting (400), and stored overrides or computed values that do not fit are ignored.
 - `frontierMinAccuracyDelta`, `switchCostFactor`, `bestAccuracySwitchThreshold`,
@@ -100,7 +112,8 @@ It does not fabricate measurements or reuse the Efficient table.
 Frontier serves all authenticated callers through the benchmark router.
 It has no per-user rollout toggle or mode-based legacy model selection.
 Publish a complete Frontier table before deploying the gateway cutover.
-Missing or invalid Frontier decisions return service unavailable without invoking a legacy or organization fallback model.
+When a decision is missing or unusable, the gateway uses the selected tier's static fallback model.
+An Organization Auto route to Frontier stays on Frontier rather than switching to the organization's default route.
 Authentication, organization access, privacy restrictions, and classification billing retain their existing checks.
 Catalog annotations and pre-classification denial hints use visible Frontier table candidates, independently of Efficient custom pools.
 
@@ -441,12 +454,11 @@ measurements are included in routing-table version hashes.
 
 ### Daily alias snapshots
 
-- New subscriptions resolve once when admitted. Existing subscriptions check for target changes daily at 05:00 UTC.
-- Queue dispatch, publication, policy edits, and status reads use persisted targets. They do not silently retarget an existing alias.
+- The platform subscription resolves when it is synced and checks for target changes daily at 05:00 UTC.
+- Legacy owner-scoped subscription snapshots are kept as read-only provenance: daily runs do not scan, mutate, or admit them.
+- Queue dispatch, publication, policy edits, and status reads use persisted platform targets. They do not silently retarget an existing alias.
 - An unchanged target with current measurements needs no benchmark.
-- A changed target uses current cached measurements. For the platform pool that can enter the
-  platform queue; an owner pool records the target and serves its pin or live alias, and only a
-  new confirmed request measures it.
+- A changed platform target uses current cached measurements and can enter the platform queue.
 - For the platform pool, the previous serving target remains active until every replacement
   variant is ready.
 - Resolution failures, unavailable replacements, and failed measurements retain the previous serving target. A target that is still saved but has no ready measurement keeps serving instead of dropping out of the routing table, and the hold is logged as `benchmark_alias_serving_held`.
@@ -454,20 +466,21 @@ measurements are included in routing-table version hashes.
 - Daily target changes consume no admission quota and start no measurement.
 - An unchanged concrete ID has no automatic measurement expiry. Use targeted refresh after a confirmed provider change.
 
-The 05:00 run covers platform aliases and every owner subscription on both routers, in bounded
-work units it can resume: the platform aliases are re-resolved once, then owners are reconciled a
-keyset page at a time (`benchmark_daily_alias_sync`, one row per router). The one-minute tick
-continues an unfinished day, and a failed catalog resolution is retried on later ticks the same
-day until 30 attempts are spent. Each step of the daily branch — stale sweep, alias sync,
-registry sync, policy recomputation, drain, publish — runs in its own isolation, so one failure
-does not skip the others, and one `benchmark_daily_sync_summary` event per router carries every
-step's outcome. Per-owner failures are logged as `benchmark_subscription_daily_failed` and do not
-stop the pass.
+The 05:00 run reconciles the platform aliases on both routers in bounded work units it can resume
+(`benchmark_daily_alias_sync`, one row per router). The one-minute tick continues an unfinished
+day, and a failed catalog resolution is retried on later ticks the same day until 30 attempts
+are spent. Legacy owner-scoped snapshots are read-only provenance and are not reconciled. Each
+step of the daily branch — stale sweep, alias sync, registry sync, policy recomputation, drain,
+publish — runs in its own isolation, so one failure does not skip the others, and one
+`benchmark_daily_sync_summary` event per router carries every step's outcome. A platform
+resolution failure is logged as `benchmark_subscription_daily_failed` and does not stop the
+other steps.
 
-Existing benchmark subscriptions retain their persisted alias targets. Backfill known owners
-with the full model list before relying on daily coverage for historical pools. The snapshot is
-serving bookkeeping for an owner pool: it never admits, schedules or charges a measurement.
-Send the existing full pool to `POST /admin/profiles/subscriptions`:
+Platform subscriptions retain their persisted alias targets. `POST /admin/profiles/subscriptions`
+is an authenticated read-only preview for owners: it resolves the requested models against the
+owner's saved snapshot (or the catalog) and returns their profile statuses without creating,
+replacing, or removing any subscription row and without editing a custom router or admitting
+measurements:
 
 ```json
 {
@@ -477,10 +490,9 @@ Send the existing full pool to `POST /admin/profiles/subscriptions`:
 }
 ```
 
-This authenticated endpoint replaces the owner's tracked benchmark models without editing
-its custom router. Send `entries: null` to remove its subscriptions.
-Use `restorePrevious: true` only to compensate a failed router save.
-Ordinary removal and re-addition resolve a new subscription instead of restoring its previous target.
+Send `entries: null` to preview no statuses. Use `restorePrevious: true` only to preview a
+failed router save compensation against the snapshot's saved `previousEntries`; it never
+restores a row.
 Apply the additive D1 migration and deploy the benchmark worker before resuming paused benchmark queues.
 
 
@@ -590,7 +602,7 @@ complete run atomically replaces the output and removes the checkpoint.
 ## Grading
 
 - Decider cases use mechanical checks (`exact`, `contains_all`, `regex`, `json_equal`) wherever an answer can be checked.
-- `judged` checks, at most 30% of a route, are graded by a System One model (`typesafe/jev-1.13`). The case score is its probability that the answer meets the rubric.
+- `judged` checks, at most 30% of a route, are graded by a System One model (`typesafe/jev-1.13`). The case score is its probability that the answer meets the rubric. An answer that the same model finds to be steering its own grading scores 0.
 - Calibrate the grader with `pnpm judge:calibrate --in labels.jsonl` or `--from-mechanical cases.json`. The command reports accuracy, the Brier score and a reliability table.
 - Grader cost is logged per job. It is not added to the model's `cost_usd`.
 
@@ -713,14 +725,18 @@ variants; omitting it preserves the default `0.05` band.
 On the work VM, build and start the existing bench image (from the repository root):
 
 ```bash
+export KILO_BENCHMARK_CONTROL_TOKEN="$(openssl rand -hex 32)"
 docker build -t kilo-bench-local services/auto-routing-benchmark/container
-docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 --add-host=host.docker.internal:host-gateway kilo-bench-local
+docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 -e KILO_BENCHMARK_CONTROL_TOKEN --add-host=host.docker.internal:host-gateway kilo-bench-local
 ```
 
 Export `KILO_TOKEN` in the sweep process environment (never pass it as a command-line
-argument), plus `KILO_CLI_API_URL` or `--cli-api-url`. The CLI API URL must be a running,
-container-reachable Kilo gateway base URL with the CLI's model-discovery and chat
-endpoints, and the token must authenticate there and have model access/credit.
+argument), plus `KILO_CLI_API_URL` or `--cli-api-url`, and export the same
+`KILO_BENCHMARK_CONTROL_TOKEN` for both the container and the sweep process. Every
+container route except `/health` rejects requests without that token, and the sweep sends
+it on `/run`. The CLI API URL must be a running, container-reachable Kilo gateway base
+URL with the CLI's model-discovery and chat endpoints, and the token must authenticate
+there and have model access/credit.
 For a gateway on the VM host, use `http://host.docker.internal:<gateway-port>` rather
 than `localhost`, and bind the gateway to an address reachable from Docker.
 The runner posts `/run` with the same model, prompt, variant, token, API URL,
@@ -990,7 +1006,7 @@ Run the offline checks with:
 
 ```sh
 python3 -m pip install -r repo-study/requirements.txt
-(cd repo-study && python3 -m unittest test_text_tariffs)
+(cd repo-study && python3 -m unittest test_text_tariffs test_modern_panel)
 (cd scripts && python3 -m unittest test_router_ledger test_router_study test_router_proof test_router_replay.ReplayInvariants)
 ```
 
@@ -1134,7 +1150,8 @@ The old reader selector no longer takes effect. Keep the scoped STS route authen
 All `/admin` routes (including paid benchmark requests under `/admin/custom-router-benchmark`),
 the client eval routes (`/v1/eval/*`), and `POST /internal/case-admit` use scoped STS bearer
 tokens (`src/auth.ts`). The admin panel sends its own scoped tokens. The shared secret no longer
-admits these routes; `/health` retains its existing shared-secret behavior.
+admits these routes. `GET /health` is static liveness registered ahead of auth middleware and
+requires no credential.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `GET /.well-known/oauth-protected-resource` serves the RFC 9728
@@ -1204,36 +1221,37 @@ row is global, so the pair is benchmarked once and serves both. Only the platfor
 automatic measurement; a `user_requested` row is serving bookkeeping that an explicit paid request
 claims.
 
-| | Platform queue | Paid request |
+|  | Platform queue | Paid request |
 |---|---|---|
 | Filled by | `syncPlatformRegistry` expands the saved models from the current catalog on config save, daily sync, and platform drain | The staged plan of an owner's confirmed request (`paid_benchmark_request_cases`) |
 | Trigger | Admin `POST /admin/runs`, daily cron, any decider terminal state | The owner's confirmed click; the cron only continues staging, activation and settlement |
 | `benchmark_runs.purpose` | `platform` | `user` |
 | Execution share | Efficient and frontier each have default weight 2 | Efficient and frontier each have default weight 1 |
-| Run lifecycle | Up to 4 active runs per router/queue, one of them starting | One run per paid request, at most 4 active owner runs per router |
+| Run lifecycle | One active run per router (single-flight), one of them starting | One run per paid request, at most 4 active owner runs per router |
 
 All four shares use the same bounded chunk scheduler and borrow unused capacity.
 `benchmark_runs.max_concurrency` is retained for storage compatibility but new decider
 runs write zero: it is not an execution reservation. Registry admission is still atomic
 per exact pair, and the per-router/purpose run lifecycle gate remains independent of slots.
 
-A platform drain starts a new run for the oldest pending entries while earlier platform
-runs of that router are still measuring, so a newly added model does not wait for the
-active run to finish. The drain skips the router while one of its runs is still starting
-(it has no `scheduler_runs` marker yet: reuse copies and chunk creation are still in
-progress), logging `benchmark_queue_drain_skipped_run_starting`, and while
-`MAX_RUNNING_RUNS_PER_QUEUE` (4) runs are active, logging
+A platform drain is single-flight per router: it waits for the active platform run to
+settle instead of starting another run beside it. The drain skips the router while that run
+is still starting (it has no `scheduler_runs` marker yet: reuse copies and chunk creation
+are still in progress), logging `benchmark_queue_drain_skipped_run_starting`, and while the
+router already holds its one active platform run, logging
 `benchmark_queue_drain_skipped_queue_full`. The run row is inserted by one conditional
 statement that repeats both checks, so overlapping drains (the timer, a finishing run, an
-admin request) cannot start two runs that are both starting or a fifth active run: the
-refused drain hands its claimed pairs back to `pending` and logs the same skip event.
-Concurrent drains claim disjoint pairs; a drain that finds every pair claimed logs
-`benchmark_queue_drain_batch_already_claimed`.
-Runs of one router and purpose share its execution share. Within the share the scheduler
-prefers the model with the fewest live chunks, then the older run, so a small new run
-gets its first chunks as soon as its models hold fewer slots than the earlier run's
-models. Each dispatch pass finalizes every settled run it can see. Classifier runs stay one
-at a time: `POST /admin/runs` answers 409 while one is active.
+admin request) cannot both commit a run. Concurrent drains claim disjoint pairs; a drain
+that finds every pair claimed logs `benchmark_queue_drain_batch_already_claimed`.
+Before claiming, a platform drain also checks the alias-publish eligibility gate: a moved
+platform alias holds the whole table publish until every pair of its new target is ready
+(see "Daily alias snapshots"). When an unready replacement pair is outside the claimable work
+this drain can see (a settled failed variant, or an unresolved alias), nothing this run
+measures can publish, so the drain starts no run, logs
+`benchmark_queue_drain_skipped_publish_held` with the blocking alias and pairs, and leaves
+the pending rows for an operator requeue/retry to clear the hold. Each dispatch pass
+finalizes every settled run it can see. Classifier runs stay one at a time:
+`POST /admin/runs` answers 409 while one is active.
 
 After any decider run completes, the worker assembles the platform table from ready, current registry entries for the current catalog pairs.
 If a desired pair remains pending or running, the previous table stays live.
@@ -1406,8 +1424,10 @@ below).
 trigger, and on the one-minute cron):
 
 1. Skip the drain when one of the router's runs is still starting (it has no `scheduler_runs`
-   marker yet) or when it already holds `MAX_RUNNING_RUNS_PER_QUEUE` active runs; its pending
-   registry rows are left alone.
+   marker yet) or when it already holds its single active platform run; its pending registry
+   rows are left alone. Also skip when a moved alias's unready replacement pair is not in this
+   batch, so the table publish would stay held even after the run finishes
+   (`benchmark_queue_drain_skipped_publish_held`).
 2. Otherwise take up to 100 current-engine entries oldest-`requested_at`-first, and only rows
    requested at or after the durable paid cutover marker; a row that predates it stays parked.
 3. `startRun(purpose: 'platform', entries: snapshot)` writes the run row and wakes the
@@ -1482,7 +1502,7 @@ target, and the fourth measures an owner's confirmed selection.
 |---|---|---|
 | Admin Policy tab → **Save config** | an admin, in the console | `apps/web/src/app/admin/api/auto-routing/benchmark-config/route.ts` → `PUT /admin/config` (`registerAdminRoutes`, `src/admin.ts`), then `syncRegistryAfterConfigSave` → `syncPlatformRegistry` (`src/run.ts`) |
 | Owner pool save or edit (gateway entries) | the router's owner, in their own console; **no measurement starts** | `apps/web/src/lib/auto-routing-custom-routers.ts` → `POST /admin/profiles/register` (`registerAdminRoutes`, `src/admin.ts`) → `registerProfiles` (`src/profiles.ts`); the add pre-check uses `POST /admin/custom-router-blocked-models` |
-| Alias target moves (e.g. `~openai/gpt-sol-latest` → a new concrete id) | nobody — the daily cron records the target; **no measurement starts** | `dailyReconcileSubscriptions` (`src/subscriptions.ts`) at `0 5 * * *`, resumed on the next ticks by `continueDailyReconcile` (`src/index.ts`) |
+| Platform alias target moves (e.g. `~openai/gpt-sol-latest` → a new concrete id) | nobody — the daily cron re-resolves the platform subscription and records the target; **no measurement starts** | `dailyReconcileSubscriptions` (`src/subscriptions.ts`) at `0 5 * * *`, resumed on the next ticks by `continueDailyReconcile` (`src/index.ts`) |
 | Owner pool benchmark (explicit) | the router's owner, from the pool's benchmark surface | `apps/web/src/routers/custom-router-benchmarks-router.ts` → `POST /admin/custom-router-benchmark` → `buildPaidBenchmarkPlan`, `startPaidBenchmark` (`src/paid-benchmark.ts`); the activated request's run is `startPaidRequestRun` (`src/run.ts`) |
 
 ### Steps, with what is manual and what is a wait
@@ -1495,7 +1515,7 @@ everything else is automatic. **Wait** is the delay the flow itself imposes.
 | 1 | Pick the model and save the router config | **manual** (console Policy tab → Save config) | none; the save returns the saved config, its `warnings`, and the `drain` outcome | `registerAdminRoutes` (PUT /admin/config), `syncRegistryAfterConfigSave` (`src/admin.ts`) |
 | 2 | Registry sync: expand the model through the live catalog into every supported effort, insert `pending` rows | automatic, inside the save request | none — runs before the response | `syncPlatformRegistry` (`src/run.ts`), `syncPlatformRegistryRows` (`src/db.ts`) |
 | 3 | Routing table republish (the save also flushes an unchanged table) | automatic, inside the save request | none | `syncRegistryAfterConfigSave` → `publishPlatformRoutingTable` (`src/run.ts`) |
-| 4 | Queue drain: claim the pending rows into a run | automatic. The save drains the **platform** queue itself right after the publish, and a decider run reaching a terminal state drains immediately. An owner pool save drains nothing | **none for the platform queue** on a save (bounded at 5 s, then deferred to the cron); the queue must be able to start a run, i.e. none of its runs is still starting and it holds fewer than `MAX_RUNNING_RUNS_PER_QUEUE` active runs (see "Registry demand and paid requests") | `drainPlatformAfterConfigSave` (`src/admin.ts`); the scheduled handler (`src/index.ts`) → `sweepStaleRunsAndDrain` → `drainQueues` (`src/run.ts`) |
+| 4 | Queue drain: claim the pending rows into a run | automatic. The save drains the **platform** queue itself right after the publish, and a decider run reaching a terminal state drains immediately. An owner pool save drains nothing | **none for the platform queue** on a save (bounded at 5 s, then deferred to the cron); the queue must be able to start a run, i.e. none of its runs is still starting, it holds no active platform run (single-flight), and no moved alias is publish-held (see "Registry demand and paid requests") | `drainPlatformAfterConfigSave` (`src/admin.ts`); the scheduled handler (`src/index.ts`) → `sweepStaleRunsAndDrain` → `drainQueues` (`src/run.ts`) |
 | 5 | Run start: claim registry rows, insert the run row, copy reusable prior results | automatic, same drain pass | none | `startRun` (`src/run.ts`), `markProfilesRunningForRun` (`src/db.ts`), `reuseDeciderCaseResults` (`src/db.ts`, in the dispatcher's initialization) |
 | 6 | Initialization: materialize one scheduler chunk per case per lane | automatic, on the next dispatch pass | **bounded 20 s per pass**; a large run needs several passes (one pass writes 50 chunks per batch) | `scheduleRunChunks` (`src/scheduler.ts`), `initializeScheduledRun` (`src/run.ts`) |
 | 7 | Dispatch: claim chunks that fit the scheduler caps and enqueue them | automatic | none once initialized | `claimScheduledChunks` (`src/scheduler.ts`), `dispatchScheduler` (`src/run.ts`) |
@@ -1554,9 +1574,9 @@ before the 2026-11-20 fixes took hours longer: p50 admit→ready was 2.9 h (plat
   coverage line reads `N of M measured · <effort>: pending` for the sync's new rows. A save
   that could not sync shows a destructive banner naming why (`registry_sync_failed`,
   `routing_table_publish_failed`) plus "save again to retry now". A save whose platform drain
-  did not start a run is not an error: its `drain.skipped` says `active_run` (one of the
-  queue's runs is still starting, or it already holds `MAX_RUNNING_RUNS_PER_QUEUE` active
-  runs), `nothing_pending` (every pair is already measured or in flight), `timeout`
+  did not start a run is not an error: its `drain.skipped` says `active_run` (the queue's
+  one active platform run is starting or still running), `nothing_pending` (every pair is
+  already measured or in flight, or a moved alias holds the publish), `timeout`
   or `failed`, and the Benchmarks tab shows the new `Platform queue` run as soon as the cron
   picks it up (within a minute).
 - **Benchmarks tab, Decider Registry**: pending / running / ready / failed counts per queue,
@@ -1618,8 +1638,8 @@ preserves `invalidated_at` entirely, and would leave a streak-exhausted row in `
 - **No wait on the admin path.** A save that adds a model drains the platform queue in the
   same request, so the run exists by the time the save answers — no **Run platform queue**
   click and no cron wait. The drain is bounded at 5 s; if it is slow, or the queue is
-  already starting a run or holds `MAX_RUNNING_RUNS_PER_QUEUE` active runs, the save still
-  answers 200 with the saved config and reports why in `drain`:
+  already starting or running its active platform run, or a moved alias holds the publish,
+  the save still answers 200 with the saved config and reports why in `drain`:
   `skipped: 'timeout' | 'failed' | 'active_run' | 'nothing_pending'`. A drain that outlives
   the deadline is not abandoned: the save hands its promise to the request's
   `ctx.waitUntil`, so a claim that already started a run still records it, and the
@@ -1627,9 +1647,9 @@ preserves `invalidated_at` entirely, and would leave a streak-exhausted row in `
 - **No wait before an owner request's run exists.** A pool save admits registry rows without
   draining. The owner's confirmed request stages its own cases and starts its own run, so the
   per-minute cron only continues staging, activation and settlement if the browser stopped polling.
-- **The queue's earlier runs.** A queue holds up to 4 active runs and starts one at a
-  time, so a new model gets its own run on the next drain instead of waiting behind the
-  pair batch already in flight; see "Registry demand and paid requests". Runs of one
+- **The queue's earlier run.** Platform runs are single-flight per router: a newly added
+  model waits for the active platform run to settle, then the next drain starts its run;
+  see "Registry demand and paid requests". Runs of one
   `(router, queue)` share its execution share, and inside it the scheduler prefers the
   model with the fewest live chunks, so the new run's first cases start as soon as its
   models hold fewer slots than the earlier runs' models.
@@ -1882,7 +1902,8 @@ context; schemas live in `@kilocode/auto-routing-contracts`. Errors use
   otherwise the case's mechanical check or the System One judge grades it.
 - Judged grading cost is billed to `billing.userId` and `billing.organizationId` as usage
   model `auto-routing/grader` through `/api/internal/usage/record`, before the result is
-  stored. The usage id derives from the graded case, so a retried upload records it once.
+  stored. The usage id is a UUIDv7 derived from the graded case and the grading time. Resending
+  a stored usage record keeps both, so it is recorded once; grading the case again is new usage.
   If usage cannot be recorded the upload fails with `internal_error` and nothing is stored.
   The serving worker checks the paying owner's balance before forwarding.
 - A case repetition reuses its stored score only after exit code 0, no timeout, and nonempty
@@ -1920,9 +1941,9 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
   use the repository root's `.env.local`. An exported key or a key in `.env.development.local`
   (same file precedence) overrides it. The local secrets manager serves the key through STS and
   skips the example placeholder; without a key the Worker fails closed before contacting
-  OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and
-  `BOT_TOKEN_MINT_SECRET`, and serves this workload's own
-  `BENCHMARK_CASE_CAPABILITY_SECRET`. Restart the local stack after changing a key.
+  OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and serves this
+  workload's own `BENCHMARK_CASE_CAPABILITY_SECRET`. Restart the local stack after changing a
+  key.
 
 ### Hitting it locally
 
@@ -1961,58 +1982,42 @@ benchmark organization, both scopes, and a 600-second lifetime. Each mint names
 one account, audience and scope; a saved override naming another account or
 organization is refused before a credential or host is touched. The AI Gateway
 must serve that catalog with authenticated UTS feed access and a live bot
-membership: a Vercel production deployment pins both bot catalog routes to
-`legacy-and-uts` in code and ignores any configured
-`BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
-non-production deployments still read those variables. Confirm both catalog
-reads on a production run; a mint or admission failure does not retry through
-Web.
+membership. Both bot catalog routes always verify UTS tokens in code, with no
+bearer acceptance selector. Confirm both catalog reads on a production run; a
+mint or admission failure does not retry through Web.
 
-The paid case capability still authorizes inference. Production sets
-`BENCHMARK_CASE_GATEWAY_AUTH=sts`, so the forward to the Gateway's
+The paid case capability authorizes inference. In production, the forward to the Gateway's
 `/api/v1/internal/benchmark/case-inference` carries the scoped
-`ai-gateway:benchmark-case.inference` STS token as its `Authorization` bearer.
-Both arms send the same `x-kilo-benchmark-assignment` header, which is the
-assignment as base64url JSON and is not independently signed: the bearer
-authenticates the hop. The legacy arm sends a bearer that is an HMAC-SHA256 of
-the assignment's scope and resource keyed by `INTERNAL_API_SECRET`
-(`deriveCallbackToken`), never the raw secret; under `sts` that secret no longer
-travels to the Gateway. A case capability verifies only against
-`BENCHMARK_CASE_CAPABILITY_SECRET`; the shared secret only signs the legacy
-assignment. Production's policy no longer grants the shared name, so rolling back
-to the legacy arm must restore that grant and deploy it first. Production's
-Gateway receiver is `sts-only`, so unsetting
-the switch needs a Gateway deployment that admits the HMAC again first; off
-production that receiver returns `503 admission_unavailable` on the STS arm and
-accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,
-the Worker always mints separate credentials for chat
-(`kilo-gateway:inference`), model discovery
+`ai-gateway:benchmark-case.inference` STS token as its `Authorization` bearer. Both arms send
+the same `x-kilo-benchmark-assignment` header, which is the assignment as base64url JSON and is
+not independently signed: the bearer authenticates the hop. Outside production, the legacy arm
+sends a bearer that is an HMAC-SHA256 of the assignment's scope and resource keyed by
+`INTERNAL_API_SECRET` (`deriveCallbackToken`), never the raw secret; under `sts` that secret no
+longer travels to the Gateway. A case capability verifies only against
+`BENCHMARK_CASE_CAPABILITY_SECRET`; the shared secret only signs the local assignment. The
+production Gateway accepts only STS. For `/admin/debug-cli`, the Worker always mints separate
+credentials for chat (`kilo-gateway:inference`), model discovery
 (`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and
-`kilo-gateway:benchmark-catalog.read` for the general catalog), and the
-organization-bound custom-router list (`kilo-api:auto-routing.read`); the single
-unsplit Web key is retired.
-The container keeps all credentials in its per-run loopback proxy. Custom
-routers that need a local client model decision are not supported in split
-debug runs; the proxy refuses the decision call without contacting the worker.
+`kilo-gateway:benchmark-catalog.read` for the general catalog), and the organization-bound
+custom-router list (`kilo-api:auto-routing.read`); the single unsplit Web key is retired. The
+container keeps all credentials in its per-run loopback proxy. Custom routers that need a local
+client model decision are not supported in split debug runs; the proxy refuses the decision
+call without contacting the worker.
 
-Split debug needs the four scopes above in the benchmark UTS policy; there are
-no switches to pin. Use `legacy-and-uts-additive` for `KILO_GATEWAY_BEARER_ACCEPT`
-and `KILO_API_BEARER_ACCEPT` so existing multi-audience tokens still work; a
-Vercel production deployment pins the separate `BENCHMARK_CATALOG_BEARER_ACCEPT`
-and `WATCH_CATALOG_BEARER_ACCEPT` selectors to `legacy-and-uts` in code, and
-every other deployment sets them explicitly. Keep the Web mint implemented until
-the benchmark catalog and split debug runs succeed on UTS
-and Bouncer Watch has verified a fresh UTS mint and used the resulting token
-successfully. Only then retire the Web mint. To roll back to the shared-secret
-mint, follow the full sequence: (1) restore the `BOT_TOKEN_MINT_SECRET` grants
-in `services/sts/policy/web.yaml` and
-`services/sts/policy/auto-routing-benchmark.yaml` and deploy them first, because
-production reads every secret over STS and the retained Secrets Store bindings
-are no runtime fallback; (2) restore the Web `/api/internal/bot-token` endpoint
-in production and re-enroll `BOT_TOKEN_MINT_SECRET` in
-`apps/web/src/production-secret-names.ts`; (3) restore the Worker's Web-mint
-code path in a new release, then retire the UTS policy entry. Verify a legacy
-shared-secret mint and use before rolling any caller back.
+Split debug needs all four scopes above in the benchmark UTS bot-token policy:
+`kilo-gateway:inference`, `kilo-api:benchmark-catalog.read`,
+`kilo-gateway:benchmark-catalog.read`, and `kilo-api:auto-routing.read`. Bot catalog routes
+verify UTS tokens only, and governed Worker routes reject shared-secret bearers; there is no
+legacy bearer acceptance in code. The Web bot-token mint and `BOT_TOKEN_MINT_SECRET` are
+retired, and every environment mints at UTS. If an emergency ever requires restoring the
+shared-secret mint, follow the full sequence: (1) restore the `BOT_TOKEN_MINT_SECRET` grants in
+`services/sts/policy/web.yaml` and `services/sts/policy/auto-routing-benchmark.yaml` and deploy
+them first, because production reads every secret over STS and the retained Secrets Store
+bindings are no runtime fallback; (2) restore the Web `/api/internal/bot-token` endpoint in
+production and re-enroll `BOT_TOKEN_MINT_SECRET` in
+`apps/web/src/production-secret-names.ts`; (3) restore the Worker's Web-mint code path in a new
+release, then retire the UTS policy entry. Verify a legacy shared-secret mint and use before
+rolling any caller back.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of
@@ -2020,17 +2025,19 @@ shared-secret mint and use before rolling any caller back.
 
 ## D1
 
-Single squashed baseline migration in `migrations/`. Regenerate after a schema
-change in `src/db-schema.ts`:
+`migrations/` is an incremental numbered Drizzle migration chain (`0000_...sql` onward)
+with `meta/_journal.json` and per-migration snapshots. After changing `src/db-schema.ts`,
+generate a new migration and check it in rather than editing an existing one:
 
 ```bash
 pnpm db:generate     # drizzle-kit generate
 pnpm typecheck && pnpm test
 ```
 
-Production migrations apply inside the guarded `pnpm run deploy` flow. The local database
-uses the `predev` hook (`--local`; `CI=1` skips wrangler's confirmation prompt, which would
-otherwise block the dev runner's tmux pane).
+Production applies pending migrations in order inside the guarded `pnpm run deploy` flow
+via `wrangler d1 migrations apply --remote`; applied files are tracked in `d1_migrations`.
+The local database uses the `predev` hook (`--local`; `CI=1` skips wrangler's confirmation
+prompt, which would otherwise block the dev runner's tmux pane).
 
 Inspect local D1 by copying the sqlite out (direct reads often hit miniflare
 locks):
@@ -2147,5 +2154,5 @@ pnpm typecheck    # tsgo --noEmit
 pnpm lint
 pnpm test         # vitest run
 pnpm smoke:scheduler # real SQLite + heterogeneous child-process work; no model endpoint
-pnpm db:generate  # regenerate D1 migration from src/db-schema.ts
+pnpm db:generate  # generate a new D1 migration from src/db-schema.ts
 ```

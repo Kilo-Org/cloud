@@ -15,31 +15,13 @@
  */
 import { Effect, Fiber, Stream } from 'effect';
 import { SessionBusyError } from '../src/core/ask.js';
-import type { ModelUsage } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
-import type { SessionHandle } from '../src/core/handle.js';
 import { hitRatio } from '../src/core/usage.js';
 import { cachedSystem as system, kilo, models, room } from './setup.js';
+import { type Answer, ask } from './answers.js';
 import { fail, passed, under } from './report.js';
 
 const questions = 10;
-
-interface Answer {
-  readonly said: string;
-  readonly usage: ModelUsage | undefined;
-}
-
-const ask = (session: SessionHandle, text: string) =>
-  Stream.runFold(
-    session.ask(text),
-    () => ({ said: '', usage: undefined }) as Answer,
-    (held, event) =>
-      event.kind === 'delta'
-        ? { ...held, said: held.said + event.text }
-        : event.kind === 'done'
-          ? { ...held, usage: event.usage }
-          : held
-  );
 
 const words = [
   'one',

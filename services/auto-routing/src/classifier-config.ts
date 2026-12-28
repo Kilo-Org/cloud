@@ -1,8 +1,9 @@
 import { formatError, ttlCached } from '@kilocode/worker-utils';
 import {
+  CLASSIFIER_MODEL_CONFIG_KEY,
   CLASSIFIER_WINNER_KV_KEY,
   ClassifierWinnerSchema,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
   type ClassifierWinner,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
@@ -11,8 +12,10 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough } from './kv-read-through';
 import { fetchClassifierWinnerFromOrigin, type BenchmarkEnv } from './benchmark-origin';
 
-export const CLASSIFIER_MODEL_CONFIG_KEY = 'classifier_model';
+export { CLASSIFIER_MODEL_CONFIG_KEY };
+export const REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY = 'regional_classifier_model';
 export const DECISION_LOG_SAMPLE_RATE_CONFIG_KEY = 'decision_log_sample_rate';
+export const MANUAL_SAMPLE_RATE_CONFIG_KEY = 'manual_sample_rate';
 export const SHADOW_ROUTING_TABLE_CONFIG_KEY = 'shadow_routing_table_v1';
 
 // Successful decisions are high volume (~30/s) and only needed for latency
@@ -20,6 +23,20 @@ export const SHADOW_ROUTING_TABLE_CONFIG_KEY = 'shadow_routing_table_v1';
 // is a KV value so it can be changed without a redeploy; fallbacks and
 // errors are always logged.
 export const DEFAULT_DECISION_LOG_SAMPLE_RATE = 0.01;
+
+// The manual rate is a kill switch and throttle, not a sampling plan: manual
+// labeling is planned to classify every manual turn (rate 1) once activated,
+// because the per-turn classifier cost is low. Operators lower the KV value
+// to throttle it or set it to 0 to stop it without a redeploy.
+// Fallbacks: a missing KV value uses this default, so activation runs at 100%
+// without extra KV setup. A present but malformed value (blank, non-decimal),
+// an out-of-range value, or a failed KV read fails closed to
+// MANUAL_RATE_FAIL_CLOSED, so a broken config never turns classification on.
+export const DEFAULT_MANUAL_SAMPLE_RATE = 1;
+export const MANUAL_RATE_FAIL_CLOSED = 0;
+// UC1 and consent must be agreed before a later change can enable manual labeling.
+// Until then nothing classifies, whatever the default or the KV rate.
+export const MANUAL_LABELING_ENABLED = false;
 
 // KV propagation for config writes already takes up to 60s, so a 60s
 // isolate-local cache adds no meaningful staleness while removing a KV
@@ -53,13 +70,14 @@ type ClassifierModelLoad = { env: ClassifierConfigEnv; ctx?: SecretsExecutionCon
 const classifierModelCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async ({ env, ctx }: ClassifierModelLoad) => {
-    const [configuredModel, winner] = await Promise.all([
+    const [configuredModel, winnerResult] = await Promise.all([
       env.AUTO_ROUTING_CONFIG.get(CLASSIFIER_MODEL_CONFIG_KEY),
       kvReadThrough<ClassifierWinner>({
         kv: env.AUTO_ROUTING_CONFIG,
         key: CLASSIFIER_WINNER_KV_KEY,
         ttlSeconds: 3600,
         fetchOrigin: () => fetchClassifierWinnerFromOrigin(env, ctx),
+        waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
         parse: parseClassifierWinner,
       }).catch((error: unknown) => {
         // A benchmark-origin failure must not reject the whole load: that would
@@ -75,13 +93,19 @@ const classifierModelCache = ttlCached(
       }),
     ]);
     const override = configuredModel?.trim() || null;
-    const benchmarkWinner = winner?.model ?? null;
+    const benchmarkWinner = winnerResult?.value.model ?? null;
     return {
       model: override ?? benchmarkWinner ?? DEFAULT_CLASSIFIER_MODEL,
       override,
       benchmarkWinner,
     } satisfies ClassifierModelInfo;
   }
+);
+
+const regionalClassifierModelCache = ttlCached(
+  CONFIG_CACHE_TTL_MS,
+  async (env: Pick<Env, 'AUTO_ROUTING_CONFIG'>) =>
+    (await env.AUTO_ROUTING_CONFIG.get(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY))?.trim() || null
 );
 
 const decisionLogSampleRateCache = ttlCached(
@@ -98,15 +122,35 @@ const decisionLogSampleRateCache = ttlCached(
   }
 );
 
+const manualSampleRateCache = ttlCached(CONFIG_CACHE_TTL_MS, async (env: ClassifierConfigEnv) => {
+  const rawRate = await env.AUTO_ROUTING_CONFIG.get(MANUAL_SAMPLE_RATE_CONFIG_KEY);
+  if (rawRate === null) {
+    return DEFAULT_MANUAL_SAMPLE_RATE;
+  }
+  const configuredRate = rawRate.trim();
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(configuredRate)) {
+    return MANUAL_RATE_FAIL_CLOSED;
+  }
+  const rate = Number(configuredRate);
+  return Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : MANUAL_RATE_FAIL_CLOSED;
+});
+
 const shadowRoutingTableCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async (env: Pick<Env, 'AUTO_ROUTING_CONFIG'>): Promise<RoutingTable | null> => {
     const raw = await env.AUTO_ROUTING_CONFIG.get(SHADOW_ROUTING_TABLE_CONFIG_KEY);
     if (raw === null) return null;
     try {
-      const parsed = RoutingTableSchema.safeParse(JSON.parse(raw));
+      const parsed = ConsumerRoutingTableSchema.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : null;
-    } catch {
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'auto_routing_config_read_failed',
+          key: SHADOW_ROUTING_TABLE_CONFIG_KEY,
+          ...formatError(error),
+        })
+      );
       return null;
     }
   }
@@ -115,12 +159,14 @@ const shadowRoutingTableCache = ttlCached(
 export function getShadowRoutingTable(
   env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
 ): Promise<RoutingTable | null> {
-  return shadowRoutingTableCache.get(env).catch(() => null);
+  return shadowRoutingTableCache.get(env).catch(failClosed(SHADOW_ROUTING_TABLE_CONFIG_KEY, null));
 }
 
 export function clearClassifierConfigCache(): void {
   classifierModelCache.clear();
+  regionalClassifierModelCache.clear();
   decisionLogSampleRateCache.clear();
+  manualSampleRateCache.clear();
   shadowRoutingTableCache.clear();
 }
 
@@ -161,10 +207,38 @@ export async function getClassifierModel(
   return (await getClassifierModelInfo(env, ctx)).model;
 }
 
+/**
+ * The classifier for organizations whose inference region does not serve the configured one, or
+ * null while none is set.
+ */
+export function getRegionalClassifierModel(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
+): Promise<string | null> {
+  return regionalClassifierModelCache
+    .get(env)
+    .catch(failClosed(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, null));
+}
+
+export async function setRegionalClassifierModel(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>,
+  model: string | null
+): Promise<void> {
+  await (model === null
+    ? env.AUTO_ROUTING_CONFIG.delete(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY)
+    : env.AUTO_ROUTING_CONFIG.put(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, model));
+  regionalClassifierModelCache.clear();
+}
+
 export function getDecisionLogSampleRate(env: ClassifierConfigEnv): Promise<number> {
   return decisionLogSampleRateCache
     .get(env)
     .catch(failClosed(DECISION_LOG_SAMPLE_RATE_CONFIG_KEY, DEFAULT_DECISION_LOG_SAMPLE_RATE));
+}
+
+export function getManualSampleRate(env: ClassifierConfigEnv): Promise<number> {
+  return manualSampleRateCache
+    .get(env)
+    .catch(failClosed(MANUAL_SAMPLE_RATE_CONFIG_KEY, MANUAL_RATE_FAIL_CLOSED));
 }
 
 // model: null clears the admin override so the benchmark winner (or the

@@ -7,11 +7,7 @@ import {
 import { getWorkerDb } from '@kilocode/db/client';
 import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { verifyCallbackToken } from '@kilocode/worker-utils';
-import {
-  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
-  STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
-} from '@kilocode/sts-contracts';
+import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -24,33 +20,54 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { consumeOwnerBatch } from './consumer.js';
 import { dispatchDueOwners } from './dispatcher.js';
-import { readSecurityAutoAnalysisSecret } from './secrets';
+import { type Env, readSecurityAutoAnalysisSecret } from './secrets';
 import {
   consumeAnalysisCallbackBatch,
   SecurityAnalysisCallbackPayloadSchema,
 } from './callbacks.js';
-import { consumeManualAnalysisBatch, ManualAnalysisStartRequestSchema } from './manual-analysis.js';
 import {
+  APPLY_AUTO_REMEDIATION_ROUTE_PATH,
   ApplyAutoRemediationCommandSchema,
   CancelRemediationRequestSchema,
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
+  MANUAL_REMEDIATION_START_ROUTE_PATH,
+  ManualAnalysisStartRequestSchema,
+  ManualRemediationStartRequestSchema,
+  REMEDIATION_CANCEL_ROUTE_PATH,
+  type ApplyAutoRemediationSuccessResponse,
+  type ManualAnalysisStartSuccessResponse,
+  type ManualRemediationStartRejectedResponse,
+  type ManualRemediationStartSuccessResponse,
+  type RemediationCancellationResponse,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { consumeManualAnalysisBatch } from './manual-analysis.js';
+import {
   consumeApplyAutoRemediationBatch,
   consumeRemediationAttemptBatch,
   consumeRemediationCallbackBatch,
-  ManualRemediationStartRequestSchema,
   SecurityRemediationCallbackPayloadSchema,
   cancelRemediation,
   startManualRemediation,
 } from './remediation.js';
-import { legacyCallbackRefusal, securityCallbackAcceptMode } from './callback-credential.js';
-import { analysisAttemptState, remediationAttemptState } from './callback-attempt.js';
 
 import {
+  SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN,
+  SECURITY_ANALYSIS_CALLBACK_SCOPE,
+  SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM,
   SECURITY_CALLBACK_BINDING_PATH,
-  SecurityCallbackAttemptSchema,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN,
+  SECURITY_REMEDIATION_CALLBACK_SCOPE,
+  securityCallbackResourceParts,
 } from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
 
-/** The web app's routes here: one scope, sent only by the `web` workload. */
+/**
+ * The web app's routes here: one scope, sent only by the `web` workload. `legacyHeader` is
+ * rejection-only: the receiver never admits the retired shared key, it refuses a request that
+ * carries both credentials.
+ */
 function webRoute(label: string): InternalRouteContract {
   return {
     label,
@@ -66,84 +83,117 @@ const WEB_ROUTES = {
   applyAutoRemediation: webRoute('apply_auto_remediation'),
 } as const;
 
-const CALLBACK_ROUTES = {
-  analysis: {
-    label: 'security-analysis-callback',
-    scope: STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK.scope,
-    workloads: ['cloud-agent-next'],
-    legacyHeader: 'x-callback-token',
-  },
-  remediation: {
-    label: 'security-remediation-callback',
-    scope: STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK.scope,
-    workloads: ['cloud-agent-next'],
-    legacyHeader: 'x-callback-token',
-  },
-} satisfies Record<string, InternalRouteContract>;
-
 /**
- * One receiver for every STS credential this Worker verifies: the web controls and the two
- * callback scopes share one audience, origin and metadata path, so one verifier and key-set cache
- * serves the isolate.
+ * One receiver for every STS credential this Worker verifies: only the web controls.
  */
 const receiver = createInternalServiceReceiver({
   receiver: 'security-auto-analysis',
   audience: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.audience,
-  routes: [...Object.values(WEB_ROUTES), ...Object.values(CALLBACK_ROUTES)],
+  routes: Object.values(WEB_ROUTES),
 });
 
 const WEB_SCOPES = [...new Set(Object.values(WEB_ROUTES).map(route => route.scope))];
-const ALL_SCOPES = [
-  ...new Set([...WEB_SCOPES, ...Object.values(CALLBACK_ROUTES).map(route => route.scope)]),
-];
+
+/** The two legacy HTTP callback scopes and their receiver-issued token header. */
+const CALLBACK_SCOPES = {
+  analysis: SECURITY_ANALYSIS_CALLBACK_SCOPE,
+  remediation: SECURITY_REMEDIATION_CALLBACK_SCOPE,
+} as const;
 
 async function admitCallback(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
-  kind: keyof typeof CALLBACK_ROUTES,
+  kind: keyof typeof CALLBACK_SCOPES,
   resourceId: string,
   attemptProof: string
-): Promise<Response | { requireRunning: boolean }> {
-  const route = CALLBACK_ROUTES[kind];
-  if (
-    securityCallbackAcceptMode(env) === 'legacy-binding-and-sts' &&
-    request.headers.has('authorization')
-  ) {
-    const refusal = await receiver.admitSts(request, env, route, {
-      waitUntil: promise => ctx?.waitUntil(promise),
-    });
-    if (refusal !== null) return refusal;
-    if (!SecurityCallbackAttemptSchema.safeParse({ kind, resourceId, attemptProof }).success) {
-      return Response.json({ error: 'Inactive callback attempt' }, { status: 409 });
-    }
-    return { requireRunning: true };
-  }
-
-  const refusal = legacyCallbackRefusal(env);
-  if (refusal !== null) return refusal;
+): Promise<Response | null> {
   const secret = await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET', ctx);
   const valid =
     !!secret &&
     (await verifyCallbackToken({
-      token: request.headers.get(route.legacyHeader),
+      token: request.headers.get(SECURITY_CALLBACK_TOKEN_HEADER),
       secret,
-      scope: route.label,
-      resourceParts: [resourceId, attemptProof],
+      scope: CALLBACK_SCOPES[kind],
+      resourceParts: securityCallbackResourceParts(resourceId, attemptProof),
       observation: {
         receiver: 'security-auto-analysis',
         caller: request.headers.get(INTERNAL_CALLER_HEADER),
       },
     }));
-  return valid
-    ? { requireRunning: false }
-    : Response.json({ error: 'Unauthorized' }, { status: 401 });
+  return valid ? null : Response.json({ error: 'Unauthorized' }, { status: 401 });
+}
+
+type CallbackSchema<T> = {
+  safeParse(
+    input: unknown
+  ): { success: true; data: T } | { success: false; error: { issues: unknown } };
+};
+
+type LegacyCallbackConfig<T, TBody> = {
+  kind: keyof typeof CALLBACK_SCOPES;
+  resourceId: string | undefined;
+  missingResourceError: string;
+  schema: CallbackSchema<T>;
+  invalidPayloadError: string;
+  buildBody: (resourceId: string, attemptToken: string, payload: T) => TBody;
+  queue: { sendBatch(messages: Array<{ body: TBody; contentType: 'json' }>): Promise<unknown> };
+};
+
+async function handleLegacyCallback<T, TBody>(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  config: LegacyCallbackConfig<T, TBody>
+): Promise<Response> {
+  if (!config.resourceId) {
+    return Response.json({ error: config.missingResourceError }, { status: 400 });
+  }
+  if (env.ENVIRONMENT === 'production') {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const attemptToken = new URL(request.url).searchParams.get(SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM);
+  if (!attemptToken) {
+    return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
+  }
+  const admission = await admitCallback(
+    request,
+    env,
+    ctx,
+    config.kind,
+    config.resourceId,
+    attemptToken
+  );
+  if (admission !== null) return admission;
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+
+  const parsedPayload = config.schema.safeParse(payload);
+  if (!parsedPayload.success) {
+    return Response.json(
+      { error: config.invalidPayloadError, issues: parsedPayload.error.issues },
+      { status: 400 }
+    );
+  }
+
+  await config.queue.sendBatch([
+    {
+      body: config.buildBody(config.resourceId, attemptToken, parsedPayload.data),
+      contentType: 'json',
+    },
+  ]);
+  return Response.json({ success: true, accepted: true }, { status: 202 });
 }
 
 /** Web controls require STS; callbacks keep their independent check. */
 function webInternalRefusal(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   route: InternalRouteContract
 ): Promise<Response | null> {
@@ -152,11 +202,7 @@ function webInternalRefusal(
   });
 }
 
-async function handleFetch(
-  request: Request,
-  env: CloudflareEnv,
-  ctx?: ExecutionContext
-): Promise<Response> {
+async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
 
   if (request.method === 'POST' && url.pathname === SECURITY_CALLBACK_BINDING_PATH) {
@@ -172,19 +218,13 @@ async function handleFetch(
   }
 
   if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-    // The callback scopes are advertised only while the callback route admits STS.
-    const scopes =
-      securityCallbackAcceptMode(env) === 'legacy-binding-and-sts' ? ALL_SCOPES : WEB_SCOPES;
-    const metadata = receiver.stsProtectedResourceMetadata(env, { scopes });
+    const metadata = receiver.stsProtectedResourceMetadata(env, { scopes: WEB_SCOPES });
     if (metadata !== null) return metadata;
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {
+  if (request.method === 'POST' && url.pathname === MANUAL_ANALYSIS_START_ROUTE_PATH) {
     if (env.MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Manual analysis Worker routing is disabled' },
-        { status: 503 }
-      );
+      return Response.json({ error: MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR }, { status: 503 });
     }
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualAnalysisStart);
     if (refusal !== null) return refusal;
@@ -211,6 +251,7 @@ async function handleFetch(
       origin: 'manual',
       owner,
       findingId: parsedPayload.data.findingId,
+      resultMetadata: { actorUserId: parsedPayload.data.actorUserId },
     });
     try {
       await env.MANUAL_ANALYSIS_QUEUE.sendBatch([
@@ -220,10 +261,17 @@ async function handleFetch(
       await markSecurityAgentCommandQueueAdmissionFailed(db, command.id, 'Queue admission failed');
       throw error;
     }
-    return Response.json({ success: true, accepted: true, commandId: command.id }, { status: 202 });
+    return Response.json(
+      {
+        success: true,
+        accepted: true,
+        commandId: command.id,
+      } satisfies ManualAnalysisStartSuccessResponse,
+      { status: 202 }
+    );
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/remediation/start') {
+  if (request.method === 'POST' && url.pathname === MANUAL_REMEDIATION_START_ROUTE_PATH) {
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationStart);
     if (refusal !== null) return refusal;
 
@@ -244,7 +292,12 @@ async function handleFetch(
     const result = await startManualRemediation({ env, request: parsedPayload.data, ctx });
     if (!result.admitted) {
       return Response.json(
-        { success: false, accepted: false, admitted: false, reason: result.reason },
+        {
+          success: false,
+          accepted: false,
+          admitted: false,
+          reason: result.reason,
+        } satisfies ManualRemediationStartRejectedResponse,
         { status: result.reason === 'finding_not_found' ? 404 : 409 }
       );
     }
@@ -256,12 +309,12 @@ async function handleFetch(
         remediationId: result.remediationId,
         attemptId: result.attemptId,
         attemptNumber: result.attemptNumber,
-      },
+      } satisfies ManualRemediationStartSuccessResponse,
       { status: 202 }
     );
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/remediation/cancel') {
+  if (request.method === 'POST' && url.pathname === REMEDIATION_CANCEL_ROUTE_PATH) {
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationCancel);
     if (refusal !== null) return refusal;
 
@@ -280,10 +333,10 @@ async function handleFetch(
     }
 
     const result = await cancelRemediation({ env, request: parsedPayload.data, ctx });
-    return Response.json(result, { status: 202 });
+    return Response.json(result satisfies RemediationCancellationResponse, { status: 202 });
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/apply-auto-remediation') {
+  if (request.method === 'POST' && url.pathname === APPLY_AUTO_REMEDIATION_ROUTE_PATH) {
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.applyAutoRemediation);
     if (refusal !== null) return refusal;
 
@@ -315,144 +368,52 @@ async function handleFetch(
       throw error;
     }
     return Response.json(
-      { success: true, accepted: true, commandId: parsedPayload.data.commandId },
+      {
+        success: true,
+        accepted: true,
+        commandId: parsedPayload.data.commandId,
+      } satisfies ApplyAutoRemediationSuccessResponse,
       { status: 202 }
     );
   }
 
-  const remediationCallbackMatch = url.pathname.match(
-    /^\/internal\/security-remediation-callback\/([0-9a-fA-F-]+)$/
-  );
+  const remediationCallbackMatch = SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN.exec(url.pathname);
   if (request.method === 'POST' && remediationCallbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security remediation Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
-    const attemptId = remediationCallbackMatch[1];
-    if (!attemptId) {
-      return Response.json({ error: 'Missing remediation attempt id' }, { status: 400 });
-    }
-    const attemptToken = url.searchParams.get('attempt');
-    if (!attemptToken) {
-      return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
-    }
-    const admission = await admitCallback(
-      request,
-      env,
-      ctx,
-      'remediation',
-      attemptId,
-      attemptToken
-    );
-    if (admission instanceof Response) return admission;
-
-    let payload: unknown;
-    try {
-      payload = await request.json();
-    } catch {
-      return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    const parsedPayload = SecurityRemediationCallbackPayloadSchema.safeParse(payload);
-    if (!parsedPayload.success) {
-      return Response.json(
-        { error: 'Invalid remediation callback payload', issues: parsedPayload.error.issues },
-        { status: 400 }
-      );
-    }
-    if (
-      admission.requireRunning &&
-      (await remediationAttemptState(env, attemptId, attemptToken)) !== 'running'
-    ) {
-      return Response.json({ error: 'Inactive callback attempt' }, { status: 409 });
-    }
-
-    await env.REMEDIATION_CALLBACK_QUEUE.sendBatch([
-      {
-        body: {
-          attemptId,
-          attemptToken,
-          payload: parsedPayload.data,
-          ...(admission.requireRunning ? { requireRunning: true } : {}),
-        },
-        contentType: 'json',
-      },
-    ]);
-    return Response.json({ success: true, accepted: true }, { status: 202 });
+    return handleLegacyCallback(request, env, ctx, {
+      kind: 'remediation',
+      resourceId: remediationCallbackMatch[1],
+      missingResourceError: 'Missing remediation attempt id',
+      schema: SecurityRemediationCallbackPayloadSchema,
+      invalidPayloadError: 'Invalid remediation callback payload',
+      buildBody: (attemptId, attemptToken, payload) => ({ attemptId, attemptToken, payload }),
+      queue: env.REMEDIATION_CALLBACK_QUEUE,
+    });
   }
 
-  const callbackMatch = url.pathname.match(
-    /^\/internal\/security-analysis-callback\/([0-9a-fA-F-]+)$/
-  );
+  const callbackMatch = SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN.exec(url.pathname);
   if (request.method === 'POST' && callbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security analysis Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
-    const findingId = callbackMatch[1];
-    if (!findingId) {
-      return Response.json({ error: 'Missing finding id' }, { status: 400 });
-    }
-    const attemptToken = url.searchParams.get('attempt');
-    if (!attemptToken) {
-      return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
-    }
-    const admission = await admitCallback(request, env, ctx, 'analysis', findingId, attemptToken);
-    if (admission instanceof Response) return admission;
-
-    let payload: unknown;
-    try {
-      payload = await request.json();
-    } catch {
-      return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    const parsedPayload = SecurityAnalysisCallbackPayloadSchema.safeParse(payload);
-    if (!parsedPayload.success) {
-      return Response.json(
-        { error: 'Invalid callback payload', issues: parsedPayload.error.issues },
-        { status: 400 }
-      );
-    }
-    if (admission.requireRunning) {
-      const state = await analysisAttemptState(env, findingId, attemptToken);
-      if (state === 'not-yet-running') {
-        return Response.json({ error: 'Callback attempt not yet running' }, { status: 503 });
-      }
-      if (state !== 'running') {
-        return Response.json({ error: 'Inactive callback attempt' }, { status: 409 });
-      }
-    }
-
-    await env.CALLBACK_QUEUE.sendBatch([
-      {
-        body: {
-          findingId,
-          attemptToken,
-          payload: parsedPayload.data,
-          ...(admission.requireRunning ? { requireRunning: true } : {}),
-        },
-        contentType: 'json',
-      },
-    ]);
-    return Response.json({ success: true, accepted: true }, { status: 202 });
+    return handleLegacyCallback(request, env, ctx, {
+      kind: 'analysis',
+      resourceId: callbackMatch[1],
+      missingResourceError: 'Missing finding id',
+      schema: SecurityAnalysisCallbackPayloadSchema,
+      invalidPayloadError: 'Invalid callback payload',
+      buildBody: (findingId, attemptToken, payload) => ({ findingId, attemptToken, payload }),
+      queue: env.CALLBACK_QUEUE,
+    });
   }
 
   return Response.json({ error: 'Not found' }, { status: 404 });
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     return handleFetch(request, env, ctx);
   },
 
   async scheduled(
     controller: ScheduledController,
-    env: CloudflareEnv,
+    env: Env,
     ctx?: ExecutionContext
   ): Promise<void> {
     const dispatchId = randomUUID();
@@ -487,11 +448,7 @@ export default {
     }
   },
 
-  async queue(
-    batch: MessageBatch<unknown>,
-    env: CloudflareEnv,
-    ctx?: ExecutionContext
-  ): Promise<void> {
+  async queue(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('security-remediation-attempt-queue')) {
       await consumeRemediationAttemptBatch(batch, env, ctx);
       return;

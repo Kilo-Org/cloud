@@ -57,6 +57,11 @@ vi.mock('@/lib/trpc', () => {
   return { useTRPC: () => trpc };
 });
 
+vi.mock('@/lib/hooks/use-session-mutations', () => {
+  const renameSession = vi.fn();
+  return { useSessionMutations: () => ({ renameSession }) };
+});
+
 const readFilterRecord = vi.hoisted(() => vi.fn<(storageKey: string) => Promise<string | null>>());
 vi.mock('expo-secure-store', () => ({
   getItemAsync: readFilterRecord,

@@ -249,6 +249,45 @@ describe('Bitbucket repository cache', () => {
     expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
   });
 
+  it.each([
+    ['a workspace mismatch', [{ ...CACHED_REPOSITORY, full_name: 'other/widgets' }]],
+    [
+      'a duplicate id',
+      [
+        { ...CACHED_REPOSITORY },
+        { ...CACHED_REPOSITORY, full_name: 'acme/gadgets', name: 'gadgets' },
+      ],
+    ],
+    [
+      'a duplicate full name',
+      [
+        { ...CACHED_REPOSITORY },
+        {
+          ...CACHED_REPOSITORY,
+          id: '11111111-1111-4111-8111-111111111111',
+          name: 'gadgets',
+        },
+      ],
+    ],
+  ] as const)('refreshes when the stored cache has %s', async (_label, repositories) => {
+    await insertActiveIntegration(user.id, { repositories: [...repositories] });
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+      })
+    ).resolves.toMatchObject({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+  });
+
   it('fetches and persists repositories when the cache is uninitialized', async () => {
     const integration = await insertActiveIntegration(user.id, {
       repositories: null,
@@ -350,36 +389,29 @@ describe('Bitbucket repository cache', () => {
   });
 
   it('refuses a lost UTS cache update with no winner instead of refreshing again', async () => {
-    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
-    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
-    try {
-      const winnerAt = '2026-06-23T09:00:00.000Z';
-      const integration = await insertActiveIntegration(user.id, {
-        repositories: null,
-        syncedAt: null,
-      });
-      mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
-        // The concurrent writer moved the version but stored no list: no cache winner exists.
-        await db
-          .update(platform_integrations)
-          .set({ repositories_synced_at: winnerAt })
-          .where(eq(platform_integrations.id, integration.id));
-        return { status: 'available', repositories: [LIVE_REPOSITORY] };
-      });
+    const winnerAt = '2026-06-23T09:00:00.000Z';
+    const integration = await insertActiveIntegration(user.id, {
+      repositories: null,
+      syncedAt: null,
+    });
+    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+      // The concurrent writer moved the version but stored no list: no cache winner exists.
+      await db
+        .update(platform_integrations)
+        .set({ repositories_synced_at: winnerAt })
+        .where(eq(platform_integrations.id, integration.id));
+      return { status: 'available', repositories: [LIVE_REPOSITORY] };
+    });
 
-      await expect(
-        listBitbucketRepositories({
-          owner: { type: 'user', id: user.id },
-          kiloUserId: user.id,
-          forceRefresh: true,
-          mint: mintSession(user.id),
-        })
-      ).resolves.toEqual({ status: 'temporarily_unavailable' });
-      expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
-    } finally {
-      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
-      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
-    }
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+        forceRefresh: true,
+        mint: mintSession(user.id),
+      })
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
   });
 
   it('primes an uninitialized repository cache through the real cache boundary', async () => {
@@ -409,35 +441,28 @@ describe('Bitbucket repository cache', () => {
     expect(updated?.syncedAt).toBeTruthy();
   });
 
-  it('primes unchanged with the flag off', async () => {
-    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
-    delete process.env.GIT_FORGE_TOKEN_ISSUER;
-    try {
-      const integration = await insertActiveIntegration(user.id, {
-        repositories: null,
-        syncedAt: null,
-      });
-      mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
-        status: 'available',
-        repositories: [LIVE_REPOSITORY],
-      });
+  it('primes unchanged', async () => {
+    const integration = await insertActiveIntegration(user.id, {
+      repositories: null,
+      syncedAt: null,
+    });
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
 
-      await primeBitbucketRepositoryCache({
-        owner: { type: 'user', id: user.id },
-        kiloUserId: user.id,
-        integrationId: integration.id,
-        mint: mintSession(user.id),
-      });
+    await primeBitbucketRepositoryCache({
+      owner: { type: 'user', id: user.id },
+      kiloUserId: user.id,
+      integrationId: integration.id,
+      mint: mintSession(user.id),
+    });
 
-      const [updated] = await db
-        .select({ repositories: platform_integrations.repositories })
-        .from(platform_integrations)
-        .where(eq(platform_integrations.id, integration.id));
-      expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
-    } finally {
-      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
-      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
-    }
+    const [updated] = await db
+      .select({ repositories: platform_integrations.repositories })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
   });
 
   it('replaces an initialized cache when refresh is forced', async () => {

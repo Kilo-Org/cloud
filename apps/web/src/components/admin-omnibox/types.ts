@@ -84,6 +84,8 @@ export type OmniboxAdminLink = {
   label: string;
   /** URL to navigate to */
   href: string;
+  /** Optional dynamic href resolver; overrides href when present */
+  resolveHref?: (context: OmniboxContext) => string | null;
   /** Optional icon */
   icon?: LucideIcon;
   /** Condition to show this link */

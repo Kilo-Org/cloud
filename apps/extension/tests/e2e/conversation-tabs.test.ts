@@ -12,6 +12,7 @@ import {
   waitForStoredConversationText,
 } from './extension-context-fixture';
 import { expectSelectedModelId, selectModelById } from './model-picker-e2e-helpers';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
 
 const getSelectedOptionText = (page: Page, label: string): Promise<string> =>
   page.getByLabel(label).evaluate(element => {
@@ -168,13 +169,11 @@ test('conversation tabs can run in parallel', async () => {
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('First request');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'First request');
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
 
     await sidePanel.getByLabel('New conversation').click();
-    await sidePanel.getByLabel('Message agent').fill('Second request');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Second request');
 
     await expect(sidePanel.getByText('Second tab finished.')).toBeVisible();
     await sidePanel.getByRole('tab', { name: /First request/u }).click();
@@ -215,11 +214,9 @@ test('inactive conversation completion does not switch the selected conversation
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('Inactive request');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Inactive request');
     await sidePanel.getByLabel('New conversation').click();
-    await sidePanel.getByLabel('Message agent').fill('Visible request');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Visible request');
     await expect(sidePanel.getByText('Visible tab finished.')).toBeVisible();
 
     releaseFirstCompletion();
@@ -281,8 +278,7 @@ test('conversation controls stay tied to the selected conversation', async () =>
     await selectModelById(sidePanel, 'model-one');
     await sidePanel.getByLabel('Thinking effort').selectOption('low');
 
-    await sidePanel.getByLabel('Message agent').fill('First settings');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'First settings');
     await expect(sidePanel.getByText('First settings reply.')).toBeVisible();
 
     await sidePanel.getByLabel('New conversation').click();
@@ -300,8 +296,7 @@ test('conversation controls stay tied to the selected conversation', async () =>
     await expectSelectedModelId(sidePanel, 'model-two');
     await expect(sidePanel.getByLabel('Thinking effort')).toHaveValue('high');
 
-    await sidePanel.getByLabel('Message agent').fill('Second settings');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Second settings');
     await expect(sidePanel.getByText('Second settings reply.')).toBeVisible();
 
     await sidePanel.getByRole('tab', { name: /First settings/u }).click();
@@ -378,8 +373,7 @@ test('conversation mode controls the selected conversation request tools', async
         .getByRole('tablist', { name: 'Conversation tabs' })
         .getByRole('tab', { selected: true })
     ).toContainText('Dangerous saved conversation');
-    await sidePanel.getByLabel('Message agent').fill('Use dangerous tools');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Use dangerous tools');
     await expect(sidePanel.getByText('Dangerous mode reply.')).toBeVisible();
   } finally {
     await context.close();
@@ -417,8 +411,7 @@ test('streaming messages stay pinned to latest without scroll bounce', async () 
         state.__kiloScrollTops?.push(element.scrollTop);
       });
     });
-    await sidePanel.getByLabel('Message agent').fill('Stream a long response');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Stream a long response');
     await expect(sidePanel.getByText(/chunk-79/u)).toBeVisible();
 
     const scrollState = await getConversationScrollState(sidePanel);
@@ -467,9 +460,7 @@ test('rapid streaming does not flicker conversation bubbles', async () => {
       }).observe(element, { characterData: true, childList: true, subtree: true });
     });
 
-    await sidePanel.getByLabel('Message agent').fill('Stream quickly');
-    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Stream quickly');
     await expect(sidePanel.getByText(/chunk-70/u)).toBeVisible();
     await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeVisible();
 
@@ -506,13 +497,11 @@ test('conversation tabs persist across side panel reloads', async () => {
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('First persisted');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'First persisted');
     await expect(sidePanel.getByText('First persisted reply.')).toBeVisible();
 
     await sidePanel.getByLabel('New conversation').click();
-    await sidePanel.getByLabel('Message agent').fill('Second persisted');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Second persisted');
     await expect(sidePanel.getByText('Second persisted reply.')).toBeVisible();
     await waitForStoredConversationText(sidePanel, 'Second persisted reply.');
 
@@ -576,13 +565,11 @@ test('closing a conversation removes only that tab', async () => {
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('Keep this');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Keep this');
     await expect(sidePanel.getByText('Keep this reply.')).toBeVisible();
 
     await sidePanel.getByLabel('New conversation').click();
-    await sidePanel.getByLabel('Message agent').fill('Close this');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Close this');
     await expect(sidePanel.getByText('Close this reply.')).toBeVisible();
 
     // Closing a tab must NOT raise a dialog — it closes immediately
@@ -630,13 +617,11 @@ test('history can delete closed conversations without confirmation', async () =>
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('Delete later');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Delete later');
     await expect(sidePanel.getByText('Delete later reply.')).toBeVisible();
 
     await sidePanel.getByLabel('New conversation').click();
-    await sidePanel.getByLabel('Message agent').fill('Keep open');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Keep open');
     await expect(sidePanel.getByText('Keep open reply.')).toBeVisible();
 
     await sidePanel.getByLabel('Close Delete later').click();
@@ -678,9 +663,7 @@ test('history reuses an empty inactive tab when opening a closed conversation', 
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('Restore me');
-    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Restore me');
     await expect(sidePanel.getByText('Restore me reply.')).toBeVisible();
 
     await sidePanel.getByLabel('New conversation').click();
@@ -722,8 +705,7 @@ test('history confirms and aborts before deleting an open running conversation',
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('Delete running');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Delete running');
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
 
     await sidePanel.getByLabel('History').click();

@@ -13,9 +13,10 @@ import { Badge } from '@/components/ui/badge';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
-import { Check, ChevronDown } from 'lucide-react';
+import { AlertCircle, Building2, Check, ChevronDown, User } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
+import { getRoleLabel } from '@/lib/organizations/organization-shared-utils';
 import { useUser } from '@/hooks/useUser';
 import { Fragment } from 'react';
 
@@ -39,15 +40,17 @@ type OrganizationSwitcherViewProps = {
   organizationId?: string | null;
   organizations?: OrganizationSwitcherOrganization[];
   isPending?: boolean;
+  isError?: boolean;
   showPersonalOption?: boolean;
   onOrganizationSwitch: (organizationId: string | null) => void;
+  onRetry?: () => void;
 };
 
 const triggerClassName =
-  'h-auto min-h-12 w-full justify-between gap-2 rounded-lg border border-border bg-transparent px-3 py-1.5 text-left hover:border-border-strong hover:bg-sidebar-accent hover:text-sidebar-accent-foreground';
+  'h-auto min-h-12 w-full justify-between gap-2 rounded-lg border border-border bg-transparent px-3 py-1.5 text-left transition-colors hover:border-border-strong hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-reduce:transition-none';
 
 const menuItemClassName =
-  'flex min-h-12 cursor-pointer items-center rounded-md border border-transparent px-3 py-1.5 hover:border-border hover:bg-accent hover:text-accent-foreground';
+  'flex min-h-12 cursor-pointer items-center rounded-md border border-transparent px-3 py-1.5 transition-colors hover:border-border hover:bg-accent hover:text-accent-foreground motion-reduce:transition-none';
 
 const selectedMenuItemClassName = 'border-border bg-surface-selected text-foreground';
 
@@ -56,6 +59,9 @@ const switcherRowClassName = 'flex w-full min-w-0 items-center justify-between g
 const switcherTitleClassName =
   'text-foreground max-w-full truncate text-sm leading-4 font-semibold';
 const switcherSubtitleClassName = 'text-muted-foreground max-w-full truncate text-xs leading-4';
+const workspaceIconContainerClassName =
+  'flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised text-muted-foreground';
+const workspaceIconGlyphClassName = 'size-4';
 const switcherIconClassName = 'text-muted-foreground h-4 w-4 shrink-0';
 const selectedIconClassName = 'text-primary h-4 w-4 shrink-0';
 
@@ -65,7 +71,12 @@ export default function OrganizationSwitcher({ organizationId = null }: Organiza
   const { data: user } = useUser();
 
   // Fetch user organizations
-  const { data: organizations, isPending } = useQuery(
+  const {
+    data: organizations,
+    isPending,
+    isError,
+    refetch,
+  } = useQuery(
     trpc.organizations.list.queryOptions(undefined, {
       trpc: {
         context: {
@@ -88,8 +99,12 @@ export default function OrganizationSwitcher({ organizationId = null }: Organiza
       organizationId={organizationId}
       organizations={organizations}
       isPending={isPending}
+      isError={isError}
       showPersonalOption={!user?.personal_account_disabled}
       onOrganizationSwitch={handleOrganizationSwitch}
+      onRetry={() => {
+        void refetch();
+      }}
     />
   );
 }
@@ -98,25 +113,11 @@ export function OrganizationSwitcherView({
   organizationId = null,
   organizations = [],
   isPending = false,
+  isError = false,
   showPersonalOption = true,
   onOrganizationSwitch,
+  onRetry,
 }: OrganizationSwitcherViewProps) {
-  // Get role display label
-  const getRoleLabel = (role: string) => {
-    switch (role) {
-      case 'owner':
-        return 'Owner';
-      case 'admin':
-        return 'Admin';
-      case 'billing_manager':
-        return 'Billing Manager';
-      case 'member':
-        return 'Member';
-      default:
-        return 'Member';
-    }
-  };
-
   const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);
   const inheritedChildIds = new Set(inheritedChildren.map(child => child.organizationId));
   const visibleOrganizations = organizations.filter(
@@ -131,12 +132,42 @@ export function OrganizationSwitcherView({
   if (isPending) {
     return (
       <div>
-        <Button variant="ghost" disabled className={triggerClassName}>
+        <Button
+          variant="ghost"
+          disabled
+          className={triggerClassName}
+          aria-label="Organization switcher"
+        >
+          <span className={workspaceIconContainerClassName} aria-hidden="true">
+            <Skeleton className="size-4 rounded-sm" />
+          </span>
           <div className={switcherTextClassName}>
             <Skeleton className="h-4 w-24" />
             <Skeleton className="h-4 w-16" />
           </div>
-          <ChevronDown className={switcherIconClassName} />
+          <ChevronDown className={switcherIconClassName} aria-hidden="true" />
+        </Button>
+      </div>
+    );
+  }
+
+  if (isError && !hasOrganizations) {
+    return (
+      <div>
+        <Button
+          variant="ghost"
+          className={triggerClassName}
+          onClick={onRetry}
+          aria-label="Retry loading workspaces"
+          data-workspace-error="true"
+        >
+          <span className={workspaceIconContainerClassName} aria-hidden="true">
+            <AlertCircle className={workspaceIconGlyphClassName} aria-hidden="true" />
+          </span>
+          <div className={switcherTextClassName}>
+            <div className={switcherTitleClassName}>Workspaces unavailable</div>
+            <div className={switcherSubtitleClassName}>Retry</div>
+          </div>
         </Button>
       </div>
     );
@@ -152,15 +183,26 @@ export function OrganizationSwitcherView({
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" className={triggerClassName}>
+            <span
+              className={workspaceIconContainerClassName}
+              data-workspace-icon={currentOrg ? 'organization' : 'personal'}
+              aria-hidden="true"
+            >
+              {currentOrg ? (
+                <Building2 className={workspaceIconGlyphClassName} aria-hidden="true" />
+              ) : (
+                <User className={workspaceIconGlyphClassName} aria-hidden="true" />
+              )}
+            </span>
             <div className={switcherTextClassName}>
               <div className={switcherTitleClassName}>
                 {currentOrg ? currentOrg.organizationName : 'Personal'}
               </div>
               <div className={switcherSubtitleClassName}>
-                {currentOrg ? getRoleLabel(currentOrg.role) : 'Personal Workspace'}
+                {currentOrg ? getRoleLabel(currentOrg.role) : 'Your workspace'}
               </div>
             </div>
-            <ChevronDown className={switcherIconClassName} />
+            <ChevronDown className={switcherIconClassName} aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -179,12 +221,19 @@ export function OrganizationSwitcherView({
                 )}
               >
                 <div className={switcherRowClassName}>
+                  <span
+                    className={workspaceIconContainerClassName}
+                    data-workspace-icon="organization"
+                    aria-hidden="true"
+                  >
+                    <Building2 className={workspaceIconGlyphClassName} aria-hidden="true" />
+                  </span>
                   <div className={switcherTextClassName}>
                     <div className={switcherTitleClassName}>{org.organizationName}</div>
                     <div className={switcherSubtitleClassName}>{getRoleLabel(org.role)}</div>
                   </div>
                   {organizationId === org.organizationId && (
-                    <Check className={selectedIconClassName} />
+                    <Check className={selectedIconClassName} aria-hidden="true" />
                   )}
                 </div>
               </DropdownMenuItem>
@@ -199,6 +248,13 @@ export function OrganizationSwitcherView({
                   )}
                 >
                   <div className={switcherRowClassName}>
+                    <span
+                      className={workspaceIconContainerClassName}
+                      data-workspace-icon="organization"
+                      aria-hidden="true"
+                    >
+                      <Building2 className={workspaceIconGlyphClassName} aria-hidden="true" />
+                    </span>
                     <div className={switcherTextClassName}>
                       <div className="flex max-w-full min-w-0 items-center gap-1.5">
                         <div className={switcherTitleClassName}>{child.organizationName}</div>
@@ -209,7 +265,7 @@ export function OrganizationSwitcherView({
                       <div className={switcherSubtitleClassName}>{getRoleLabel(child.role)}</div>
                     </div>
                     {organizationId === child.organizationId && (
-                      <Check className={selectedIconClassName} />
+                      <Check className={selectedIconClassName} aria-hidden="true" />
                     )}
                   </div>
                 </DropdownMenuItem>
@@ -228,11 +284,20 @@ export function OrganizationSwitcherView({
                 className={cn(menuItemClassName, !organizationId && selectedMenuItemClassName)}
               >
                 <div className={switcherRowClassName}>
+                  <span
+                    className={workspaceIconContainerClassName}
+                    data-workspace-icon="personal"
+                    aria-hidden="true"
+                  >
+                    <User className={workspaceIconGlyphClassName} aria-hidden="true" />
+                  </span>
                   <div className={switcherTextClassName}>
                     <div className={switcherTitleClassName}>Personal</div>
-                    <div className={switcherSubtitleClassName}>Personal Workspace</div>
+                    <div className={switcherSubtitleClassName}>Your workspace</div>
                   </div>
-                  {!organizationId && <Check className={selectedIconClassName} />}
+                  {!organizationId && (
+                    <Check className={selectedIconClassName} aria-hidden="true" />
+                  )}
                 </div>
               </DropdownMenuItem>
             </>

@@ -37,11 +37,11 @@ import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 
 type CustomModesLayoutProps = {
   organizationId: string;
   role: OrganizationRole;
-  isGlobalAdmin: boolean;
 };
 
 type DisplayMode = OrganizationMode & {
@@ -96,7 +96,12 @@ function ModesList({
                   </div>
                   {!readonly && (
                     <div className="-mt-3 -mr-3 flex shrink-0 gap-2">
-                      <Button variant="outline" size="sm" onClick={() => onEditClick(mode)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label="Edit mode"
+                        onClick={() => onEditClick(mode)}
+                      >
                         <Edit className="h-4 w-4" />
                       </Button>
                       {mode.isOverridden ? (
@@ -109,6 +114,11 @@ function ModesList({
                             lifecycleRouteLocked
                               ? 'Organization owners must revert a routed mode.'
                               : undefined
+                          }
+                          aria-label={
+                            lifecycleRouteLocked
+                              ? 'Revert overridden mode: Organization owners must revert a routed mode.'
+                              : 'Revert overridden mode'
                           }
                           className="text-amber-600 hover:text-amber-700"
                         >
@@ -125,6 +135,11 @@ function ModesList({
                               lifecycleRouteLocked
                                 ? 'Organization owners must delete a routed mode.'
                                 : undefined
+                            }
+                            aria-label={
+                              lifecycleRouteLocked
+                                ? 'Delete mode: Organization owners must delete a routed mode.'
+                                : 'Delete mode'
                             }
                             className="text-red-400 hover:text-red-500"
                           >
@@ -195,8 +210,9 @@ function ModesList({
   );
 }
 
-export function CustomModesLayout({ organizationId, role, isGlobalAdmin }: CustomModesLayoutProps) {
-  const { data, isLoading, error } = useOrganizationModes(organizationId);
+export function CustomModesLayout({ organizationId, role }: CustomModesLayoutProps) {
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
+  const { data, isLoading, error, refetch } = useOrganizationModes(organizationId);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const deleteMutation = useDeleteOrganizationMode();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -208,7 +224,7 @@ export function CustomModesLayout({ organizationId, role, isGlobalAdmin }: Custo
   const isDefaultModelFeatureEnabled = useFeatureFlagEnabled(ORGANIZATION_AUTO_MODEL_FLAG);
   const isDevelopment = process.env.NODE_ENV === 'development';
   const isDefaultModelConfigEnabled = isDevelopment || isDefaultModelFeatureEnabled === true;
-  const canMaintainRoutedMode = canManageOrganization(role) || isGlobalAdmin;
+  const canMaintainRoutedMode = canManageOrganization(currentRole) || isKiloAdmin;
   const canSetDefaultModel =
     organizationData?.plan === 'enterprise' && isDefaultModelConfigEnabled && canMaintainRoutedMode;
   const isOrganizationAutoDefaultActive =
@@ -323,13 +339,13 @@ export function CustomModesLayout({ organizationId, role, isGlobalAdmin }: Custo
     return <LoadingCard title="Custom Modes" description="Loading modes..." rowCount={3} />;
   }
 
-  if (error) {
+  if (error && !data) {
     return (
       <ErrorCard
         title="Custom Modes"
         description="Error loading custom modes"
         error={error instanceof Error ? error : new Error('Unknown error')}
-        onRetry={() => {}}
+        onRetry={() => void refetch()}
       />
     );
   }

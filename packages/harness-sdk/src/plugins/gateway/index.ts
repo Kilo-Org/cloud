@@ -1,10 +1,10 @@
 import { Effect, Layer } from 'effect';
-import { post, type HttpCaller, type HttpConfig } from './http.js';
+import { post, type AbortHandle, type HttpCaller, type HttpConfig } from './http.js';
 import { ModelCatalog, type ModelCatalogService } from '../../core/catalog.js';
 import { ModelClient, ModelError, type ModelRequest } from '../../core/model.js';
 import { RetryPolicy } from '../../core/retry.js';
 import { TokenSource } from '../../core/token.js';
-import { modelStream, type AbortHandle } from './stream.js';
+import { modelStream } from './stream.js';
 import type { Wire } from './wire/wire.js';
 import { wireFor } from './wires.js';
 

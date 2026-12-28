@@ -5,10 +5,13 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import { CodeReviewStreamView } from '@/components/code-reviews/CodeReviewStreamView';
+import { getCodeReviewDetailPollInterval } from '@/components/code-reviews/code-review-stream-behavior';
 import { CouncilGovernancePanel } from '@/components/code-reviews/CouncilGovernancePanel';
 import { formatTokenCount } from '@/lib/code-reviews/summary/usage-footer';
 import { getCodeReviewJobsHref } from '@/lib/code-reviews/code-review-links';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
+import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
 import {
   formatSessionCost,
@@ -19,10 +22,10 @@ import { ExternalLink, GitPullRequest, Loader2, ArrowLeft, RotateCcw, Ban } from
 import { getCodeReviewStatusIcon } from '@/components/code-reviews/code-review-status-icons';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { formatDistanceToNow, format } from 'date-fns';
+import { TimeAgo } from '@/components/shared/TimeAgo';
 import { TRPCClientError } from '@trpc/client';
 import { toast } from 'sonner';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
@@ -37,6 +40,24 @@ type CodeReviewDetailClientProps = {
   reviewId: string;
 };
 
+// Review detail can be server-rendered from a hydrated query, so timestamps must
+// format identically on the server and client regardless of the runtime timezone.
+const REVIEW_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'UTC',
+});
+
+function formatReviewDateTime(value: string): string {
+  // Drop the comma between the date and time to preserve the previous layout.
+  return REVIEW_DATE_TIME_FORMATTER.format(new Date(value)).replace(/, (?=\d{2}:)/, ' ');
+}
+
 export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -46,14 +67,45 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
     });
   }, [queryClient, reviewId, trpc]);
 
+  const lastPollableReviewRef = useRef<{
+    status: string;
+    agentVersion: string | null | undefined;
+  } | null>(null);
   const { data, isLoading, error } = useQuery({
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
     refetchInterval: query => {
       const result = query.state.data;
-      if (!result?.success) return false;
-      return isInFlightReviewStatus(result.review.status) ? 5000 : false;
+      if (result?.success) {
+        const interval = getCodeReviewDetailPollInterval(
+          result.review.status,
+          result.review.agent_version
+        );
+        lastPollableReviewRef.current =
+          interval === false
+            ? null
+            : { status: result.review.status, agentVersion: result.review.agent_version };
+        return interval;
+      }
+      // Transient failures resolve `{ success: false }` instead of throwing, so
+      // keep the fallback poll alive based on the last known in-flight review.
+      const lastPollableReview = lastPollableReviewRef.current;
+      if (!lastPollableReview) return false;
+      return getCodeReviewDetailPollInterval(
+        lastPollableReview.status,
+        lastPollableReview.agentVersion
+      );
     },
   });
+
+  const handleStreamStatusChange = useCallback(
+    (status: string) => {
+      if (!data?.success || status === data.review.status) return;
+      void queryClient.invalidateQueries({
+        queryKey: trpc.codeReviews.get.queryKey({ reviewId }),
+      });
+    },
+    [data, queryClient, reviewId, trpc]
+  );
 
   const retriggerMutation = useMutation(
     trpc.codeReviews.retrigger.mutationOptions({
@@ -137,7 +189,14 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
   const showStreamView = status !== 'pending';
   const canRetry = canRetriggerReview(review);
   const canCancel = isCancellableReviewStatus(status);
+  const failureRecovery = canRetry
+    ? getCodeReviewFailureRecovery(
+        review.error_message,
+        review.owned_by_organization_id ?? undefined
+      )
+    : null;
   const prLabel = review.platform === 'gitlab' ? 'MR' : 'PR';
+  const prUrl = toSafeHttpUrl(review.pr_url);
   const jobsHref = getCodeReviewJobsHref(review.platform, review.owned_by_organization_id);
   // Billing-derived session cost is authoritative when available; fall back to the
   // orchestrator-accumulated review cost when the billing lookup has nothing (no
@@ -194,15 +253,21 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
           <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
             <span>{review.repo_full_name}</span>
             <span>&middot;</span>
-            <a
-              href={review.pr_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-foreground inline-flex items-center gap-1 transition-colors"
-            >
-              {prLabel} #{review.pr_number}
-              <ExternalLink className="h-3 w-3" />
-            </a>
+            {prUrl ? (
+              <a
+                href={prUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-foreground inline-flex items-center gap-1 transition-colors"
+              >
+                {prLabel} #{review.pr_number}
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            ) : (
+              <span>
+                {prLabel} #{review.pr_number}
+              </span>
+            )}
             <span>&middot;</span>
             <span>by @{review.pr_author}</span>
           </div>
@@ -258,9 +323,9 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
             <div>
               <dt className="text-muted-foreground">Created</dt>
               <dd>
-                {format(new Date(review.created_at), 'MMM d, yyyy HH:mm:ss')}
+                {formatReviewDateTime(review.created_at)}
                 <span className="text-muted-foreground ml-1 text-xs">
-                  ({formatDistanceToNow(new Date(review.created_at), { addSuffix: true })})
+                  (<TimeAgo timestamp={review.created_at} />)
                 </span>
               </dd>
             </div>
@@ -268,9 +333,9 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
               <div>
                 <dt className="text-muted-foreground">Started</dt>
                 <dd>
-                  {format(new Date(review.started_at), 'MMM d, yyyy HH:mm:ss')}
+                  {formatReviewDateTime(review.started_at)}
                   <span className="text-muted-foreground ml-1 text-xs">
-                    ({formatDistanceToNow(new Date(review.started_at), { addSuffix: true })})
+                    (<TimeAgo timestamp={review.started_at} />)
                   </span>
                 </dd>
               </div>
@@ -279,9 +344,9 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
               <div>
                 <dt className="text-muted-foreground">Completed</dt>
                 <dd>
-                  {format(new Date(review.completed_at), 'MMM d, yyyy HH:mm:ss')}
+                  {formatReviewDateTime(review.completed_at)}
                   <span className="text-muted-foreground ml-1 text-xs">
-                    ({formatDistanceToNow(new Date(review.completed_at), { addSuffix: true })})
+                    (<TimeAgo timestamp={review.completed_at} />)
                   </span>
                 </dd>
               </div>
@@ -315,7 +380,7 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
           )}
 
           {/* Action buttons */}
-          {(canCancel || canRetry) && (
+          {(canCancel || canRetry || failureRecovery) && (
             <div className="mt-4 flex gap-2">
               {canCancel && (
                 <Button
@@ -343,6 +408,14 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
                   {retriggerMutation.isPending ? 'Retrying...' : 'Retry'}
                 </Button>
               )}
+              {failureRecovery && (
+                <Button variant="outline" size="sm" asChild className="gap-2">
+                  <Link href={failureRecovery.href}>
+                    {failureRecovery.label}
+                    <ExternalLink className="h-3 w-3" />
+                  </Link>
+                </Button>
+              )}
             </div>
           )}
         </CardContent>
@@ -362,6 +435,7 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
           reviewId={reviewId}
           attempts={data.attempts}
           onComplete={handleComplete}
+          onStatusChange={handleStreamStatusChange}
         />
       )}
     </PageContainer>

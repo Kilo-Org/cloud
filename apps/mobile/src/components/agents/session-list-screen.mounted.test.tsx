@@ -426,6 +426,10 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
     throw new Error('Live list must not mount stored history');
   },
 }));
+vi.mock('@/lib/hooks/use-session-mutations', () => {
+  const renameSession = vi.fn();
+  return { useSessionMutations: () => ({ renameSession }) };
+});
 const row: ActiveSession = {
   id: 'live-1',
   status: 'running',

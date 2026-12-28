@@ -3,20 +3,15 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { createGitHubBotLinkState, rememberGitHubBotConsent } from '@/lib/bot/github-link-state';
+import { isSameOriginBotConsentPost } from '@/lib/bot/same-origin-consent';
 import { verifyGitHubLinkToken } from '@/lib/bot/github-link-token';
 import { getGitHubAppCredentials } from '@/lib/integrations/platforms/github/app-selector';
 import { getPlatformIntegrationById } from '@/lib/bot/platform-helpers';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getGitHubBotLinkRedirectUri } from '@/lib/bot/github-link-oauth';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
-const GITHUB_CALLBACK_PATH = '/api/integrations/github/callback';
-// In production the redirect_uri must exactly match the URL registered with
-// the GitHub OAuth app (app.kilocode.ai), regardless of which host the user
-// hit. APP_URL points to app.kilo.ai in production, so we override it here.
-// In development we keep using APP_URL so localhost works.
-const GITHUB_CALLBACK_BASE_URL =
-  process.env.NODE_ENV === 'production' ? 'https://app.kilocode.ai' : APP_URL;
 
 function errorPage(title: string, message: string, status: number): Response {
   return new Response(
@@ -92,10 +87,7 @@ async function link(request: NextRequest) {
   const credentials = await getGitHubAppCredentials(appType);
   const authorizeUrl = new URL(GITHUB_AUTHORIZE_URL);
   authorizeUrl.searchParams.set('client_id', credentials.clientId);
-  authorizeUrl.searchParams.set(
-    'redirect_uri',
-    new URL(GITHUB_CALLBACK_PATH, GITHUB_CALLBACK_BASE_URL).toString()
-  );
+  authorizeUrl.searchParams.set('redirect_uri', getGitHubBotLinkRedirectUri());
   const state = await createGitHubBotLinkState(
     user.id,
     verifiedToken.installationId,
@@ -115,7 +107,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (request.headers.get('origin') !== new URL(APP_URL).origin) {
+  if (!isSameOriginBotConsentPost(request)) {
     return new Response(null, { status: 403 });
   }
   return link(request);

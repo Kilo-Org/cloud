@@ -13,6 +13,7 @@ import {
   security_findings,
   security_remediation_attempts,
 } from '@kilocode/db/schema';
+import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import type * as QueriesModule from './db/queries.js';
 import { getAnalysisActorById, getSecurityFindingById } from './db/queries.js';
 import {
@@ -43,7 +44,8 @@ vi.mock('./db/queries.js', async importOriginal => ({
   getAnalysisActorById: vi.fn(),
 }));
 
-vi.mock('@kilocode/worker-utils/security-finding-audit', () => ({
+vi.mock('@kilocode/worker-utils/security-finding-audit', async importOriginal => ({
+  ...(await importOriginal<typeof SecurityFindingAuditModule>()),
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR: { type: 'system' },
   buildSecurityFindingAuditHumanActor: vi.fn(),
   deriveSecurityFindingAuditEventKey: vi.fn(() => 'security-remediation-event-key'),
@@ -1230,14 +1232,15 @@ describe('processRemediationAttempt pre-initiation cancellation settle', () => {
 
     const result = await processRemediationAttempt({
       env: {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         STS: { mintTokens: mintPrepareToken },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         ENVIRONMENT: 'development',
-        SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
         SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
+        SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
         CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
       } as unknown as CloudflareEnv,
       attemptId: ATTEMPT_ID,

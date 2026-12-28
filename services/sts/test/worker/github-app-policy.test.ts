@@ -1,6 +1,20 @@
+import { STS_GITHUB_APP_RELAY_INSTALLATIONS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
+import {
+  GITHUB_APP_INSTALLATIONS,
+  KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
+  KWF_READONLY_APP_PRIVATE_KEY_SECRET,
+  MINTING_SECRET_NAMES,
+} from '../../src/constants';
 import { loadPolicies } from '../../src/policy/load';
-import { GITHUB_APP_TOKEN_GRANT, policyFileProblems, PolicySchema } from '../../src/policy/schema';
+import compiledPolicies from '../../src/policy/compiled.generated.json';
+import {
+  CI_META_JANITOR_BUNDLE_EXCEPTION,
+  GITHUB_APP_TOKEN_GRANT,
+  pinnedCiMetaJanitorPolicy,
+  policyFileProblems,
+  PolicySchema,
+} from '../../src/policy/schema';
 import { parse } from 'yaml';
 
 const WORKFLOW = 'acme/maintainer/.github/workflows/publish.yml@refs/heads/main';
@@ -95,8 +109,8 @@ describe('github-app-token grant schema', () => {
       '    installation: someone-else\n    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }',
     ],
     [
-      'more than the read-only hourly ceiling',
-      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 61',
+      'more than the KWF read-only fleet hourly ceiling',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 241',
     ],
     [
       'more than the per-run ceiling',
@@ -134,6 +148,19 @@ describe('github-app-token grant schema', () => {
     ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
   });
 
+  it('refuses repositories that differ only by case', () => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets, Kilo-Org/Widgets]
+    permissions: { contents: read }
+    maxPerHour: 4`)
+        )
+      )
+    ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
+  });
+
   it.each([
     'secrets',
     'members',
@@ -143,6 +170,8 @@ describe('github-app-token grant schema', () => {
     'organization_custom_org_roles',
     'environments',
     'organization_self_hosted_runners',
+    'organization_hooks',
+    'repository_hooks',
   ])('refuses %s at write, which can outlive the token', name => {
     expect(
       problems(
@@ -188,7 +217,7 @@ describe('github-app-token grant schema', () => {
   });
 
   it('refuses workflow_run on a github-app-token policy in every environment', () => {
-    for (const environments of ['[production]', '[staging]']) {
+    for (const environments of ['[production]', '[development]']) {
       const withRun = policy(validGrant)
         .replace('environments: [production]', `environments: ${environments}`)
         .replace('events: [push]', 'events: [workflow_run]');
@@ -234,6 +263,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: release-kilo-mcp
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main]
 ${identityExtra}  events: [workflow_run, schedule, workflow_dispatch]
 ${extra}`;
@@ -250,6 +280,17 @@ ${extra}`;
     maxPerHour: 6
     maxPerRun: 4`;
     expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`, callerPin))).toEqual([]);
+    // Missing requireRefProtected is refused.
+    expect(
+      problems(
+        pinnedMcp(`secrets: []\n${exactGrant}`, callerPin).replace(
+          '  requireRefProtected: true\n',
+          ''
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
     expect(
       problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`, callerPin))
     ).toContain(
@@ -288,6 +329,127 @@ ${extra}`;
       )
     ).toContain(
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+  });
+
+  type RawJanitorDocument = {
+    workload: string;
+    environments: string[];
+    identity: {
+      kind: string;
+      repository: string;
+      repositoryId: string;
+      repositoryOwnerId: string;
+      environment: string;
+      refs?: string[];
+      requireRefProtected?: boolean;
+      jobWorkflowRefs: string[];
+      events: string[];
+    };
+    secrets: string[];
+    dynamic?: Array<{
+      grant: string;
+      installation: string;
+      repositories: string[];
+      permissions: Record<string, string>;
+      maxPerHour: number;
+    }>;
+  };
+
+  const compiledJanitor = () =>
+    structuredClone(
+      compiledPolicies['ci-meta-janitor-approve.yaml'] as unknown as RawJanitorDocument
+    );
+
+  it('pins the compiled ci-meta-janitor-approve declaration to its narrow exception', () => {
+    const document = PolicySchema.parse(compiledPolicies['ci-meta-janitor-approve.yaml']);
+    expect(policyFileProblems(document)).toEqual([]);
+    const pin = CI_META_JANITOR_BUNDLE_EXCEPTION[0];
+    expect(pin).toEqual({
+      workload: 'ci-meta-janitor-approve',
+      repository: 'Kilo-Org/cloud',
+      repositoryId: '1145038391',
+      repositoryOwnerId: '201822503',
+      environment: 'meta-janitor-approve',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: [
+        'Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main',
+      ],
+      events: ['issue_comment'],
+      environments: ['production'],
+      secrets: [],
+      githubAppToken: {
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { pull_requests: 'write' },
+        maxPerHour: 12,
+      },
+    });
+    expect(pin).not.toHaveProperty('requireRefProtected');
+  });
+
+  const widenedJanitorCases: ReadonlyArray<[string, (document: RawJanitorDocument) => void]> = [
+    [
+      'an added secret',
+      document => {
+        document.secrets.push('KILOCODE_MAINTAINER_APP_KEY');
+      },
+    ],
+    [
+      'an added event',
+      document => {
+        document.identity.events.push('workflow_run');
+      },
+    ],
+    [
+      'an added repository',
+      document => {
+        const grant = document.dynamic?.[0];
+        if (grant === undefined) throw new Error('missing dynamic grant');
+        grant.repositories.push('Kilo-Org/kilocode');
+      },
+    ],
+    [
+      'a wider permission',
+      document => {
+        const grant = document.dynamic?.[0];
+        if (grant === undefined) throw new Error('missing dynamic grant');
+        grant.permissions.contents = 'write';
+      },
+    ],
+    [
+      'a higher hourly cap',
+      document => {
+        const grant = document.dynamic?.[0];
+        if (grant === undefined) throw new Error('missing dynamic grant');
+        grant.maxPerHour = 13;
+      },
+    ],
+  ];
+
+  it.each(widenedJanitorCases)(
+    'rejects a compiled declaration widened with %s',
+    (_label, mutate) => {
+      const document = compiledJanitor();
+      mutate(document);
+      expect(() => pinnedCiMetaJanitorPolicy(document)).toThrow(
+        'compiled ci-meta-janitor-approve policy must match its narrow pinned exception'
+      );
+    }
+  );
+
+  it('applies schema defaults when deriving the ci-meta-janitor-approve pin', () => {
+    const document = compiledJanitor();
+    delete document.identity.refs;
+    const pin = pinnedCiMetaJanitorPolicy(document);
+    expect(pin.refs).toEqual(['refs/heads/main']);
+  });
+
+  it('fails clearly when the compiled ci-meta-janitor-approve declaration has no dynamic grant', () => {
+    const document = compiledJanitor();
+    delete document.dynamic;
+    expect(() => pinnedCiMetaJanitorPolicy(document)).toThrow(
+      'compiled ci-meta-janitor-approve policy must declare a github-oidc identity with an environment and one github-app-token grant'
     );
   });
 
@@ -344,7 +506,41 @@ dynamic:
     maxPerHour: 4
 `;
     expect(problems(worker)).toContain(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc, vercel-oidc, or gcp-oidc policy`
+    );
+  });
+
+  it('allows read-only production github-app-token grants on gcp-oidc and refuses write, maxPerRun, or non-production', () => {
+    const gcpPolicy = (environments: string, grantExtra: string, permissions: string) => `
+workload: kwf-scanner
+environments: ${environments}
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
+  subject: '106644449633204944029'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud, Kilo-Org/bouncer]
+    permissions:
+${permissions}
+    maxPerHour: 30
+${grantExtra}`;
+
+    expect(
+      problems(gcpPolicy('[production]', '', '      contents: read\n      pull_requests: read'))
+    ).toEqual([]);
+    expect(problems(gcpPolicy('[production]', '', '      contents: write'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds contents at read only`
+    );
+    expect(
+      problems(gcpPolicy('[production]', '    maxPerRun: 4', '      contents: read'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy names no run, so it cannot set maxPerRun`
+    );
+    expect(problems(gcpPolicy('[development, production]', '', '      contents: read'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy is served in production only`
     );
   });
 });
@@ -352,16 +548,14 @@ dynamic:
 describe('github-app-token grants of a Vercel policy', () => {
   const vercelPolicy = (grants: string) => `
 workload: web
-environments: [staging, production]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: acme
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments:
-    - production
-    - preview
+  environments: [production]
 secrets: []
 ${grants}`;
 
@@ -390,8 +584,8 @@ ${fields}`);
         maxPerHour: 60,
       },
     ]);
-    // Nothing a staging or preview deployment reads holds the grant.
-    expect(index.get('staging', 'web')?.dynamic).toEqual([]);
+    // A development STS serves no Vercel policy at all.
+    expect(index.get('development', 'web')).toBeNull();
   });
 
   it.each(['pull_requests', 'members', 'contents'])(
@@ -452,7 +646,7 @@ ${fields}`);
     expect(
       problems(
         vercelPolicy(`environmentGrants:
-  preview:
+  development:
     dynamic:
       - grant: github-app-token
         installation: kilo-maintainer
@@ -460,9 +654,7 @@ ${fields}`);
         permissions: { pull_requests: read }
         maxPerHour: 4`)
       )
-    ).toContain(
-      `environmentGrants.preview: a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in production`
-    );
+    ).toContain('environmentGrants.development names an environment the policy does not list');
   });
 });
 
@@ -527,5 +719,853 @@ secrets: []
         parse(pinned('[acme/maintainer/.github/workflows/*.yml@refs/heads/main]'))
       ).success
     ).toBe(false);
+  });
+
+  it('pins kwf-readonly to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kwf-readonly']).toEqual({
+      clientId: 'Iv23liMlEYSrUC604QEa',
+      owner: 'Kilo-Org',
+      slug: 'kilo-kwf-readonly',
+      privateKeySecret: 'KWF_READONLY_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-readonly',
+      appId: 6204657,
+      clientId: 'Iv23liMlEYSrUC604QEa',
+      installationId: 192631215,
+    });
+    expect(KWF_READONLY_APP_PRIVATE_KEY_SECRET).toBe('KWF_READONLY_APP_PRIVATE_KEY');
+    expect(MINTING_SECRET_NAMES).toContain('KWF_READONLY_APP_PRIVATE_KEY');
+  });
+
+  it('pins kwf-publisher to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kwf-publisher']).toEqual({
+      clientId: 'Iv23lijtA0k2aHGkvemj',
+      owner: 'Kilo-Org',
+      slug: 'kilo-kwf-publisher',
+      privateKeySecret: 'KWF_PUBLISHER_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-publisher',
+      appId: 6230287,
+      clientId: 'Iv23lijtA0k2aHGkvemj',
+      installationId: 193195957,
+    });
+    expect(KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET).toBe('KWF_PUBLISHER_APP_PRIVATE_KEY');
+    expect(MINTING_SECRET_NAMES).toContain('KWF_PUBLISHER_APP_PRIVATE_KEY');
+  });
+
+  it('pins kilo-release-committer to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kilo-release-committer']).toEqual({
+      clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
+      owner: 'Kilo-Org',
+      slug: 'kilo-release-committer',
+      privateKeySecret: 'KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-release-committer',
+      appId: 6233487,
+      clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
+      installationId: 193273155,
+    });
+    expect(MINTING_SECRET_NAMES).toContain('KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY');
+  });
+
+  it('admits kilo-release-committer only for ci-kilocode-release-push on Kilo-Org/kilocode with contents only', () => {
+    const releasePushPolicy = (
+      workload: string,
+      environment: string,
+      repositories: string,
+      permissions: string
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: ${environment}
+  requireRefProtected: true
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-release-committer
+    repositories: ${repositories}
+    permissions:
+${permissions}
+    maxPerHour: 6
+    maxPerRun: 2
+`;
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release',
+          'release-keys',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ci-kilocode-release-push github-oidc workload`
+    );
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode, Kilo-Org/homebrew-tap]',
+          '      contents: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is limited to Kilo-Org/kilocode`
+    );
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write\n      pull_requests: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds pull_requests at no access only`
+    );
+    // jobWorkflowEvents overrides events at verification time, so the pin must refuse it too.
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        ).replace(
+          '  events:\n    - workflow_dispatch',
+          '  events:\n    - workflow_dispatch\n  jobWorkflowEvents:\n    Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main: [push]'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ci-kilocode-release-push github-oidc workload`
+    );
+  });
+
+  it('admits kwf-publisher writes only for the kwf-publisher GCP workload and refuses forbidden permissions and the minting key', () => {
+    const publisherPolicy = (
+      workload: string,
+      installation: string,
+      permissions: string,
+      secrets: string,
+      serviceAccountEmail = `${workload}@kilocode.iam.gserviceaccount.com`,
+      subject = '105242345012212103847'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: ${serviceAccountEmail}
+  subject: '${subject}'
+secrets: ${secrets}
+dynamic:
+  - grant: github-app-token
+    installation: ${installation}
+    repositories: [Kilo-Org/cloud]
+    permissions:
+${permissions}
+    maxPerHour: 30
+`;
+    const publisherPermissions = `      contents: write
+      pull_requests: write
+      issues: write
+      workflows: write
+      checks: read
+      statuses: read`;
+    expect(
+      problems(publisherPolicy('kwf-publisher', 'kwf-publisher', publisherPermissions, '[]'))
+    ).toEqual([]);
+    // The same write grant on kwf-readonly, or kwf-publisher for another workload, is refused.
+    const readonlyProblems = problems(
+      publisherPolicy('kwf-publisher', 'kwf-readonly', publisherPermissions, '[]')
+    );
+    expect(readonlyProblems).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds contents at read only`
+    );
+    expect(readonlyProblems).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds workflows at read only`
+    );
+    // workflows: write is refused for kwf-publisher outside cloud and bouncer (e.g. kilocode).
+    const kilocodeWorkflowsPolicy = publisherPolicy(
+      'kwf-publisher',
+      'kwf-publisher',
+      publisherPermissions,
+      '[]'
+    ).replace('repositories: [Kilo-Org/cloud]', 'repositories: [Kilo-Org/kilocode]');
+    expect(problems(kilocodeWorkflowsPolicy)).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds workflows at write only on Kilo-Org/cloud, Kilo-Org/bouncer`
+    );
+    expect(
+      problems(publisherPolicy('kwf-fixer', 'kwf-publisher', publisherPermissions, '[]'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump/ci-kwf-warm-image-bake github-oidc workloads`
+    );
+    // A workload merely named kwf-publisher under another GCP identity is refused too: the
+    // exact service account and subject are pinned.
+    for (const [serviceAccountEmail, subject] of [
+      ['other-publisher@kilocode.iam.gserviceaccount.com', '105242345012212103847'],
+      ['kwf-publisher@kilocode.iam.gserviceaccount.com', '102614159542622075779'],
+    ] as const) {
+      expect(
+        problems(
+          publisherPolicy(
+            'kwf-publisher',
+            'kwf-publisher',
+            publisherPermissions,
+            '[]',
+            serviceAccountEmail,
+            subject
+          )
+        ),
+        `${serviceAccountEmail}/${subject}`
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump/ci-kwf-warm-image-bake github-oidc workloads`
+      );
+    }
+    for (const [name, cap] of [
+      ['actions', 'no access'],
+      ['administration', 'no access'],
+      ['checks', 'read'],
+      ['statuses', 'read'],
+    ] as const) {
+      expect(
+        problems(publisherPolicy('kwf-publisher', 'kwf-publisher', `      ${name}: write`, '[]')),
+        name
+      ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap} only`);
+    }
+    expect(
+      problems(
+        publisherPolicy('kwf-publisher', 'kwf-publisher', `      administration: write`, '[]')
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission administration at write can outlive the token`
+    );
+    expect(
+      problems(
+        publisherPolicy(
+          'kwf-publisher',
+          'kwf-publisher',
+          publisherPermissions,
+          '[KWF_PUBLISHER_APP_PRIVATE_KEY]'
+        )
+      )
+    ).toContain(
+      'secret KWF_PUBLISHER_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
+  });
+
+  it('admits kwf-publisher for pinned GitHub publishing workflows and refuses widening', () => {
+    const depsPolicy = (
+      workload = 'ci-kwf-deps-bump',
+      environment = 'kwf-deps-bump',
+      repositories = '[Kilo-Org/kilo-workflow]',
+      permissions = '      contents: write\n      pull_requests: write',
+      maxPerHour = 4,
+      events = '[schedule, workflow_dispatch]'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-workflow
+  repositoryId: '1318016543'
+  repositoryOwnerId: '201822503'
+  environment: ${environment}
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main]
+  directWorkflow: true
+  events: ${events}
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: ${repositories}
+    permissions:
+${permissions}
+    maxPerHour: ${String(maxPerHour)}
+`;
+    const bakePolicy = depsPolicy('ci-kwf-warm-image-bake', 'kwf-warm-image-bake')
+      .replace('weekly-deps-bump.yml', 'bake-warm-runner-image.yml')
+      .replace('schedule', 'workflow_run');
+    expect(problems(bakePolicy)).toEqual([]);
+    expect(problems(depsPolicy())).toEqual([]);
+    expect(
+      loadPolicies({ 'ci-kwf-deps-bump.yaml': depsPolicy() }).get('production', 'ci-kwf-deps-bump')
+    ).toMatchObject({
+      workload: 'ci-kwf-deps-bump',
+      dynamic: [
+        {
+          grant: GITHUB_APP_TOKEN_GRANT,
+          installation: 'kwf-publisher',
+          repositories: ['Kilo-Org/kilo-workflow'],
+          permissions: { contents: 'write', pull_requests: 'write' },
+          maxPerHour: 4,
+        },
+      ],
+    });
+    const kwfPublisherOnly = `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump/ci-kwf-warm-image-bake github-oidc workloads`;
+    for (const [from, to] of [
+      ['environment: kwf-warm-image-bake', 'environment: kwf-deps-bump'],
+      ['repository: Kilo-Org/kilo-workflow', 'repository: Kilo-Org/cloud'],
+      ['bake-warm-runner-image.yml', 'weekly-deps-bump.yml'],
+      ['workflow_run', 'schedule'],
+      ['  directWorkflow: true\n', ''],
+      ['pull_requests: write', 'pull_requests: read'],
+      ['maxPerHour: 4', 'maxPerHour: 5'],
+      ['workflow_run, workflow_dispatch', 'workflow_dispatch'],
+    ] as const) {
+      expect(problems(bakePolicy.replace(from, to)), from).toContain(kwfPublisherOnly);
+    }
+    expect(problems(bakePolicy.replace('[Kilo-Org/kilo-workflow]', '[Kilo-Org/cloud]'))).toContain(
+      kwfPublisherOnly
+    );
+    expect(problems(bakePolicy.replace('  requireRefProtected: true\n', ''))).toContain(
+      kwfPublisherOnly
+    );
+    expect(
+      problems(
+        bakePolicy.replace(
+          '  directWorkflow: true\n',
+          '  directWorkflow: true\n  callerWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/bake-warm-runner-image.yml@refs/heads/main]\n'
+        )
+      )
+    ).toContain(kwfPublisherOnly);
+    expect(problems(bakePolicy.replace('pull_requests: write', 'issues: write'))).toContain(
+      kwfPublisherOnly
+    );
+    expect(problems(depsPolicy('ci-other'))).toContain(kwfPublisherOnly);
+    expect(problems(depsPolicy().replace('  requireRefProtected: true\n', ''))).toContain(
+      kwfPublisherOnly
+    );
+    for (const [label, mutated] of [
+      [
+        'events outside the allowed set',
+        depsPolicy(
+          'ci-kwf-deps-bump',
+          'kwf-deps-bump',
+          '[Kilo-Org/kilo-workflow]',
+          '      contents: write\n      pull_requests: write',
+          4,
+          '[push]'
+        ),
+      ],
+      ['wrong environment', depsPolicy('ci-kwf-deps-bump', 'kwf-deps-bump-other')],
+      [
+        'wrong repositoryId',
+        depsPolicy().replace("repositoryId: '1318016543'", "repositoryId: '999'"),
+      ],
+      ['wrong jobWorkflowRefs', depsPolicy().replace('weekly-deps-bump.yml', 'other.yml')],
+    ] as const) {
+      expect(problems(mutated), label).toContain(kwfPublisherOnly);
+    }
+    expect(problems(depsPolicy('ci-kwf-deps-bump', 'kwf-deps-bump', '[Kilo-Org/cloud]'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump is limited to Kilo-Org/kilo-workflow`
+    );
+    for (const name of ['workflows', 'issues']) {
+      expect(
+        problems(
+          depsPolicy(
+            'ci-kwf-deps-bump',
+            'kwf-deps-bump',
+            '[Kilo-Org/kilo-workflow]',
+            `      contents: write\n      pull_requests: write\n      ${name}: write`
+          )
+        ),
+        name
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump holds ${name} at no access only`
+      );
+    }
+    expect(
+      problems(
+        depsPolicy(
+          'ci-kwf-deps-bump',
+          'kwf-deps-bump',
+          '[Kilo-Org/kilo-workflow]',
+          '      contents: write\n      pull_requests: write',
+          5
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump allows at most 4 mints per hour`
+    );
+    expect(
+      problems(depsPolicy().replace('    maxPerHour: 4', '    maxPerHour: 4\n    maxPerRun: 2'))
+    ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump must not set maxPerRun`);
+  });
+
+  it('admits checks and statuses read on kwf-readonly for a GCP workload and refuses writes and the minting key as a bundle secret', () => {
+    const kwfPolicy = (installation: string, permissions: string, secrets: string) => `
+workload: kwf-fixer
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-fixer@kilocode.iam.gserviceaccount.com
+  subject: '102614159542622075779'
+secrets: ${secrets}
+dynamic:
+  - grant: github-app-token
+    installation: ${installation}
+    repositories: [Kilo-Org/cloud, Kilo-Org/bouncer, Kilo-Org/kilocode]
+    permissions:
+${permissions}
+    maxPerHour: 30
+`;
+    const readAll = `      actions: read
+      contents: read
+      pull_requests: read
+      checks: read
+      statuses: read`;
+    expect(problems(kwfPolicy('kwf-readonly', readAll, '[]'))).toEqual([]);
+    for (const name of [
+      'actions',
+      'contents',
+      'pull_requests',
+      'checks',
+      'statuses',
+      'workflows',
+    ]) {
+      expect(problems(kwfPolicy('kwf-readonly', `      ${name}: write`, '[]')), name).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds ${name} at read only`
+      );
+    }
+    expect(
+      problems(kwfPolicy('kwf-readonly', readAll, '[KWF_READONLY_APP_PRIVATE_KEY]'))
+    ).toContain(
+      'secret KWF_READONLY_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
+  });
+
+  it('refuses unpinned workflows: write grants that can outlive the 1-hour token', () => {
+    const unpinnedWorkflowsWrite = policy(
+      grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions:
+      contents: read
+      workflows: write
+    maxPerHour: 4`)
+    );
+    expect(problems(unpinnedWorkflowsWrite)).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission workflows at write can outlive the token without directWorkflow, callerWorkflowRefs, or a pinned policy`
+    );
+  });
+
+  it('pins kilo-env-sync to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kilo-env-sync']).toEqual({
+      clientId: 'Iv23liK0dGlXXpZVIpAB',
+      owner: 'Kilo-Org',
+      slug: 'kilo-env-sync',
+      privateKeySecret: 'KILO_ENV_SYNC_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-env-sync',
+      appId: 6248997,
+      clientId: 'Iv23liK0dGlXXpZVIpAB',
+      installationId: 193648583,
+    });
+    expect(MINTING_SECRET_NAMES).toContain('KILO_ENV_SYNC_APP_PRIVATE_KEY');
+  });
+
+  it('admits kilo-env-sync only for production-env-sync reconcile-env-vars.yml policies with actions_variables on their own repository', () => {
+    const envSyncPolicy = (
+      environment: string,
+      repositories: string,
+      permissions: string,
+      secrets = '[]',
+      extraIdentity = ''
+    ) => `
+workload: ci-env-sync-github
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: ${environment}
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main]
+  callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main]
+  events: [push, schedule, workflow_dispatch]
+${extraIdentity}secrets: ${secrets}
+dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: ${repositories}
+    permissions:
+${permissions}
+    maxPerHour: 12
+    maxPerRun: 2
+`;
+    expect(
+      problems(
+        envSyncPolicy('production-env-sync', '[Kilo-Org/cloud]', '      actions_variables: write')
+      )
+    ).toEqual([]);
+    const bouncerEnvSyncPolicy = (
+      overrides: {
+        environments?: string;
+        secrets?: string;
+        dynamic?: string;
+      } = {}
+    ) =>
+      envSyncPolicy(
+        'production-env-sync',
+        '[Kilo-Org/bouncer]',
+        '      actions_variables: write',
+        overrides.secrets ?? '[]'
+      )
+        .replace('workload: ci-env-sync-github', 'workload: ci-bouncer-env-sync-github')
+        .replace(
+          'environments: [production]',
+          `environments: ${overrides.environments ?? '[production]'}`
+        )
+        .replace('repository: Kilo-Org/cloud', 'repository: Kilo-Org/bouncer')
+        .replace("repositoryId: '1145038391'", "repositoryId: '1395255492'")
+        .replace(
+          'callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main]',
+          'callerWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/sync-env-vars.yml@refs/heads/main]'
+        )
+        .replace(
+          /dynamic:[\s\S]*$/,
+          overrides.dynamic ??
+            `dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      actions_variables: write
+    maxPerHour: 12
+    maxPerRun: 2
+`
+        );
+    expect(problems(bouncerEnvSyncPolicy())).toEqual([]);
+    expect(problems(bouncerEnvSyncPolicy({ secrets: '[SOME_SECRET]' }))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(problems(bouncerEnvSyncPolicy({ dynamic: 'dynamic: []\n' }))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(problems(bouncerEnvSyncPolicy({ environments: '[production, development]' }))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(problems(bouncerEnvSyncPolicy().replace('  requireRefProtected: true\n', ''))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(
+      problems(envSyncPolicy('production', '[Kilo-Org/cloud]', '      actions_variables: write'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is only for production github-oidc policies running Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main in production-env-sync with callerWorkflowRefs`
+    );
+    expect(
+      problems(
+        envSyncPolicy(
+          'production-env-sync',
+          '[Kilo-Org/cloud, Kilo-Org/bouncer]',
+          '      actions_variables: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is limited to the policy's own repository (Kilo-Org/cloud)`
+    );
+    expect(
+      problems(
+        envSyncPolicy(
+          'production-env-sync',
+          '[Kilo-Org/cloud]',
+          '      actions_variables: write\n      contents: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds contents at no access only`
+    );
+    expect(
+      problems(
+        envSyncPolicy(
+          'production-env-sync',
+          '[Kilo-Org/cloud]',
+          '      actions_variables: write',
+          '[KILO_ENV_SYNC_APP_PRIVATE_KEY]'
+        )
+      )
+    ).toContain(
+      'secret KILO_ENV_SYNC_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
+  });
+
+  it('allows up to 240 mints/hr only for the pinned KWF fleet and publisher grants and caps other GCP grants at 60', () => {
+    const gcpPolicy = (
+      workload: string,
+      email: string,
+      subject: string,
+      installation: string,
+      maxPerHour: number,
+      permissions = '      contents: read'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: ${email}
+  subject: '${subject}'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: ${installation}
+    repositories: [Kilo-Org/cloud]
+    permissions:
+${permissions}
+    maxPerHour: ${String(maxPerHour)}
+`;
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer',
+          'kwf-fixer@kilocode.iam.gserviceaccount.com',
+          '102614159542622075779',
+          'kwf-readonly',
+          240
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer-launcher',
+          'kwf-fixer-launcher@kilocode.iam.gserviceaccount.com',
+          '100757197578204354553',
+          'kwf-readonly',
+          120
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer',
+          'other@kilocode.iam.gserviceaccount.com',
+          '102614159542622075779',
+          'kwf-readonly',
+          61
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-scanner',
+          'kwf-scanner@kilocode.iam.gserviceaccount.com',
+          '106644449633204944029',
+          'kwf-readonly',
+          61
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-publisher',
+          'kwf-publisher@kilocode.iam.gserviceaccount.com',
+          '105242345012212103847',
+          'kwf-publisher',
+          240,
+          '      contents: write'
+        )
+      )
+    ).toEqual([]);
+    // Past 240 the grant schema itself refuses it, for every identity.
+    expect(
+      PolicySchema.safeParse(
+        parse(
+          gcpPolicy(
+            'kwf-publisher',
+            'kwf-publisher@kilocode.iam.gserviceaccount.com',
+            '105242345012212103847',
+            'kwf-publisher',
+            241,
+            '      contents: write'
+          )
+        )
+      ).success
+    ).toBe(false);
+    // A workload merely named kwf-publisher keeps the 60/hour ceiling.
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-publisher',
+          'other@kilocode.iam.gserviceaccount.com',
+          '105242345012212103847',
+          'kwf-publisher',
+          61,
+          '      contents: write'
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
+  });
+
+  it('pins kilo-kwf-gh-runner to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kilo-kwf-gh-runner']).toEqual({
+      clientId: 'Iv23li0082Ov52Kq90Dt',
+      owner: 'Kilo-Org',
+      slug: 'kilo-kwf-gh-runner',
+      privateKeySecret: 'KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-gh-runner',
+      appId: 6361091,
+      clientId: 'Iv23li0082Ov52Kq90Dt',
+      installationId: 196514838,
+    });
+    expect(MINTING_SECRET_NAMES).toContain('KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY');
+  });
+
+  it('admits kilo-kwf-gh-runner only for production kwf-webhook on Kilo-Org/cloud with actions and organization_self_hosted_runners only', () => {
+    const runnerPolicy = (
+      overrides: {
+        workload?: string;
+        environments?: string;
+        email?: string;
+        subject?: string;
+        installation?: string;
+        repositories?: string;
+        permissions?: string;
+        maxPerHour?: number;
+        extraGrantLines?: string;
+        secrets?: string;
+      } = {}
+    ) => `
+workload: ${overrides.workload ?? 'kwf-webhook'}
+environments: ${overrides.environments ?? '[production]'}
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: ${overrides.email ?? 'kwf-webhook@kilocode.iam.gserviceaccount.com'}
+  subject: '${overrides.subject ?? '106228513654147855689'}'
+secrets: ${overrides.secrets ?? '[]'}
+dynamic:
+  - grant: github-app-token
+    installation: ${overrides.installation ?? 'kilo-kwf-gh-runner'}
+    repositories: ${overrides.repositories ?? '[Kilo-Org/cloud]'}
+    permissions:
+${overrides.permissions ?? '      actions: write\n      organization_self_hosted_runners: write'}
+    maxPerHour: ${String(overrides.maxPerHour ?? 120)}
+${overrides.extraGrantLines ?? ''}`;
+
+    // Happy path: write or read on actions + organization_self_hosted_runners, up to 120/hr.
+    expect(problems(runnerPolicy())).toEqual([]);
+    expect(
+      problems(
+        runnerPolicy({
+          permissions: '      actions: read\n      organization_self_hosted_runners: read',
+        })
+      )
+    ).toEqual([]);
+
+    // Identity pins: wrong workload, service account, subject, or non-production environment.
+    for (const bad of [
+      { workload: 'kwf-publisher' },
+      { email: 'other@kilocode.iam.gserviceaccount.com' },
+      { subject: '105242345012212103847' },
+      { environments: '[development]' },
+      { environments: '[production, development]' },
+    ]) {
+      expect(problems(runnerPolicy(bad))).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is only for the production kwf-webhook gcp-oidc workload`
+      );
+    }
+
+    // A github-oidc workload cannot use kilo-kwf-gh-runner or write organization_self_hosted_runners.
+    const githubAttempt = problems(
+      policy(
+        grant(`    installation: kilo-kwf-gh-runner
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      actions: write
+      organization_self_hosted_runners: write
+    maxPerHour: 4`)
+      )
+    );
+    expect(githubAttempt).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is only for the production kwf-webhook gcp-oidc workload`
+    );
+    expect(githubAttempt).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission organization_self_hosted_runners at write can outlive the token`
+    );
+
+    // Repository pin: strictly Kilo-Org/cloud alone.
+    expect(problems(runnerPolicy({ repositories: '[Kilo-Org/bouncer]' }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is limited to Kilo-Org/cloud`
+    );
+    expect(
+      problems(runnerPolicy({ repositories: '[Kilo-Org/cloud, Kilo-Org/bouncer]' }))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is limited to Kilo-Org/cloud`
+    );
+
+    // Permission cap: every permission other than actions / organization_self_hosted_runners is refused.
+    for (const [name, level] of [
+      ['administration', 'write'],
+      ['contents', 'read'],
+      ['contents', 'write'],
+      ['workflows', 'write'],
+      ['secrets', 'write'],
+    ] as const) {
+      expect(
+        problems(
+          runnerPolicy({
+            permissions: `      actions: write\n      organization_self_hosted_runners: write\n      ${name}: ${level}`,
+          })
+        )
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner holds ${name} at no access only`
+      );
+    }
+
+    // Limits: capped at 120/hr and no maxPerRun on gcp-oidc.
+    expect(problems(runnerPolicy({ maxPerHour: 121 }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy allows at most 120 mints per hour`
+    );
+    expect(problems(runnerPolicy({ extraGrantLines: '    maxPerRun: 2\n' }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy names no run, so it cannot set maxPerRun`
+    );
+
+    // Another installation on kwf-webhook cannot hold write permissions.
+    expect(problems(runnerPolicy({ installation: 'kilo-maintainer', maxPerHour: 60 }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds organization_self_hosted_runners at read only`
+    );
+
+    // Minting key cannot be granted as a bundle secret.
+    expect(problems(runnerPolicy({ secrets: '[KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY]' }))).toContain(
+      'secret KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
   });
 });

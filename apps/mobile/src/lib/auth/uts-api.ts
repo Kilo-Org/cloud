@@ -1,15 +1,19 @@
 import {
+  cloudAgentEntryTicketResource,
+  cloudAgentEntryTicketScopeAndAudience,
+  type CloudAgentEntryTicketTarget,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
+  LATENCY_INGEST_AUDIENCE,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 
 import { currentAuthEpoch } from './auth-epoch';
 import { GATEWAY_SCOPE, LATENCY_INGEST_SCOPE, mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
-import { mobileAccessToken } from './uts-session';
+import { mobileAccessToken, type MobileAccessTokenOptions, mobileUtsTicket } from './uts-session';
 
 /** The origin the selected environment registers for `audience`, or null when it names none. */
 function originOf(audience: string): string {
@@ -30,8 +34,14 @@ export function kiloApiOrigin(): string {
  * API. Every REST route the app calls on that origin takes the same bearer family the tRPC link
  * uses, so a request and its scope stay together.
  */
-export function kiloApiAccessToken(scope: string, epoch = currentAuthEpoch()): Promise<string> {
-  return mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch);
+export function kiloApiAccessToken(
+  scope: string,
+  epoch = currentAuthEpoch(),
+  options?: MobileAccessTokenOptions
+): Promise<string> {
+  return options === undefined
+    ? mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch)
+    : mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch, options);
 }
 
 /** The Kilo tools server's resource identifier in the selected environment. */
@@ -53,7 +63,26 @@ export function kiloMcpAccessToken(epoch = currentAuthEpoch()): Promise<string> 
  * Worker verifies this scope, so a Kilo API identity token would be refused.
  */
 export function latencyIngestAccessToken(epoch = currentAuthEpoch()): Promise<string> {
-  return mobileAccessToken(LATENCY_INGEST_SCOPE, originOf('latency-ingest'), epoch);
+  return mobileAccessToken(LATENCY_INGEST_SCOPE, originOf(LATENCY_INGEST_AUDIENCE), epoch);
+}
+
+/**
+ * A one-time Cloud Agent entry ticket for exactly `target`, minted at UTS from the app's grant:
+ * the Worker redeems it for that one session stream or PTY. `organizationId` names the
+ * organization that owns the session; absent for a personal session.
+ */
+export function cloudAgentEntryTicket(
+  target: CloudAgentEntryTicketTarget,
+  organizationId?: string,
+  epoch = currentAuthEpoch()
+): Promise<{ ticket: string; expiresAt: number }> {
+  return mobileUtsTicket({
+    purpose: target.purpose,
+    audience: cloudAgentEntryTicketScopeAndAudience(target.purpose).audience,
+    resourceId: cloudAgentEntryTicketResource(target),
+    organizationId,
+    epoch,
+  });
 }
 
 /** The AI gateway origin the selected environment registers. */

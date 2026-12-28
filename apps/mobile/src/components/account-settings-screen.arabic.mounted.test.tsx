@@ -22,6 +22,7 @@ const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({
   View: 'View',
 }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
 }));
@@ -40,6 +41,7 @@ vi.mock('@/components/ui/icons', () => ({
   Lock: 'Lock',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
+  Terminal: 'Terminal',
   UserRound: 'UserRound',
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -65,6 +67,7 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
 vi.mock('@/lib/picker-bridge', () => ({
   setLanguagePickerBridge,
 }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff: vi.fn() }));
 vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   useTrustedHosts: () => ({ trustedHosts: [], hasLoaded: true }),
 }));

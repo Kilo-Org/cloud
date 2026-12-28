@@ -1,17 +1,26 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { withLogTags } from '../../logger.js';
-import { resolveWorkspacePreviewTarget } from '../../preview/workspace-target.js';
+import {
+  requireCurrentWorkspaceAccess,
+  resolveWorkspacePreviewSandbox,
+} from '../../preview/workspace-target.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { ListPreviewServicesOutputSchema } from '../../shared/preview-services.js';
 import { previewTargetSchema } from '../../shared/preview-target.js';
 import { protectedProcedure } from '../auth.js';
+import {
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id.js';
 
 const previewServicesInputSchema = z.intersection(
   previewTargetSchema,
-  z.object({ organizationId: z.uuid().optional() })
+  z.object({ organizationId: canonicalOrganizationUuidSchema.optional() })
 );
 
 export const listPreviewServices = protectedProcedure
@@ -21,11 +30,11 @@ export const listPreviewServices = protectedProcedure
     withLogTags({ source: 'listPreviewServices' }, async () => {
       // A forwarded UTS grant's signed tenant is authoritative: an explicit organization that
       // differs from it is refused before any lookup, and every lookup below uses the verified one.
-      const verifiedOrganizationId = ctx.utsSessionReaderOrganizationId;
+      const verifiedOrganizationId = expectedSessionOrganizationId(ctx);
       if (
         verifiedOrganizationId !== undefined &&
         input.organizationId !== undefined &&
-        input.organizationId !== verifiedOrganizationId
+        !sameOrganizationId(input.organizationId, verifiedOrganizationId)
       ) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -37,7 +46,7 @@ export const listPreviewServices = protectedProcedure
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: input.cloudAgentSessionId,
-          expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+          expectedOrganizationId: verifiedOrganizationId,
         });
         return getSandboxSessionStub(
           ctx.env,
@@ -46,22 +55,33 @@ export const listPreviewServices = protectedProcedure
         ).listPreviewServices();
       }
 
-      const organizationId = verifiedOrganizationId ?? input.organizationId ?? null;
-      const target = await resolveWorkspacePreviewTarget({
+      const organizationId =
+        verifiedOrganizationId === undefined
+          ? (input.organizationId ?? null)
+          : verifiedOrganizationId;
+      // Workspace ownership is proved before SSO, so an outsider learns only that access is
+      // denied and never whether an arbitrary organization requires SSO. The resolved
+      // workspace's organization decides the SSO policy, before any sandbox metadata is read.
+      const workspace = await requireCurrentWorkspaceAccess({
         env: ctx.env,
         kiloUserId: ctx.userId,
         worktreeId: input.worktreeId,
         expectedOrganizationId: organizationId,
       });
-      if (target.status === 'ok') {
-        return getSandboxControlStub(ctx.env, target.coordinates.logicalSandboxId).previewServices({
-          ownerId: ctx.userId,
-          organizationId,
-          scopeId: input.worktreeId,
-        });
+      await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
+      const resolved = await resolveWorkspacePreviewSandbox({
+        env: ctx.env,
+        kiloUserId: ctx.userId,
+        worktreeId: input.worktreeId,
+        expectedOrganizationId: organizationId,
+        workspace,
+      });
+      if (resolved.status === 'ok') {
+        return getSandboxControlStub(ctx.env, resolved.sandboxId).previewServices(resolved.scope);
       }
-      if (target.status === 'not_ready') return { services: [], status: 'not_ready' as const };
-      if (target.status === 'not_running') return { services: [], status: 'not_running' as const };
+      if (resolved.status === 'not_ready') return { services: [], status: 'not_ready' as const };
+      if (resolved.status === 'not_running')
+        return { services: [], status: 'not_running' as const };
       return { services: [], status: 'unsupported' as const };
     })
   );

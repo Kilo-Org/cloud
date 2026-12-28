@@ -1,7 +1,9 @@
+import { type StsBrokerEnv } from './secrets';
 import {
+  BENCHMARK_CLASSIFIER_WINNER_PATH,
+  BENCHMARK_ROUTING_TABLE_PATH,
   BenchmarkRoutingTableResponseSchema,
   ClassifierWinnerResponseSchema,
-  CustomRouterBenchmarkContextSchema,
   CustomRouterTableVersionResponseSchema,
   CustomRoutingTableResponseSchema,
   CUSTOM_ROUTER_TABLE_PATH,
@@ -9,22 +11,18 @@ import {
   CUSTOM_ROUTER_TABLE_VERSION_PATH,
   CustomRouterEpochResponseSchema,
   DEFAULT_AUTO_ROUTER,
-  customRouterEntryKey,
   type AutoRouter,
   type ClassifierWinner,
   type CustomRouterBenchmarkContext,
-  type CustomRouterDefinition,
   type CustomRoutingTable,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import type { BundleBinding } from '@kilocode/secrets-client';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
 } from '@kilocode/sts-contracts';
-import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { internalAuthorization } from './internal-authorization';
 
 /**
@@ -34,10 +32,11 @@ import { internalAuthorization } from './internal-authorization';
  * service tokens on those routes in every environment, so each edge sends its scoped token over
  * the `STS` binding; no shared-secret arm exists.
  */
-export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> & {
-  /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
-  STS?: MintBinding & BundleBinding;
-};
+export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> &
+  StsBrokerEnv & {
+    /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
+    STS?: MintBinding & BundleBinding;
+  };
 
 function fetchBenchmark(
   env: BenchmarkEnv,
@@ -85,18 +84,28 @@ async function fetchBenchmarkJson(
   return res.json();
 }
 
+export type RoutingTableOriginRead = {
+  /** Consumer-validated projection for this build (unknown taxonomy entries removed). */
+  table: RoutingTable;
+  /**
+   * The origin table exactly as served, including routes and complexity labels
+   * this build does not recognize. Shared caches must persist this representation.
+   */
+  rawTable: RoutingTable;
+};
+
 // The two cached origin reads below are loaded through `ttlCached` (routing-table.ts,
 // classifier-config.ts) on the `/decide` path. Their caches hand the loader the invocation's
 // `ctx`, so a token renewal or a bundle revalidation runs under its `waitUntil`.
-export async function fetchRoutingTableFromOrigin(
+export async function fetchRoutingTableOriginRead(
   env: BenchmarkEnv,
   router: AutoRouter = DEFAULT_AUTO_ROUTER,
   ctx?: SecretsExecutionContext
-): Promise<RoutingTable | null> {
+): Promise<RoutingTableOriginRead | null> {
   const path =
     router === DEFAULT_AUTO_ROUTER
-      ? '/admin/routing-table'
-      : `/admin/routing-table?router=${router}`;
+      ? BENCHMARK_ROUTING_TABLE_PATH
+      : `${BENCHMARK_ROUTING_TABLE_PATH}?router=${router}`;
   const body = await fetchBenchmarkJson(env, path, undefined, ctx);
   const parsed = BenchmarkRoutingTableResponseSchema.safeParse(body);
   if (!parsed.success) {
@@ -104,14 +113,27 @@ export async function fetchRoutingTableFromOrigin(
       `benchmark routing-table response invalid: ${parsed.error.issues[0]?.message ?? 'unknown'}`
     );
   }
-  return parsed.data.table;
+  if (parsed.data.table === null) return null;
+  return {
+    table: parsed.data.table,
+    rawTable: (body as { table: RoutingTable }).table,
+  };
+}
+
+export async function fetchRoutingTableFromOrigin(
+  env: BenchmarkEnv,
+  router: AutoRouter = DEFAULT_AUTO_ROUTER,
+  ctx?: SecretsExecutionContext
+): Promise<RoutingTable | null> {
+  const read = await fetchRoutingTableOriginRead(env, router, ctx);
+  return read?.table ?? null;
 }
 
 export async function fetchClassifierWinnerFromOrigin(
   env: BenchmarkEnv,
   ctx?: SecretsExecutionContext
 ): Promise<ClassifierWinner | null> {
-  const body = await fetchBenchmarkJson(env, '/admin/classifier-winner', undefined, ctx);
+  const body = await fetchBenchmarkJson(env, BENCHMARK_CLASSIFIER_WINNER_PATH, undefined, ctx);
   const parsed = ClassifierWinnerResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new Error(
@@ -119,22 +141,6 @@ export async function fetchClassifierWinnerFromOrigin(
     );
   }
   return parsed.data.winner;
-}
-
-// The platform key serves gateway models except Kilo-stored direct-BYOK IDs; the owner's CLI
-// measures those and every client entry (ADR 0005).
-export function customRouterBenchmarkContext(
-  router: CustomRouterDefinition
-): CustomRouterBenchmarkContext {
-  return CustomRouterBenchmarkContextSchema.parse({
-    ownerType: router.ownerType,
-    ownerId: router.ownerId,
-    baseRouter: router.baseRouter,
-    entries: router.entries,
-    clientEvalEntryKeys: router.entries
-      .filter(entry => entry.kind === 'client' || isDirectByokModelId(entry.model))
-      .map(customRouterEntryKey),
-  });
 }
 
 /**

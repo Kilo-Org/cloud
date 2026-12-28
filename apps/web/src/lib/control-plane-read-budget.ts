@@ -22,6 +22,17 @@ const RESPONSE_SLACK_MS = 2_000;
  */
 export type ControlPlaneReadClock = { controlPlaneStartedAt?: number; trpcPath?: string };
 
+/**
+ * What remains of the mobile procedure budget for one read, or null for a
+ * caller with no mobile budget (web, CLI, tests). Resolvers that hand a
+ * deadline to an outbound call use the same value {@link
+ * withControlPlaneReadBudget} hands the read, so the transport's cutoff and
+ * the read's abort signal describe one window.
+ */
+export function controlPlaneReadBudgetMs(clock: ControlPlaneReadClock): number | null {
+  return remainingBudgetMs(clock);
+}
+
 export type ControlPlaneReadBudgetOptions<TResult> = {
   /** The procedure context (`ctx`); only the budget clock and path are read. */
   clock: ControlPlaneReadClock;
@@ -29,6 +40,13 @@ export type ControlPlaneReadBudgetOptions<TResult> = {
   message: string;
   /** The read. A fetch forwards `signal`; a database read can ignore it. */
   read: (signal: AbortSignal) => Promise<TResult>;
+  /**
+   * Deadline for a caller with no mobile procedure budget (web, CLI, tests).
+   * When set, those callers are bounded by this value through the same typed
+   * retryable answer and structured expiry line as a mobile budget; when
+   * omitted they stay untouched.
+   */
+  fallbackTimeoutMs?: number;
 };
 
 /** Where the read was when the budget ran out. */
@@ -61,11 +79,15 @@ function remainingBudgetMs(clock: ControlPlaneReadClock): number | null {
  *
  * Each expiry writes one line (`control_plane_read_budget_exceeded`) with the
  * phase, the budget the read was granted (`remainingBudgetMs`), the elapsed
- * time from the shared budget start (`elapsedMs`), and the procedure path, so
- * expiries stay countable once Sentry stops reporting them.
+ * time since the shared budget or fallback deadline started (`elapsedMs`), and
+ * the procedure path, so expiries stay countable once Sentry stops reporting
+ * them.
  *
- * Web and CLI callers are returned untouched — they have no such budget and may
- * legitimately wait for a slow read.
+ * Web and CLI callers are returned untouched when no `fallbackTimeoutMs` is
+ * given — they have no such budget and may legitimately wait for a slow read.
+ * With `fallbackTimeoutMs`, those callers get the same deadline answer and
+ * expiry line so a slow read is still a counted, retryable outcome rather than
+ * an unclassified failure.
  *
  * The deadline only settles this promise; a read that ignores `signal` keeps
  * running to its own end. That is the same trade the procedure budget makes and
@@ -75,12 +97,17 @@ export async function withControlPlaneReadBudget<TResult>({
   clock,
   message,
   read,
+  fallbackTimeoutMs,
 }: ControlPlaneReadBudgetOptions<TResult>): Promise<TResult> {
-  const budgetMs = remainingBudgetMs(clock);
-  if (budgetMs === null) return read(new AbortController().signal);
+  const remainingMs = remainingBudgetMs(clock);
+  if (remainingMs === null && fallbackTimeoutMs === undefined) {
+    return read(new AbortController().signal);
+  }
+  const budgetMs = remainingMs ?? fallbackTimeoutMs ?? 0;
+  const clockStart = clock.controlPlaneStartedAt ?? performance.now();
 
   if (budgetMs <= 0) {
-    logReadBudgetExceeded({ clock, phase: 'before_read', budgetMs });
+    logReadBudgetExceeded({ clock, phase: 'before_read', budgetMs, clockStart });
     throw new ControlPlaneReadBudgetExceededError(message);
   }
 
@@ -88,7 +115,7 @@ export async function withControlPlaneReadBudget<TResult>({
     return await withDeadline(budgetMs, signal => read(signal));
   } catch (error) {
     if (error instanceof RequestDeadlineError) {
-      logReadBudgetExceeded({ clock, phase: 'during_read', budgetMs });
+      logReadBudgetExceeded({ clock, phase: 'during_read', budgetMs, clockStart });
       throw new ControlPlaneReadBudgetExceededError(message, error);
     }
     throw error;
@@ -99,25 +126,25 @@ export async function withControlPlaneReadBudget<TResult>({
  * One line per expiry. `remainingBudgetMs` is what the read was granted: a
  * value at or below zero means the shared window was already spent when the
  * read would have started. `elapsedMs` is the time since the shared request
- * budget started. The two fields say where the read was when the window closed;
- * they do not attribute that time to any procedure, because tRPC runs the calls
- * of one batch concurrently under one clock. No input, user or header value is
- * read.
+ * budget started, or since the fallback deadline started for a caller without
+ * a mobile budget. The two fields say where the read was when the window
+ * closed; they do not attribute that time to any procedure, because tRPC runs
+ * the calls of one batch concurrently under one clock. No input, user or
+ * header value is read.
  */
 function logReadBudgetExceeded({
   clock,
   phase,
   budgetMs,
+  clockStart,
 }: {
   clock: ControlPlaneReadClock;
   phase: ReadBudgetPhase;
   budgetMs: number;
+  clockStart: number;
 }): void {
   try {
-    const elapsedMs =
-      clock.controlPlaneStartedAt === undefined
-        ? 0
-        : performance.now() - clock.controlPlaneStartedAt;
+    const elapsedMs = performance.now() - clockStart;
     console.log(
       JSON.stringify({
         type: 'control_plane_read_budget_exceeded',

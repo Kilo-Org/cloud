@@ -1,10 +1,10 @@
 import { AudioModule, AudioQuality, RecordingPresets, setAudioModeAsync } from 'expo-audio';
 import { File } from 'expo-file-system';
-import * as SecureStore from '@/lib/auth/secure-store';
 
 import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { fetchTranscriptionModels } from '@/lib/hooks/use-transcription-models';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { readOrganizationSelection } from '@/lib/organization-selection-storage';
+import { ProtectedDataUnavailableError } from '@/lib/protected-data';
 
 import { createGatewayVoiceInputEngine, type GatewayRecorder } from './gateway-voice-input-engine';
 import { persistFirstTranscriptionModel } from './gateway-transcription-model-selection';
@@ -18,8 +18,8 @@ const HIGH_QUALITY = RecordingPresets.HIGH_QUALITY;
 
 /** The organization scope the voice flow reads and uploads under; null is personal. */
 async function readStoredOrganizationId(): Promise<string | null> {
-  const value = await SecureStore.getItemAsync(ORGANIZATION_STORAGE_KEY);
-  return value;
+  const selection = await readOrganizationSelection();
+  return selection.kind === 'organization' ? selection.organizationId : null;
 }
 
 /**
@@ -118,7 +118,12 @@ export const gatewayVoiceInputNative = createGatewayVoiceInputEngine({
   readAuthToken: async () => {
     try {
       return await gatewayAccessToken();
-    } catch {
+    } catch (error) {
+      // A locked keychain is not a signed-out account: let the engine report a retryable client
+      // failure instead of prompting the person to sign in.
+      if (error instanceof ProtectedDataUnavailableError) {
+        throw error;
+      }
       return null;
     }
   },

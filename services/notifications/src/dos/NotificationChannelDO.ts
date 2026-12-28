@@ -1,56 +1,67 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { pushRegistrationVersionSql } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
   androidChannelIdForPushData,
   androidChannelIdForPushDataToAppVersion,
-  genericPushContentForPushData,
   iosInterruptionLevelForPushData,
   iosMutableContentForPushData,
-  localizedPushParams,
   pushBodyCatalogKey,
   pushTitleCatalogKey,
-  resolvePushLocale,
-  translatePush,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type NotificationPreviews,
 } from '@kilocode/notifications';
-import { eq, inArray } from 'drizzle-orm';
+import {
+  genericPushContentForPushData,
+  localizedPushParams,
+  resolvePushLocale,
+  translatePush,
+} from '@kilocode/notifications/i18n';
+import { eq } from 'drizzle-orm';
 
-import { skipProviderPush } from '../lib/push-gate';
 import { isPushSinkEnabled } from '../lib/push-sink';
-import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
+import type {
+  ExpoPushMessage,
+  ReceiptCheckMessage,
+  SendResult,
+  TicketTokenPair,
+} from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
+import { deleteStalePushRegistrations, type StalePushRegistration } from '../lib/stale-push-tokens';
 import { glanceableDeliveryDeps } from '../lib/glanceable-delivery-deps';
 import { deliverableRows, utsGrantLiveness } from '../lib/delivery-grants';
 import {
   foldPendingGlanceableRefreshDeadline,
   flushDueGlanceableRefreshesSafely,
-  reclaimUndeliverableGlanceableRefreshesSafely,
   refreshGlanceableSnapshot,
 } from '../lib/glanceable-refresh';
 import { expoPushExtrasForPushData } from '../lib/push-message-extras';
-import { agentBriefingDispatchGate, pushIdempotencyTtlMs } from '../lib/agent-briefing-push';
+import { agentBriefingDispatchGate } from '../lib/agent-briefing-push';
+import {
+  ORDINARY_PUSH_IDEMPOTENCY_TTL_MS,
+  PUSH_IDEMPOTENCY_STORAGE_PREFIX,
+  pushIdempotencyStorageKey,
+  pushIdempotencyTtlMs,
+} from '../lib/push-idempotency';
 import { recordNotificationHistory } from '../lib/notification-history';
 import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
+import {
+  DISPATCH_ERROR_MESSAGES,
+  formatAcceptedBookkeepingFailedError,
+  formatExpoTicketRejectedError,
+} from '../lib/dispatch-error';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
-
-type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send
-// bookkeeping may be retried. Terminal stages make later attempts duplicates;
-// `push_disabled` records a dispatch the staging push gate stopped before Expo.
+// bookkeeping may be retried. Terminal stages make later attempts duplicates.
 type TerminalIdemRecord = {
-  stage:
-    | 'pending'
-    | 'delivered'
-    | 'suppressed'
-    | 'suppressed_rate_limit'
-    | 'no_tokens'
-    | 'push_disabled'
-    | 'failed';
+  stage: 'pending' | 'delivered' | 'suppressed' | 'suppressed_rate_limit' | 'no_tokens' | 'failed';
   ts: number;
 };
 
@@ -59,6 +70,8 @@ type AcceptedDeliveryIdemRecord = {
   ts: number;
   ticketTokenPairs: TicketTokenPair[];
   staleTokens: string[];
+  /** Versioned stale registrations; absent on records written before versioning. */
+  staleRegistrations?: StalePushRegistration[];
   finalStage: 'delivered' | 'failed';
 };
 
@@ -71,17 +84,18 @@ type RateLimitRecord = {
   timestamps: number[];
 };
 
-const IDEM_PREFIX = 'idem:';
+const IDEM_PREFIX = PUSH_IDEMPOTENCY_STORAGE_PREFIX;
 const BUCKET_PREFIX = 'bucket:';
 const RL_PREFIX = 'rl:';
 const TOTAL_KEY = 'total';
-const IDEM_TTL_MS = 60 * 60 * 1000; // 1 hour
 /** How long an alarm sweep waits before retrying work a transient failure left undone. */
 const RETRY_AFTER_MS = 30_000;
 /** `storage.delete(keys)` and `put(entries)` accept at most this many entries per call. */
 const STORAGE_BATCH_SIZE = 128;
 /** A retryable dispatch failure: UTS could not say whether a stamped token's grant is live. */
 const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
+/** A prepared hold masks the grant: retry, never a terminal marker, so push resumes after it. */
+const GRANTS_HELD_ERROR = 'Delivery grant masked by a prepared authority hold';
 
 /**
  * The marker a Stage 2/3a migration left in this object's storage. Nothing
@@ -120,10 +134,6 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     organizationId: string | null;
     approvalChanged?: boolean;
   }): Promise<void> {
-    // Staging push gate: a refresh exists only to reach devices, so a gated
-    // deployment writes no refresh state and reads no snapshot, database row
-    // or credential. The adapter gates below stay as a second line.
-    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const { userId, organizationId, approvalChanged } = params;
     // A thrown error leaves this Durable Object as an exported exception record:
     // only the fixed label crosses, never a database message with its params.
@@ -155,7 +165,7 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     //    user serialize on this instance. Retryable send failures leave the
     //    record at `pending` so upstream can retry the send without
     //    re-incrementing the badge.
-    const idemKey = `${IDEM_PREFIX}${input.idempotencyKey}`;
+    const idemKey = pushIdempotencyStorageKey(input.idempotencyKey);
     const existing = await this.ctx.storage.get<IdemRecord>(idemKey);
     if (existing?.stage === 'accepted') {
       const bookkeepingError = await this.completeAcceptedDelivery(idemKey, existing);
@@ -170,27 +180,11 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
       existing?.stage === 'suppressed' ||
       existing?.stage === 'suppressed_rate_limit' ||
       existing?.stage === 'no_tokens' ||
-      existing?.stage === 'push_disabled' ||
       existing?.stage === 'failed'
     ) {
       return { kind: 'duplicate' };
     }
     const isRetry = existing?.stage === 'pending';
-
-    // Staging push gate (`lib/push-gate.ts`), before presence, the rate limit
-    // and any database client: a gated deployment calls no presence service,
-    // reads no token and never reaches the local sink or Expo. An optional
-    // badge still applies exactly once, as below. Recorded as `push_disabled`
-    // and terminal like `no_tokens`, the outcome it reports, so a replay
-    // answers `duplicate`; never `failed`, so no caller retries it, and never
-    // `delivered`.
-    if (skipProviderPush(this.env, 'expo_push')) {
-      if (input.badge && !isRetry) await this.applyBadgeOnce(idemKey, input.badge);
-      const ts = Date.now();
-      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'push_disabled', ts });
-      await this.ensureCleanupAlarm(ts);
-      return { kind: 'no_tokens' };
-    }
 
     // 2. Presence
     if (input.presenceContext) {
@@ -255,10 +249,12 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     const tokenRows = await withDiagnosticStage('push_token_lookup', () =>
       db
         .select({
+          id: user_push_tokens.id,
           token: user_push_tokens.token,
           app_version: user_push_tokens.app_version,
           locale: user_push_tokens.locale,
           utsSid: user_push_tokens.uts_sid,
+          updatedAt: pushRegistrationVersionSql,
         })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))
@@ -273,6 +269,7 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     // answer. A dispatch that then sends nothing stays retryable: no terminal
     // marker, so a replay after UTS recovers can still send it.
     let grantsUnknown = listed.unknown;
+    let grantsHeld = listed.held;
 
     // Preview mode + notification kind routing. Resolved before the sink
     // branch so the sink log can record them (both are non-content). Fail
@@ -293,19 +290,22 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     const pushExtras = await expoPushExtrasForPushData(input.push.data, input.userId);
     const interruptionLevel = iosInterruptionLevelForPushData(input.push.data);
     const mutableContent = iosMutableContentForPushData(input.push.data);
-    let previews: 'generic' | 'full' = 'generic';
+    let previews: NotificationPreviews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     try {
       const [prefRow] = await db
         .select({ notification_previews: user_notification_preferences.notification_previews })
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, input.userId));
-      previews = prefRow?.notification_previews ?? 'generic';
+      previews =
+        prefRow?.notification_previews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     } catch {
-      previews = 'generic';
+      previews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     }
 
     if (tokens.length === 0) {
       if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
+      // A hold clears on its own: leave no terminal marker and retire no token.
+      if (grantsHeld) return { kind: 'failed', error: GRANTS_HELD_ERROR };
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
       await this.ensureCleanupAlarm(ts);
@@ -363,7 +363,10 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
 
       let title: string;
       let body: string;
-      if (previews === 'generic' || input.push.data.type === 'agent_briefing') {
+      if (
+        previews === NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews ||
+        input.push.data.type === 'agent_briefing'
+      ) {
         ({ title, body } = genericPushContentForPushData(input.push.data, resolvedLocale));
       } else if (input.push.i18nKey !== undefined) {
         // Per-token translation of the system copy. User-authored fields
@@ -479,6 +482,7 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
         liveness
       );
       if (checked.unknown) grantsUnknown = true;
+      if (checked.held) grantsHeld = true;
       admission.ran = true;
       if (checked.rows.length > 0) admission.admitted = true;
       return checked.rows.map(row => row.message);
@@ -505,19 +509,29 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     }
 
     if (result.ticketTokenPairs.length > 0) {
-      const plural = result.ticketErrors.length === 1 ? '' : 's';
       const deliveryOutcome: DispatchPushOutcome =
         result.ticketErrors.length > 0
           ? {
               kind: 'failed',
-              error: `Expo rejected ${result.ticketErrors.length} push ticket${plural}`,
+              error: formatExpoTicketRejectedError(result.ticketErrors.length),
             }
           : { kind: 'delivered', tokenCount: result.ticketTokenPairs.length };
       const acceptedDelivery = {
         stage: 'accepted',
         ts: Date.now(),
-        ticketTokenPairs: result.ticketTokenPairs,
+        ticketTokenPairs: result.ticketTokenPairs.map(pair => {
+          const row = grantOf.get(pair.token);
+          return row === undefined
+            ? pair
+            : { ...pair, registrationId: row.id, registrationUpdatedAt: row.updatedAt };
+        }),
         staleTokens: result.staleTokens,
+        staleRegistrations: result.staleTokens.flatMap(token => {
+          const row = grantOf.get(token);
+          return row === undefined
+            ? []
+            : [{ token, registrationId: row.id, registrationUpdatedAt: row.updatedAt }];
+        }),
         finalStage: result.ticketErrors.length > 0 ? 'failed' : 'delivered',
       } satisfies AcceptedDeliveryIdemRecord;
 
@@ -547,13 +561,23 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
 
     if (result.staleTokens.length > 0) {
       await withDiagnosticStage('stale_push_token_cleanup', () =>
-        db.delete(user_push_tokens).where(inArray(user_push_tokens.token, result.staleTokens))
+        deleteStalePushRegistrations(
+          db,
+          result.staleTokens.flatMap(token => {
+            const row = grantOf.get(token);
+            return row === undefined
+              ? [{ token }]
+              : [{ token, registrationId: row.id, registrationUpdatedAt: row.updatedAt }];
+          })
+        )
       );
     }
 
     // Nothing was accepted, so a replay cannot repeat a push; a token skipped
-    // only because UTS could not answer may still be sent by it.
+    // only because UTS could not answer may still be sent by it. A grant a
+    // prepared hold masks resumes after the abort the same way, with no marker.
     if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
+    if (grantsHeld) return { kind: 'failed', error: GRANTS_HELD_ERROR };
 
     if (result.ticketErrors.length > 0) {
       const isTerminalFailure = result.ticketErrors.every(ticketError => !ticketError.retryable);
@@ -563,10 +587,9 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
         await this.ensureCleanupAlarm(ts);
       }
 
-      const plural = result.ticketErrors.length === 1 ? '' : 's';
       return {
         kind: 'failed',
-        error: `Expo rejected ${result.ticketErrors.length} push ticket${plural}`,
+        error: formatExpoTicketRejectedError(result.ticketErrors.length),
       };
     }
 
@@ -591,7 +614,7 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
       tokenCount: tokens.length,
       hasBadge: input.badge !== null,
     });
-    return { kind: 'failed', error: 'Expo returned no classified push ticket outcomes' };
+    return { kind: 'failed', error: DISPATCH_ERROR_MESSAGES.unclassifiedTicketOutcome };
   }
 
   private async completeAcceptedDelivery(
@@ -599,20 +622,15 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     record: AcceptedDeliveryIdemRecord,
     db?: ReturnType<typeof getWorkerDb>
   ): Promise<string | null> {
-    // An acceptance recorded before the staging push gate closed settles from
-    // Durable Object storage alone: its stale-token cleanup and receipt check
-    // would reach the database, the queue and then Expo, so neither runs and
-    // no database client is created. The open path resolves the client where
-    // the former default argument did, before the `try`.
-    const gated = skipProviderPush(this.env, 'accepted_bookkeeping');
-    const workerDb = gated ? null : (db ?? getWorkerDb(this.env.HYPERDRIVE.connectionString));
+    const workerDb = db ?? getWorkerDb(this.env.HYPERDRIVE.connectionString);
     try {
       if (workerDb !== null) {
         if (record.staleTokens.length > 0) {
           await withDiagnosticStage('stale_push_token_cleanup', () =>
-            workerDb
-              .delete(user_push_tokens)
-              .where(inArray(user_push_tokens.token, record.staleTokens))
+            deleteStalePushRegistrations(
+              workerDb,
+              record.staleRegistrations ?? record.staleTokens.map(token => ({ token }))
+            )
           );
         }
 
@@ -634,14 +652,16 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     } catch (error) {
       // The fixed prefix is what `classifyDispatchError` reports; the rest is a
       // bounded label, never the database or queue message.
-      return `Accepted push bookkeeping failed: ${toDiagnosticError('accepted_bookkeeping', error).message}`;
+      return formatAcceptedBookkeepingFailedError(
+        toDiagnosticError('accepted_bookkeeping', error).message
+      );
     }
   }
 
   private async requestAcceptedBookkeepingRepair(): Promise<void> {
     const repairAt = Date.now() + RETRY_AFTER_MS;
     const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null || currentAlarm > repairAt) {
+    if (shouldReplaceAlarm(currentAlarm, repairAt)) {
       await this.ctx.storage.setAlarm(repairAt);
     }
   }
@@ -696,19 +716,10 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     // safely: a failure inside it must not skip the idem/rate-limit GC below,
     // which is storage reclamation. The fold re-reads the pending deadlines, so
     // a failed flush still reschedules the trailing delivery.
-    //
-    // Under the staging push gate nothing is flushed and no due time re-arms
-    // the alarm: a record still worth delivering stays for the push path once
-    // the gate reopens, an expired one is reclaimed, and the alarm comes back
-    // once, at the earliest remaining expiry. A gated refresh writes no new
-    // record, so there is nothing to fold in again at the end.
-    const glanceableGated = skipProviderPush(this.env, 'glanceable_refresh');
-    const glanceableAlarmAt = glanceableGated
-      ? await reclaimUndeliverableGlanceableRefreshesSafely(this.ctx.storage)
-      : await flushDueGlanceableRefreshesSafely(
-          this.ctx.storage,
-          glanceableDeliveryDeps(this.env, this.ctx)
-        );
+    const glanceableAlarmAt = await flushDueGlanceableRefreshesSafely(
+      this.ctx.storage,
+      glanceableDeliveryDeps(this.env, this.ctx)
+    );
     let nextAlarmAt: number | undefined;
     const requestAlarmAtOrBefore = (deadline: number) => {
       if (nextAlarmAt === undefined || deadline < nextAlarmAt) {
@@ -762,9 +773,7 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     // A deferral can land during the awaits above. Fold the pending deadline in
     // again rather than trusting the flush's earlier capture, so the final
     // setAlarm cannot overwrite it and delay the trailing delivery.
-    const alarmAt = glanceableGated
-      ? nextAlarmAt
-      : await foldPendingGlanceableRefreshDeadline(this.ctx.storage, nextAlarmAt);
+    const alarmAt = await foldPendingGlanceableRefreshDeadline(this.ctx.storage, nextAlarmAt);
     if (alarmAt !== undefined) {
       await this.ctx.storage.setAlarm(alarmAt);
       return;
@@ -783,14 +792,16 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     }
   }
 
-  // Schedule cleanup `IDEM_TTL_MS` from `refTs` only if no alarm is pending.
+  // Schedule ordinary cleanup `ORDINARY_PUSH_IDEMPOTENCY_TTL_MS` from `refTs`
+  // only if no alarm is pending.
   // `setAlarm` replaces any existing alarm; calling it unconditionally would
   // push cleanup forward indefinitely on a busy user. The alarm sweep
   // (`alarm()`) reschedules to the earliest unexpired record across both
   // `idem:` and `rl:` prefixes.
   private async ensureCleanupAlarm(refTs: number): Promise<void> {
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(refTs + IDEM_TTL_MS);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || isStalePastAlarm(current)) {
+      await this.ctx.storage.setAlarm(refTs + ORDINARY_PUSH_IDEMPOTENCY_TTL_MS);
     }
   }
 

@@ -44,6 +44,7 @@ vi.mock('react-native-reanimated', () => ({
   LinearTransition: { duration: (ms: number) => ({ __linearTransition: ms }) },
 }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/icons', () => ({
   AlertTriangle: 'AlertTriangle',
   CheckCircle2: 'CheckCircle2',
@@ -253,6 +254,137 @@ describe('PrReviewChecksSection collapsed status rows', () => {
 
     expect(groupRows(renderer)).toHaveLength(0);
     expect(texts(renderer, 'prReview.checks.noChecksReported')).toHaveLength(1);
+  });
+});
+
+describe('PrReviewChecksSection check row tones', () => {
+  it('styles every expanded row with the icon, color and spinner of its status group', () => {
+    query.data = {
+      checkRuns: [
+        {
+          name: 'Passed',
+          status: 'completed',
+          conclusion: 'success',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Failed',
+          status: 'completed',
+          conclusion: 'failure',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Cancelled',
+          status: 'completed',
+          conclusion: 'cancelled',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Stale',
+          status: 'completed',
+          conclusion: 'stale',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Timed out',
+          status: 'completed',
+          conclusion: 'timed_out',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Action required',
+          status: 'completed',
+          conclusion: 'action_required',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Errored',
+          status: 'completed',
+          conclusion: 'error',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Running',
+          status: 'in_progress',
+          conclusion: null,
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Queued',
+          status: 'queued',
+          conclusion: null,
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Unmapped',
+          status: 'completed',
+          conclusion: 'something-else',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'No conclusion',
+          status: 'completed',
+          conclusion: null,
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Skipped',
+          status: 'completed',
+          conclusion: 'skipped',
+          appName: null,
+          detailsUrl: null,
+        },
+        {
+          name: 'Neutral',
+          status: 'completed',
+          conclusion: 'neutral',
+          appName: null,
+          detailsUrl: null,
+        },
+      ],
+      rollup: { total: 13, success: 1, failure: 6, pending: 4, skipped: 2 },
+    };
+    const renderer = mountSection();
+
+    pressGroupRow(renderer, '1 passed');
+    pressGroupRow(renderer, '6 failed');
+    pressGroupRow(renderer, '4 pending');
+    pressGroupRow(renderer, '2 skipped');
+
+    const tones = {
+      success: { icon: 'CheckCircle2', color: 'green', spinning: false },
+      failure: { icon: 'XCircle', color: 'red', spinning: false },
+      pending: { icon: 'Loader2', color: 'gray', spinning: true },
+      skipped: { icon: 'MinusCircle', color: 'gray', spinning: false },
+    } as const;
+    // Ordered by group: each header icon followed by one icon per expanded child.
+    const rendered = spinningIcons(renderer).map(node => ({
+      icon: node.props.icon,
+      color: node.props.color,
+      spinning: node.props.spinning,
+    }));
+    const expected = [
+      tones.success,
+      tones.success,
+      tones.failure,
+      ...Array.from({ length: 6 }, () => tones.failure),
+      tones.pending,
+      ...Array.from({ length: 4 }, () => tones.pending),
+      tones.skipped,
+      ...Array.from({ length: 2 }, () => tones.skipped),
+    ];
+    expect(rendered).toEqual(expected);
   });
 });
 

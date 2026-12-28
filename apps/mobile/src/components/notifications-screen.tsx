@@ -1,4 +1,9 @@
 /* eslint-disable max-lines -- notification settings keep OS permission, registration, and preference mutations together. */
+import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  NOTIFICATION_PREVIEW_MODES,
+  type NotificationPreviews,
+} from '@kilocode/notifications';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Application from 'expo-application';
@@ -51,7 +56,6 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
   applyAgentPushOptimistic,
   deriveAgentPushEditable,
-  deriveGateSettled,
   deriveShowEnableCta,
   NOTIFICATION_CATEGORY_KEYS,
   type NotificationCategoryKey,
@@ -59,6 +63,11 @@ import {
   readAgentPushPreference,
   rollbackAgentPushOptimistic,
 } from '@/lib/hooks/agent-push-preference';
+import {
+  NOTIFICATION_PERMISSION_QUERY_KEY,
+  type PushTokenEntry,
+  useNotificationMasterGate,
+} from '@/lib/hooks/use-notification-master-gate';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import {
   isLatestMutationGeneration,
@@ -70,7 +79,6 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   emitNotificationPermissionResponded,
   emitNotificationTokenUpdated,
-  getDevicePushToken,
   getNotificationPermissionStatus,
   getPlatform,
   registerForPushNotifications,
@@ -86,8 +94,6 @@ import {
 } from '@/lib/settings-search/notification-sources';
 import { type SettingsTargetProps } from '@/lib/settings-search/definitions';
 import { cn } from '@/lib/utils';
-
-const permissionQueryKey = ['notificationPermission'] as const;
 
 /**
  * Opens the page where this app's notifications are turned on and off.
@@ -140,7 +146,6 @@ function glanceableSubtitleKey(allowed: boolean, isIos: boolean): string {
   }
   return isIos ? 'notifications.liveActivitySubtitle' : 'notifications.liveUpdateSubtitle';
 }
-const deviceTokenQueryKey = ['devicePushToken'] as const;
 
 /**
  * Resolve which category a `setNotificationPreferences` mutation invocation was
@@ -380,55 +385,24 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // tried to set so the inline retry can re-attempt it.
   const [isPreviewPending, setIsPreviewPending] = useState(false);
   const [previewErrorCode, setPreviewErrorCode] = useState<string | undefined>(undefined);
-  const [previewIntent, setPreviewIntent] = useState<'generic' | 'full'>('generic');
+  const [previewIntent, setPreviewIntent] = useState<NotificationPreviews>(
+    NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
+  );
 
   const {
-    data: permissionGranted = false,
-    isLoading: permissionLoading,
-    isError: permissionError,
-    isFetched: permissionFetched,
-    refetch: refetchPermission,
-  } = useQuery({
-    queryKey: permissionQueryKey,
-    queryFn: async () => {
-      const status = await getNotificationPermissionStatus();
-      return status === 'granted';
-    },
-  });
-
-  const {
-    data: deviceToken,
-    isError: deviceTokenError,
-    isFetched: deviceTokenFetched,
-    refetch: refetchDeviceToken,
-  } = useQuery({
-    queryKey: deviceTokenQueryKey,
-    queryFn: getDevicePushToken,
-    enabled: permissionGranted,
-  });
-
-  const {
-    data: pushTokens,
-    isError: pushTokensError,
-    isFetched: pushTokensFetched,
-    refetch: refetchPushTokens,
-  } = useQuery({
-    ...trpc.user.getMyPushTokens.queryOptions(),
-    enabled: isAuthenticated,
-  });
-  const pushTokensQueryKey = trpc.user.getMyPushTokens.queryOptions().queryKey;
-  const serverRegistered =
-    deviceToken != null && (pushTokens ?? []).some(pushToken => pushToken.token === deviceToken);
-
-  // Each *Settled is isFetched || isError for the enabled query. Do not invent
-  // a "disabled → settled" mapping for deviceToken — deriveGateSettled
-  // short-circuits when permission is denied so disabled flags are never read.
-  const gateSettled = deriveGateSettled({
-    permissionSettled: permissionFetched || permissionError,
+    settled: gateSettled,
     permissionGranted,
-    pushTokensSettled: pushTokensFetched || pushTokensError,
-    deviceTokenSettled: deviceTokenFetched || deviceTokenError,
-  });
+    pushEnabled: notificationsEnabled,
+    permissionLoading,
+    permissionError,
+    refetchPermission,
+    deviceToken,
+    deviceTokenError,
+    refetchDeviceToken,
+    pushTokensError,
+    refetchPushTokens,
+    pushTokensQueryKey,
+  } = useNotificationMasterGate();
 
   const {
     data: preferences,
@@ -442,7 +416,6 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   const preferencesQueryKey = trpc.user.getNotificationPreferences.queryOptions().queryKey;
 
   // Master gate: OS permission granted AND device push token registered on backend.
-  const notificationsEnabled = permissionGranted && serverRegistered;
   const showEnableCta = deriveShowEnableCta(notificationsEnabled);
 
   const {
@@ -470,16 +443,11 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   const wasActiveRef = useRef(isActive);
   useEffect(() => {
     if (!wasActiveRef.current && isActive) {
-      void queryClient.invalidateQueries({ queryKey: permissionQueryKey });
+      void queryClient.invalidateQueries({ queryKey: NOTIFICATION_PERMISSION_QUERY_KEY });
       setSystemAllowsLiveActivities(liveActivitiesAllowedBySystem());
     }
     wasActiveRef.current = isActive;
   }, [isActive, queryClient]);
-
-  const invalidateAll = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: pushTokensQueryKey });
-    void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
-  }, [queryClient, pushTokensQueryKey, preferencesQueryKey]);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -488,9 +456,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       onMutate: async () => {
         await queryClient.cancelQueries({ queryKey: pushTokensQueryKey });
         const generation = nextMutationGeneration(hashKey(pushTokensQueryKey));
-        const previous = queryClient.getQueryData(pushTokensQueryKey);
+        const previous = queryClient.getQueryData<PushTokenEntry[]>(pushTokensQueryKey);
         if (deviceToken) {
-          queryClient.setQueryData(pushTokensQueryKey, (old: typeof pushTokens) => [
+          queryClient.setQueryData<PushTokenEntry[]>(pushTokensQueryKey, old => [
             ...(old ?? []),
             {
               token: deviceToken,
@@ -511,7 +479,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         }
         toast.error(error.message);
       },
-      onSettled: invalidateAll,
+      onSettled: () => {
+        void queryClient.invalidateQueries({ queryKey: pushTokensQueryKey });
+      },
       // One fixed cache entry, so a single static scope id serializes the
       // network call (rule 2).
       scope: { id: 'push-tokens' },
@@ -522,8 +492,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // category. We pass ONE key per call so the server-side partial update
   // only touches the column the user is flipping; the optimistic helper
   // scopes its in-memory flip to that same key.
-  // onError policy: roll back the onMutate snapshot (latest generation only)
-  // and toast error.message.
+  // onError policy: reconcile only the category this call flipped (so a
+  // concurrent mutation's category or field survives), leaving the cache
+  // untouched after an account switch or sign-out, and toast error.message.
   const setPreference = useMutation(
     trpc.user.setNotificationPreferences.mutationOptions({
       // async so the optimistic write commits before the mutation body runs.
@@ -547,10 +518,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         return context;
       },
       onError: (error, variables, context) => {
-        if (
-          context &&
-          isLatestMutationGeneration(hashKey(preferencesQueryKey), context.generation)
-        ) {
+        if (context) {
           rollbackAgentPushOptimistic({
             queryClient,
             queryKey: preferencesQueryKey,
@@ -561,6 +529,41 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         if (variables.notificationPreviews !== undefined) {
           setPreviewErrorCode(readTrpcErrorField(error, 'code'));
         }
+      },
+      onSuccess: (data, variables, context) => {
+        const cached =
+          queryClient.getQueryData<NotificationPreferencesResponse>(preferencesQueryKey);
+        if (cached === undefined) {
+          void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
+          return;
+        }
+        if (variables.notificationPreviews !== undefined) {
+          queryClient.setQueryData(preferencesQueryKey, {
+            ...cached,
+            notificationPreviews: data.notificationPreviews,
+          });
+          return;
+        }
+        const category = categoryFromVariables(variables);
+        if (category != null) {
+          if (
+            !context ||
+            !isLatestMutationGeneration(hashKey(preferencesQueryKey), context.generation)
+          ) {
+            return;
+          }
+          // The optimistic write seeded a missing cache entry; refetch so the
+          // server-provided capabilities are loaded.
+          if (context.previous === undefined) {
+            void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
+            return;
+          }
+        }
+        queryClient.setQueryData(preferencesQueryKey, {
+          ...cached,
+          ...data,
+          capabilities: cached.capabilities,
+        });
       },
       onSettled: (_data, _error, variables) => {
         const category = categoryFromVariables(variables);
@@ -577,7 +580,6 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         if (variables.notificationPreviews !== undefined) {
           setIsPreviewPending(false);
         }
-        void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
       },
       // One fixed cache entry, so a single static scope id serializes the
       // network call (rule 2).
@@ -594,7 +596,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   );
 
   const handlePreviewChange = useCallback(
-    (next: 'generic' | 'full') => {
+    (next: NotificationPreviews) => {
       setPreviewErrorCode(undefined);
       setPreviewIntent(next);
       setIsPreviewPending(true);
@@ -633,7 +635,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       if (currentStatus !== 'granted') {
         emitNotificationPermissionResponded(granted);
       }
-      void queryClient.invalidateQueries({ queryKey: permissionQueryKey });
+      void queryClient.invalidateQueries({ queryKey: NOTIFICATION_PERMISSION_QUERY_KEY });
       if (!granted) {
         return;
       }
@@ -703,8 +705,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // Message-preview row: a single string-enum control rendered from the server
   // value with no optimistic flip. UNAUTHORIZED is a terminal failure (the row
   // stays disabled with no retry); any other mutation error is retryable.
-  const previewValue = preferences?.notificationPreviews ?? 'generic';
-  const previewIsFull = previewValue === 'full';
+  const previewValue =
+    preferences?.notificationPreviews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
+  const previewIsFull = previewValue === NOTIFICATION_PREVIEW_MODES[1];
   const previewTerminal = previewErrorCode === 'UNAUTHORIZED';
   const previewDisabled = !notificationsEnabled || isPreviewPending || previewTerminal;
 
@@ -972,7 +975,11 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
                               if (previewDisabled) {
                                 return;
                               }
-                              handlePreviewChange(value ? 'full' : 'generic');
+                              handlePreviewChange(
+                                value
+                                  ? NOTIFICATION_PREVIEW_MODES[1]
+                                  : NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
+                              );
                             },
                           })}
                         </View>

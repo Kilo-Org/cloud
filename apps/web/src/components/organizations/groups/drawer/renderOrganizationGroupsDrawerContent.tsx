@@ -36,6 +36,7 @@ export function renderOrganizationGroupsDrawerContent(
         body: (
           <NamedPolicyDraftEditorPanel
             organizationId={organizationId}
+            policyId={entry.policyId}
             policy={entry.policy}
             onApply={entry.onApply}
             onClose={helpers.pop}
@@ -66,6 +67,7 @@ export function renderOrganizationGroupsDrawerContent(
         body: (
           <ModelAccessPolicyEditor
             organizationId={organizationId}
+            target={entry.target}
             policy={entry.policy}
             onCancel={helpers.pop}
             onSave={policy => {

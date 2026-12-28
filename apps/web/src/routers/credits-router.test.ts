@@ -14,7 +14,7 @@ import {
   StoreVerificationError,
 } from '@/lib/credits/store-purchase-errors';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { APP_STORE_ACCOUNT_TOKEN_MISMATCH_MESSAGE } from '@/lib/credits/store-account-token';
+import { APP_STORE_ACCOUNT_TOKEN_MISMATCH_MESSAGE } from '@kilocode/app-shared/commerce';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 // @swc/jest does not hoist `jest.mock` when `jest` comes from '@jest/globals',

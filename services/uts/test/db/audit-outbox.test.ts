@@ -8,6 +8,7 @@ import {
   AuditEventSchema,
   decodeAuditBatch,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
 } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -110,6 +111,27 @@ async function encodeWithSplits(events: AuditEvent[], fromSeq = 1): Promise<Uint
     return [
       ...(await encodeWithSplits(events.slice(0, middle), fromSeq)),
       ...(await encodeWithSplits(events.slice(middle), fromSeq + middle)),
+    ];
+  }
+}
+
+/** As `encodeWithSplits`, for prevalidated event JSON text as the relay encodes a database read. */
+async function encodeRawWithSplits(rawEventJsons: string[], fromSeq = 1): Promise<Uint8Array[]> {
+  try {
+    return [
+      await encodePrevalidatedAuditBatchJson({
+        stream: 'uts-development-shard-3',
+        fromSeq,
+        toSeq: fromSeq + rawEventJsons.length - 1,
+        rawEventJsons,
+      }),
+    ];
+  } catch (error) {
+    if (!(error instanceof AuditBatchTooLargeError) || rawEventJsons.length === 1) throw error;
+    const middle = Math.ceil(rawEventJsons.length / 2);
+    return [
+      ...(await encodeRawWithSplits(rawEventJsons.slice(0, middle), fromSeq)),
+      ...(await encodeRawWithSplits(rawEventJsons.slice(middle), fromSeq + middle)),
     ];
   }
 }
@@ -239,7 +261,7 @@ const CONTRACT_CASES: [string, Mutation, { database: boolean; schema: boolean }]
     withAttributes({ service: 'gateway', latencyMs: 12.5, privileged: true, scopes: ['a:b'] }),
     { database: true, schema: true },
   ],
-  ['a staging source', withField('source', 'kilo:uts:staging'), { database: true, schema: true }],
+  ['a staging source', withField('source', 'kilo:uts:staging'), { database: true, schema: false }],
   [
     'a time without fractional seconds',
     withField('time', '2026-02-28T23:59:59Z'),
@@ -473,13 +495,17 @@ describe('relay batches', () => {
     const events = Array.from({ length: AUDIT_BATCH_MAX_EVENTS * 8 + 8 }, (_, index) =>
       mintEvent(index, 1 + (Math.floor(index / 8) % 4))
     );
-    await app.query(
-      `INSERT INTO uts.audit_events (event_id, event_type, event)
-       SELECT (item ->> 'id')::uuid, item ->> 'type', item
-       FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS input(item, position)
-       ORDER BY position`,
-      [JSON.stringify(events)]
-    );
+    // Insert in AUDIT_BATCH_MAX_EVENTS chunks so each statement stays inside the app login's
+    // 5-second statement_timeout; ordering by (txid, id) across chunks matches the array order.
+    for (let offset = 0; offset < events.length; offset += AUDIT_BATCH_MAX_EVENTS) {
+      await app.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, event)
+         SELECT (item ->> 'id')::uuid, item ->> 'type', item
+         FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS input(item, position)
+         ORDER BY position`,
+        [JSON.stringify(events.slice(offset, offset + AUDIT_BATCH_MAX_EVENTS))]
+      );
+    }
     // Other test files' writes hold back the server-wide horizon, a seed insert of 100,000 rows
     // for several seconds, so the read may wait up to 30 seconds.
     const rows = await vi.waitFor(
@@ -498,11 +524,24 @@ describe('relay batches', () => {
       },
       { timeout: 30_000, interval: 100 }
     );
-    expect(rows.every(row => row.shard === 3)).toBe(true);
+    // Exactly the shard's first unrelayed rows in (txid, id) order, read independently.
+    const expected = await owner.query<{ id_text: string }>(
+      `SELECT id::text AS id_text FROM uts.audit_events
+       WHERE shard = $1
+         AND (txid, id) > (SELECT last_txid, last_id FROM uts.audit_relay_watermarks
+                           WHERE shard = $1)
+       ORDER BY txid, id
+       LIMIT $2`,
+      [3, AUDIT_BATCH_MAX_EVENTS]
+    );
+    expect(rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
 
-    const read = rows.map(row => row.event);
-    const messages = await encodeWithSplits(read);
-    await expectMessagesCarry(messages, read);
+    const rawEvents = rows.map(row => row.event);
+    const messages = await encodeRawWithSplits(rawEvents);
+    await expectMessagesCarry(
+      messages,
+      rawEvents.map(raw => AuditEventSchema.parse(JSON.parse(raw)))
+    );
     console.info(
       `500 mixed mint rows -> ${messages.length} messages of ${messages
         .map(message => message.byteLength)

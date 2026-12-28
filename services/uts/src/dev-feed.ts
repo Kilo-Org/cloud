@@ -1,8 +1,9 @@
-import type { FeedReadsHead, FeedReadsList } from '@kilocode/uts-contracts';
+import type { FeedReadsHead, FeedReadsList, FeedReadsLists } from '@kilocode/uts-contracts';
 import { readConfig } from './env';
 import {
   FEED_ALARM_INTERVAL_MS,
   UtsFeedDO,
+  type FeedObjectHeadOptions,
   type FeedPublicKeysResult,
   type FeedPublishResult,
 } from './feed/UtsFeedDO';
@@ -27,24 +28,37 @@ export class DevUtsFeedDO extends UtsFeedDO {
     if (Date.now() < this.#stoppedUntil) throw new Error('feed object stopped for the local run');
   }
 
-  override async publicKeys(): Promise<FeedPublicKeysResult> {
+  override async publicKeys(auth?: string): Promise<FeedPublicKeysResult> {
     this.#failIfStopped();
-    return await super.publicKeys();
+    return await super.publicKeys(auth);
   }
 
-  override async head(): Promise<FeedReadsHead> {
+  override async head(options?: FeedObjectHeadOptions, auth?: string): Promise<FeedReadsHead> {
     this.#failIfStopped();
-    return await super.head();
+    return await super.head(options, auth);
   }
 
-  override async list(listHash: unknown): Promise<FeedReadsList> {
+  override async list(
+    listHash: unknown,
+    auth?: string,
+    deadlineAt?: number
+  ): Promise<FeedReadsList> {
     this.#failIfStopped();
-    return await super.list(listHash);
+    return await super.list(listHash, auth, deadlineAt);
   }
 
-  override async publish(entries: unknown): Promise<FeedPublishResult> {
+  override async lists(
+    listHashes: unknown,
+    auth?: string,
+    deadlineAt?: number
+  ): Promise<FeedReadsLists> {
     this.#failIfStopped();
-    return await super.publish(entries);
+    return await super.lists(listHashes, auth, deadlineAt);
+  }
+
+  override async publish(entries: unknown, auth?: string): Promise<FeedPublishResult> {
+    this.#failIfStopped();
+    return await super.publish(entries, auth);
   }
 
   override async alarm(): Promise<void> {

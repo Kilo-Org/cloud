@@ -1,3 +1,4 @@
+import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import { microdollar_usage, organization_memberships, organizations } from '@kilocode/db/schema';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { eq } from 'drizzle-orm';
@@ -77,28 +78,28 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const ownerUserId = await resolveSeedUserId(email);
   const now = Date.now();
 
-  await db
-    .insert(organizations)
-    .values({
-      id: ORGANIZATION_ID,
-      name: ORGANIZATION_NAME,
-      created_by_kilo_user_id: ownerUserId,
-      settings: {},
-    })
-    .onConflictDoUpdate({ target: organizations.id, set: { name: ORGANIZATION_NAME } });
+  await db.transaction(async tx => {
+    await tx
+      .insert(organizations)
+      .values({
+        id: ORGANIZATION_ID,
+        name: ORGANIZATION_NAME,
+        created_by_kilo_user_id: ownerUserId,
+        settings: {},
+      })
+      .onConflictDoUpdate({ target: organizations.id, set: { name: ORGANIZATION_NAME } });
 
-  await db
-    .insert(organization_memberships)
-    .values({ organization_id: ORGANIZATION_ID, kilo_user_id: ownerUserId, role: 'owner' })
-    .onConflictDoUpdate({
-      target: [organization_memberships.organization_id, organization_memberships.kilo_user_id],
-      set: { role: 'owner' },
-    });
+    await tx
+      .insert(organization_memberships)
+      .values({ organization_id: ORGANIZATION_ID, kilo_user_id: ownerUserId, role: 'owner' })
+      .onConflictDoUpdate({
+        target: [organization_memberships.organization_id, organization_memberships.kilo_user_id],
+        set: { role: 'owner' },
+      });
 
-  await db.delete(microdollar_usage).where(eq(microdollar_usage.organization_id, ORGANIZATION_ID));
+    await deleteUsageRows(tx, eq(microdollar_usage.organization_id, ORGANIZATION_ID));
 
-  await db.insert(microdollar_usage).values(
-    REQUESTS.map(request => ({
+    const rows = REQUESTS.map(request => ({
       id: createUsageId(),
       kilo_user_id: ownerUserId,
       organization_id: ORGANIZATION_ID,
@@ -114,8 +115,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
       cache_hit_tokens: 0,
       has_error: false,
       project_id: null,
-    }))
-  );
+    }));
+    await tx.insert(microdollar_usage).values(rows);
+    await mirrorInsertedUsage(
+      tx,
+      rows.map(row => row.id)
+    );
+  });
 
   console.log('This fixture represents: a billing owner reading the last hour of requests,');
   console.log('including one that went through the gateway with no upstream name.');

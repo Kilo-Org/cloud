@@ -1,10 +1,12 @@
 import {
+  customRouterBenchmarkContext,
   customRouterCandidateModel,
   customRouterEntryDispatch,
   customRouterEntryKey,
   customRouterModelId,
   isVirtualAutoModelId,
   parseCustomRouterCandidateModel,
+  resolveVariantIdentity,
   toCustomRouterEntryRef,
   type AutoRoutingDecision,
   type CustomRouterClientEntryId,
@@ -20,7 +22,6 @@ import { formatError } from '@kilocode/worker-utils';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
-  customRouterBenchmarkContext,
   fetchCustomRouterEpoch,
   fetchCustomRouterTable,
   fetchCustomRouterTableVersion,
@@ -28,7 +29,7 @@ import {
 } from './benchmark-origin';
 import { CustomRouterError, DEPENDENCY_RETRY_AFTER_SECONDS } from './caller-auth';
 import type { CustomRouterOwner } from './custom-router-store';
-import { customRouterDecisionScope } from './decision-cache';
+import { customRouterDecisionScope } from './decision-cache-scope';
 import type { DecisionRun, DecisionTarget } from './decide';
 import {
   contextProvablyTooSmall,
@@ -339,23 +340,41 @@ export function customRouterTarget(
       const routingTable = servableRoutingTable(loaded.table, routing);
       timings.tableMs = performance.now() - tableStartedAt;
       const capabilitiesStartedAt = performance.now();
-      const gatewayCapabilities = await getModelCapabilities(env, {
-        router: router.baseRouter,
-        waitUntil,
-        // An alias entry is served as its concrete target, whose capabilities are the ones that
-        // decide modality and context fit; the pool model itself may be an alias with no row.
-        // That target is the saved pin while the benchmark worker still serves it, otherwise the
-        // live target this caller's snapshot stores for the alias.
-        additionalModelIds: router.entries.flatMap(entry => {
-          if (entry.kind !== 'gateway' || isDirectByokModelId(entry.model)) return [];
-          const liveTarget = routing.aliasTargets.get(entry.model);
-          return [
-            entry.model,
-            ...(entry.servingPin ? [entry.servingPin.model] : []),
-            ...(liveTarget === undefined ? [] : [liveTarget]),
-          ];
-        }),
+      // An alias entry is served as its concrete target, whose capabilities are the ones that
+      // decide modality and context fit; the pool model itself may be an alias with no row.
+      // That target is the saved pin while the benchmark worker still serves it, otherwise the
+      // live target this caller's snapshot stores for the alias.
+      const capabilityModelIds = router.entries.flatMap(entry => {
+        if (
+          entry.kind !== 'gateway' ||
+          isDirectByokModelId(entry.model) ||
+          !routing.isServable(toCustomRouterEntryRef(entry))
+        ) {
+          return [];
+        }
+        const liveTarget = routing.aliasTargets.get(entry.model);
+        return [
+          entry.model,
+          ...(entry.servingPin ? [entry.servingPin.model] : []),
+          ...(liveTarget === undefined ? [] : [liveTarget]),
+        ];
       });
+      let gatewayCapabilities: ReadonlyMap<string, ModelCapabilities> = new Map();
+      if (capabilityModelIds.length > 0) {
+        try {
+          gatewayCapabilities = await getModelCapabilities(env, {
+            router: router.baseRouter,
+            waitUntil,
+            additionalModelIds: capabilityModelIds,
+          });
+        } catch {
+          throw new CustomRouterError(
+            'internal_error',
+            'Model capabilities are temporarily unavailable',
+            DEPENDENCY_RETRY_AFTER_SECONDS
+          );
+        }
+      }
       timings.capabilitiesMs = performance.now() - capabilitiesStartedAt;
       const capabilities = new Map(gatewayCapabilities);
       for (const entry of router.entries) {
@@ -503,7 +522,7 @@ export function publicCustomRouterDecision(decision: AutoRoutingDecision): Custo
     model: decision.model,
     ...(decision.servingPin ? { servingPin: decision.servingPin } : {}),
     ...(decision.servingFallback ? { servingFallback: true } : {}),
-    variant: decision.variant ?? decision.reasoningEffort ?? null,
+    variant: resolveVariantIdentity(decision),
     stale: decision.stale ?? false,
     fallback: decision.fallback ?? false,
     sticky: decision.sticky,

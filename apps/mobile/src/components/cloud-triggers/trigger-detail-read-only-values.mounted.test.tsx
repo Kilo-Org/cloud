@@ -69,6 +69,21 @@ vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
     data: state.detail,
     refetch: vi.fn(),
   }),
+  useTriggerDeliveries: () => ({
+    isPending: false,
+    isError: false,
+    isFetching: false,
+    data: [],
+    refetch: vi.fn(),
+  }),
+}));
+vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
+  useTriggerProfiles: () => ({
+    profiles: [],
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({

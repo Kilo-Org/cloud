@@ -1,22 +1,54 @@
-/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- the WXT module mock must precede the component import */
+/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, vitest/prefer-import-in-mock -- the WXT module mock must precede the component import; one suite covers the section's settings, status, and command paths */
 // @vitest-environment jsdom
 
 import { fireEvent, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
+  failKeys: new Set<string>(),
+  getItemCalls: [] as string[],
   items: new Map<string, unknown>(),
+  permissionsAdded: new Set<(change: { permissions?: string[] }) => void>(),
+  permissionsContains: vi.fn<(details: unknown) => Promise<boolean>>(),
+  permissionsRemoved: new Set<(change: { permissions?: string[] }) => void>(),
+  permissionsRequest: vi.fn<(details: unknown) => Promise<boolean>>(),
   sendMessage: vi.fn<(message: unknown) => Promise<unknown>>(),
-  watchers: new Set<() => void>(),
+  watchers: new Map<string, Set<() => void>>(),
 }));
 
 vi.mock('#imports', () => ({
   browser: {
-    permissions: { request: () => Promise.resolve(true) },
+    permissions: {
+      contains: (details: unknown) => fixture.permissionsContains(details),
+      onAdded: {
+        addListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsAdded.add(listener);
+        },
+        removeListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsAdded.delete(listener);
+        },
+      },
+      onRemoved: {
+        addListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsRemoved.add(listener);
+        },
+        removeListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsRemoved.delete(listener);
+        },
+      },
+      request: (details: unknown) => fixture.permissionsRequest(details),
+    },
     runtime: { sendMessage: (message: unknown) => fixture.sendMessage(message) },
   },
   storage: {
-    getItem: (key: string) => Promise.resolve(fixture.items.get(key) ?? null),
+    getItem: (key: string) => {
+      fixture.getItemCalls.push(key);
+      if (fixture.failKeys.has(key)) {
+        return Promise.reject(new Error('storage read failed'));
+      }
+
+      return Promise.resolve(fixture.items.get(key) ?? null);
+    },
     removeItem: (key: string) => {
       fixture.items.delete(key);
 
@@ -27,10 +59,12 @@ vi.mock('#imports', () => ({
 
       return Promise.resolve();
     },
-    watch: (_key: string, listener: () => void) => {
-      fixture.watchers.add(listener);
+    watch: (key: string, listener: () => void) => {
+      const listeners = fixture.watchers.get(key) ?? new Set<() => void>();
+      listeners.add(listener);
+      fixture.watchers.set(key, listeners);
 
-      return () => fixture.watchers.delete(listener);
+      return () => listeners.delete(listener);
     },
   },
 }));
@@ -41,6 +75,22 @@ const CONTROLLER_ID = '11111111-2222-4333-8444-555555555555';
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 const STOP_ALL_FAILED = "Couldn't stop the agents. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect the agent. Try again.";
+
+const notifyWatchers = (key: string) => {
+  const listeners = fixture.watchers.get(key);
+  if (listeners !== undefined) {
+    for (const notify of listeners) {
+      notify();
+    }
+  }
+};
+
+const notifyPermissionChanged = (kind: 'added' | 'removed', permissions: string[]) => {
+  const listeners = kind === 'added' ? fixture.permissionsAdded : fixture.permissionsRemoved;
+  for (const notify of listeners) {
+    notify({ permissions });
+  }
+};
 
 const seedRunningAgent = () => {
   fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
@@ -67,8 +117,17 @@ const seedRunningAgent = () => {
 
 describe('local agents settings', () => {
   beforeEach(() => {
+    fixture.failKeys.clear();
+    fixture.getItemCalls.length = 0;
     fixture.items.clear();
+    fixture.permissionsAdded.clear();
+    fixture.permissionsContains.mockReset();
+    fixture.permissionsContains.mockResolvedValue(true);
+    fixture.permissionsRemoved.clear();
+    fixture.permissionsRequest.mockReset();
+    fixture.permissionsRequest.mockResolvedValue(true);
     fixture.sendMessage.mockReset();
+    fixture.watchers.clear();
   });
 
   it('says Stop all failed when the background answers that it did not run', async () => {
@@ -123,9 +182,7 @@ describe('local agents settings', () => {
     // The background's order: the rows go first, then the step that fails answers `{ ok: false }`.
     fixture.sendMessage.mockImplementation(async () => {
       fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
-      for (const notify of fixture.watchers) {
-        notify();
-      }
+      notifyWatchers('session:kiloLocalAgentControllers');
       await vi.waitFor(() => {
         expect(view.queryByRole('button', { name: 'Stop all' })).toBeNull();
       });
@@ -161,11 +218,297 @@ describe('local agents settings', () => {
     await expect(view.findByText(STOP_ALL_FAILED)).resolves.toBeDefined();
     // Another surface turns the switch off: the stored setting changes under the page.
     fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
-    for (const notify of fixture.watchers) {
-      notify();
-    }
+    notifyWatchers('local:kiloLocalAgentSettings');
     await vi.waitFor(() => {
       expect(view.queryByText(STOP_ALL_FAILED)).toBeNull();
+    });
+  });
+
+  it.each([
+    {
+      key: 'local:kiloLocalAgentSettings',
+      update: () => {
+        fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
+      },
+      verify: async (view: ReturnType<typeof render>) => {
+        const toggle = () => view.getByRole('switch', { name: 'Allow local agents' });
+        await vi.waitFor(() => {
+          expect(toggle().getAttribute('aria-checked')).toBe('false');
+        });
+        expect(fixture.getItemCalls).toStrictEqual(['local:kiloLocalAgentSettings']);
+
+        // Re-enabling renders the status again: a reset statusReadAt would turn it Not reachable.
+        fixture.getItemCalls.length = 0;
+        fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+        notifyWatchers('local:kiloLocalAgentSettings');
+        await vi.waitFor(() => {
+          expect(toggle().getAttribute('aria-checked')).toBe('true');
+          expect(view.getByText('Reconnecting…')).toBeDefined();
+        });
+        expect(fixture.getItemCalls).toStrictEqual(['local:kiloLocalAgentSettings']);
+        expect(view.queryByText('Not reachable')).toBeNull();
+      },
+    },
+    {
+      key: 'session:kiloLocalAgentControllers',
+      update: seedRunningAgent,
+      verify: async (view: ReturnType<typeof render>) => {
+        await vi.waitFor(() => {
+          expect(fixture.getItemCalls).toStrictEqual(['session:kiloLocalAgentControllers']);
+          expect(view.getByText('Connected agents')).toBeDefined();
+          expect(view.getByText('Reconnecting…')).toBeDefined();
+        });
+      },
+    },
+    {
+      key: 'session:kiloLocalAgentPairingNotice',
+      update: () => {
+        fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'expired' });
+      },
+      verify: async (view: ReturnType<typeof render>) => {
+        await vi.waitFor(() => {
+          expect(fixture.getItemCalls).toStrictEqual(['session:kiloLocalAgentPairingNotice']);
+          expect(view.getByText('Pairing link expired. Run pairing again.')).toBeDefined();
+          expect(view.getByText('Reconnecting…')).toBeDefined();
+        });
+      },
+    },
+  ])(
+    'reads only $key when its watcher fires without resetting statusReadAt',
+    async ({ key, update, verify }) => {
+      const now = 1_000_000;
+      const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+      fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+      fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+      fixture.items.set('session:kiloLocalAgentStatus', {
+        endpoints: [
+          {
+            address: '127.0.0.1:47917',
+            endpointId: HUB_ID,
+            hubId: HUB_ID,
+            lastConnectedAt: now - 30_000,
+            state: { attempt: 1, kind: 'backoff', until: 0 },
+            transport: 'loopback',
+          },
+        ],
+      });
+      const view = render(<LocalAgentsSettings />);
+
+      try {
+        await expect(view.findByText('Reconnecting…')).resolves.toBeDefined();
+        fixture.getItemCalls.length = 0;
+        dateNow.mockReturnValue(now + 120_000);
+        update();
+        notifyWatchers(key);
+
+        await verify(view);
+      } finally {
+        dateNow.mockRestore();
+      }
+    }
+  );
+
+  it('keeps a load error until the failed slice itself reloads', async () => {
+    fixture.failKeys.add('local:kiloLocalAgentSettings');
+    const view = render(<LocalAgentsSettings />);
+
+    await expect(view.findByText("Couldn't load local agents. Try again.")).resolves.toBeDefined();
+    expect(view.getByRole('switch', { name: 'Allow local agents' }).hasAttribute('disabled')).toBe(
+      true
+    );
+
+    seedRunningAgent();
+    notifyWatchers('session:kiloLocalAgentControllers');
+    await expect(view.findByText('Connected agents')).resolves.toBeDefined();
+    expect(view.getByText("Couldn't load local agents. Try again.")).toBeDefined();
+    expect(view.getByRole('switch', { name: 'Allow local agents' }).hasAttribute('disabled')).toBe(
+      true
+    );
+
+    fixture.failKeys.delete('local:kiloLocalAgentSettings');
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    notifyWatchers('local:kiloLocalAgentSettings');
+    await vi.waitFor(() => {
+      expect(view.queryByText("Couldn't load local agents. Try again.")).toBeNull();
+      expect(
+        view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
+      ).toBe('true');
+    });
+  });
+
+  it('refreshes statusReadAt when the status watcher fires', async () => {
+    const now = 1_000_000;
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          address: '127.0.0.1:47917',
+          endpointId: HUB_ID,
+          hubId: HUB_ID,
+          lastConnectedAt: now - 30_000,
+          state: { attempt: 1, kind: 'backoff', until: 0 },
+          transport: 'loopback',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+
+    try {
+      await expect(view.findByText('Reconnecting…')).resolves.toBeDefined();
+      fixture.getItemCalls.length = 0;
+      dateNow.mockReturnValue(now + 120_000);
+      notifyWatchers('session:kiloLocalAgentStatus');
+
+      await vi.waitFor(() => {
+        expect(fixture.getItemCalls).toStrictEqual(['session:kiloLocalAgentStatus']);
+        expect(view.getByText('Not reachable')).toBeDefined();
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('requests local agent permissions directly without changing the setting', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          endpointId: 'native',
+          state: { kind: 'host_missing', reason: 'permission_denied' },
+          transport: 'native',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+    const allow = await view.findByRole('button', { name: 'Allow permission' });
+
+    fireEvent.click(allow);
+
+    await vi.waitFor(() => {
+      expect(fixture.permissionsRequest).toHaveBeenCalledWith({
+        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+      });
+    });
+    expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+    expect(
+      view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
+    ).toBe('true');
+  });
+
+  it('offers to allow pairing links when the setting is on without the permission', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.permissionsContains.mockResolvedValue(false);
+    fixture.permissionsRequest.mockImplementation(() => {
+      fixture.permissionsContains.mockResolvedValue(true);
+
+      return Promise.resolve(true);
+    });
+    const view = render(<LocalAgentsSettings />);
+    const allow = await view.findByRole('button', { name: 'Allow pairing links' });
+
+    expect(fixture.permissionsContains).toHaveBeenCalledWith({
+      permissions: ['webNavigation'],
+    });
+    fireEvent.click(allow);
+
+    await vi.waitFor(() => {
+      expect(fixture.permissionsRequest).toHaveBeenCalledWith({
+        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+      });
+      expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+    });
+    expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+  });
+
+  it('updates the pairing permission prompt when the permission is granted after the request returns', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.permissionsContains.mockResolvedValue(false);
+    fixture.permissionsRequest.mockResolvedValue(false);
+    const view = render(<LocalAgentsSettings />);
+    const allow = await view.findByRole('button', { name: 'Allow pairing links' });
+
+    fireEvent.click(allow);
+    await vi.waitFor(() => {
+      expect(fixture.permissionsRequest).toHaveBeenCalledWith({
+        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+      });
+    });
+    expect(view.getByRole('button', { name: 'Allow pairing links' })).toBeDefined();
+
+    fixture.permissionsContains.mockResolvedValue(true);
+    notifyPermissionChanged('added', ['webNavigation']);
+
+    await vi.waitFor(() => {
+      expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+    });
+  });
+
+  it('shows the pairing permission prompt when the permission is revoked at runtime', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'permission_required' });
+    const view = render(<LocalAgentsSettings />);
+
+    await vi.waitFor(() => {
+      expect(fixture.permissionsContains).toHaveBeenCalledWith({
+        permissions: ['webNavigation'],
+      });
+    });
+    expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+
+    fixture.permissionsContains.mockResolvedValue(false);
+    notifyPermissionChanged('removed', ['webNavigation']);
+
+    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
+  });
+
+  it('does not show the pairing permission prompt while local agents are disabled', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
+    fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'permission_required' });
+    fixture.permissionsContains.mockResolvedValue(false);
+    const view = render(<LocalAgentsSettings />);
+
+    await vi.waitFor(() => {
+      expect(
+        view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
+      ).toBe('false');
+    });
+    expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+  });
+
+  it('updates the pairing permission prompt from the allow-permission button', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          endpointId: 'native',
+          state: { kind: 'host_missing', reason: 'permission_denied' },
+          transport: 'native',
+        },
+      ],
+    });
+    fixture.permissionsContains.mockResolvedValue(false);
+    fixture.permissionsRequest.mockImplementation(() => {
+      fixture.permissionsContains.mockResolvedValue(true);
+
+      return Promise.resolve(true);
+    });
+    const view = render(<LocalAgentsSettings />);
+    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
+
+    const allowPermission = await view.findByRole('button', { name: 'Allow permission' });
+    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
+    fireEvent.click(allowPermission);
+    await vi.waitFor(() => {
+      expect(fixture.permissionsRequest).toHaveBeenCalledWith({
+        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+      });
+    });
+    await vi.waitFor(() => {
+      expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
     });
   });
 

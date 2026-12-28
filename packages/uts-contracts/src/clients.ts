@@ -1,6 +1,87 @@
+import {
+  KILO_CLI_CLIENT_ID,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_PI_CLIENT_ID,
+  KILO_WEB_CLIENT_ID,
+} from './client-ids';
 import type { UtsEnvironment } from './environment';
 import { resourceOriginOf } from './oauth';
 import { KILO_API_AUDIENCE } from './scopes';
+
+export {
+  KILO_CLI_CLIENT_ID,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_PI_CLIENT_ID,
+  KILO_WEB_CLIENT_ID,
+} from './client-ids';
+
+export const UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS = [
+  'https://uts.kiloapps.io/oauth/clients/omp',
+  'https://uts.kiloapps.io/oauth/clients/opencode',
+  'https://uts.kiloapps.io/oauth/clients/openclaw',
+  'https://uts.kiloapps.io/oauth/clients/hermes',
+] as const;
+
+export type UtsPreregisteredThirdPartyClientId =
+  (typeof UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS)[number];
+
+export function isPreregisteredThirdPartyClientId(
+  clientId: string
+): clientId is UtsPreregisteredThirdPartyClientId {
+  return UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS.some(id => id === clientId);
+}
+
+/**
+ * URL prefix for third-party clients created via loopback-only RFC 7591 dynamic client
+ * registration (`POST /register`). Disjoint from `/oauth/clients/<slug>` preregistered IDs and
+ * from external CIMD URLs (which cannot use a Kilo domain).
+ */
+export const UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX = 'https://uts.kiloapps.io/oauth/dcr/';
+
+const DYNAMIC_THIRD_PARTY_CLIENT_ID_PATTERN =
+  /^https:\/\/uts\.kiloapps\.io\/oauth\/dcr\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function isDynamicThirdPartyClientId(clientId: string): boolean {
+  return DYNAMIC_THIRD_PARTY_CLIENT_ID_PATTERN.test(clientId);
+}
+
+export type ClientIdMetadataUrlProblem =
+  | 'not a URL'
+  | 'not HTTPS'
+  | 'not in canonical form'
+  | 'carries credentials'
+  | 'names a port'
+  | 'has a query or fragment'
+  | 'has no path';
+
+/**
+ * Why `clientId` is not a Client ID Metadata Document URL: a canonical HTTPS URL with a non-root
+ * path and no credentials, explicit port, query or fragment, or null when the URL shape is valid.
+ * Callers that also require a public host add that policy separately.
+ */
+export function clientIdMetadataUrlProblem(clientId: string): ClientIdMetadataUrlProblem | null {
+  let url: URL;
+  try {
+    url = new URL(clientId);
+  } catch {
+    return 'not a URL';
+  }
+  if (url.protocol !== 'https:') return 'not HTTPS';
+  if (url.href !== clientId) return 'not in canonical form';
+  if (url.username !== '' || url.password !== '') return 'carries credentials';
+  if (url.port !== '') return 'names a port';
+  // `URL` reports an empty trailing `?` or `#` as no query or fragment, yet keeps it in `href`.
+  if (clientId.includes('?') || clientId.includes('#')) return 'has a query or fragment';
+  if (url.pathname === '/' || url.pathname === '') return 'has no path';
+  return null;
+}
+
+/** True when `clientId` is a canonical Client ID Metadata Document URL by shape. */
+export function isClientIdMetadataDocumentUrl(clientId: string): boolean {
+  return clientIdMetadataUrlProblem(clientId) === null;
+}
 
 /**
  * UTS first-party clients (design 5.5, 5.9): pre-registered with a fixed client id. A public
@@ -43,19 +124,6 @@ export type UtsFirstPartyClient =
       redirectUris: Readonly<Record<UtsEnvironment, readonly string[]>>;
     };
 
-/** The CLI, which the VS Code and JetBrains extensions drive (design 5.5). */
-export const KILO_CLI_CLIENT_ID = 'kilo-cli';
-
-/** The web BFF of the web app (design 5.1, 5.5). */
-export const KILO_WEB_CLIENT_ID = 'kilo-web';
-
-/** The mobile app, which signs in through the system browser (design 5.5). */
-export const KILO_MOBILE_CLIENT_ID = 'kilo-mobile';
-
-/** The Pi provider, which signs in through the device grant (design 5.5). */
-export const KILO_PI_CLIENT_ID = 'kilo-pi';
-
-export const KILO_EXTENSION_CLIENT_ID = 'kilo-extension';
 export const KILO_EXTENSION_CALLBACK_PATH = 'kilo-account';
 
 const extensionRedirect = new RegExp(
@@ -87,6 +155,12 @@ export function isKiloExtensionReleaseRedirect(uri: string): boolean {
   return KILO_EXTENSION_RELEASE_REDIRECT_URIS.includes(uri);
 }
 
+/** The loopback callback path of first-party desktop clients. */
+export const KILO_NATIVE_LOOPBACK_CALLBACK_PATH = '/callback';
+
+/** The mobile app's RFC 8252 private-use-scheme redirect URI. */
+export const KILO_MOBILE_REDIRECT_URI = 'com.kilocode.kiloapp:/oauth/callback';
+
 /** Where the web BFF receives the authorization code, on its own origin. */
 export const KILO_WEB_CALLBACK_PATH = '/api/auth/uts/callback';
 
@@ -114,6 +188,18 @@ export function isKiloWebLoopbackRedirect(redirectUri: string): boolean {
   );
 }
 
+/**
+ * RFC 8252 section 7.1: a reverse-domain private-use scheme, one slash, and one or more non-empty
+ * path segments. Hyphenated scheme labels are valid; a single-label scheme, a two-slash URI, a
+ * query or fragment suffix, and an empty or trailing path segment are not.
+ */
+const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/;
+
+/** True when `uri` is a private-use-scheme redirect URI as RFC 8252 section 7.1 describes it. */
+export function isPrivateUseRedirectUri(uri: string): boolean {
+  return PRIVATE_USE_REDIRECT.test(uri);
+}
+
 /** The BFF's redirect URI: its callback path on the environment's `kilo-api` resource origin. */
 function kiloWebRedirectUris(environment: UtsEnvironment): readonly string[] {
   const origin = resourceOriginOf(environment, KILO_API_AUDIENCE);
@@ -126,7 +212,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientId: KILO_CLI_CLIENT_ID,
     name: 'Kilo CLI',
     clientClass: 'desktop',
-    redirect: { kind: 'loopback', path: '/callback' },
+    redirect: { kind: 'loopback', path: KILO_NATIVE_LOOPBACK_CALLBACK_PATH },
     deviceGrant: true,
     attestation: 'none',
   },
@@ -135,7 +221,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientId: KILO_PI_CLIENT_ID,
     name: 'Kilo Pi',
     clientClass: 'desktop',
-    redirect: { kind: 'loopback', path: '/callback' },
+    redirect: { kind: 'loopback', path: KILO_NATIVE_LOOPBACK_CALLBACK_PATH },
     deviceGrant: true,
     attestation: 'none',
   },
@@ -146,7 +232,6 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     tokenEndpointAuthMethod: 'private_key_jwt',
     redirectUris: {
       production: kiloWebRedirectUris('production'),
-      staging: kiloWebRedirectUris('staging'),
       development: kiloWebRedirectUris('development'),
     },
   },
@@ -155,7 +240,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientId: KILO_MOBILE_CLIENT_ID,
     name: 'Kilo mobile app',
     clientClass: 'mobile',
-    redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
+    redirect: { kind: 'private_use_scheme', uri: KILO_MOBILE_REDIRECT_URI },
     deviceGrant: false,
     attestation: 'required',
   },

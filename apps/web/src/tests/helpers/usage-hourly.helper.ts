@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 
-import { usage_hourly } from '@kilocode/db/schema';
+import { auto_routing_usage_hourly, usage_hourly } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 type LookupTable = {
@@ -37,11 +37,11 @@ export async function lookupId(kind: keyof typeof LOOKUPS, value: string | null 
 }
 
 /**
- * One `usage_hourly` row. Dimension fields take the stored lookup value, or
- * null for usage without one. Unset measures default to a single request.
+ * Shared dimension and measure fields for `usage_hourly` and `usage_daily`
+ * fixtures. Dimension fields take the stored lookup value, or null for usage
+ * without one. Unset measures default to a single request.
  */
-export type UsageHourlyFixture = {
-  hour: string;
+export type UsageFixtureFields = {
   userNumericId?: number | null;
   organizationNumericId?: number | null;
   feature?: string | null;
@@ -69,9 +69,22 @@ export type UsageHourlyFixture = {
   generationTimeCount?: number;
 };
 
-export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<void> {
-  await db.insert(usage_hourly).values({
-    hour: fixture.hour,
+/** One `usage_hourly` row. */
+export type UsageHourlyFixture = UsageFixtureFields & {
+  hour: string;
+};
+
+export type RoutingUsageHourlyFixture = UsageHourlyFixture & {
+  taskType?: number | null;
+  subtaskType?: number | null;
+  autoAnswerCount?: number;
+  autoAnswerCost?: number;
+};
+
+export async function usageFixtureValues(
+  fixture: UsageFixtureFields
+): Promise<Omit<typeof usage_hourly.$inferInsert, 'hour' | 'is_free' | 'is_user_byok'>> {
+  return {
     user_numeric_id: fixture.userNumericId ?? null,
     organization_numeric_id: fixture.organizationNumericId ?? null,
     feature_id: await lookupId('feature', fixture.feature),
@@ -82,8 +95,6 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
     mode_id: await lookupId('mode', fixture.mode),
     auto_model_id: await lookupId('autoModel', fixture.autoModel),
     project_id: await lookupId('project', fixture.project),
-    is_free: fixture.isFree ?? false,
-    is_user_byok: fixture.isUserByok ?? false,
     request_count: fixture.requestCount ?? 1,
     error_count: fixture.errorCount ?? 0,
     cancelled_count: fixture.cancelledCount ?? 0,
@@ -97,6 +108,26 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
     latency_count: fixture.latencyCount ?? 0,
     generation_time_ms_sum: fixture.generationTimeMsSum ?? 0,
     generation_time_count: fixture.generationTimeCount ?? 0,
+  };
+}
+
+export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<void> {
+  await db.insert(usage_hourly).values({
+    hour: fixture.hour,
+    ...(await usageFixtureValues(fixture)),
+    is_free: fixture.isFree ?? false,
+    is_user_byok: fixture.isUserByok ?? false,
+  });
+}
+
+export async function insertRoutingUsageHourly(fixture: RoutingUsageHourlyFixture): Promise<void> {
+  await db.insert(auto_routing_usage_hourly).values({
+    hour: fixture.hour,
+    ...(await usageFixtureValues(fixture)),
+    task_type: fixture.taskType,
+    subtask_type: fixture.subtaskType,
+    auto_answer_count: fixture.autoAnswerCount ?? 0,
+    auto_answer_cost_microdollars: fixture.autoAnswerCost ?? 0,
   });
 }
 

@@ -2,15 +2,15 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import type { BrowserContext, Page } from '@playwright/test';
 import { dangerousToolNames, mockKiloApi } from './kilo-api-fixture';
 import {
   openSettings,
   launchExtensionContext,
-  seedExtensionAuth,
   setExtensionStorage,
   startFixtureServer,
 } from './extension-context-fixture';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
+import { openAuthedSidePanel, switchToDangerMode, toolPanel } from './side-panel-e2e-helpers';
 
 /*
  * A caller's element refs outlive its turn, like Playwright page handles: the
@@ -58,29 +58,6 @@ const toolCallEvents = (id: string, name: string, args: Record<string, unknown>)
 
 const contentEvents = (text: string): unknown[] => [{ choices: [{ delta: { content: text } }] }];
 
-const openAuthedSidePanel = async (context: BrowserContext, extensionId: string): Promise<Page> => {
-  const sidePanel = await context.newPage();
-
-  await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await seedExtensionAuth(sidePanel);
-  await sidePanel.reload();
-
-  return sidePanel;
-};
-
-const sendMessage = async (sidePanel: Page, text: string): Promise<void> => {
-  await sidePanel.getByLabel('Message agent').fill(text);
-  await sidePanel.getByLabel('Message agent').press('Enter');
-};
-
-const switchToDangerMode = async (sidePanel: Page): Promise<void> => {
-  await sidePanel.getByRole('button', { name: /Safe mode/u }).click();
-  await sidePanel.getByRole('button', { name: 'Dangerous' }).click();
-};
-
-const toolPanel = (sidePanel: Page, title: string, status: 'completed' | 'failed') =>
-  sidePanel.getByText(`${title} ${status}`).locator('xpath=ancestor::details[1]');
-
 test('a ref snapped before a turn and another caller still clicks after both turns', async () => {
   const fixture = await startFixtureServer({ bodyHtml: fixtureBodyHtml, title: 'Ref lifetime' });
   const { context, extensionId, userDataDir } = await launchExtensionContext();
@@ -102,7 +79,7 @@ test('a ref snapped before a turn and another caller still clicks after both tur
     completionEventsByCall[0] = toolCallEvents('call_snapshot_1', 'kilo_browser_snapshot', {});
     completionEventsByCall[1] = contentEvents('Snapshot taken.');
 
-    await sendMessage(sidePanel, 'Take a snapshot.');
+    await submitAgentMessage(sidePanel, 'Take a snapshot.');
     await expect(toolPanel(sidePanel, 'Page snapshot', 'completed')).toBeVisible();
     await expect(sidePanel.getByText('Snapshot taken.')).toBeVisible();
 
@@ -159,7 +136,7 @@ test('a ref snapped before a turn and another caller still clicks after both tur
     completionEventsByCall[4] = contentEvents('Clicked by the earlier ref.');
 
     await sidePanel.getByRole('tab', { name: /Take a snapshot/u }).click();
-    await sendMessage(sidePanel, 'Click the button.');
+    await submitAgentMessage(sidePanel, 'Click the button.');
 
     await expect(toolPanel(sidePanel, 'Click', 'completed')).toBeVisible();
     await expect(sidePanel.getByText('Clicked by the earlier ref.')).toBeVisible();

@@ -1,20 +1,26 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 import {
+  kilocode_users,
   organization_membership_removals,
   organization_memberships,
+  organization_service_accounts,
+  organization_sso_domains,
   organizations,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
+import { productBotUserId } from '@kilocode/uts-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  defineTestUserInsert,
   insertTestUser,
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { currentUsageReadScope, withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import {
   insertUsageHourly,
@@ -32,6 +38,7 @@ import {
   UsageAnalyticsFiltersSchema,
   usageAnalyticsRouter,
 } from './usage-analytics-router';
+import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from './timeseries-limits';
 
 const createCaller = createCallerFactory(usageAnalyticsRouter);
 
@@ -483,6 +490,7 @@ describe('getSummary measures', () => {
       generationTimeCount: 3,
       totalTokens: 1665,
       distinctUsers: 1,
+      distinctBots: 0,
       errorRate: 1 / 9,
       avgLatencyMs: 100,
       avgGenerationTimeMs: 1000,
@@ -849,7 +857,40 @@ describe('model and provider dimensions', () => {
   });
 });
 
+describe('inference provider dimension', () => {
+  beforeEach(async () => {
+    await usage({ inferenceProvider: 'bedrock', requestCount: 1 });
+    await usage({ inferenceProvider: 'amazon-bedrock', requestCount: 2 });
+    await usage({ inferenceProvider: 'Amazon Bedrock', requestCount: 4 });
+    await usage({ inferenceProvider: ' Acme_Labs ', requestCount: 8 });
+    await usage({ inferenceProvider: 'private-a1b2c3d4e5', requestCount: 6 });
+    await usage({ inferenceProvider: 'private-f6g7h8i9j0', requestCount: 10 });
+    await usage({ inferenceProvider: '', requestCount: 32 });
+  });
+
+  test('merges the spellings of one provider, and private providers', async () => {
+    await expect(breakdownOf('inferenceProvider')).resolves.toEqual({
+      bedrock: 7,
+      'acme-labs': 8,
+      private: 16,
+      unknown: 32,
+    });
+  });
+
+  test.each(['bedrock', 'amazon-bedrock'])('filters every spelling by %s', async provider => {
+    await expect(summaryRequests({ inferenceProviders: [provider] })).resolves.toBe(7);
+    await expect(summaryRequests({ excludedInferenceProviders: [provider] })).resolves.toBe(56);
+  });
+});
+
 describe('model dimension', () => {
+  test('filters a missing model as unknown even without an unknown lookup entry', async () => {
+    await usage({ requestedModel: null, model: null, requestCount: 2 });
+    await usage({ requestedModel: 'acme/model', model: 'acme/model', requestCount: 1 });
+    await expect(summaryRequests({ models: ['unknown'] })).resolves.toBe(2);
+    await expect(summaryRequests({ excludedModels: ['unknown'] })).resolves.toBe(1);
+  });
+
   test('reports the model the gateway response reports', async () => {
     await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
     // Routed models report the model that served them, like the gateway response.
@@ -1062,8 +1103,144 @@ describe('scopes', () => {
     await expect(summaryRequests({ personalScope: 'personal-only' }, other)).resolves.toBe(64);
   });
 
+  test('account type separates people from current and former bots', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    const productBot = await insertTestUser({
+      id: productBotUserId(orgA.id, 'code-review'),
+      is_bot: true,
+    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgA.id, kilo_user_id: bot.id, role: 'member' });
+    await orgUsage(bot, orgA, 256);
+    // Not a member, as after the bot was removed from the organization.
+    await orgUsage(productBot, orgA, 512);
+
+    const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
+    await expect(callerFor().getSummary({ ...baseInput, ...scope })).resolves.toMatchObject({
+      requestCount: 2 + 8 + 256 + 512,
+      distinctUsers: 4,
+      distinctBots: 2,
+    });
+    await expect(
+      callerFor().getSummary({ ...baseInput, ...scope, accountType: 'people' })
+    ).resolves.toMatchObject({ distinctUsers: 2, distinctBots: 0 });
+    await expect(
+      callerFor().getScopeOrganizations({ organizationId: orgA.id })
+    ).resolves.toMatchObject({ hasBots: true });
+    await expect(
+      callerFor().getScopeOrganizations({ organizationId: orgB.id })
+    ).resolves.toMatchObject({ hasBots: false });
+    await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(2 + 8);
+    await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(256 + 512);
+    await expect(breakdownOf('user', { ...scope, accountType: 'bots' })).resolves.toEqual({
+      [bot.id]: 256,
+      [productBot.id]: 512,
+    });
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'people' })
+    ).resolves.toBe(2 + 4 + 8);
+  });
+
+  test('hasBots covers child organizations only for a caller who may read them', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: orgA.id })
+      .where(eq(organizations.id, orgB.id));
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgB.id, kilo_user_id: bot.id, role: 'member' });
+
+    const input = { organizationId: orgA.id };
+    await expect(callerFor().getScopeOrganizations(input)).resolves.toMatchObject({
+      hasBots: true,
+    });
+    await expect(
+      createCaller({ user, signedOrganizationId: orgA.id }).getScopeOrganizations(input)
+    ).resolves.toMatchObject({ hasBots: false });
+  });
+
+  test('a bot reading its own usage is not counted in distinctBots', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgA.id, kilo_user_id: bot.id, role: 'member' });
+    await orgUsage(bot, orgA, 256);
+
+    await expect(
+      callerFor(bot).getSummary({
+        ...baseInput,
+        organizationId: orgA.id,
+        viewAs: 'self',
+        accountType: 'bots',
+      })
+    ).resolves.toMatchObject({ requestCount: 256, distinctUsers: 1, distinctBots: 0 });
+  });
+
+  test('account type counts removed bots and service accounts as bots', async () => {
+    const removedBot = await insertTestUser({ is_bot: true });
+    const serviceAccount = await insertTestUser({ is_bot: true });
+    await db.insert(organization_membership_removals).values({
+      organization_id: orgA.id,
+      kilo_user_id: removedBot.id,
+      removed_at: NOW,
+      removed_by: user.id,
+      previous_role: 'member',
+    });
+    await db.insert(organization_service_accounts).values({
+      organization_id: orgA.id,
+      kilo_user_id: serviceAccount.id,
+      name: 'CI',
+      deleted_at: NOW,
+    });
+    await orgUsage(removedBot, orgA, 256);
+    await orgUsage(serviceAccount, orgA, 512);
+
+    const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
+    await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(256 + 512);
+    await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(2 + 8);
+  });
+
+  test('account type matches nothing or everything in an organization without bots', async () => {
+    const scope = { organizationId: orgB.id, viewAs: 'org-wide' as const };
+    await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(0);
+    await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(4);
+  });
+
+  test('account type is ignored for a single user', async () => {
+    await expect(summaryRequests({ accountType: 'bots' })).resolves.toBe(1);
+    await expect(
+      summaryRequests({ organizationId: orgA.id, viewAs: 'self', accountType: 'bots' })
+    ).resolves.toBe(2);
+  });
+
   test('include-orgs reads all of the caller usage', async () => {
     await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
+  });
+
+  test('include-orgs excludes usage from organizations whose membership was revoked', async () => {
+    await db
+      .delete(organization_memberships)
+      .where(sql`organization_id = ${orgC.id} AND kilo_user_id = ${user.id}`);
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(7);
+    await expect(breakdownOf('organization', { personalScope: 'include-orgs' })).resolves.toEqual({
+      '': 1,
+      [orgA.id]: 2,
+      [orgB.id]: 4,
+    });
+  });
+
+  test('include-orgs excludes usage from soft-deleted organizations', async () => {
+    await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, orgC.id));
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(7);
+    await expect(breakdownOf('organization', { personalScope: 'include-orgs' })).resolves.toEqual({
+      '': 1,
+      [orgA.id]: 2,
+      [orgB.id]: 4,
+    });
   });
 
   test('an organization in self view reads only the caller usage in it', async () => {
@@ -1121,6 +1298,281 @@ describe('scopes', () => {
     expect(summary.distinctUsers).toBe(2);
   });
 
+  /** A verified UTS user bearer, with the tenant facts its token signed. */
+  function utsCallerFor(
+    testUser: TestUser,
+    extra: {
+      signedOrganizationId?: string;
+      utsInteractiveSso?: { amr: readonly string[] | undefined };
+    }
+  ) {
+    return createCaller({ user: testUser, userBearerFamily: 'uts' as const, ...extra });
+  }
+
+  test('a scalar organizationId refuses a bearer signed for another organization', async () => {
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+        ...baseInput,
+        organizationId: orgB.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // The organization the bearer signs keeps the ordinary read.
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+        ...baseInput,
+        organizationId: orgA.id,
+      })
+    ).resolves.toMatchObject({ requestCount: 2 });
+  });
+
+  test('organizationIds refuse a bearer signed for another organization', async () => {
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+        ...baseInput,
+        organizationIds: [orgB.id],
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('an account-wide scope refuses a bearer signed for an organization', async () => {
+    // No organization filter means the caller's personal usage, or that plus every
+    // organization it belongs to. Neither is the organization the credential signs.
+    for (const personalScope of ['personal-only', 'include-orgs'] as const) {
+      await expect(
+        utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+          ...baseInput,
+          personalScope,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+
+    // An unbound caller keeps the account-wide breakdown.
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getBreakdown({
+        ...baseInput,
+        dimension: 'organization',
+        metric: 'requests',
+        limit: 100,
+        personalScope: 'include-orgs',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getCoverage({})
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getCoverage({ organizationIds: [] })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    const orgCoverage = await utsCallerFor(user, { signedOrganizationId: orgA.id }).getCoverage({
+      organizationId: orgA.id,
+    });
+    expect(orgCoverage).toHaveProperty('historyIncomplete');
+  });
+  test('a personal-only grant refuses include-orgs but keeps personal-only', async () => {
+    const personalGrant = createCaller({
+      user,
+      userBearerFamily: 'uts' as const,
+      utsPersonalScopeOnly: true as const,
+    });
+
+    await expect(
+      personalGrant.getSummary({ ...baseInput, personalScope: 'include-orgs' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalGrant.getBreakdown({
+        ...baseInput,
+        dimension: 'organization',
+        metric: 'requests',
+        limit: 100,
+        personalScope: 'include-orgs',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalGrant.getSummary({ ...baseInput, personalScope: 'personal-only' })
+    ).resolves.toMatchObject({ requestCount: 1 });
+  });
+
+  test('reads the organization usage spelled in either case', async () => {
+    const lowerSummary = await callerFor().getSummary({
+      ...baseInput,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+    });
+    const upperSummary = await callerFor().getSummary({
+      ...baseInput,
+      organizationId: orgA.id.toUpperCase(),
+      viewAs: 'org-wide',
+    });
+
+    expect(lowerSummary.requestCount).toBe(10);
+    expect(upperSummary).toEqual(lowerSummary);
+
+    const breakdownQuery = {
+      ...baseInput,
+      dimension: 'organization' as const,
+      metric: 'requests' as const,
+      limit: 100,
+    };
+    const lowerBreakdown = await callerFor().getBreakdown({
+      ...breakdownQuery,
+      organizationIds: [orgA.id, orgB.id],
+    });
+    const upperBreakdown = await callerFor().getBreakdown({
+      ...breakdownQuery,
+      organizationIds: [orgA.id.toUpperCase(), orgB.id.toUpperCase()],
+    });
+
+    expect(lowerBreakdown.totalValue).toBe(14);
+    expect(upperBreakdown).toEqual(lowerBreakdown);
+    expect(
+      Object.fromEntries(upperBreakdown.breakdown.map(item => [item.key, item.value]))
+    ).toEqual({ [orgA.id]: 10, [orgB.id]: 4 });
+  });
+
+  test('resolveOrgUsers refuses a signed bearer for an organization it does not sign', async () => {
+    const signed = utsCallerFor(user, { signedOrganizationId: orgA.id });
+
+    const own = await signed.resolveOrgUsers({ organizationIds: [orgA.id], userIds: [user.id] });
+    expect(own.users).toEqual([expect.objectContaining({ id: user.id })]);
+
+    const preload = await signed.resolveOrgUsers({ organizationIds: [orgA.id] });
+    expect(preload.users).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: user.id }),
+        expect.objectContaining({ id: other.id }),
+      ])
+    );
+    expect(preload.users).toHaveLength(2);
+
+    for (const organizationIds of [[orgB.id], [orgA.id, orgB.id]]) {
+      await expect(
+        signed.resolveOrgUsers({ organizationIds, userIds: [user.id] })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      await expect(signed.resolveOrgUsers({ organizationIds })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+
+    // An unbound browser keeps the multi-organization lookup.
+    const unbound = await callerFor().resolveOrgUsers({
+      organizationIds: [orgA.id, orgB.id],
+      userIds: [user.id],
+    });
+    expect(unbound.users).toEqual([expect.objectContaining({ id: user.id })]);
+  });
+
+  test('resolveOrgUsers accepts the organization UUID in either case', async () => {
+    const signed = utsCallerFor(user, { signedOrganizationId: orgA.id });
+
+    const lower = await signed.resolveOrgUsers({ organizationIds: [orgA.id], userIds: [user.id] });
+    const upper = await signed.resolveOrgUsers({
+      organizationIds: [orgA.id.toUpperCase()],
+      userIds: [user.id],
+    });
+
+    // One canonical spelling resolves the same members, not an access refusal.
+    expect(lower.users).toEqual([expect.objectContaining({ id: user.id })]);
+    expect(upper).toEqual(lower);
+
+    // A genuinely different organization still refuses a credential that does not sign it.
+    await expect(
+      signed.resolveOrgUsers({ organizationIds: [orgB.id.toUpperCase()], userIds: [user.id] })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  });
+
+  test('organizationIds refuse a personal bearer on an SSO-required organization', async () => {
+    await db.insert(organization_sso_domains).values({
+      organization_id: orgA.id,
+      domain: `analytics-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      const withoutSso = utsCallerFor(user, { utsInteractiveSso: { amr: undefined } });
+      const withSso = utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } });
+      for (const organizationIds of [
+        [orgA.id],
+        [orgA.id, orgA.id.toUpperCase()],
+        [orgB.id, orgA.id],
+      ]) {
+        for (const labels of [{ organizationIds, userIds: [user.id] }, { organizationIds }]) {
+          await expect(withoutSso.resolveOrgUsers(labels)).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(withSso.resolveOrgUsers(labels)).resolves.toEqual({
+            users: expect.arrayContaining([expect.objectContaining({ id: user.id })]),
+          });
+        }
+      }
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: undefined } }).getSummary({
+          ...baseInput,
+          organizationIds: [orgA.id, orgB.id],
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      // An SSO sign-in record covers the policy, so the batch reads as before.
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } }).getSummary({
+          ...baseInput,
+          organizationIds: [orgA.id, orgB.id],
+        })
+      ).resolves.toMatchObject({ requestCount: 14 });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, orgA.id));
+    }
+  });
+
+  test('include-orgs enforces SSO for organizations that require it', async () => {
+    await db.insert(organization_sso_domains).values({
+      organization_id: orgC.id,
+      domain: `analytics-include-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(7);
+      await expect(breakdownOf('organization', { personalScope: 'include-orgs' })).resolves.toEqual(
+        { '': 1, [orgA.id]: 2, [orgB.id]: 4 }
+      );
+
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } }).getSummary({
+          ...baseInput,
+          personalScope: 'include-orgs',
+        })
+      ).resolves.toMatchObject({ requestCount: 135 });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, orgC.id));
+    }
+  });
+
   test('organizationIds take precedence over organizationId and honor user filters', async () => {
     await expect(
       summaryRequests({ organizationId: orgC.id, organizationIds: [orgA.id, orgB.id] })
@@ -1131,6 +1583,61 @@ describe('scopes', () => {
     await expect(
       summaryRequests({ organizationIds: [orgA.id, orgB.id], userIds: [user.id] })
     ).resolves.toBe(6);
+  });
+
+  test('account type intersects with included and excluded user filters', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgA.id, kilo_user_id: bot.id, role: 'member' });
+    await orgUsage(bot, orgA, 256);
+
+    const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
+    await expect(
+      summaryRequests({ ...scope, accountType: 'bots', userIds: [bot.id] })
+    ).resolves.toBe(256);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'bots', userIds: [other.id] })
+    ).resolves.toBe(0);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'bots', excludedUserIds: [other.id] })
+    ).resolves.toBe(256);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'people', userIds: [other.id] })
+    ).resolves.toBe(8);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'people', excludedUserIds: [other.id] })
+    ).resolves.toBe(2);
+    await expect(
+      summaryRequests({
+        organizationIds: [orgA.id, orgB.id],
+        accountType: 'bots',
+        excludedUserIds: [user.id],
+      })
+    ).resolves.toBe(256);
+  });
+
+  test('resolves bots across every organization regardless of order', async () => {
+    const memberBot = await insertTestUser({ is_bot: true });
+    const productBot = await insertTestUser({
+      id: productBotUserId(orgB.id, 'code-review'),
+      is_bot: true,
+    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgB.id, kilo_user_id: memberBot.id, role: 'member' });
+    await orgUsage(memberBot, orgB, 256);
+    await orgUsage(productBot, orgB, 512);
+
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'bots' })
+    ).resolves.toBe(256 + 512);
+    await expect(
+      breakdownOf('user', { organizationIds: [orgA.id, orgB.id], accountType: 'bots' })
+    ).resolves.toEqual({ [memberBot.id]: 256, [productBot.id]: 512 });
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'people' })
+    ).resolves.toBe(2 + 4 + 8);
   });
 
   test('breakdown keys are the text user and organization ids', async () => {
@@ -1223,6 +1730,115 @@ describe('scopes', () => {
     test('allows the caller own id in the personal scope', async () => {
       await expect(summaryRequests({ userIds: [user.id] })).resolves.toBe(1);
     });
+  });
+});
+
+describe('getBreakdown user labels', () => {
+  test('resolves org-wide user labels, self labels, and leaves personal labels as keys', async () => {
+    const org = await createTestOrganization('Labels org', user.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: other.id,
+      role: 'member',
+    });
+    const memberOrg = await createTestOrganization('Member labels org', other.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: memberOrg.id,
+      kilo_user_id: user.id,
+      role: 'member',
+    });
+    await usage({ requestCount: 1 });
+    await usage({
+      userNumericId: numericId(user),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 2,
+    });
+    await usage({
+      userNumericId: numericId(other),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 3,
+    });
+    await usage({
+      userNumericId: numericId(user),
+      organizationNumericId: memberOrg.organization_numeric_id ?? null,
+      requestCount: 4,
+    });
+    await usage({
+      userNumericId: numericId(other),
+      organizationNumericId: memberOrg.organization_numeric_id ?? null,
+      requestCount: 5,
+    });
+
+    const orgWide = await callerFor().getBreakdown({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(Object.fromEntries(orgWide.breakdown.map(item => [item.key, item.label]))).toEqual({
+      [user.id]: user.google_user_email,
+      [other.id]: other.google_user_email,
+    });
+
+    const self = await callerFor().getBreakdown({
+      ...baseInput,
+      organizationId: memberOrg.id,
+      viewAs: 'self',
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(
+      self.breakdown.map(item => ({ key: item.key, label: item.label, value: item.value }))
+    ).toEqual([{ key: user.id, label: user.google_user_email, value: 4 }]);
+
+    const personal = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(
+      personal.breakdown.map(item => ({ key: item.key, label: item.label, value: item.value }))
+    ).toEqual([{ key: user.id, label: user.id, value: 1 }]);
+  });
+
+  test('hides other members’ labels from an admin breakdown caller', async () => {
+    const org = await createTestOrganization('Admin labels org', user.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: other.id,
+      role: 'admin',
+    });
+    await usage({
+      userNumericId: numericId(user),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 2,
+    });
+    await usage({
+      userNumericId: numericId(other),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 3,
+    });
+
+    for (const scope of [
+      { organizationId: org.id, viewAs: 'org-wide' as const },
+      { organizationIds: [org.id] },
+    ]) {
+      const breakdown = await callerFor(other).getBreakdown({
+        ...baseInput,
+        ...scope,
+        dimension: 'user',
+        metric: 'requests',
+        limit: 100,
+      });
+      expect(Object.fromEntries(breakdown.breakdown.map(item => [item.key, item.label]))).toEqual({
+        [user.id]: user.id,
+        [other.id]: other.google_user_email,
+      });
+    }
   });
 });
 
@@ -1402,6 +2018,108 @@ describe('resolveOrgUsers', () => {
       callerFor(viewer).resolveOrgUsers({ organizationIds: [child.id], userIds: [viewer.id] })
     ).resolves.toEqual({ users: [] });
   });
+
+  test.each(['owner', 'billing_manager'] as const)(
+    'preloads visible members when userIds is omitted for %s callers',
+    async role => {
+      const parent = await createTestOrganization('Preload parent', user.id, 0);
+      const child = await createChildOrganization('Preload child', parent.id);
+      if (role === 'billing_manager') {
+        await db
+          .update(organization_memberships)
+          .set({ role })
+          .where(
+            and(
+              eq(organization_memberships.organization_id, child.id),
+              eq(organization_memberships.kilo_user_id, user.id)
+            )
+          );
+      }
+      const currentMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Current' });
+      const formerMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Former' });
+      const unrelated = await insertTestUserAndGoogleAuth({ google_user_name: 'Unrelated' });
+      await db.insert(organization_memberships).values([
+        { organization_id: child.id, kilo_user_id: currentMember.id, role: 'member' },
+        { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+      ]);
+      await db.insert(organization_membership_removals).values({
+        organization_id: child.id,
+        kilo_user_id: formerMember.id,
+        previous_role: 'member',
+      });
+
+      const result = await callerFor().resolveOrgUsers({ organizationIds: [child.id] });
+
+      expect(result.users).toEqual(
+        expect.arrayContaining([
+          resolvedUser(user),
+          resolvedUser(currentMember),
+          resolvedUser(formerMember),
+        ])
+      );
+      expect(result.users).toHaveLength(3);
+      expect(result.users.map(member => member.id)).not.toContain(unrelated.id);
+    }
+  );
+
+  test.each(['admin', 'member'] as const)(
+    'preloads only the caller when userIds is omitted for %s callers',
+    async role => {
+      const org = await createTestOrganization('Preload self org', other.id, 0);
+      await db.insert(organization_memberships).values({
+        organization_id: org.id,
+        kilo_user_id: user.id,
+        role,
+      });
+
+      await expect(callerFor().resolveOrgUsers({ organizationIds: [org.id] })).resolves.toEqual({
+        users: [resolvedUser(user)],
+      });
+    }
+  );
+
+  test('preload does not return legacy alias ids when userIds is omitted', async () => {
+    const org = await createTestOrganization('Preload alias org', user.id, 0);
+    const member = await insertTestUserAndGoogleAuth();
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+
+    const result = await callerFor().resolveOrgUsers({ organizationIds: [org.id] });
+
+    expect(result.users).toEqual(
+      expect.arrayContaining([resolvedUser(user), resolvedUser(member)])
+    );
+    expect(result.users).toHaveLength(2);
+    expect(result.users.map(entry => entry.id)).not.toContain(legacyId(member));
+  });
+
+  test('caps an omitted-userIds preload at the lookup limit', async () => {
+    const org = await createTestOrganization('Preload cap org', user.id, 0);
+    const members = Array.from({ length: 1_000 }, (_, index) => ({
+      id: `preload-cap-user-${index}`,
+      google_user_email: `preload-cap-user-${index}@example.test`,
+      google_user_name: `Cap user ${index}`,
+    }));
+    for (let index = 0; index < members.length; index += 250) {
+      await db
+        .insert(kilocode_users)
+        .values(members.slice(index, index + 250).map(member => defineTestUserInsert(member)));
+    }
+    await db.insert(organization_memberships).values(
+      members.map(member => ({
+        organization_id: org.id,
+        kilo_user_id: member.id,
+        role: 'member' as const,
+      }))
+    );
+
+    const result = await callerFor().resolveOrgUsers({ organizationIds: [org.id] });
+
+    expect(result.users).toHaveLength(1_000);
+  });
 });
 
 describe('query failures', () => {
@@ -1436,6 +2154,64 @@ describe('query failures', () => {
       }),
     ]);
     expect(entries[0]).not.toHaveProperty('message');
+  });
+});
+
+describe('getDashboard read scope', () => {
+  test('reuses the active read scope so widgets inherit its deadline and lookup cache', async () => {
+    await usage();
+
+    await withUsageReadScope(
+      async () => {
+        const scope = currentUsageReadScope();
+        const result = await callerFor().getDashboard(baseInput);
+
+        expect(result.errors).toBeUndefined();
+        expect(result.summary.requestCount).toBe(1);
+        expect(currentUsageReadScope()).toBe(scope);
+        expect(scope!.size).toBeGreaterThan(0);
+      },
+      { deadlineAt: Date.parse(NOW) + 1500 }
+    );
+  });
+
+  test('does not escape an elapsed active read scope deadline', async () => {
+    await usage();
+
+    const result = await withUsageReadScope(() => callerFor().getDashboard(baseInput), {
+      deadlineAt: Date.parse(NOW),
+    });
+
+    expect(result.summary.requestCount).toBe(0);
+    expect(result.errors).toMatchObject({
+      summary: { code: 'TIMEOUT' },
+      featureBreakdown: { code: 'TIMEOUT' },
+      modelBreakdown: { code: 'TIMEOUT' },
+      projectBreakdown: { code: 'TIMEOUT' },
+      benchmarkCharges: { code: 'TIMEOUT' },
+    });
+  });
+
+  test('skips opted-out widgets instead of querying them', async () => {
+    await usage();
+
+    const result = await withUsageReadScope(
+      () =>
+        callerFor().getDashboard({
+          ...baseInput,
+          includeProjectBreakdown: false,
+          includeBenchmarkCharges: false,
+        }),
+      { deadlineAt: Date.parse(NOW) }
+    );
+
+    expect(result.errors).toMatchObject({
+      summary: { code: 'TIMEOUT' },
+      featureBreakdown: { code: 'TIMEOUT' },
+      modelBreakdown: { code: 'TIMEOUT' },
+    });
+    expect(result.errors).not.toHaveProperty('projectBreakdown');
+    expect(result.errors).not.toHaveProperty('benchmarkCharges');
   });
 });
 
@@ -1566,6 +2342,29 @@ describe('input validation', () => {
         groupBy: ['provider', 'inferenceProvider', 'project', 'feature'],
       }).success
     ).toBe(false);
+  });
+
+  test('bounds the timeseries window per granularity', () => {
+    const accepts = (granularity: string, startDate: string) =>
+      TimeseriesInputSchema.safeParse({
+        ...baseInput,
+        metric: 'cost',
+        granularity,
+        startDate,
+        endDate: '2026-01-01T00:00:00.000Z',
+      }).success;
+
+    expect(accepts('hour', '2025-10-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('hour', '2025-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('day', '2025-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('day', '2020-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('month', '2020-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('month', '2000-01-01T00:00:00.000Z')).toBe(false);
+  });
+
+  test('refuses a timeseries answer past the row cap', () => {
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT - 1)).not.toThrow();
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT)).toThrow('Too many data points');
   });
 
   test('requires an ordered date window on every procedure', async () => {

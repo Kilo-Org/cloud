@@ -1,3 +1,5 @@
+import Foundation
+
 /** The valid base payload (New agent only) plus one caller-supplied JSON fragment. */
 private func payloadJSON(adding fragment: String = "") -> String {
   let extra = fragment.isEmpty ? "" : ",\n    " + fragment
@@ -164,6 +166,41 @@ private func payloadJSON(adding fragment: String = "") -> String {
     )
     precondition(withExtras?.needsInput == nil, "unknown keys do not invent a Needs input action")
     precondition(withExtras?.openLastSession == nil, "unknown keys do not invent an Open last session action")
+
+    // Sign-out clear must strip dynamic account session URLs from UserDefaults while keeping New agent.
+    let suiteName = "kilo-launcher-surfaces-store-tests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let fullJson = payloadJSON(adding: """
+      "needsInputUrl": "kiloapp://agent/waiting-secret",
+      "needsInputLabel": "Needs input",
+      "openLastSessionUrl": "kiloapp://agent/recent-secret",
+      "openLastSessionLabel": "Open last session"
+      """)
+    KiloLauncherSurfacesStore.cachePayload(fullJson, defaults: defaults)
+    let kept = KiloLauncherSurfacesStore.clearDynamicPayload(defaults: defaults)
+    precondition(
+      kept?.newAgent == LauncherSurfacesAction(url: "kiloapp://agent/new", label: "New agent"),
+      "clearDynamicPayload returns the cached New agent action"
+    )
+    let afterClearRaw = KiloLauncherSurfacesStore.cachedPayloadJson(defaults: defaults) ?? ""
+    precondition(!afterClearRaw.contains("waiting-secret"), "needsInputUrl must be absent from UserDefaults after clear")
+    precondition(!afterClearRaw.contains("recent-secret"), "openLastSessionUrl must be absent from UserDefaults after clear")
+    precondition(!afterClearRaw.contains("needsInputUrl"), "needsInputUrl key must be absent from UserDefaults after clear")
+    precondition(!afterClearRaw.contains("openLastSessionUrl"), "openLastSessionUrl key must be absent from UserDefaults after clear")
+    let reparsed = KiloLauncherSurfacesPayload(json: afterClearRaw)
+    precondition(
+      reparsed?.newAgent == LauncherSurfacesAction(url: "kiloapp://agent/new", label: "New agent"),
+      "rewritten neutral payload still parses New agent"
+    )
+    precondition(reparsed?.needsInput == nil, "rewritten neutral payload drops needsInput")
+    precondition(reparsed?.openLastSession == nil, "rewritten neutral payload drops openLastSession")
+
+    // Corrupt cached payload is removed completely on clear.
+    KiloLauncherSurfacesStore.cachePayload("not json", defaults: defaults)
+    precondition(KiloLauncherSurfacesStore.clearDynamicPayload(defaults: defaults) == nil)
+    precondition(KiloLauncherSurfacesStore.cachedPayloadJson(defaults: defaults) == nil)
 
     print("KiloLauncherSurfacesPayload: all checks passed")
   }

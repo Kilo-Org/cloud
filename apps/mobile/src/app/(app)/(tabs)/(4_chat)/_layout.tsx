@@ -10,7 +10,10 @@ const CHAT_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
 ];
 
 export const unstable_settings = {
-  initialRouteName: 'index',
+  // The anchor a `withAnchor` navigation into this stack starts from: the tab
+  // root. Expo Router loads it beneath a target opened from outside the stack,
+  // so Back pops to the Chat tab root instead of leaving the tab.
+  anchor: 'index',
   // This stack carries `TabStackErrorBoundary`, whose fallback keeps the tab's
   // own header and refetches this tab's reads. Opt out of the authenticated
   // stack's screen boundary, which would otherwise catch a tab screen's throw

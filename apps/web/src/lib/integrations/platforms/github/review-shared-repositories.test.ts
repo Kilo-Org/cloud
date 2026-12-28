@@ -38,6 +38,9 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ logExceptInTest: jes
 jest.mock('./app-selector', () => ({
   getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'test' }),
 }));
+jest.mock('./egress', () => ({
+  gitHubEgressFetchForInstallation: jest.fn(async () => null),
+}));
 jest.mock('@octokit/auth-app', () => ({
   createAppAuth: () => async () => ({ token: 'test-installation-token' }),
 }));

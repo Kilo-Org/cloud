@@ -1,10 +1,10 @@
-import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 
 import { OpenPartDetailContext } from './open-part-detail-context';
-import { findPartById } from './part-detail-model';
+import { createPartByIdIndex } from './part-detail-model';
 import { PartDetailSheet } from './part-detail-sheet';
 import {
   isSheetVisible,
@@ -50,8 +50,15 @@ export function PartDetailSheetHost({ messages, children }: Readonly<PartDetailS
     };
   }, [phase.kind, keyboardVisible, dispatch]);
 
+  const partIndexRef = useRef<ReturnType<typeof createPartByIdIndex> | null>(null);
+  const partById = (partIndexRef.current ??= createPartByIdIndex());
   const partId = presentedPartId(phase);
-  const part = partId ? findPartById(messages, partId) : null;
+  let part: Part | null = null;
+  if (partId) {
+    part = partById.resolve(messages, partId);
+  } else {
+    partById.clear();
+  }
 
   const open = useCallback(
     (openedPartId: string) => {

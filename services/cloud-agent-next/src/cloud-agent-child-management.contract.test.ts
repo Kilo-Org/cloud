@@ -186,7 +186,12 @@ beforeEach(() => {
 
 describe('management request against the real shared contract', () => {
   it.each(paths)('accepts the personal Worker path %s', async path => {
-    await expect(request(authority(null), path, personalInputs[path])).resolves.toBeUndefined();
+    const result = await request(authority(null), path, personalInputs[path]);
+    if (path === 'listChildSessions') {
+      expect(result).toBeUndefined();
+    } else {
+      expect(result).toMatchObject({ kiloUserId: USER_ID, cloudAgentSessionId: CHILD_ID });
+    }
   });
 
   it.each(paths)('accepts the organization Worker path %s', async path => {
@@ -200,9 +205,16 @@ describe('management request against the real shared contract', () => {
         : stub({ getMetadata: vi.fn().mockResolvedValue(metadata(ORG_ID)) })
     );
 
-    await expect(
-      request(authority(ORG_ID), path, organizationInputs[path])
-    ).resolves.toBeUndefined();
+    const result = await request(authority(ORG_ID), path, organizationInputs[path]);
+    if (path === 'listChildSessions') {
+      expect(result).toBeUndefined();
+    } else {
+      expect(result).toMatchObject({
+        kiloUserId: USER_ID,
+        cloudAgentSessionId: CHILD_ID,
+        organizationId: ORG_ID,
+      });
+    }
   });
 
   it.each([
@@ -269,7 +281,7 @@ describe('management request against the real shared contract', () => {
     it('accepts a direct child for the personal path', async () => {
       await expect(
         request(authority(null, environmentSetup), 'getEgressAudit', personalInputs.getEgressAudit)
-      ).resolves.toBeUndefined();
+      ).resolves.toMatchObject({ kiloUserId: USER_ID, cloudAgentSessionId: CHILD_ID });
     });
 
     it('accepts a direct child for the organization path', async () => {
@@ -289,7 +301,11 @@ describe('management request against the real shared contract', () => {
           'getEgressAudit',
           organizationInputs.getEgressAudit
         )
-      ).resolves.toBeUndefined();
+      ).resolves.toMatchObject({
+        kiloUserId: USER_ID,
+        cloudAgentSessionId: CHILD_ID,
+        organizationId: ORG_ID,
+      });
     });
 
     it('rejects the procedure without the claim', async () => {

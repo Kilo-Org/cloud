@@ -6,14 +6,10 @@ const mockRedirect = jest.fn((path: string) => {
   throw new Error(`redirect:${path}`);
 });
 const mockHeaders = jest.fn();
-const mockEntry = jest.fn();
 const mockBrowserState = jest.fn();
 
 jest.mock('next/navigation', () => ({ redirect: (path: string) => mockRedirect(path) }));
 jest.mock('next/headers', () => ({ headers: () => mockHeaders() }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
-  utsSignInEntry: (...args: unknown[]) => mockEntry(...args),
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: () => mockBrowserState(),
 }));
@@ -37,13 +33,19 @@ jest.mock('@/lib/getSignInCallbackUrl', () => ({
 }));
 
 beforeEach(() => {
-  mockHeaders.mockReset().mockResolvedValue(new Headers());
-  mockEntry.mockReset();
+  mockHeaders
+    .mockReset()
+    .mockResolvedValue(new Headers({ cookie: 'kilo-web-session=synthetic-handle' }));
   mockBrowserState.mockReset();
   mockRedirect.mockClear();
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL: undefined,
+    VERCEL_ENV: undefined,
+    VERCEL_TARGET_ENV: undefined,
+  });
 });
-
-const boundHint = { surface: 'uts', alreadySignedIn: true } as const;
+afterEach(() => jest.restoreAllMocks());
 
 async function expectUtsEntry(): Promise<void> {
   await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
@@ -54,22 +56,28 @@ async function expectUtsEntry(): Promise<void> {
 
 describe('a bound but dead UTS handle stays on the UTS entry', () => {
   it('renders the UTS entry without redirecting to the app', async () => {
-    mockEntry.mockResolvedValue(boundHint);
-    mockBrowserState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
+    mockBrowserState.mockResolvedValue({ status: 'signed_out', retirement: 'pending' });
     await expectUtsEntry();
   });
 
   it.each(['signed_out', 'refused'] as const)(
     'renders the UTS entry for a %s read',
     async status => {
-      mockEntry.mockResolvedValue(boundHint);
       mockBrowserState.mockResolvedValue({ status });
       await expectUtsEntry();
     }
   );
 
+  it('offers retry instead of a new sign-in when the browser session cannot be checked', async () => {
+    mockBrowserState.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 7 });
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toMatchObject({
+      name: 'SessionCheckUnavailableError',
+      retryAfterSeconds: 7,
+    });
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
   it('redirects only a live UTS session into the app', async () => {
-    mockEntry.mockResolvedValue(boundHint);
     mockBrowserState.mockResolvedValue({
       status: 'signed_in',
       family: 'uts',
@@ -82,7 +90,11 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
   });
 
   it('renders the NextAuth form where the deployment does not serve UTS', async () => {
-    mockEntry.mockResolvedValue({ surface: 'nextauth' });
+    Object.assign(process.env, {
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('<h1>Welcome.</h1>');
     expect(mockBrowserState).not.toHaveBeenCalled();

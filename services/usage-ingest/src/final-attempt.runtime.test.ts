@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { unstable_readConfig, unstable_startWorker } from 'wrangler';
 import {
+  STS_STAND_IN_BROKER_KEY,
   STS_STAND_IN_TOKEN,
   devOptions,
   startStsStandIn,
@@ -65,7 +66,8 @@ it('logs the final retry in workerd only for the last allowed failed delivery', 
         vars: {
           ...service.vars,
           // A loopback writer is a local destination: the production environment refuses it.
-          STS_ENVIRONMENT: 'staging',
+          STS_ENVIRONMENT: 'development',
+          STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
         },
         services: [stsService(stsName)],

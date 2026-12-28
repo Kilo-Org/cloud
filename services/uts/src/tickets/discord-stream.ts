@@ -1,25 +1,33 @@
 import {
   BotRuntimeLinkSchema,
   DISCORD_RUN_STREAM_PATHS,
+  DISCORD_RUN_STREAM_TICKET_PREFIX,
+  DISCORD_RUN_STREAM_WORKLOADS,
   discordStreamRedemption,
   discordStreamReference,
   discordStreamRegistration,
   discordStreamTarget,
 } from '@kilocode/uts-contracts';
 import { byteaParameter } from '../bff/session-queries';
-import { withIdentityStore, type WaitUntil } from '../db/client';
+import { createIdentityStoreSession, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
+import { botRunBinding, readDiscordStreamTarget } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type AuthorityPorts,
+} from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { randomCredential, sha256 } from '../token/credentials';
 import {
   issueDiscordStreamTicket,
-  readDiscordStreamLink,
   redeemDiscordStreamTicket,
   registerDiscordStreamRun,
+  verifyDiscordStreamTarget,
 } from './discord-stream-store';
 
 export async function handleDiscordStream(
@@ -29,71 +37,125 @@ export async function handleDiscordStream(
   connection: string,
   ctx: WaitUntil,
   verify: ServiceTokenVerifier,
-  validateLink: ValidateBotRuntimeLink
+  validateLink: ValidateBotRuntimeLink,
+  ports: AuthorityPorts
 ): Promise<Response> {
   if (request.method !== 'POST') return oauthError('invalid_request', 405);
   const caller = await verify(request.headers.get('Authorization'), DISCORD_RUN_STREAM_PATHS[path]);
   if (caller.status === 'unavailable') return temporarilyUnavailable();
-  const expectedCaller = path === '/internal/discord-stream/issue' ? 'web' : 'cloud-agent-next';
-  if (caller.status !== 'verified' || caller.workload !== expectedCaller)
+  if (caller.status !== 'verified' || caller.workload !== DISCORD_RUN_STREAM_WORKLOADS[path])
     return oauthError('invalid_client', 401);
   const environment = config.environment;
   const invalid = () => oauthError('invalid_grant', 403);
+  const session = createIdentityStoreSession(connection, ctx);
   try {
-    const body = await readBoundedText(request.body, 8192);
-    let data: unknown;
-    try {
-      data = body === null ? null : JSON.parse(body);
-    } catch {
-      return oauthError('invalid_request', 400);
-    }
-    switch (path) {
-      case '/internal/discord-stream/register': {
-        const input = discordStreamRegistration.safeParse(data);
-        if (!input.success) return oauthError('invalid_request', 400);
-        const reference = await withIdentityStore(connection, ctx, store =>
-          store.transaction(tx => registerDiscordStreamRun(tx, environment, input.data))
-        );
-        return reference ? jsonResponse({ reference }, 200) : invalid();
+    const data: unknown = await readBoundedJson(request, 8192);
+    return await session.scope(async () => {
+      switch (path) {
+        case '/internal/discord-stream/register': {
+          const input = discordStreamRegistration.safeParse(data);
+          if (!input.success) return oauthError('invalid_request', 400);
+          const binding = await session.access(store =>
+            store.drizzle(db => botRunBinding(db, input.data.runId))
+          );
+          if (binding === null) return invalid();
+          session.release();
+          const connectionId = binding.ssoConnectionId ?? null;
+          const [authority, sessionSso] = await Promise.all([
+            resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+            connectionId === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, connectionId),
+          ]);
+          const reference = await session.access(store =>
+            store.transaction(tx =>
+              registerDiscordStreamRun(tx, environment, input.data, authority, sessionSso)
+            )
+          );
+          return reference ? jsonResponse({ reference }, 200) : invalid();
+        }
+        case '/internal/discord-stream/issue': {
+          const input = discordStreamReference.safeParse(data);
+          if (!input.success) return oauthError('invalid_request', 400);
+          const { reference } = input.data;
+          const target = await session.access(store =>
+            store.drizzle(db => readDiscordStreamTarget(db, environment, { reference }))
+          );
+          if (target === null) return invalid();
+          session.release();
+          const connectionId = target.ssoConnectionId ?? null;
+          const [authority, sessionSso] = await Promise.all([
+            resolveOrgAuthorityOrNull(ports, target.subject, target.organizationId),
+            connectionId === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, connectionId),
+          ]);
+          const link = verifyDiscordStreamTarget(target, authority, sessionSso);
+          if (!link) return invalid();
+          const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
+          if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
+          const ticket = `${DISCORD_RUN_STREAM_TICKET_PREFIX}${randomCredential()}`;
+          const hash = byteaParameter(await sha256(ticket));
+          const accepted = await session.access(store =>
+            store.transaction(tx =>
+              issueDiscordStreamTicket(
+                tx,
+                environment,
+                reference,
+                hash,
+                link.grantId,
+                authority,
+                sessionSso,
+                {
+                  runId: target.runId,
+                  payerId: target.payerId,
+                  payerOrg: target.payerOrg,
+                }
+              )
+            )
+          );
+          return accepted ? jsonResponse({ ticket }, 200) : invalid();
+        }
+        case '/internal/discord-stream/redeem': {
+          const input = discordStreamRedemption.safeParse(data);
+          if (!input.success) return oauthError('invalid_request', 400);
+          const { ticket, runId } = input.data;
+          const hash = byteaParameter(await sha256(ticket));
+          const target = await session.access(store =>
+            store.drizzle(db =>
+              readDiscordStreamTarget(db, environment, { ticketHash: hash, runId })
+            )
+          );
+          if (target === null) return invalid();
+          session.release();
+          const connectionId = target.ssoConnectionId ?? null;
+          const [authority, sessionSso] = await Promise.all([
+            resolveOrgAuthorityOrNull(ports, target.subject, target.organizationId),
+            connectionId === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, connectionId),
+          ]);
+          const link = verifyDiscordStreamTarget(target, authority, sessionSso);
+          if (!link) return invalid();
+          const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
+          if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
+          const row = await session.access(store =>
+            store.transaction(tx =>
+              redeemDiscordStreamTicket(
+                tx,
+                environment,
+                hash,
+                target.runId,
+                link.grantId,
+                authority,
+                sessionSso
+              )
+            )
+          );
+          return row ? jsonResponse(discordStreamTarget.parse(row), 200) : invalid();
+        }
       }
-      case '/internal/discord-stream/issue': {
-        const input = discordStreamReference.safeParse(data);
-        if (!input.success) return oauthError('invalid_request', 400);
-        const { reference } = input.data;
-        const link = await withIdentityStore(connection, ctx, store =>
-          store.transaction(tx => readDiscordStreamLink(tx, environment, { reference }))
-        );
-        if (!link) return invalid();
-        const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
-        if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
-        const ticket = `ds1.${randomCredential()}`;
-        const hash = byteaParameter(await sha256(ticket));
-        const accepted = await withIdentityStore(connection, ctx, store =>
-          store.transaction(tx =>
-            issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId)
-          )
-        );
-        return accepted ? jsonResponse({ ticket }, 200) : invalid();
-      }
-      case '/internal/discord-stream/redeem': {
-        const input = discordStreamRedemption.safeParse(data);
-        if (!input.success) return oauthError('invalid_request', 400);
-        const { ticket, runId } = input.data;
-        const hash = byteaParameter(await sha256(ticket));
-        const link = await withIdentityStore(connection, ctx, store =>
-          store.transaction(tx => readDiscordStreamLink(tx, environment, { hash, runId }))
-        );
-        if (!link) return invalid();
-        const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
-        if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
-        const row = await withIdentityStore(connection, ctx, store =>
-          store.transaction(tx =>
-            redeemDiscordStreamTicket(tx, environment, hash, runId, link.grantId)
-          )
-        );
-        return row ? jsonResponse(discordStreamTarget.parse(row), 200) : invalid();
-      }
-    }
+    });
   } catch (error) {
     return failureResponse(error, 'discord_stream');
   }

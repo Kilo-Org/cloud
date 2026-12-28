@@ -1,5 +1,5 @@
 import { createLinearLinkToken } from '@/lib/bot/linear-link-token';
-import { sanitizeForDelimiters, truncate } from '@/lib/bot/platforms/shared';
+import { PROMPT_CONTEXT_TAGS, sanitizeForDelimiters, truncate } from '@/lib/bot/platforms/shared';
 import type { BotPlatform, RequesterInfo } from '@/lib/bot/platforms/types';
 import { BOT_CONTEXT_MESSAGE_LIMIT } from '@/lib/bot/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -38,6 +38,49 @@ function getLinearRaw(message: Message): LinearRawMessage | null {
   return raw as LinearRawMessage;
 }
 
+const LINEAR_ISSUE_CONTEXT_QUERY = `
+  query LinearIssueContext($issueId: String!, $commentLimit: Int!) {
+    issue(id: $issueId) {
+      identifier
+      title
+      url
+      description
+      state {
+        name
+      }
+      comments(first: $commentLimit) {
+        nodes {
+          id
+          body
+          createdAt
+          user {
+            displayName
+            name
+          }
+        }
+      }
+    }
+  }
+`;
+
+type LinearIssueContextQueryData = {
+  issue: {
+    identifier: string;
+    title: string;
+    url: string;
+    description?: string | null;
+    state?: { name?: string | null } | null;
+    comments?: {
+      nodes?: {
+        id: string;
+        body: string;
+        createdAt: string;
+        user?: { displayName?: string | null; name?: string | null } | null;
+      }[];
+    } | null;
+  } | null;
+};
+
 async function fetchLinearIssueContext(
   linearAdapter: LinearAdapter,
   organizationId: string,
@@ -53,24 +96,19 @@ async function fetchLinearIssueContext(
     if (!installation) return null;
 
     const linear = new LinearClient({ accessToken: installation.accessToken });
-    const issue = await linear.issue(issueId);
-    const [state, commentsConnection] = await Promise.all([
-      issue.state ? issue.state : Promise.resolve(null),
-      issue.comments({ first: BOT_CONTEXT_MESSAGE_LIMIT }),
-    ]);
+    const response = await linear.client.rawRequest(LINEAR_ISSUE_CONTEXT_QUERY, {
+      issueId,
+      commentLimit: BOT_CONTEXT_MESSAGE_LIMIT,
+    });
+    const issue = (response.data as LinearIssueContextQueryData | undefined)?.issue;
+    if (!issue) return null;
 
-    const comments = await Promise.all(
-      commentsConnection.nodes.map(async comment => {
-        const user = await comment.user;
-        const authorName = user?.displayName ?? user?.name ?? 'unknown';
-        return {
-          id: comment.id,
-          body: comment.body,
-          createdAt: comment.createdAt.toISOString(),
-          authorName,
-        };
-      })
-    );
+    const comments = (issue.comments?.nodes ?? []).map(comment => ({
+      id: comment.id,
+      body: comment.body,
+      createdAt: new Date(comment.createdAt).toISOString(),
+      authorName: comment.user?.displayName ?? comment.user?.name ?? 'unknown',
+    }));
 
     comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
@@ -79,7 +117,7 @@ async function fetchLinearIssueContext(
       title: issue.title,
       url: issue.url,
       description: issue.description ?? null,
-      stateName: state?.name ?? null,
+      stateName: issue.state?.name ?? null,
       comments,
     };
   });
@@ -90,7 +128,8 @@ function formatLinearComment(comment: LinearIssueComment): string {
   const body = sanitizeForDelimiters(
     truncate(comment.body.trim() || '(empty comment)', MAX_COMMENT_BODY_LENGTH)
   );
-  return `<linear_comment id="${comment.id}" author="${author}" time="${comment.createdAt}">${body}</linear_comment>`;
+  const tag = PROMPT_CONTEXT_TAGS.linearComment;
+  return `<${tag} id="${comment.id}" author="${author}" time="${comment.createdAt}">${body}</${tag}>`;
 }
 
 async function getLinearConversationContext(
@@ -128,9 +167,9 @@ async function getLinearConversationContext(
     lines.push(
       '',
       'Issue description:',
-      `<linear_issue_description>${sanitizeForDelimiters(
+      `<${PROMPT_CONTEXT_TAGS.linearIssueDescription}>${sanitizeForDelimiters(
         truncate(issueContext.description, MAX_ISSUE_DESCRIPTION_LENGTH)
-      )}</linear_issue_description>`
+      )}</${PROMPT_CONTEXT_TAGS.linearIssueDescription}>`
     );
   }
 
@@ -159,6 +198,7 @@ export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatfo
     // `identity.userId` as the Linear user to link) cannot be used safely.
     // We bounce through a Linear OAuth identity-proof round-trip instead.
     usesGenericLinkAccountRoute: false,
+    postsLinkPromptToThread: true,
 
     async getIdentity({ message }) {
       const raw = getLinearRaw(message);

@@ -50,13 +50,15 @@ describe('routing lookup keys', () => {
     expect(query.sql).toContain('WHERE NOT EXISTS');
     expect(query.sql).toContain('ON CONFLICT');
   });
-  test('null pairs insert nothing and dictionary dependencies preserve lock order', () => {
+  test('null pairs emit only a typed empty routing dictionary relation without DML', () => {
     const query = new PgDialect().sqlToQuery(
       routingLookupCTEs(sql`routing_variant`, [null, null], [sql`routing_model`])
     );
     expect(query.params).toEqual([]);
-    expect(query.sql).toContain('(NULL::text)');
-    expect(query.sql).toContain('(SELECT count(*) FROM routing_model_cte) >= 0');
+    expect(query.sql).toContain('routing_variant_cte AS');
+    expect(query.sql).toContain('SELECT NULL::integer AS id, NULL::text AS value WHERE false');
+    expect(query.sql).not.toContain('INSERT INTO');
+    expect(query.sql).not.toContain('VALUES');
     const version = new PgDialect().sqlToQuery(
       routingLookupCTEs(
         sql`routing_table_version`,

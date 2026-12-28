@@ -24,9 +24,23 @@ let readExpired = false;
 /** One read in flight, so several surfaces mounting together ask the store once. */
 let pendingRead: Promise<string | null> | null = null;
 
+/** Surfaces watching the cache so a retried read settles them together. */
+const storefrontListeners = new Set<() => void>();
+
 /** The country a successful read already answered with, or `null` while unknown. */
 export function cachedStorefrontCountry(): string | null {
   return answeredCountry;
+}
+
+/**
+ * Subscribes to successful storefront answers. Failed reads and a read that
+ * missed the store deadline leave the cache unknown and notify no one.
+ */
+export function subscribeStorefrontCountry(listener: () => void): () => void {
+  storefrontListeners.add(listener);
+  return () => {
+    storefrontListeners.delete(listener);
+  };
 }
 
 /**
@@ -58,7 +72,12 @@ async function readOnce(): Promise<string | null> {
     // runtime, and any surface that never asks the store loads none of it.
     const { getStorefront } = await import('expo-iap');
     const country = await withStoreDeadline(getStorefront(), 'the App Store storefront');
-    answeredCountry = country;
+    if (answeredCountry !== country) {
+      answeredCountry = country;
+      for (const listener of storefrontListeners) {
+        listener();
+      }
+    }
     return country;
   } catch (error) {
     if (isStoreDeadlineError(error)) {

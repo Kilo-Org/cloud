@@ -1,16 +1,21 @@
 import {
   audienceOfScope,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
   firstPartyClient,
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
   resourceOfAudience,
   resourceOriginOf,
+  SESSION_INGEST_DIFF_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   UTS_ENDPOINTS,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
-  UtsEnvironmentSchema,
+  UTS_MAX_TOKENS_PER_CALL,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
 
@@ -22,29 +27,23 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 }
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
-export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
-export const ACCOUNT_SECURITY_WRITE_SCOPE = 'kilo-api:account-security.write';
-export const EXA_SCOPE = 'kilo-api:exa.search';
-export const CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
-export const EVENT_SCOPE = 'event-service:events.subscribe';
+export const ORGANIZATIONS_SCOPE = KILO_API_UTS_SCOPES.organizationsRead;
+export const ACCOUNT_SECURITY_WRITE_SCOPE = KILO_API_UTS_SCOPES.accountSecurityWrite;
+export const EXA_SCOPE = KILO_API_UTS_SCOPES.exaSearch;
+export const CLOUD_AGENT_SESSIONS_READ_SCOPE = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+export const EVENT_SCOPE = EVENT_SERVICE_SUBSCRIBE_SCOPE;
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
  * The client latency telemetry write: the ingest Worker verifies it, so the app sends a token
  * issued for the latency resource rather than a Kilo API identity bearer.
  */
-export const LATENCY_INGEST_SCOPE = 'latency-ingest:telemetry.write';
+export const LATENCY_INGEST_SCOPE = LATENCY_INGEST_TELEMETRY_WRITE_SCOPE;
 /**
  * The native sync client exchanges this scope at the Session Sync origin
  * (`POST /v1/auth/exchange`). The token is personal: the organization-bound exchange needs a
  * grant bound to that organization, which this sign-in does not request.
  */
-export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
-/**
- * The change view of a personal session: the cumulative diff only, never the transcript. The
- * grant is asked for it at sign-in, so a session that predates it keeps what it consented to and
- * the app re-authorizes before it can read a diff.
- */
-export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
+export const SESSION_SYNC_SCOPE = SESSION_SYNC_GRANTS_EXCHANGE_SCOPE;
 
 /**
  * Every narrow scope the tRPC link routes, plus the three service scopes the app reads outside
@@ -63,6 +62,22 @@ export const MOBILE_SCOPES: readonly string[] = [
     KILO_MCP_CATALOG_INVOKE_SCOPE,
   ]),
 ];
+
+/**
+ * The scopes a cold launch reads before the first screen settles: the restore's profile token and
+ * the service reads startup screens make. Their restore mints them in one `POST /token` call, so
+ * the grant's remaining scopes stay lazy. One call carries at most `UTS_MAX_TOKENS_PER_CALL`
+ * tokens.
+ */
+export const MOBILE_STARTUP_SCOPES: readonly string[] = [
+  KILO_API_PROFILE_READ_SCOPE,
+  ORGANIZATIONS_SCOPE,
+  CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  SESSION_SYNC_SCOPE,
+  EVENT_SCOPE,
+  GATEWAY_SCOPE,
+  LATENCY_INGEST_SCOPE,
+].slice(0, UTS_MAX_TOKENS_PER_CALL);
 
 /**
  * A development origin on the local network. A phone on the LAN reaches the dev server by its
@@ -105,9 +120,19 @@ function scopesNameIssuerServices(): boolean {
   });
 }
 
-export function mobileUtsConfig() {
+const ALLOWED_MOBILE_ENVIRONMENTS = ['production', 'development'] as const;
+
+let cachedMobileUtsConfig:
+  | {
+      readonly dev: boolean;
+      readonly unattested: string | undefined;
+      readonly config: ReturnType<typeof resolveMobileUtsConfig>;
+    }
+  | undefined = undefined;
+
+function resolveMobileUtsConfig() {
   const environment =
-    UtsEnvironmentSchema.options.find(
+    ALLOWED_MOBILE_ENVIRONMENTS.find(
       candidate =>
         (__DEV__ || candidate !== 'development') &&
         resourceOriginOf(candidate, KILO_API_AUDIENCE) === WEB_BASE_URL
@@ -128,4 +153,15 @@ export function mobileUtsConfig() {
       environment === 'development' &&
       process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED === 'true',
   };
+}
+
+export function mobileUtsConfig() {
+  const dev = __DEV__;
+  const unattested = process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED;
+  if (cachedMobileUtsConfig?.dev === dev && cachedMobileUtsConfig.unattested === unattested) {
+    return cachedMobileUtsConfig.config;
+  }
+  const config = resolveMobileUtsConfig();
+  cachedMobileUtsConfig = { dev, unattested, config };
+  return config;
 }

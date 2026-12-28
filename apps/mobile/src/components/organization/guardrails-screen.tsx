@@ -1,4 +1,4 @@
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { canManageOrganization, isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -25,9 +25,8 @@ import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 const TITLE_KEY = 'organizationGuardrails.title';
 
 /**
- * The organization's AI guardrails, natively: the input guardrail and the
- * output guardrail the web page configures, with the same detectors, the same
- * options, and the same cap on saved rules. The form itself lives in
+ * The organization's AI guardrails, natively: the input guardrail the web page
+ * configures, with the same detectors and options. The form itself lives in
  * `guardrails-form.tsx`; this screen resolves the organization boundary and the
  * payloads it needs.
  */
@@ -36,7 +35,7 @@ export function OrganizationGuardrailsScreen() {
   const { organizationId, role, org, isResolving } = useOrgBoundary();
   const membership = useOrgWithMembers(organizationId);
   const allowed = canManageOrganization(role);
-  const guardrailsAvailable = membership.data?.settings.kilo_encrypt === true;
+  const guardrailsAvailable = isKiloEncryptEnabled(membership.data?.settings);
   const query = useOrgGuardrails(organizationId, allowed && guardrailsAvailable);
 
   if (isResolving || organizationId == null || org == null) {
@@ -167,6 +166,7 @@ export function OrganizationGuardrailsScreen() {
         showsVerticalScrollIndicator={false}
       >
         <GuardrailsForm
+          key={organizationId}
           organizationId={organizationId}
           canManageBilling={isMoneyRole(role)}
           data={query.data}

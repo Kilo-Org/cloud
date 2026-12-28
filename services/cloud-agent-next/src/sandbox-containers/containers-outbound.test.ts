@@ -14,6 +14,36 @@ vi.mock('../sandbox-outbound.js', () => ({
 
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import {
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+} from '../shared/cloud-wakeup.js';
+import {
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
+  KILO_CLI_VERSION_HEADER,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
+  RUNTIME_HARNESS_HEADER,
+  RUNTIME_INSTRUCTIONS_HEADER,
+  RUNTIME_INSTRUCTIONS_VERSION,
+  RUNTIME_WEB_SEARCH_HEADER,
+  RUNTIME_WEB_SEARCH_VERSION,
+  WORKSPACE_CONFIGURATION_HEADER,
+  WORKSPACE_CONFIGURATION_VERSION,
+  WORKTREE_RUNTIME_HEADER,
+  WORKTREE_RUNTIME_VERSION,
+  WRAPPER_VERSION_HEADER,
+} from '../shared/control-plane-runtime-contract.js';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
+import { builderSandboxId } from '../environment-build/builder-identity.js';
 import { logger } from '../logger.js';
 import {
   ContainersOutbound,
@@ -25,6 +55,13 @@ import {
   RUNTIME_PROXY_ORIGIN_HEADER,
   runtimeProxyOriginProof,
 } from '../runtime-credential-proxy-origin.js';
+import {
+  ISOLATED_INFERENCE_TIMEOUT_MS,
+  ISOLATED_OUTBOUND_TIMEOUT_MS,
+  ISOLATED_REJECTED_RESPONSE_MAX_BYTES,
+  ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS,
+  ISOLATED_SESSION_SYNC_TIMEOUT_MS,
+} from './isolated-repository-outbound.js';
 
 function outbound(props: ContainersOutboundProps, env: Partial<ContainersOutboundEnv> = {}) {
   return new ContainersOutbound(
@@ -44,16 +81,1090 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('isolated repository egress boundary', () => {
+  const sandboxId = `sbx-${'2'.repeat(48)}`;
+  const workerUrl = 'https://worker.test';
+  const props: ContainersOutboundProps = {
+    containerId: 'isolated-test',
+    credentialTarget: 'sandbox',
+    allocationRef: encodeCloudflareProviderRef({
+      sandboxId,
+      instanceId: 'test-allocation',
+      containment: true,
+    }),
+    egressAllowlist: [],
+    isolatedReadOnlyRepository: 'Owner/Repo',
+  };
+  const gitCredential = `Basic ${btoa(`x-access-token:${createControlPlaneCredential(sandboxId, 'github')}`)}`;
+  const runtimeHandle =
+    Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString(
+      'base64url'
+    ) + '.fixture.signature';
+  const wrapperAuthorization = ['Bearer', 'wrapper-grant'].join(' ');
+  const runtimeAuthorization = ['Bearer', runtimeHandle].join(' ');
+
+  it('challenges the exact repository locally without any anonymous upstream', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const response = await worker.fetch(
+      new Request('https://github.com/owner/repo.git/info/refs?service=git-upload-pack')
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain('Basic');
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/Owner/Repo.git/git-upload-pack'],
+  ])('requires managed read-only redemption for %s Git upload-pack', async (method, url) => {
+    const response = await outbound(props).fetch(
+      new Request(url, {
+        method,
+        headers: {
+          Authorization: gitCredential,
+          'Content-Type': 'application/x-git-upload-pack-request',
+          'X-HTTP-Method-Override': 'DELETE',
+        },
+        ...(method === 'POST' ? { body: 'synthetic git request' } : {}),
+      })
+    );
+    expect(response.ok).toBe(true);
+    expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), expect.anything(), {
+      containerId: props.containerId,
+      credentialTarget: 'sandbox',
+      requireReadOnlyGitHub: true,
+      executionCtx: expect.anything(),
+    });
+    const forwarded = vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0];
+    expect(forwarded?.headers.has('X-HTTP-Method-Override')).toBe(false);
+    expect(forwarded?.redirect).toBe('manual');
+  });
+
+  it.each([
+    ['GET', 'https://github.com/owner/other.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-receive-pack'],
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-upload-pack&x=1'],
+    ['GET', 'https://github.com/owner/repo/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/owner/repo.git/git-receive-pack'],
+    ['GET', 'https://raw.githubusercontent.com/owner/repo/main/README.md'],
+    ['GET', 'https://api.github.com/repos/owner/repo'],
+    ['POST', 'https://api.github.com/graphql'],
+    ['GET', 'https://githuB.example/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'http://github.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://github.com:444/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://gitlab.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://worker.test/api/runtime-credential-proxy/provider/api/openrouter/models'],
+    ['POST', 'https://worker.test/api/exa/search'],
+    ['POST', 'https://worker.test/api/git-sign'],
+    ['POST', 'https://worker.test/api/instance-management'],
+    ['GET', 'https://worker.test/api/session/history/export'],
+    ['GET', 'https://worker.test/sandbox-control/some-other-sandbox'],
+    ['GET', 'https://worker.test/sandbox-transfer/any/allocation/id/artifacts/objects'],
+    ['GET', 'https://o123.ingest.sentry.io/api/456/envelope/'],
+  ])('denies %s %s without invoking any forwarding path', async (method, url) => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl, ...sentry }).fetch(
+      new Request(url, { method })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { tools: [{ type: 'web_search' }] },
+    { tools: [{ type: 'mcp', server_url: 'https://unapproved.test' }] },
+    { plugins: [{ id: 'web' }] },
+    { model: 'example/model:online' },
+    {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'https://unapproved.test' } }],
+        },
+      ],
+    },
+  ])('rejects inference payloads that could delegate network access: %j', async extra => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl }).fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtimeHandle}` },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+          ...extra,
+        }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('forwards exact runtime artifact, wrapper control and model requests but stops redirects', async () => {
+    const upstream = vi.fn(
+      async (_request: Request) =>
+        new Response(null, { status: 302, headers: { Location: 'https://unapproved.test/' } })
+    );
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const requests = [
+      new Request(`${workerUrl}/sandbox-artifacts/v1/objects/${'0'.repeat(64)}`, {
+        headers: { Authorization: 'Bearer artifact-grant' },
+      }),
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, {
+        headers: { Authorization: 'Bearer wrapper-grant', Upgrade: 'websocket' },
+      }),
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${runtimeHandle}`,
+          'X-Forwarded-Host': 'unapproved.test',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'explain https://example.test' }],
+          tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }],
+        }),
+      }),
+    ];
+    for (const request of requests) {
+      const response = await worker.fetch(request);
+      expect(response.status).toBe(403);
+      expect(response.headers.has('Location')).toBe(false);
+    }
+    expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
+      requests[0]?.url,
+      requests[1]?.url,
+      `${workerUrl}/api/isolated-repository-inference/chat/completions`,
+    ]);
+    expect(
+      upstream.mock.calls.every(
+        ([request]) => request.redirect === 'manual' && !request.headers.has('X-Forwarded-Host')
+      )
+    ).toBe(true);
+    vi.mocked(handleManagedScmOutbound).mockResolvedValueOnce(
+      new Response(null, {
+        status: 307,
+        headers: { Location: 'https://github.com/owner/other.git/info/refs' },
+      })
+    );
+    const git = await worker.fetch(
+      new Request('https://github.com/owner/repo.git/info/refs?service=git-upload-pack', {
+        headers: { Authorization: gitCredential },
+      })
+    );
+    expect(git.status).toBe(403);
+    expect(git.headers.has('Location')).toBe(false);
+    expect(upstream).toHaveBeenCalledTimes(requests.length);
+  });
+
+  it('fails closed with corrupt isolated props', async () => {
+    const worker = outbound({ ...props, egressAllowlist: ['app.test'] });
+    const response = await worker.fetch(new Request('https://app.test/'));
+    expect(response.status).toBe(502);
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+
+  it('preserves the wrapper capability negotiation only on the pinned control upgrade', async () => {
+    const upstream = vi.fn(async (_request: Request) => new Response('accepted'));
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const wrapperHeaders = {
+      Authorization: 'Bearer fixture-launch-credential',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13',
+      [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
+      [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
+      [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION,
+      [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
+      [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
+      [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+      [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
+      [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION,
+      [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY,
+      [CLOUD_WAKEUP_STATE_HEADER]: CLOUD_WAKEUP_STATE_CAPABILITY,
+      [RUNTIME_HARNESS_HEADER]: 'kilo2',
+      [KILO_CLI_VERSION_HEADER]: '1.0.0',
+      [WRAPPER_VERSION_HEADER]: '2.0.0',
+    };
+    const headers = { ...wrapperHeaders, 'X-Untrusted-Route': 'elsewhere' };
+    const response = await worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, { headers })
+    );
+    expect(response.ok).toBe(true);
+    expect(upstream).toHaveBeenCalledOnce();
+    const forwarded = upstream.mock.calls[0]?.[0];
+    for (const [name, value] of Object.entries(wrapperHeaders)) {
+      expect(forwarded?.headers.get(name)).toBe(value);
+    }
+    expect(forwarded?.headers.has('X-Untrusted-Route')).toBe(false);
+    const wrongAllocation = await worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/other-allocation`, { headers })
+    );
+    expect(wrongAllocation.status).toBe(403);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('preserves session attribution headers and stable prompt prefix for isolated inference turns', async () => {
+    const forwardedRequests: Request[] = [];
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedRequests.push(request);
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const sendTurn = (prompt: string) =>
+      worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${runtimeHandle}`,
+            'Content-Type': 'application/json',
+            'x-kilocode-taskid': 'task_stable',
+            'x-kilo-session': 'session_stable',
+            'x-session-id': 'fallback_session_stable',
+            'x-session-affinity': 'affinity_stable',
+            'x-claude-code-session-id': 'claude_session_stable',
+            'x-kilo-request': `request_${prompt.replace(' ', '_')}`,
+            'X-Forwarded-Host': 'unapproved.test',
+            'X-Kilocode-OrganizationId': 'spoofed',
+            'X-API-Key': 'secret',
+            Cookie: 'session=secret',
+          },
+          body: JSON.stringify({
+            model: 'anthropic/claude-sonnet-4.6',
+            system: [
+              {
+                type: 'text',
+                text: 'Stable system prefix',
+                cache_control: { type: 'ephemeral' },
+              },
+            ],
+            tools: [
+              {
+                name: 'read_file',
+                description: 'Read a file',
+                input_schema: { type: 'object' },
+                cache_control: { type: 'ephemeral' },
+              },
+            ],
+            messages: [{ role: 'user', content: prompt }],
+          }),
+        })
+      );
+    expect((await sendTurn('first turn')).status).toBe(200);
+    expect((await sendTurn('second turn')).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const bodies: string[] = [];
+    for (const forwarded of forwardedRequests) {
+      expect(forwarded.headers.get('x-kilocode-taskid')).toBe('task_stable');
+      expect(forwarded.headers.get('x-kilo-session')).toBe('session_stable');
+      expect(forwarded.headers.get('x-session-id')).toBe('fallback_session_stable');
+      expect(forwarded.headers.get('x-session-affinity')).toBe('affinity_stable');
+      expect(forwarded.headers.get('x-claude-code-session-id')).toBe('claude_session_stable');
+      for (const name of [
+        'x-kilo-request',
+        'x-forwarded-host',
+        'x-kilocode-organizationid',
+        'x-api-key',
+        'cookie',
+      ]) {
+        expect(forwarded.headers.get(name)).toBeNull();
+      }
+      bodies.push(await forwarded.text());
+    }
+    const stablePrefix = (body: string) => {
+      const boundary = body.indexOf(',"messages":');
+      expect(boundary).toBeGreaterThan(0);
+      return body.slice(0, boundary);
+    };
+    expect(stablePrefix(bodies[0]!)).toBe(stablePrefix(bodies[1]!));
+    expect(stablePrefix(bodies[0]!)).toContain('"cache_control":{"type":"ephemeral"}');
+    expect(bodies[0]).not.toBe(bodies[1]);
+  });
+
+  it('forwards top-level cache_control with byte-identical stable system and tool prefixes', async () => {
+    const forwardedRequests: Request[] = [];
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedRequests.push(request);
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const toolCacheControl = { type: 'ephemeral', ttl: '1h' };
+    const topLevelCacheControl = { type: 'ephemeral', ttl: '1h' };
+    const sendTurn = (prompt: string) =>
+      worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${runtimeHandle}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'anthropic/claude-sonnet-4.6',
+            system: [{ type: 'text', text: 'Stable system prefix' }],
+            tools: [
+              {
+                name: 'read_file',
+                description: 'Read a file',
+                input_schema: { type: 'object' },
+                cache_control: toolCacheControl,
+              },
+            ],
+            messages: [{ role: 'user', content: prompt }],
+            cache_control: topLevelCacheControl,
+          }),
+        })
+      );
+    expect((await sendTurn('first turn')).status).toBe(200);
+    expect((await sendTurn('second turn')).status).toBe(200);
+    expect(forwardedRequests).toHaveLength(2);
+    const bodies = await Promise.all(forwardedRequests.map(request => request.text()));
+    const boundary = bodies[0]!.indexOf(',"messages":');
+    expect(boundary).toBeGreaterThan(0);
+    const stablePrefix = (body: string) => body.slice(0, boundary);
+    expect(stablePrefix(bodies[0]!)).toBe(stablePrefix(bodies[1]!));
+    expect(stablePrefix(bodies[0]!)).toContain(
+      '"system":[{"type":"text","text":"Stable system prefix"}]'
+    );
+    expect(stablePrefix(bodies[0]!)).toContain('"cache_control":{"type":"ephemeral","ttl":"1h"}');
+    for (const body of bodies) {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      expect(parsed.cache_control).toEqual(topLevelCacheControl);
+      expect(parsed.tools).toEqual([
+        {
+          name: 'read_file',
+          description: 'Read a file',
+          input_schema: { type: 'object' },
+          cache_control: toolCacheControl,
+        },
+      ]);
+    }
+    expect(bodies[0]).not.toBe(bodies[1]);
+  });
+
+  it.each([
+    [{ type: 'persistent' }],
+    [{ type: 'ephemeral', ttl: '2h' }],
+    [{ type: 'ephemeral', unexpected: true }],
+    ['ephemeral'],
+    [null],
+    [[]],
+  ])('rejects malformed isolated top-level cache_control: %j', async cacheControl => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl }).fetch(
+      new Request(`${workerUrl}/api/openrouter/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtimeHandle}` },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+          cache_control: cacheControl,
+        }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('propagates caller cancellation to rewritten inference requests without masking it as a 504', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled inference');
+    let forwarded: Request | undefined;
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      markUpstreamCalled();
+      return new Promise<Response>((resolve, reject) => {
+        const late = setTimeout(
+          () => resolve(new Response('late upstream response')),
+          ISOLATED_INFERENCE_TIMEOUT_MS + 1
+        );
+        const onAbort = () => {
+          clearTimeout(late);
+          reject(request.signal.reason);
+        };
+        if (request.signal.aborted) onAbort();
+        else request.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${runtimeHandle}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+        signal: controller.signal,
+      })
+    );
+
+    await upstreamCalled;
+    expect(forwarded?.url).toBe(`${workerUrl}/api/isolated-repository-inference/chat/completions`);
+    expect(forwarded?.signal.aborted).toBe(false);
+    controller.abort(reason);
+    const rejection = expect(pending).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(ISOLATED_INFERENCE_TIMEOUT_MS + 1);
+    await rejection;
+    expect(forwarded?.signal.aborted).toBe(true);
+  });
+
+  it('rejects already-aborted isolated requests before any outbound dispatch', async () => {
+    const controller = new AbortController();
+    const reason = new Error('already aborted');
+    controller.abort(reason);
+    const upstream = vi.fn(async (_request: Request) => new Response('unexpected'));
+    vi.stubGlobal('fetch', upstream);
+    const sessionSync = vi.fn(async (_request: Request) => new Response('unexpected'));
+    const worker = outbound(props, {
+      WORKER_URL: workerUrl,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+
+    await expect(
+      worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${runtimeHandle}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'anthropic/claude-sonnet-4.6',
+            messages: [{ role: 'user', content: 'hello' }],
+          }),
+          signal: controller.signal,
+        })
+      )
+    ).rejects.toBe(reason);
+    await expect(
+      worker.fetch(
+        new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${runtimeHandle}` },
+          signal: controller.signal,
+        })
+      )
+    ).rejects.toBe(reason);
+    expect(upstream).not.toHaveBeenCalled();
+    expect(sessionSync).not.toHaveBeenCalled();
+  });
+
+  it('returns 504 when outbound fetch never produces headers and cancels a late response body', async () => {
+    vi.useFakeTimers();
+    const canceled = vi.fn();
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    let forwarded: Request | undefined;
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel: canceled,
+              })
+            )
+          );
+        }, ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/models`, {
+        headers: { Authorization: `Bearer ${runtimeHandle}` },
+      })
+    );
+
+    await upstreamCalled;
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect((forwarded?.signal.reason as DOMException | undefined)?.name).toBe('TimeoutError');
+    await Promise.resolve();
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('closes a late WebSocket upgrade response after outbound timeout', async () => {
+    vi.useFakeTimers();
+    const socket = { accept: vi.fn(), close: vi.fn() };
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((_request: Request) => {
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve({
+            status: 101,
+            webSocket: socket,
+            body: null,
+          } as unknown as Response);
+        }, ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, {
+        headers: {
+          Authorization: wrapperAuthorization,
+          Upgrade: 'websocket',
+        },
+      })
+    );
+
+    await upstreamCalled;
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    await Promise.resolve();
+    expect(socket.accept).toHaveBeenCalledTimes(1);
+    expect(socket.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes a late WebSocket upgrade response after caller abort', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const socket = { accept: vi.fn(), close: vi.fn() };
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((_request: Request) => {
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve({
+            status: 101,
+            webSocket: socket,
+            body: null,
+          } as unknown as Response);
+        }, ISOLATED_OUTBOUND_TIMEOUT_MS);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, {
+        headers: {
+          Authorization: wrapperAuthorization,
+          Upgrade: 'websocket',
+        },
+        signal: controller.signal,
+      })
+    );
+
+    await upstreamCalled;
+    const reason = new Error('caller cancelled upgrade');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS);
+    expect(socket.accept).toHaveBeenCalledTimes(1);
+    expect(socket.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 504 when Session Sync never produces headers and cancels a late response body', async () => {
+    vi.useFakeTimers();
+    const canceled = vi.fn();
+    const originEnv = { WORKER_URL: workerUrl, NEXTAUTH_SECRET: 'origin-test-secret' };
+    let markSessionSyncCalled!: () => void;
+    const sessionSyncCalled = new Promise<void>(resolve => {
+      markSessionSyncCalled = resolve;
+    });
+    let forwardedRequest: Request | undefined;
+    const sessionSync = vi.fn((request: Request) => {
+      forwardedRequest = request;
+      markSessionSyncCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel: canceled,
+              })
+            )
+          );
+        }, ISOLATED_SESSION_SYNC_TIMEOUT_MS + 1);
+      });
+    });
+    const worker = outbound(props, {
+      ...originEnv,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    const pending = worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${runtimeHandle}` },
+      })
+    );
+
+    await sessionSyncCalled;
+    const forwarded = sessionSync.mock.calls[0]?.[0];
+    expect(forwarded?.headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(
+      await runtimeProxyOriginProof(originEnv, props.containerId)
+    );
+    await vi.advanceTimersByTimeAsync(ISOLATED_SESSION_SYNC_TIMEOUT_MS + 1);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(forwardedRequest?.signal.aborted).toBe(true);
+    expect((forwardedRequest?.signal.reason as DOMException | undefined)?.name).toBe(
+      'TimeoutError'
+    );
+    await Promise.resolve();
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect(sessionSync).toHaveBeenCalledOnce();
+  });
+
+  it('times out blackholed inference upstreams with 504 and aborts the upstream signal', async () => {
+    vi.useFakeTimers();
+    const canceled = vi.fn();
+    let forwarded: Request | undefined;
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel: canceled,
+              })
+            )
+          );
+        }, ISOLATED_INFERENCE_TIMEOUT_MS + 1);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: runtimeAuthorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      })
+    );
+
+    await upstreamCalled;
+    await vi.advanceTimersByTimeAsync(ISOLATED_INFERENCE_TIMEOUT_MS - 1);
+    expect(forwarded?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect((forwarded?.signal.reason as DOMException | undefined)?.name).toBe('TimeoutError');
+    await Promise.resolve();
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('clears the inference header timeout after headers while keeping caller abort wired to SSE', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let forwarded: Request | undefined;
+    const chunk = new TextEncoder().encode('event: message\ndata: {"delta":"ok"}\n\n');
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunk);
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      );
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const response = await worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${runtimeHandle}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+        signal: controller.signal,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+    expect(forwarded?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(ISOLATED_INFERENCE_TIMEOUT_MS + 1);
+    expect(forwarded?.signal.aborted).toBe(false);
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain('"delta":"ok"');
+    controller.abort(new Error('caller stopped streaming'));
+    expect(forwarded?.signal.aborted).toBe(true);
+    await reader.cancel();
+  });
+
+  it('does not leak an unhandled rejection when a timed-out upstream fetch rejects late', async () => {
+    vi.useFakeTimers();
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((_request: Request) => {
+      markUpstreamCalled();
+      return new Promise<Response>((_, reject) => {
+        setTimeout(
+          () => reject(new Error('late upstream failure')),
+          ISOLATED_OUTBOUND_TIMEOUT_MS + 1
+        );
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const worker = outbound(props, { WORKER_URL: workerUrl });
+      const pending = worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/models`, {
+          headers: { Authorization: `Bearer ${runtimeHandle}` },
+        })
+      );
+      await upstreamCalled;
+      await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  const streamingRequest = (
+    url: string,
+    init: RequestInit & { headers?: HeadersInit } = {},
+    withAuthorization = true
+  ): { request: Request; canceled: ReturnType<typeof vi.fn> } => {
+    const canceled = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      cancel: canceled,
+    });
+    const request = new Request(url, {
+      method: 'POST',
+      ...init,
+      body,
+      duplex: 'half',
+      headers: {
+        ...(withAuthorization ? { Authorization: runtimeAuthorization } : {}),
+        'Content-Type': 'application/json',
+        ...init.headers,
+      },
+    } as RequestInit);
+    return { request, canceled };
+  };
+
+  const expectRequestCanceled = async (canceled: ReturnType<typeof vi.fn>) => {
+    // Reconstructing a Request wraps its body stream, so cancellation can propagate on a later tick.
+    for (let attempt = 0; attempt < 20 && canceled.mock.calls.length === 0; attempt++) {
+      await new Promise<void>(resolve => process.nextTick(resolve));
+    }
+    expect(canceled).toHaveBeenCalledTimes(1);
+  };
+
+  it('cancels unread request bodies on early policy, credential and binding rejections', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+
+    const denied = streamingRequest('https://github.com/owner/other.git/git-upload-pack');
+    expect((await worker.fetch(denied.request)).status).toBe(403);
+    const challenge = streamingRequest(
+      'https://github.com/owner/repo.git/git-upload-pack',
+      { headers: { 'Content-Type': 'application/x-git-upload-pack-request' } },
+      false
+    );
+    expect((await worker.fetch(challenge.request)).status).toBe(401);
+    const missingBinding = streamingRequest(
+      'https://session-sync.kiloapps.io/v1/sessions/ses_synthetic',
+      { method: 'PUT' }
+    );
+    expect((await worker.fetch(missingBinding.request)).status).toBe(503);
+    const inferenceType = streamingRequest(`${workerUrl}/api/openrouter/chat/completions`, {
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    expect((await worker.fetch(inferenceType.request)).status).toBe(403);
+    const inferenceEncoding = streamingRequest(`${workerUrl}/api/openrouter/chat/completions`, {
+      headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+    });
+    expect((await worker.fetch(inferenceEncoding.request)).status).toBe(403);
+
+    await expectRequestCanceled(denied.canceled);
+    await expectRequestCanceled(challenge.canceled);
+    await expectRequestCanceled(missingBinding.canceled);
+    await expectRequestCanceled(inferenceType.canceled);
+    await expectRequestCanceled(inferenceEncoding.canceled);
+    expect(upstream).not.toHaveBeenCalled();
+
+    vi.mocked(handleManagedScmOutbound).mockResolvedValueOnce(
+      new Response('managed rejection', { status: 403 })
+    );
+    const managed = streamingRequest('https://github.com/owner/repo.git/git-upload-pack', {
+      headers: { 'Content-Type': 'application/x-git-upload-pack-request' },
+    });
+    expect((await worker.fetch(managed.request)).status).toBe(403);
+    await expectRequestCanceled(managed.canceled);
+  });
+
+  it('cancels unread request bodies on disallowed redirects, timeouts and upstream rejections', async () => {
+    const redirect = vi.fn(
+      async (_request: Request) =>
+        new Response(null, { status: 302, headers: { Location: 'https://unapproved.test/' } })
+    );
+    vi.stubGlobal('fetch', redirect);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const rejectedRedirect = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    expect((await worker.fetch(rejectedRedirect.request)).status).toBe(403);
+    await expectRequestCanceled(rejectedRedirect.canceled);
+
+    vi.useFakeTimers();
+    const pending = vi.fn((_request: Request) => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', pending);
+    const timedOut = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const timedOutResponse = worker.fetch(timedOut.request);
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+    expect((await timedOutResponse).status).toBe(504);
+    vi.useRealTimers();
+    await expectRequestCanceled(timedOut.canceled);
+
+    const rejecting = vi.fn(
+      async (_request: Request) => new Response('upstream rejected', { status: 422 })
+    );
+    vi.stubGlobal('fetch', rejecting);
+    const rejected = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const rejectedResponse = await worker.fetch(rejected.request);
+    expect(rejectedResponse.status).toBe(422);
+    expect(await rejectedResponse.text()).toBe('upstream rejected');
+    await expectRequestCanceled(rejected.canceled);
+  });
+
+  it('aborts an active upload on upstream rejection after buffering the error response', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      // Lock the streaming request body as an active upload pump would.
+      request.body?.getReader();
+      return new Response('quota exceeded', {
+        status: 429,
+        headers: { 'Retry-After': '30', 'X-Error-Code': 'quota' },
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('30');
+    expect(response.headers.get('X-Error-Code')).toBe('quota');
+    expect(await response.text()).toBe('quota exceeded');
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('aborts an active upload on a disallowed redirect', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(null, {
+        status: 302,
+        headers: { Location: 'https://unapproved.test/' },
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(403);
+    expect(response.headers.has('Location')).toBe(false);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('aborts an active upload and returns the rejection when reading the error body fails', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new Error('synthetic response reset'));
+          },
+        }),
+        { status: 502, headers: { 'X-Error-Code': 'reset' } }
+      );
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(502);
+    expect(response.headers.get('X-Error-Code')).toBe('reset');
+    expect(await response.text()).toBe('');
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('bounds buffering a stalled rejection body before aborting an active upload', async () => {
+    vi.useFakeTimers();
+    let forwarded: Request | undefined;
+    const readStarted = Promise.withResolvers<void>();
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull() {
+              readStarted.resolve();
+              return new Promise<never>(() => {});
+            },
+          },
+          { highWaterMark: 0 }
+        ),
+        { status: 429 }
+      );
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const pendingResponse = worker.fetch(request);
+    await readStarted.promise;
+    await vi.advanceTimersByTimeAsync(ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS + 1);
+    const response = await pendingResponse;
+    expect(response.status).toBe(429);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('bounds buffering an oversized rejection body before aborting an active upload', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(new Uint8Array(ISOLATED_REJECTED_RESPONSE_MAX_BYTES + 1), {
+        status: 429,
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(429);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('aborts an active managed upload on rejection after buffering the error response', async () => {
+    let forwarded: Request | undefined;
+    vi.mocked(handleManagedScmOutbound).mockImplementationOnce(async request => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response('quota exceeded', {
+        status: 429,
+        headers: { 'X-Error-Code': 'quota' },
+      });
+    });
+    const worker = outbound(props);
+    const { request, canceled } = streamingRequest(
+      'https://github.com/owner/repo.git/git-upload-pack',
+      { headers: { 'Content-Type': 'application/x-git-upload-pack-request' } }
+    );
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('X-Error-Code')).toBe('quota');
+    expect(await response.text()).toBe('quota exceeded');
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+});
+
 function auditFixture() {
   const recordEgressRequest = vi.fn(async (_input: unknown) => undefined);
   const get = vi.fn(() => ({ recordEgressRequest }));
   const idFromString = vi.fn((id: string) => id);
-  const env = { SANDBOX_CONTAINERS: { get, idFromString } } as unknown as ContainersOutboundEnv;
+  const env = {
+    SANDBOX_CONTAINERS: {
+      get,
+      idFromString,
+      idFromName: (id: string) => ({ toString: () => (id === 'ses-audit' ? 'container-1' : id) }),
+    },
+  } as unknown as ContainersOutboundEnv;
   const props = {
     containerId: 'container-1',
     allocationRef: 'allocation-1',
     egressAllowlist: ['example.com'],
     egressAudit: true,
+    credentialTarget: 'sandbox' as const,
   };
   return { worker: outbound(props, env), props, env, recordEgressRequest, get, idFromString };
 }
@@ -123,6 +1234,213 @@ describe('ContainersOutbound egress enforcement', () => {
       expect(upstream).toHaveBeenCalledTimes(available ? 1 : 0);
     }
   );
+  it('forwards the sandbox target when resolving a network secret alias', async () => {
+    const upstreamSecret = 'synthetic-upstream-value';
+    const resolveCredential = vi.fn(async () => ({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: upstreamSecret,
+      allowedHosts: ['api.example.com'],
+      locations: ['header'],
+    }));
+    const getByName = vi.fn(() => ({ resolveCredential }));
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === 'ses-audit' ? 'container-1' : id),
+        }),
+      },
+      SANDBOX_CONTROL: { getByName },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential('ses-audit', 'secret');
+    let forwardedAuthorization: string | null = null;
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedAuthorization = request.headers.get('authorization');
+      return new Response('forwarded');
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'sandbox',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('forwarded');
+    expect(forwardedAuthorization).toBe(`Bearer ${upstreamSecret}`);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith('ses-audit');
+    expect(resolveCredential).toHaveBeenCalledExactlyOnceWith({
+      credential: alias,
+      outboundContainerId: 'container-1',
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('forwards the environment-build target when resolving a builder secret alias', async () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const physicalBuilderId = await builderSandboxId(environmentId);
+    const upstreamSecret = 'synthetic-upstream-value';
+    const resolveCredential = vi.fn(async () => ({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: upstreamSecret,
+      allowedHosts: ['api.example.com'],
+      locations: ['header'],
+    }));
+    const getByName = vi.fn(() => ({ resolveCredential }));
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === physicalBuilderId ? 'container-1' : id),
+        }),
+      },
+      ENVIRONMENT_BUILD: { getByName },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential(builderCredentialScope(environmentId), 'secret');
+    let forwardedAuthorization: string | null = null;
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedAuthorization = request.headers.get('authorization');
+      return new Response('forwarded');
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'environment-build',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('forwarded');
+    expect(forwardedAuthorization).toBe(`Bearer ${upstreamSecret}`);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith(environmentId);
+    expect(resolveCredential).toHaveBeenCalledExactlyOnceWith({
+      credential: alias,
+      outboundContainerId: 'container-1',
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('reports a missing builder namespace as unavailable for a builder secret alias', async () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const physicalBuilderId = await builderSandboxId(environmentId);
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === physicalBuilderId ? 'container-1' : id),
+        }),
+      },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential(builderCredentialScope(environmentId), 'secret');
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'environment-build',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'network_secret_unavailable',
+      retryable: false,
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'sandbox alias on environment-build',
+      sandboxId: 'ses-audit',
+      environmentId: undefined,
+      credentialTarget: 'environment-build',
+      error: 'network_secret_unknown',
+    },
+    {
+      label: 'builder alias on sandbox',
+      sandboxId: undefined,
+      environmentId: '11111111-1111-4111-8111-111111111111',
+      credentialTarget: 'sandbox',
+      error: 'network_secret_build_scope_denied',
+    },
+  ] as const)(
+    'denies a network secret alias for $label',
+    async ({ sandboxId, environmentId, credentialTarget, error }) => {
+      const resolveCredential = vi.fn();
+      const sandboxGetByName = vi.fn(() => ({ resolveCredential }));
+      const buildGetByName = vi.fn(() => ({ resolveCredential }));
+      const physicalBuilderId =
+        environmentId === undefined ? undefined : await builderSandboxId(environmentId);
+      const containerLogicalId = physicalBuilderId ?? sandboxId ?? 'ses-audit';
+      const env = {
+        SANDBOX_CONTAINERS: {
+          idFromName: (id: string) => ({
+            toString: () => (id === containerLogicalId ? 'container-1' : id),
+          }),
+          idFromString: (id: string) => id,
+          get: () => ({ outboundCredentialTarget: async () => 'sandbox' }),
+        },
+        SANDBOX_CONTROL: { getByName: sandboxGetByName },
+        ENVIRONMENT_BUILD: { getByName: buildGetByName },
+      } as unknown as ContainersOutboundEnv;
+      const alias = createControlPlaneCredential(
+        environmentId === undefined
+          ? (sandboxId ?? 'ses-audit')
+          : builderCredentialScope(environmentId),
+        'secret'
+      );
+      const upstream = vi.fn();
+      vi.stubGlobal('fetch', upstream);
+
+      const response = await outbound(
+        {
+          containerId: 'container-1',
+          egressAllowlist: ['api.example.com'],
+          credentialTarget,
+        },
+        env
+      ).fetch(
+        new Request('https://api.example.com/resource', {
+          headers: { authorization: `Bearer ${alias}` },
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error });
+      expect(sandboxGetByName).not.toHaveBeenCalled();
+      expect(buildGetByName).not.toHaveBeenCalled();
+      expect(resolveCredential).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([undefined, false])(
     'does not write audit records when opted out: %s',
     async egressAudit => {
@@ -209,6 +1527,8 @@ describe('ContainersOutbound egress enforcement', () => {
     expect(JSON.stringify(recordEgressRequest.mock.calls)).not.toMatch(/secret|private|token/);
     expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), env, {
       containerId: 'container-1',
+      credentialTarget: 'sandbox',
+      executionCtx: expect.objectContaining({ props: expect.anything() }),
     });
     const forwarded = vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0];
     expect(forwarded?.url).toBe(url);
@@ -313,6 +1633,35 @@ describe('ContainersOutbound egress enforcement', () => {
     }
   );
 
+  it.each(['sandbox', 'environment-build'] as const)(
+    'propagates a valid credential target %s to outbound SCM handling',
+    async credentialTarget => {
+      const { props, env } = auditFixture();
+      await outbound({ ...props, egressAllowlist: undefined, credentialTarget }, env).fetch(
+        new Request('https://example.com/')
+      );
+      expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), env, {
+        containerId: 'container-1',
+        credentialTarget,
+        executionCtx: expect.objectContaining({ props: expect.anything() }),
+      });
+    }
+  );
+
+  it.each(['builder', '', 'SANDBOX', null, 42])(
+    'rejects invalid credential target %j before any outbound handling',
+    async credentialTarget => {
+      const { props, env, recordEgressRequest } = auditFixture();
+      const response = await outbound(
+        { ...props, credentialTarget } as unknown as ContainersOutboundProps,
+        env
+      ).fetch(new Request('https://example.com/'));
+      expect(response.status).toBe(502);
+      expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+      expect(recordEgressRequest).not.toHaveBeenCalled();
+    }
+  );
+
   it('does not enable auditing from sandbox-controlled headers', async () => {
     const { env, recordEgressRequest } = auditFixture();
     await outbound({ containerId: 'container-1', egressAllowlist: ['example.com'] }, env).fetch(
@@ -374,7 +1723,10 @@ describe('ContainersOutbound egress enforcement', () => {
       expect(handleManagedScmOutbound).toHaveBeenCalledWith(
         request,
         {},
-        { containerId: 'container-1' }
+        {
+          containerId: 'container-1',
+          executionCtx: expect.objectContaining({ props: expect.anything() }),
+        }
       );
     }
   );
@@ -680,12 +2032,57 @@ describe('ContainersOutbound runtime proxy origin', () => {
     );
   });
 
+  it('strips sandbox client-IP headers before forwarding to Session Sync', async () => {
+    const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
+    const worker = outbound({ containerId: 'container-1' }, {
+      ...env,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    await worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/auth/exchange', {
+        method: 'POST',
+        headers: {
+          'CF-Connecting-IP': '192.0.2.10',
+          'X-Forwarded-For': '198.51.100.20, 192.0.2.10',
+        },
+      })
+    );
+    const forwarded = sessionSync.mock.calls[0]?.[0];
+    expect(forwarded?.headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(
+      await runtimeProxyOriginProof(env, 'container-1')
+    );
+    expect(forwarded?.headers.has('CF-Connecting-IP')).toBe(false);
+    expect(forwarded?.headers.has('X-Forwarded-For')).toBe(false);
+  });
+
   it.each(['https://example.com/api/profile', 'https://control.example.com/kilo/session'])(
     'strips the proof header from requests outside the facade: %s',
     async url => {
       expect(await forwardedHeader(url)).toBeNull();
     }
   );
+
+  it('stamps the proof on the personal commit signing route', async () => {
+    const expected = await runtimeProxyOriginProof(env, 'container-1');
+    expect(await forwardedHeader('https://control.example.com/api/git-sign')).toBe(expected);
+  });
+
+  it('stamps the proof on a prefixed deployment facade', async () => {
+    const prefixed = {
+      ...env,
+      WORKER_URL: 'https://control.example.com/preview/kilo',
+    } as Partial<ContainersOutboundEnv>;
+    await outbound({ containerId: 'container-1' }, prefixed).fetch(
+      new Request('https://control.example.com/preview/kilo/api/git-sign', {
+        method: 'POST',
+        headers: { [RUNTIME_PROXY_ORIGIN_HEADER]: 'forged' },
+      })
+    );
+    const proof = vi
+      .mocked(handleManagedScmOutbound)
+      .mock.calls[0]?.[0].headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
+    expect(proof).toBe(await runtimeProxyOriginProof(prefixed, 'container-1'));
+  });
 });
 
 describe('ContainersOutbound WebSocket diagnostics', () => {
@@ -731,6 +2128,18 @@ describe('ContainersOutbound WebSocket diagnostics', () => {
     ]);
     expect(info).toHaveBeenCalledExactlyOnceWith('Container egress WebSocket attempt');
     expect(JSON.stringify(attempts())).not.toMatch(/runner|vsn|join-secret|Bearer/);
+  });
+
+  it.each([
+    `kcp1.c2J4.secret.${'a'.repeat(64)}.example.com`,
+    `prefix-kcp1.c2J4.kilo.${'b'.repeat(64)}`,
+  ])('redacts a hostname that carries a control-plane credential', async hostname => {
+    const { attempts } = captureDiagnostics();
+
+    await outbound({ containerId: 'container-1' }).fetch(upgradeRequest(`https://${hostname}/`));
+
+    expect(attempts()).toEqual([expect.objectContaining({ host: '[redacted]' })]);
+    expect(JSON.stringify(attempts())).not.toContain('kcp1');
   });
 
   it('does not log a request without a WebSocket upgrade', async () => {

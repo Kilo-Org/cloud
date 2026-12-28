@@ -25,7 +25,7 @@ import {
   useMergePullRequestMutation,
 } from '@/lib/pr-review/merge/use-pr-merge-mutations';
 import { reconnectExpiredMessage } from '@/lib/pr-review/mutation-error-display';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import { githubPrRef, type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 function mergeForbiddenCopy(platform: ProviderPrPlatform | undefined, t: TFunction): string {
   return platform
@@ -48,7 +48,6 @@ export function usePrMergeSubmit({
   titleRef,
   messageRef,
   clearMergeDraft,
-  onRefetch,
   onDismiss,
 }: Readonly<{
   owner: string;
@@ -65,7 +64,6 @@ export function usePrMergeSubmit({
   titleRef: RefObject<string>;
   messageRef: RefObject<string>;
   clearMergeDraft: () => void;
-  onRefetch: () => Promise<void>;
   onDismiss: () => void;
 }>) {
   const { t } = useTranslation();
@@ -175,6 +173,7 @@ export function usePrMergeSubmit({
       method: autoMethod,
       commitTitle: titleRef.current.trim().length > 0 ? titleRef.current.trim() : undefined,
       commitMessage: messageRef.current.trim().length > 0 ? messageRef.current.trim() : undefined,
+      expectedHeadOid: headSha,
     };
   }
 
@@ -186,14 +185,16 @@ export function usePrMergeSubmit({
       // eslint-disable-next-line typescript-eslint/prefer-ternary -- awaits inside branches can't be a ternary expression
       if (mode === 'merge') {
         const result = await mergeMutation.mutateAsync(buildMergeInput());
-        ({ celebrate } = applyMergeSuccessEffects(result, ref));
+        ({ celebrate } = applyMergeSuccessEffects(
+          result,
+          prRef ?? githubPrRef(owner, repoName, number)
+        ));
       } else {
         await enableAutoMergeMutation.mutateAsync(buildAutoMergeInput());
         celebrate = true;
       }
       if (celebrate) {
         notificationHaptic(Haptics.NotificationFeedbackType.Success);
-        await onRefetch();
         clearMergeDraft();
         onDismiss();
       }

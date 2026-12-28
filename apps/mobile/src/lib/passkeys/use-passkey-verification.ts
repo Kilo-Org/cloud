@@ -30,6 +30,7 @@ const FAILURE_KEYS = {
   'invalid-ticket': 'profile.passkeyVerifyPasskeyFailed',
   'in-progress': 'profile.passkeyVerifyInProgress',
   'too-many-attempts': 'profile.passkeyVerifyTooManyAttempts',
+  'rate-limited': 'authErrors.tooManySignInAttempts',
   'sso-required': 'profile.passkeyVerifySsoRequired',
   'session-ended': 'login.sessionEnded',
   'admission-required': 'profile.passkeyVerifyAdmissionRequired',
@@ -192,7 +193,6 @@ export function usePasskeyVerification(options: {
     };
     setState({
       phase: 'choose',
-      operation,
       notice: notice ?? null,
       passkeyOffered: hasPasskeyRef.current,
     });
@@ -237,22 +237,16 @@ export function usePasskeyVerification(options: {
   };
 
   /** Back to the proof choices, naming why the last one did not work. */
-  const refuse = (
-    attempt: ActiveAttempt,
-    failure: ManagementProofFailure,
-    passkeyOffered: boolean
-  ) => {
+  const refuse = (failure: ManagementProofFailure, passkeyOffered: boolean) => {
     if (failure === 'device-unsupported' || failure === 'session-ended') {
       setState({
         phase: 'blocked',
-        operation: attempt.operation,
         message: FAILURE_KEYS[failure],
       });
       return;
     }
     setState({
       phase: 'choose',
-      operation: attempt.operation,
       notice: FAILURE_KEYS[failure],
       passkeyOffered,
     });
@@ -261,7 +255,7 @@ export function usePasskeyVerification(options: {
   /** A rejected boundary is a retryable refusal, never an unhandled rejection. */
   const refuseRejection = (attempt: ActiveAttempt) => {
     if (isCurrent(attempt)) {
-      refuse(attempt, 'retryable', hasPasskeyRef.current);
+      refuse('retryable', hasPasskeyRef.current);
     }
   };
 
@@ -270,7 +264,7 @@ export function usePasskeyVerification(options: {
     if (!attempt) {
       return;
     }
-    setState({ phase: 'asserting', operation: attempt.operation });
+    setState({ phase: 'asserting' });
     void (async () => {
       try {
         const minted = await mintPasskeyTicket();
@@ -284,23 +278,21 @@ export function usePasskeyVerification(options: {
           if (minted.failure === 'cancelled') {
             setState({
               phase: 'choose',
-              operation: attempt.operation,
               notice: null,
               passkeyOffered: true,
             });
           } else if (minted.failure === 'unsupported' || minted.failure === 'no-passkey') {
             setState({
               phase: 'choose',
-              operation: attempt.operation,
               notice: PASSKEY_UNAVAILABLE_KEY,
               passkeyOffered: false,
             });
           } else {
-            refuse(attempt, 'invalid-ticket', true);
+            refuse('invalid-ticket', true);
           }
           return;
         }
-        setState({ phase: 'authorizing', operation: attempt.operation });
+        setState({ phase: 'authorizing' });
         const result = await authorizePasskeyManagementWithTicket({
           operation: attempt.operation,
           ticket: minted.ticket,
@@ -323,7 +315,7 @@ export function usePasskeyVerification(options: {
           }, 0);
           return;
         }
-        refuse(attempt, result.failure, result.failure !== 'invalid-ticket');
+        refuse(result.failure, result.failure !== 'invalid-ticket');
       } catch {
         refuseRejection(attempt);
       } finally {
@@ -337,12 +329,12 @@ export function usePasskeyVerification(options: {
     if (!attempt) {
       return;
     }
-    setState({ phase: 'sending-code', operation: attempt.operation });
+    setState({ phase: 'sending-code' });
     void (async () => {
       try {
         const email = attempt.email;
         if (!email) {
-          refuse(attempt, 'retryable', hasPasskeyRef.current);
+          refuse('retryable', hasPasskeyRef.current);
           return;
         }
         const result = await requestManagementCode(email);
@@ -353,9 +345,7 @@ export function usePasskeyVerification(options: {
           attempt.challengeId = result.challengeId;
           setState({
             phase: 'enter-code',
-            operation: attempt.operation,
             email,
-            challengeId: result.challengeId,
             error: null,
             retrying: false,
           });
@@ -372,7 +362,16 @@ export function usePasskeyVerification(options: {
           }, 0);
           return;
         }
-        refuse(attempt, result.failure, hasPasskeyRef.current);
+        if (result.reported) {
+          // The admission read already showed the retryable message.
+          setState({
+            phase: 'choose',
+            notice: null,
+            passkeyOffered: hasPasskeyRef.current,
+          });
+          return;
+        }
+        refuse(result.failure, hasPasskeyRef.current);
       } catch {
         refuseRejection(attempt);
       } finally {
@@ -392,7 +391,6 @@ export function usePasskeyVerification(options: {
     }
     setState({
       phase: 'sso-approval',
-      operation: attempt.operation,
       approvalUrl,
       error: SSO_FAILURE_KEYS[failure],
       waiting: false,
@@ -455,7 +453,7 @@ export function usePasskeyVerification(options: {
     // first, because one presented page cannot be replaced by another.
     stopSsoPoll();
     closeAttemptBrowser(attempt);
-    setState({ phase: 'sso-starting', operation: attempt.operation });
+    setState({ phase: 'sso-starting' });
     void (async () => {
       try {
         const started = await startPasskeyManagementSso({ operation: attempt.operation });
@@ -467,7 +465,7 @@ export function usePasskeyVerification(options: {
           // right path, and the panel says the attempt can be repeated. A
           // reported admission failure already showed its own message.
           if (started.failure === 'sso-not-required' || started.failure === 'reported') {
-            refuse(attempt, 'retryable', hasPasskeyRef.current);
+            refuse('retryable', hasPasskeyRef.current);
             return;
           }
           showSsoError(attempt, started.failure, '');
@@ -475,7 +473,6 @@ export function usePasskeyVerification(options: {
         }
         setState({
           phase: 'sso-approval',
-          operation: attempt.operation,
           approvalUrl: started.approvalUrl,
           error: null,
           waiting: true,
@@ -502,7 +499,7 @@ export function usePasskeyVerification(options: {
         })();
       } catch {
         if (isCurrent(attempt)) {
-          refuse(attempt, 'retryable', hasPasskeyRef.current);
+          refuse('retryable', hasPasskeyRef.current);
         }
       } finally {
         endStep(attempt);
@@ -549,7 +546,7 @@ export function usePasskeyVerification(options: {
     void (async () => {
       try {
         if (!email) {
-          refuse(attempt, 'retryable', hasPasskeyRef.current);
+          refuse('retryable', hasPasskeyRef.current);
           return;
         }
         const result = await authorizePasskeyManagementWithCode({
@@ -566,7 +563,7 @@ export function usePasskeyVerification(options: {
           return;
         }
         if (result.failure === 'device-unsupported' || result.failure === 'session-ended') {
-          refuse(attempt, result.failure, hasPasskeyRef.current);
+          refuse(result.failure, hasPasskeyRef.current);
           return;
         }
         // The challenge survives a refused code: a mistyped digit, a shared

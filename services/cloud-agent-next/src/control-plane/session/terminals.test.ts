@@ -97,6 +97,7 @@ const BRIDGE_GENERATION = '1f0c6d9a-2b3c-4d5e-8f90-123456789abc';
 type FakeSocket = {
   readyState: number;
   close: ReturnType<typeof vi.fn>;
+  send: ReturnType<typeof vi.fn>;
   serializeAttachment: (value: unknown) => void;
   deserializeAttachment: () => unknown;
   tags: string[];
@@ -107,6 +108,7 @@ function socket(tags: string[], attachment: unknown): FakeSocket {
   return {
     readyState: 1,
     close: vi.fn(),
+    send: vi.fn(),
     serializeAttachment: (value: unknown) => {
       current = value;
     },
@@ -142,6 +144,7 @@ function fakeState(
         return listed;
       },
     },
+    waitUntil: vi.fn(),
     getWebSockets: (tag: string) =>
       tag === undefined ? sockets : sockets.filter(candidate => candidate.tags.includes(tag)),
   } as unknown as DurableObjectState;
@@ -154,6 +157,7 @@ function fixture(
     getSandboxStatus?: () => Promise<SandboxStatusSnapshot>;
     sockets?: FakeSocket[];
     metadata?: ReturnType<typeof metadata>;
+    checkUtsRevoked?: () => Promise<'live'>;
     putFailure?: (key: string) => boolean;
   } = {}
 ) {
@@ -170,6 +174,7 @@ function fixture(
     getWrapperId: overrides.getWrapperId ?? (async () => CURRENT_WRAPPER),
     isRouteReady: () => overrides.isRouteReady ?? true,
     getSandboxStatus: overrides.getSandboxStatus ?? (async () => sandboxStatus('active')),
+    checkUtsRevoked: overrides.checkUtsRevoked,
     request,
   });
   return { terminals, values, request };
@@ -211,6 +216,8 @@ describe('V2 control-plane terminals projection', () => {
     ).resolves.toEqual({
       success: false,
       error: SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped,
+      errorCode: 'TERMINAL_SANDBOX_SLEEPING',
+      retryable: false,
     });
     expect(request).not.toHaveBeenCalled();
   });
@@ -226,6 +233,8 @@ describe('V2 control-plane terminals projection', () => {
     ).resolves.toEqual({
       success: false,
       error: 'Terminal unavailable until the workspace is prepared',
+      errorCode: 'TERMINAL_WORKSPACE_NOT_READY',
+      retryable: true,
     });
     expect(request).not.toHaveBeenCalled();
   });
@@ -258,6 +267,8 @@ describe('V2 control-plane terminals projection', () => {
       success: false,
       error:
         'Terminal access denied: terminals are only available for interactive Cloud Agent sessions',
+      errorCode: 'TERMINAL_ACCESS_DENIED',
+      retryable: false,
     });
     expect(request).not.toHaveBeenCalled();
   });
@@ -268,7 +279,30 @@ describe('V2 control-plane terminals projection', () => {
 
     await expect(
       terminals.create({ operationId: '88888888-8888-4888-8888-888888888888' })
-    ).resolves.toEqual({ success: false, error: 'PTY allocation failed' });
+    ).resolves.toEqual({
+      success: false,
+      error: 'PTY allocation failed',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
+    });
+  });
+
+  it('keeps retryable wrapper failures typed as retryable', async () => {
+    const { terminals, request } = fixture();
+    request.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'not_ready', message: 'Wrapper disconnected', retryable: true },
+    });
+
+    await expect(
+      terminals.create({ operationId: 'abababab-abab-4bab-8bab-abababababab' })
+    ).resolves.toEqual({
+      success: false,
+      error: 'Wrapper disconnected',
+      errorCode: 'TERMINAL_UNAVAILABLE',
+      retryable: true,
+    });
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it('ends running records and clears completions for a replaced wrapper', async () => {
@@ -301,7 +335,12 @@ describe('V2 control-plane terminals projection', () => {
 
     await expect(
       terminals.create({ operationId: '11111111-1111-4111-8111-111111111111' })
-    ).resolves.toEqual({ success: false, error: 'storage unavailable' });
+    ).resolves.toEqual({
+      success: false,
+      error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
+    });
 
     expect(request).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenNthCalledWith(2, SANDBOX_ID, {
@@ -321,6 +360,8 @@ describe('V2 control-plane terminals projection', () => {
     await expect(terminals.create({ operationId })).resolves.toEqual({
       success: false,
       error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
     });
 
     expect(request).toHaveBeenCalledTimes(2);
@@ -346,6 +387,8 @@ describe('V2 control-plane terminals projection', () => {
     await expect(terminals.create({ operationId })).resolves.toEqual({
       success: false,
       error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
     });
 
     expect(request).toHaveBeenNthCalledWith(2, SANDBOX_ID, {
@@ -389,5 +432,69 @@ describe('V2 control-plane terminals projection', () => {
     expect(browser.deserializeAttachment() as Record<string, unknown>).not.toHaveProperty(
       'capabilityHash'
     );
+  });
+
+  it('preserves a live UTS recheck when the browser frame also reports terminal activity', async () => {
+    const now = Date.now();
+    const generation = {
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    };
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      ...generation,
+      role: 'browser',
+      utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user_1',
+      utsIssuedAt: Math.floor(now / 1000),
+      utsAuthorizedAt: now,
+      utsRevocationCheckedAt: now - 31_000,
+    });
+    const wrapper = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      ...generation,
+      role: 'wrapper',
+    });
+    const checkUtsRevoked = vi.fn(async () => 'live' as const);
+    const { terminals } = fixture({ sockets: [browser, wrapper], checkUtsRevoked });
+    await terminals.handleMessage(browser as unknown as WebSocket, 'first');
+    await terminals.handleMessage(browser as unknown as WebSocket, 'second');
+    expect(wrapper.send.mock.calls).toEqual([['first'], ['second']]);
+    expect(checkUtsRevoked).toHaveBeenCalledOnce();
+    expect(browser.deserializeAttachment()).toMatchObject({
+      lastActivityReportedAt: expect.any(Number),
+      utsRevocationCheckedAt: expect.any(Number),
+    });
+  });
+
+  it.each([
+    ['expired', 1008],
+    ['stale', 1013],
+  ] as const)('does not relay wrapper output to an %s terminal', async (state, code) => {
+    const now = Date.now();
+    const generation = {
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    };
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      ...generation,
+      role: 'browser',
+      utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user_1',
+      utsIssuedAt: Math.floor(now / 1000) - 1800,
+      utsAuthorizedAt: now - 1800_000,
+      utsExpiresAt: Math.floor(now / 1000) + (state === 'expired' ? -1 : 60),
+      utsRevocationCheckedAt: now - (state === 'stale' ? 21 * 60_000 : 1000),
+    });
+    const wrapper = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      ...generation,
+      role: 'wrapper',
+    });
+    const checkUtsRevoked = vi.fn(async () => 'live' as const);
+    const { terminals } = fixture({ sockets: [browser, wrapper], checkUtsRevoked });
+    await terminals.handleMessage(wrapper as unknown as WebSocket, 'must not relay');
+    expect(browser.send).not.toHaveBeenCalled();
+    expect(browser.close).toHaveBeenCalledWith(code, expect.any(String));
+    expect(checkUtsRevoked).not.toHaveBeenCalled();
   });
 });

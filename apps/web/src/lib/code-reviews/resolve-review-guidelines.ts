@@ -36,6 +36,9 @@ function parseFrontMatter(raw: string): { body: string; entries: unknown[] } {
   const match = /^---\n((?:[^\n]*\n)*?)(?:---|\.\.\.)[\t ]*(?:\n|$)/.exec(text);
   if (!match) return { body: cleanReviewInstructions(text), entries: [] };
   const body = cleanReviewInstructions(text.slice(match[0].length));
+  if (match[1].split('\n').every(line => /^\s*(?:#.*)?$/.test(line))) {
+    return { body, entries: [] };
+  }
   try {
     const metadata: unknown = load(match[1], { schema: JSON_SCHEMA });
     if (metadata === undefined || metadata === null) return { body, entries: [] };

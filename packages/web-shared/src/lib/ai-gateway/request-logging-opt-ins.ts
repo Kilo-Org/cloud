@@ -1,53 +1,22 @@
-import * as z from 'zod';
 import { ai_gateway_request_logging_opt_ins } from '@kilocode/db/schema';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { eq } from 'drizzle-orm';
+import {
+  exceedsRequestLoggingOptInLimit,
+  isOptInExpired,
+  MAX_REQUEST_LOGGING_OPT_INS,
+  RequestLoggingOptInSchema,
+  RequestLoggingOptInsSchema,
+  resolveRequestLoggingMode,
+  type RequestLoggingMode,
+  type RequestLoggingOptIn,
+} from './request-logging-opt-ins.shared';
 
-export const RequestLoggingOptInSchema = z.object({
-  id: z.string().uuid(),
-  target_type: z.enum(['account', 'organization']),
-  target_id: z.string().trim().min(1).max(255),
-  reason: z.string().trim().min(1).max(1000),
-  added_by_email: z.string().email(),
-  added_at: z.string().datetime(),
-  errors_only: z.boolean().default(false),
-  starts_at: z.string().datetime().optional(),
-  expires_at: z.string().datetime().optional(),
-});
-
-// Keep existing persisted lists readable so admins can remove rules above the new limit.
-export const RequestLoggingOptInsSchema = z.array(RequestLoggingOptInSchema).max(500);
-export const MAX_REQUEST_LOGGING_OPT_INS = 10;
-
-export type RequestLoggingOptIn = z.infer<typeof RequestLoggingOptInSchema>;
-
-export type RequestLoggingMode = 'all' | 'errors_only';
+export * from './request-logging-opt-ins.shared';
 
 const REQUEST_LOGGING_OPT_INS_CACHE_TTL_MS = process.env.NODE_ENV === 'test' ? 0 : 10_000;
-
-export function exceedsRequestLoggingOptInLimit(optIns: RequestLoggingOptIn[]): boolean {
-  return optIns.length > MAX_REQUEST_LOGGING_OPT_INS;
-}
-
-/** A matching opt-in that logs all requests takes precedence over an errors-only one. */
-export function resolveRequestLoggingMode(
-  optIns: RequestLoggingOptIn[],
-  params: { accountId: string | null; organizationId: string | null }
-): RequestLoggingMode | null {
-  if (exceedsRequestLoggingOptInLimit(optIns)) return null;
-  const now = Date.now();
-  const matching = optIns.filter(
-    entry =>
-      (entry.starts_at === undefined || Date.parse(entry.starts_at) <= now) &&
-      (entry.expires_at === undefined || Date.parse(entry.expires_at) > now) &&
-      ((entry.target_type === 'account' && entry.target_id === params.accountId) ||
-        (entry.target_type === 'organization' && entry.target_id === params.organizationId))
-  );
-  if (matching.length === 0) return null;
-  return matching.every(entry => entry.errors_only) ? 'errors_only' : 'all';
-}
 
 export async function getRequestLoggingOptIns(
   fromDb: typeof db = db
@@ -67,89 +36,98 @@ const getCachedRequestLoggingOptIns = createCachedFetch<RequestLoggingOptIn[]>(
   { name: 'requestLoggingOptIns' }
 );
 
+interface LockedOptInsMutation<T> {
+  initialize?: boolean;
+  onMissingRow: () => T;
+  mutate: (optIns: RequestLoggingOptIn[]) => {
+    result: T;
+    nextOptIns?: RequestLoggingOptIn[];
+  };
+}
+
+async function mutateLockedRequestLoggingOptIns<T>({
+  initialize,
+  onMissingRow,
+  mutate,
+}: LockedOptInsMutation<T>): Promise<T> {
+  return db.transaction(async tx => {
+    if (initialize) {
+      await tx
+        .insert(ai_gateway_request_logging_opt_ins)
+        .values({ opt_ins: [] })
+        .onConflictDoNothing();
+    }
+    const [row] = await tx
+      .select({ optIns: ai_gateway_request_logging_opt_ins.opt_ins })
+      .from(ai_gateway_request_logging_opt_ins)
+      .where(eq(ai_gateway_request_logging_opt_ins.id, 1))
+      .for('update');
+    if (!row) return onMissingRow();
+
+    const optIns = RequestLoggingOptInsSchema.parse(row.optIns);
+    const { result, nextOptIns } = mutate(optIns);
+    if (nextOptIns) {
+      await tx
+        .update(ai_gateway_request_logging_opt_ins)
+        .set({ opt_ins: nextOptIns })
+        .where(eq(ai_gateway_request_logging_opt_ins.id, 1));
+    }
+    return result;
+  });
+}
+
 export async function createRequestLoggingOptIn(
   entry: RequestLoggingOptIn
 ): Promise<'created' | 'duplicate' | 'full'> {
   const validated = RequestLoggingOptInSchema.parse(entry);
-  return db.transaction(async tx => {
-    await tx
-      .insert(ai_gateway_request_logging_opt_ins)
-      .values({ opt_ins: [] })
-      .onConflictDoNothing();
-    const [row] = await tx
-      .select({ optIns: ai_gateway_request_logging_opt_ins.opt_ins })
-      .from(ai_gateway_request_logging_opt_ins)
-      .where(eq(ai_gateway_request_logging_opt_ins.id, 1))
-      .for('update');
-    if (!row) throw new Error('Request logging opt-in state row is missing');
+  return mutateLockedRequestLoggingOptIns<'created' | 'duplicate' | 'full'>({
+    initialize: true,
+    onMissingRow: () => {
+      throw new Error('Request logging opt-in state row is missing');
+    },
+    mutate: optIns => {
+      const now = Date.now();
+      const activeOptIns = optIns.filter(optIn => !isOptInExpired(optIn, now));
+      if (
+        activeOptIns.some(
+          optIn =>
+            optIn.target_type === validated.target_type && optIn.target_id === validated.target_id
+        )
+      ) {
+        return { result: 'duplicate' };
+      }
+      if (activeOptIns.length >= MAX_REQUEST_LOGGING_OPT_INS) return { result: 'full' };
 
-    const now = Date.now();
-    const optIns = RequestLoggingOptInsSchema.parse(row.optIns).filter(
-      optIn => optIn.expires_at === undefined || Date.parse(optIn.expires_at) > now
-    );
-    if (
-      optIns.some(
-        optIn =>
-          optIn.target_type === validated.target_type && optIn.target_id === validated.target_id
-      )
-    ) {
-      return 'duplicate' as const;
-    }
-    if (optIns.length >= MAX_REQUEST_LOGGING_OPT_INS) return 'full' as const;
-
-    const updatedOptIns = [...optIns, validated];
-    await tx
-      .update(ai_gateway_request_logging_opt_ins)
-      .set({ opt_ins: updatedOptIns })
-      .where(eq(ai_gateway_request_logging_opt_ins.id, 1));
-    return 'created' as const;
+      return { result: 'created', nextOptIns: [...activeOptIns, validated] };
+    },
   });
 }
 
 export async function deleteRequestLoggingOptIn(id: string): Promise<RequestLoggingOptIn | null> {
-  return db.transaction(async tx => {
-    const [row] = await tx
-      .select({ optIns: ai_gateway_request_logging_opt_ins.opt_ins })
-      .from(ai_gateway_request_logging_opt_ins)
-      .where(eq(ai_gateway_request_logging_opt_ins.id, 1))
-      .for('update');
-    if (!row) return null;
-
-    const optIns = RequestLoggingOptInsSchema.parse(row.optIns);
-    const deleted = optIns.find(entry => entry.id === id);
-    if (!deleted) return null;
-    const remaining = optIns.filter(entry => entry.id !== id);
-
-    await tx
-      .update(ai_gateway_request_logging_opt_ins)
-      .set({ opt_ins: remaining })
-      .where(eq(ai_gateway_request_logging_opt_ins.id, 1));
-    return deleted;
+  return mutateLockedRequestLoggingOptIns<RequestLoggingOptIn | null>({
+    onMissingRow: () => null,
+    mutate: optIns => {
+      const deleted = optIns.find(entry => entry.id === id);
+      if (!deleted) return { result: null };
+      return {
+        result: deleted,
+        nextOptIns: optIns.filter(entry => entry.id !== id),
+      };
+    },
   });
 }
 
 export async function deleteExpiredRequestLoggingOptIns(): Promise<number> {
-  return db.transaction(async tx => {
-    const [row] = await tx
-      .select({ optIns: ai_gateway_request_logging_opt_ins.opt_ins })
-      .from(ai_gateway_request_logging_opt_ins)
-      .where(eq(ai_gateway_request_logging_opt_ins.id, 1))
-      .for('update');
-    if (!row) return 0;
-
-    const now = Date.now();
-    const optIns = RequestLoggingOptInsSchema.parse(row.optIns);
-    const remaining = optIns.filter(
-      entry => entry.expires_at === undefined || Date.parse(entry.expires_at) > now
-    );
-    const deletedCount = optIns.length - remaining.length;
-    if (deletedCount > 0) {
-      await tx
-        .update(ai_gateway_request_logging_opt_ins)
-        .set({ opt_ins: remaining })
-        .where(eq(ai_gateway_request_logging_opt_ins.id, 1));
-    }
-    return deletedCount;
+  return mutateLockedRequestLoggingOptIns<number>({
+    onMissingRow: () => 0,
+    mutate: optIns => {
+      const now = Date.now();
+      const remaining = optIns.filter(entry => !isOptInExpired(entry, now));
+      const deletedCount = optIns.length - remaining.length;
+      return deletedCount > 0
+        ? { result: deletedCount, nextOptIns: remaining }
+        : { result: deletedCount };
+    },
   });
 }
 

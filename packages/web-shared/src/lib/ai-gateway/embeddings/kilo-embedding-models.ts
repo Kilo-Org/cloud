@@ -19,7 +19,7 @@ export type KiloEmbeddingModelCatalog = {
 
 export const KILO_DEFAULT_EMBEDDING_MODEL = 'mistralai/mistral-embed-2312';
 
-// Local metadata and request policy, not an availability list. Last checked 2026-11-12 against
+// Local metadata and request policy, not an availability list. Last checked 2026-12-23 against
 // https://openrouter.ai/api/v1/embeddings/models; newly discovered models may lack this metadata.
 export const KILO_EMBEDDING_MODELS = [
   {
@@ -185,14 +185,6 @@ export const KILO_EMBEDDING_MODELS = [
     scoreThreshold: 0.35,
   },
   {
-    id: 'liquid/lfm-2.5-embedding-350m:free',
-    name: 'LiquidAI LFM2.5 Embedding 350M (free)',
-    dimension: 1024,
-    scoreThreshold: 0.35,
-    note: 'Retires 2026-11-13',
-    dimensionMode: 'fixed',
-  },
-  {
     id: 'mongodb/voyage-code-4',
     name: 'Voyage Code 4',
     dimension: 1024,
@@ -224,13 +216,6 @@ export const KILO_EMBEDDING_MODELS = [
     scoreThreshold: 0.35,
   },
   {
-    id: 'nvidia/nemotron-3-embed-1b:free',
-    name: 'NVIDIA Nemotron 3 Embed 1B (free)',
-    dimension: 2048,
-    scoreThreshold: 0.35,
-    dimensionMode: 'fixed',
-  },
-  {
     id: 'google/gemini-embedding-2',
     name: 'Gemini Embedding 2',
     dimension: 3072,
@@ -243,11 +228,42 @@ export const KILO_EMBEDDING_MODELS = [
     scoreThreshold: 0.35,
   },
   {
-    id: 'nvidia/llama-nemotron-embed-vl-1b-v2:free',
-    name: 'NVIDIA Llama Nemotron Embed VL 1B V2 (free)',
+    id: 'cohere/embed-v4',
+    name: 'Cohere Embed v4',
+    dimension: 1536,
+    scoreThreshold: 0.35,
+  },
+  {
+    id: 'cohere/embed-english-v3.0',
+    name: 'Cohere Embed English v3',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+    dimensionMode: 'fixed',
+  },
+  {
+    id: 'cohere/embed-multilingual-v3.0',
+    name: 'Cohere Embed Multilingual v3',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+    dimensionMode: 'fixed',
+  },
+  {
+    id: 'nvidia/nemotron-3.5-embed-1b',
+    name: 'NVIDIA Nemotron 3.5 Embed 1B',
     dimension: 2048,
     scoreThreshold: 0.35,
-    note: 'Retires 2026-11-16',
+  },
+  {
+    id: 'perplexity/pplx-embed-v2-context-9b',
+    name: 'Perplexity Embed V2 Context 9B',
+    dimension: 2048,
+    scoreThreshold: 0.35,
+  },
+  {
+    id: 'perplexity/pplx-embed-v2-context-0.6b',
+    name: 'Perplexity Embed V2 Context 0.6B',
+    dimension: 1024,
+    scoreThreshold: 0.35,
   },
 ] satisfies KiloEmbeddingModel[];
 

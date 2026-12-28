@@ -1,5 +1,8 @@
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
+import {
+  SESSION_READ_UNAVAILABLE_MESSAGES,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import {
   deleteWorkspaceArtifactOutputSchema,
@@ -19,10 +22,14 @@ import { classifySandboxId, generateSandboxId } from '../../sandbox-id.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import type { Env } from '../../types.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
+import type { Env, ValidatedSessionAccess } from '../../types.js';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
+  secretsSource,
   type CloudAgentNextSecretsEnv,
+  type SecretsSource,
 } from '../../secrets.js';
 import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
@@ -35,12 +42,12 @@ type SandboxTransferEnv = Pick<Env, 'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_
 
 const ListWorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
-  organizationId: z.string().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const GetWorkspaceArtifactDownloadUrlInput = workspaceArtifactDownloadInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
-  organizationId: z.string().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const DeleteWorkspaceArtifactInput = workspaceArtifactDeleteInputSchema.extend({
@@ -50,6 +57,13 @@ const DeleteWorkspaceArtifactInput = workspaceArtifactDeleteInputSchema.extend({
 /** Stable searchable tag for one artifacts read on a retired shared sandbox. */
 export const WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG = 'workspace_artifacts_retired_shared';
 
+/**
+ * Stable searchable tag for a download that answers retryably because the
+ * session's Durable Object has not registered it yet. It carries no identity.
+ */
+export const WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG =
+  'workspace_artifact_download_unregistered';
+
 /** Which stored marker named a retired shared sandbox. */
 export type RetiredSharedArtifactReason =
   | 'legacy-workspace'
@@ -58,39 +72,55 @@ export type RetiredSharedArtifactReason =
 
 type WorkspaceArtifactSandbox =
   | { kind: 'ready'; sandboxId: string }
-  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason };
+  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason }
+  | { kind: 'unregistered' };
 
 async function resolveWorkspaceArtifactSandbox(
   env: Env,
   userId: string,
   cloudAgentSessionId: string,
   expectedOrganizationId?: string | null,
-  budget?: DOReplayBudget
+  budget?: DOReplayBudget,
+  validatedSessionAccess?: ValidatedSessionAccess
 ): Promise<WorkspaceArtifactSandbox> {
   const access = await requireCurrentSessionAccess({
     env,
     kiloUserId: userId,
     cloudAgentSessionId,
     expectedOrganizationId,
+    validatedSessionAccess,
   });
 
-  const metadata = budget
-    ? await readSessionDO(
-        env,
-        userId,
-        cloudAgentSessionId,
-        'getMetadata',
-        async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-        budget
-      )
-    : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
+  const reusableMetadata =
+    validatedSessionAccess?.kiloUserId === userId &&
+    validatedSessionAccess.cloudAgentSessionId === cloudAgentSessionId &&
+    validatedSessionAccess.organizationId === access.organizationId
+      ? validatedSessionAccess.sessionMetadata
+      : undefined;
+  const metadata =
+    reusableMetadata !== undefined && reusableMetadata !== null
+      ? reusableMetadata
+      : budget
+        ? await readSessionDO(
+            env,
+            userId,
+            cloudAgentSessionId,
+            'getMetadata',
+            async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
+            budget
+          )
+        : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   if (!metadata) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+    // Access came from the database, so this session exists. Its Durable
+    // Object has no metadata until preparation registers it, which a later
+    // read settles. Answering "not found" would make a temporary state look
+    // permanent.
+    return { kind: 'unregistered' };
   }
   if (
     metadata.identity.userId !== userId ||
     metadata.identity.sessionId !== cloudAgentSessionId ||
-    (metadata.identity.orgId ?? null) !== access.organizationId
+    !sameOrganizationId(metadata.identity.orgId, access.organizationId)
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
@@ -116,10 +146,23 @@ async function resolveWorkspaceArtifactSandbox(
 }
 
 function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): string {
+  if (sandbox.kind === 'unregistered') {
+    // A delete is user-initiated after a successful list, so this keeps the
+    // existing not-found refusal. The download read answers retryably instead.
+    throw new TRPCError({ code: 'NOT_FOUND', message: WORKER_SESSION_NOT_FOUND_MESSAGE });
+  }
   if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });
   }
   return sandbox.sandboxId;
+}
+
+/** The retryable answer both artifact reads share for a not-yet-registered session. */
+function workspaceArtifactsUnavailableError(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SESSION_READ_UNAVAILABLE_MESSAGES.workspaceArtifacts,
+  });
 }
 
 function workspaceArtifactsFor<T>(
@@ -128,6 +171,50 @@ function workspaceArtifactsFor<T>(
   operation: (stub: SandboxControlStub) => Promise<T>
 ): Promise<T> {
   return operation(getSandboxControlStub(env, sandboxId));
+}
+
+function hasLegacySecretBinding(value: unknown): boolean {
+  if (typeof value === 'string') return value.length > 0;
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { get?: unknown }).get === 'function'
+  );
+}
+
+function requireStaticDownloadConfig(env: SandboxTransferEnv): void {
+  const bucketName = env.WORKSPACE_ARTIFACTS_BUCKET_NAME;
+  const endpoint = env.R2_ENDPOINT;
+  let source: SecretsSource | undefined;
+  try {
+    source = secretsSource(env);
+  } catch {
+    source = undefined;
+  }
+  const credentialsConfigured =
+    source === 'sts'
+      ? env.STS !== undefined
+      : source === 'secrets-store' &&
+        hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID) &&
+        hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY);
+  if (!bucketName || !endpoint || !credentialsConfigured) {
+    logger.warn('Workspace artifact downloads are not configured', {
+      hasBucketName: Boolean(bucketName),
+      hasAccessKeyId:
+        source === 'secrets-store'
+          ? hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID)
+          : credentialsConfigured,
+      hasSecretAccessKey:
+        source === 'secrets-store'
+          ? hasLegacySecretBinding(env.R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY)
+          : credentialsConfigured,
+      hasEndpoint: Boolean(endpoint),
+    });
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Workspace artifact downloads are not configured',
+    });
+  }
 }
 
 function requireDownloadConfig(
@@ -192,9 +279,15 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId,
-            ctx.cloudAgentAuthority?.organizationId,
-            createDOReplayBudget(signal)
+            expectedSessionOrganizationId(ctx),
+            createDOReplayBudget(signal),
+            ctx.validatedSessionAccess
           );
+          if (sandbox.kind === 'unregistered') {
+            // The database granted access, so preparation is still registering
+            // the session in its Durable Object. The panel retries this read.
+            throw workspaceArtifactsUnavailableError();
+          }
           if (sandbox.kind === 'retired-shared') {
             // A retired shared key can carry identifying data, and the caller's
             // identity and session are not this event's to keep. Report only
@@ -223,35 +316,52 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .output(getWorkspaceArtifactDownloadUrlOutputSchema)
       .query(({ input, ctx }) =>
         withLogTags({ source: 'getWorkspaceArtifactDownloadUrl' }, async () => {
-          const sandboxId = requireWorkspaceArtifactSandboxId(
-            await resolveWorkspaceArtifactSandbox(
-              ctx.env,
-              ctx.userId,
-              input.cloudAgentSessionId,
-              ctx.cloudAgentAuthority?.organizationId
-            )
+          const sandbox = await resolveWorkspaceArtifactSandbox(
+            ctx.env,
+            ctx.userId,
+            input.cloudAgentSessionId,
+            expectedSessionOrganizationId(ctx),
+            undefined,
+            ctx.validatedSessionAccess
           );
+          if (sandbox.kind === 'unregistered') {
+            // A download follows a successful list, but the session may still be
+            // registering in its Durable Object after a web-first deploy or a
+            // recently created chat. Answer the same retryable copy as the list.
+            logger
+              .withFields({ logTag: WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG })
+              .info('Workspace artifact download awaits session registration');
+            throw workspaceArtifactsUnavailableError();
+          }
+          const sandboxId = requireWorkspaceArtifactSandboxId(sandbox);
           logger.setTags({
             userId: ctx.userId,
             sessionId: input.cloudAgentSessionId,
             sandboxId,
           });
 
+          // Fail statically unconfigured deployments before any SandboxControl RPC.
+          requireStaticDownloadConfig(ctx.env);
           // Both key halves come from one bundle snapshot, so a rotation takes effect without a
           // redeploy and never pairs the old id with the new secret. A missing or unreadable
-          // secret keeps the explicit configuration error.
-          const credentials = await readCloudAgentNextAttachmentsR2Credentials(
-            ctx.env,
-            ctx.executionCtx
-          );
+          // secret keeps the explicit configuration error. The credential read and the
+          // independent artifact lookup run together; configuration is checked before the
+          // artifact result so a missing credential still wins over a not-found answer.
+          const [credentialsResult, artifactResult] = await Promise.allSettled([
+            readCloudAgentNextAttachmentsR2Credentials(ctx.env, ctx.executionCtx),
+            workspaceArtifactsFor(ctx.env, sandboxId, stub =>
+              stub.getWorkspaceArtifact(input.relativePath)
+            ),
+          ]);
+          const credentials =
+            credentialsResult.status === 'fulfilled' ? credentialsResult.value : undefined;
           const config = requireDownloadConfig(
             ctx.env,
             credentials?.accessKeyId,
             credentials?.secretAccessKey
           );
-          const artifact = await workspaceArtifactsFor(ctx.env, sandboxId, stub =>
-            stub.getWorkspaceArtifact(input.relativePath)
-          );
+          if (artifactResult.status === 'rejected') throw artifactResult.reason;
+          const artifact = artifactResult.value;
           if (artifact === null) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifact not found' });
           }
@@ -286,7 +396,12 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .mutation(({ input, ctx }) =>
         withLogTags({ source: 'deleteWorkspaceArtifact' }, async () => {
           const sandboxId = requireWorkspaceArtifactSandboxId(
-            await resolveWorkspaceArtifactSandbox(ctx.env, ctx.userId, input.cloudAgentSessionId)
+            await resolveWorkspaceArtifactSandbox(
+              ctx.env,
+              ctx.userId,
+              input.cloudAgentSessionId,
+              expectedSessionOrganizationId(ctx)
+            )
           );
           logger.setTags({
             userId: ctx.userId,

@@ -2,11 +2,28 @@ import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import {
+  CODE_REVIEW_WORKER_ROUTE_PATHS,
+  CodeReviewWorkerActionResponseSchema,
+  CodeReviewWorkerDispatchResponseSchema,
+  CodeReviewWorkerStatusResponseSchema,
+  type CancelReviewTerminalReason,
+  type CodeReviewWorkerActionResponse,
+  type CodeReviewWorkerDispatchResponse,
+  type CodeReviewWorkerStatusResponse,
+} from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  STS_CODE_REVIEW_CANCEL as cancel,
+  STS_CODE_REVIEW_DISPATCH as dispatch,
+  STS_CODE_REVIEW_RETRY_FRESH as retryFresh,
+  STS_CODE_REVIEW_STATUS_READ as statusRead,
+} from '@kilocode/sts-contracts';
+import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   type ServiceSenderAuth,
 } from '@kilocode/web-shared/lib/service-sender-auth';
-import * as z from 'zod';
+import type { ZodType } from 'zod';
 
 // One deadline per call, in milliseconds: the credential read (a cold STS mint included) and the
 // request share it.
@@ -33,74 +50,22 @@ export function isCodeReviewWorkerTimeout(error: unknown): boolean {
 }
 
 const CODE_REVIEW_WORKER_URL = process.env.CODE_REVIEW_WORKER_URL;
-const CODE_REVIEW_PRODUCTION_ORIGIN = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
 
 /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = { redirect: 'error' };
 
-/**
- * The STS audience and scopes of the Code Review Worker's routes (E4, p4's scope handoff): one
- * scope per action, granted to the `web` workload only. They join `STS_SCOPE_REGISTRY` in
- * `@kilocode/sts-contracts` with the registry-and-grants change; until then STS refuses them as
- * `unknown_scope`.
- */
-const CODE_REVIEW_AUDIENCE = 'code-review';
-export const CODE_REVIEW_WORKER_SCOPES = {
-  dispatch: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.dispatch' },
-  statusRead: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.status-read' },
-  cancel: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.cancel' },
-  retryFresh: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.retry-fresh' },
-} as const;
+/** Code Review Worker STS scopes from the canonical `@kilocode/sts-contracts` registry. */
+export const CODE_REVIEW_WORKER_SCOPES = { dispatch, statusRead, cancel, retryFresh } as const;
 
 type CodeReviewWorkerAction = keyof typeof CODE_REVIEW_WORKER_SCOPES;
 
-// Types for API responses
-export type DispatchReviewResponse = {
-  reviewId: string;
-  attemptId?: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-};
+// Re-exported from the shared worker HTTP contract to preserve this module's public API.
+export type DispatchReviewResponse = CodeReviewWorkerDispatchResponse;
+export type CancelReviewResponse = CodeReviewWorkerActionResponse;
+export type RetryReviewFreshResponse = CodeReviewWorkerActionResponse;
+export type ReviewStatusResponse = CodeReviewWorkerStatusResponse;
 
-export type CancelReviewResponse = {
-  success: boolean;
-  reviewId: string;
-};
-
-export type RetryReviewFreshResponse = {
-  success: boolean;
-  reviewId: string;
-};
-
-const DispatchReviewResponseSchema = z.object({
-  reviewId: z.string(),
-  attemptId: z.string().optional(),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
-});
-
-const ReviewActionResponseSchema = z.looseObject({
-  success: z.boolean(),
-  reviewId: z.string(),
-});
-
-const ReviewStatusResponseSchema = z.object({
-  reviewId: z.string(),
-  attemptId: z.string().optional(),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
-  sessionId: z.string().optional(),
-  cliSessionId: z.string().optional(),
-  startedAt: z.string().optional(),
-  completedAt: z.string().optional(),
-  model: z.string().optional(),
-  totalTokensIn: z.number().optional(),
-  totalTokensOut: z.number().optional(),
-  totalCost: z.number().optional(),
-  errorMessage: z.string().optional(),
-  terminalReason: z.string().optional(),
-});
-
-export type ReviewStatusResponse = z.infer<typeof ReviewStatusResponseSchema>;
-
-async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+async function parseWorkerResponse<T>(response: Response, schema: ZodType<T>): Promise<T> {
   try {
     return schema.parse(await response.json());
   } catch {
@@ -223,8 +188,13 @@ class CodeReviewWorkerClient {
     }
   }
 
-  private buildReviewUrl(reviewId: string, suffix: string, attemptId?: string): string {
-    const url = new URL(`${this.baseUrl}/reviews/${reviewId}/${suffix}`);
+  private buildReviewUrl(
+    route: Exclude<CodeReviewWorkerAction, 'dispatch'>,
+    reviewId: string,
+    attemptId?: string
+  ): string {
+    const path = CODE_REVIEW_WORKER_ROUTE_PATHS[route].replace(':reviewId', reviewId);
+    const url = new URL(`${this.baseUrl}${path}`);
     if (attemptId) {
       url.searchParams.set('attemptId', attemptId);
     }
@@ -237,7 +207,7 @@ class CodeReviewWorkerClient {
    */
   async dispatchReview(payload: CodeReviewPayload): Promise<DispatchReviewResponse> {
     const data = await this.fetchWorker(
-      `${this.baseUrl}/review`,
+      `${this.baseUrl}${CODE_REVIEW_WORKER_ROUTE_PATHS.dispatch}`,
       'dispatch',
       {
         method: 'POST',
@@ -248,7 +218,7 @@ class CodeReviewWorkerClient {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Worker returned ${response.status}`);
         }
-        return parseWorkerResponse(response, DispatchReviewResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerDispatchResponseSchema);
       }
     );
 
@@ -261,22 +231,27 @@ class CodeReviewWorkerClient {
   /**
    * Cancel a running or queued code review
    * Signals the orchestrator to stop processing and marks the review as cancelled
+   *
+   * `terminalReason` is the caller's structured cancellation outcome. The
+   * orchestrator stores it with the cancellation, so a user cancel is not left
+   * without a reason for the health aggregate.
    */
   async cancelReview(
     reviewId: string,
     reason?: string,
-    attemptId?: string
+    attemptId?: string,
+    terminalReason?: CancelReviewTerminalReason
   ): Promise<CancelReviewResponse> {
     return await this.fetchWorker(
-      this.buildReviewUrl(reviewId, 'cancel', attemptId),
+      this.buildReviewUrl('cancel', reviewId, attemptId),
       'cancel',
-      { method: 'POST', body: JSON.stringify({ reason, attemptId }) },
+      { method: 'POST', body: JSON.stringify({ reason, attemptId, terminalReason }) },
       async response => {
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Worker returned ${response.status}`);
         }
-        return parseWorkerResponse(response, ReviewActionResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerActionResponseSchema);
       }
     );
   }
@@ -288,10 +263,12 @@ class CodeReviewWorkerClient {
       reason: string;
       failedAttemptId?: string;
       retryAttemptId?: string;
+      /** Freshly minted workflow token; the original dispatch token has expired. */
+      authToken: string;
     }
   ): Promise<RetryReviewFreshResponse> {
     return await this.fetchWorker(
-      `${this.baseUrl}/reviews/${reviewId}/retry-fresh`,
+      this.buildReviewUrl('retryFresh', reviewId),
       'retryFresh',
       { method: 'POST', body: JSON.stringify(input) },
       async response => {
@@ -299,7 +276,7 @@ class CodeReviewWorkerClient {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Worker returned ${response.status}`);
         }
-        return parseWorkerResponse(response, ReviewActionResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerActionResponseSchema);
       }
     );
   }
@@ -309,7 +286,7 @@ class CodeReviewWorkerClient {
     attemptId?: string
   ): Promise<ReviewStatusResponse | null> {
     return await this.fetchWorker(
-      this.buildReviewUrl(reviewId, 'status', attemptId),
+      this.buildReviewUrl('statusRead', reviewId, attemptId),
       'statusRead',
       {},
       async response => {
@@ -321,7 +298,7 @@ class CodeReviewWorkerClient {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Failed to fetch review status: ${response.status}`);
         }
-        return parseWorkerResponse(response, ReviewStatusResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerStatusResponseSchema);
       }
     );
   }

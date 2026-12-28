@@ -9,6 +9,7 @@ import type { WorktreeFileViewMode } from './workspace-tabs';
 import type { WorktreeReviewCapture } from './worktree-review';
 import type { WorktreeFileReviewBindings } from './worktree-review-bindings';
 import type { WorktreeFileQuery } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 
 const WorktreeFileRenderer = lazy(() => import('./WorktreeFileRenderer'));
 
@@ -131,7 +132,7 @@ export function WorktreeFilePane({
     review &&
     reviewScope &&
     reviewScope.organizationId === organizationId &&
-    cloudAgentSessionId.startsWith('workspace_') &&
+    isControlPlaneSessionId(cloudAgentSessionId) &&
     'file' in state
       ? {
           userId: reviewScope.userId,

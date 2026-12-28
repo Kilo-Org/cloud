@@ -13,7 +13,7 @@ import {
   transactional_email_log,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import type { SendResult } from '@kilocode/web-shared/lib/email';
 import {
   KiloPassCadence,
@@ -166,6 +166,40 @@ describe('first store credit email delivery', () => {
     ]);
     expect(sendEmail.mock.calls).toEqual([[user.google_user_email]]);
     expect(await markersFor(user.id)).toHaveLength(1);
+  });
+
+  it('claims and re-verifies each recipient in one query without re-running the grant lookup', async () => {
+    const recipients = await Promise.all([grant(), grant()]);
+    const sendEmail = recordingSender();
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      const summary = await dispatchStoreCreditWebTipEmails({ now: NOW, sendEmail });
+      expect(summary).toMatchObject({
+        selected: recipients.length,
+        claimed: recipients.length,
+        sent: recipients.length,
+      });
+      const statements = querySpy.mock.calls.map(([query]) => {
+        const value: unknown = query;
+        if (typeof value === 'string') return value;
+        if (typeof value === 'object' && value !== null && 'text' in value) {
+          return typeof value.text === 'string' ? value.text : '';
+        }
+        return '';
+      });
+      expect(statements).toHaveLength(1 + recipients.length);
+      expect(statements[0]).toContain('kilo_pass_audit_log');
+      for (const statement of statements.slice(1)) {
+        expect(statement).not.toContain('kilo_pass_audit_log');
+        expect(statement).not.toContain('related_credit_transaction_id');
+        expect(statement).toContain('INSERT INTO');
+        expect(statement).toContain('transactional_email_log');
+        expect(statement).toContain('kilo_pass_store_events');
+      }
+    } finally {
+      querySpy.mockRestore();
+    }
   });
 
   it('delivers after production follows sandbox history', async () => {

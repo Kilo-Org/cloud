@@ -1,5 +1,6 @@
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 
 /**
  * Daily partitions of `webhook_events_v2`, and retention for it and
@@ -19,13 +20,19 @@ type PartitionDb = PartitionExecutor & {
   transaction<T>(run: (tx: PartitionExecutor) => Promise<T>): Promise<T>;
 };
 
-export const WEBHOOK_EVENTS_RETENTION_DAYS = 60;
+/** Matches the webhook events R2 bucket's lifecycle rule; change both together. */
+export const WEBHOOK_EVENTS_RETENTION_DAYS = 30;
 export const PARTITION_DAYS_AHEAD = 7;
 export const SIGNATURE_PRUNE_BATCH_SIZE = 5_000;
 export const SIGNATURE_PRUNE_MAX_BATCHES = 4;
 
 const PARENT_TABLE = 'webhook_events_v2';
 const PARTITION_NAME_PATTERN = /^webhook_events_v2_(\d{4})_(\d{2})_(\d{2})$/;
+const BITBUCKET_OBSERVATION_INDEX_SUFFIX = '_bitbucket_pr_observation_idx';
+const PARTITION_INDEX_NAME_PATTERN =
+  /^webhook_events_v2_\d{4}_\d{2}_\d{2}_bitbucket_pr_observation_idx$/;
+const POSTGRES_IDENTIFIER_PATTERN = /^[a-z_][a-z0-9_]*$/;
+const POSTGRES_IDENTIFIER_MAX_LENGTH = 63;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 /**
@@ -44,16 +51,8 @@ const TRANSIENT_PARTITION_ERROR_CODES = new Set(['55P03', '57014', '55000']);
 
 type PartitionError = { name: string; error: unknown };
 
-function postgresErrorCode(error: unknown): string | null {
-  if (typeof error !== 'object' || error === null) return null;
-  // Drizzle wraps driver errors, so the code may be on the error or its cause.
-  const candidate = 'code' in error ? error.code : undefined;
-  if (typeof candidate === 'string') return candidate;
-  return 'cause' in error ? postgresErrorCode(error.cause) : null;
-}
-
 export function isTransientPartitionError(error: unknown): boolean {
-  const code = postgresErrorCode(error);
+  const code = getPostgresErrorCode(error);
   return code !== null && TRANSIENT_PARTITION_ERROR_CODES.has(code);
 }
 
@@ -69,6 +68,74 @@ export function webhookEventPartitionName(day: Date): string {
   return `${PARENT_TABLE}_${isoDay(day).replaceAll('-', '_')}`;
 }
 
+function quoteIdentifier(identifier: string): string {
+  if (
+    identifier.length > POSTGRES_IDENTIFIER_MAX_LENGTH ||
+    !POSTGRES_IDENTIFIER_PATTERN.test(identifier)
+  ) {
+    throw new Error(`Unsafe PostgreSQL identifier: ${identifier}`);
+  }
+  return `"${identifier}"`;
+}
+
+/** Deterministic, length-bounded local index name for one daily leaf. */
+export function webhookEventPartitionIndexName(partitionName: string): string {
+  if (
+    !PARTITION_NAME_PATTERN.test(partitionName) ||
+    webhookEventPartitionDay(partitionName) === null
+  ) {
+    throw new Error(`Invalid webhook event partition name: ${partitionName}`);
+  }
+  const name = `${partitionName}${BITBUCKET_OBSERVATION_INDEX_SUFFIX}`;
+  if (name.length > POSTGRES_IDENTIFIER_MAX_LENGTH) {
+    throw new Error(`Webhook event partition index name is too long: ${name}`);
+  }
+  return name;
+}
+
+export type WebhookEventPartitionIndexDefinition = {
+  name: string;
+  statement: string;
+};
+
+/**
+ * The Bitbucket observation lookup index on one daily leaf. `processed` is
+ * deliberately excluded so status-only updates stay HOT and stay off the index.
+ */
+export function buildWebhookEventPartitionIndexDefinition(
+  partitionName: string
+): WebhookEventPartitionIndexDefinition {
+  if (
+    !PARTITION_NAME_PATTERN.test(partitionName) ||
+    webhookEventPartitionDay(partitionName) === null
+  ) {
+    throw new Error(`Invalid webhook event partition name: ${partitionName}`);
+  }
+  const name = webhookEventPartitionIndexName(partitionName);
+  const table = `${quoteIdentifier('public')}.${quoteIdentifier(partitionName)}`;
+  const payload = quoteIdentifier('payload');
+  const columns = [
+    quoteIdentifier('owned_by_organization_id'),
+    `(${payload} ->> 'integrationId')`,
+    `(${payload} ->> 'workspaceUuid')`,
+    `(${payload} ->> 'repositoryUuid')`,
+    `(${payload} ->> 'pullRequestNumber')`,
+    `(${payload} ->> 'updatedOn') DESC`,
+  ].join(', ');
+  const predicate = `${quoteIdentifier('platform')} = 'bitbucket' AND (${payload} ->> 'updatedOn') IS NOT NULL`;
+  const statement =
+    `CREATE INDEX CONCURRENTLY ${quoteIdentifier(name)} ON ${table} ` +
+    `(${columns}) WHERE ${predicate}`;
+  return { name, statement };
+}
+
+function buildWebhookEventPartitionIndexDropStatement(indexName: string): string {
+  if (!PARTITION_INDEX_NAME_PATTERN.test(indexName)) {
+    throw new Error(`Invalid webhook event partition index name: ${indexName}`);
+  }
+  return `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier('public')}.${quoteIdentifier(indexName)}`;
+}
+
 /** The UTC day a partition holds, or null for a name this module did not create. */
 export function webhookEventPartitionDay(name: string): Date | null {
   const match = PARTITION_NAME_PATTERN.exec(name);
@@ -78,16 +145,17 @@ export function webhookEventPartitionDay(name: string): Date | null {
   return isoDay(parsed) === `${year}-${month}-${day}` ? parsed : null;
 }
 
-type PartitionState = 'attached' | 'detach_pending' | 'detached';
+export type PartitionState = 'attached' | 'detach_pending' | 'detached';
+export type WebhookEventPartition = { name: string; state: PartitionState };
 
 /**
  * Partitions of the parent, plus tables that carry a partition name but are no
  * longer attached: a run whose detach succeeded and whose drop then failed
  * leaves one behind, and the next run must still drop it.
  */
-async function listPartitions(
+export async function listWebhookEventPartitions(
   fromDb: PartitionExecutor
-): Promise<Array<{ name: string; state: PartitionState }>> {
+): Promise<WebhookEventPartition[]> {
   const { rows } = await fromDb.execute<{ name: string; state: PartitionState }>(sql`
     SELECT c.relname AS name,
       CASE
@@ -115,13 +183,14 @@ export type WebhookEventPartitionProvisioning = {
 /** Ensures today's UTC partition and the next PARTITION_DAYS_AHEAD exist. */
 export async function provisionWebhookEventPartitions(
   fromDb: PartitionDb,
-  now: Date = new Date()
+  now: Date = new Date(),
+  existingPartitions?: WebhookEventPartition[]
 ): Promise<WebhookEventPartitionProvisioning> {
-  const states = new Map(
-    (await listPartitions(fromDb)).map(partition => [partition.name, partition.state])
-  );
+  const partitions = existingPartitions ?? (await listWebhookEventPartitions(fromDb));
+  const states = new Map(partitions.map(partition => [partition.name, partition.state]));
   const created: string[] = [];
   const errors: PartitionError[] = [];
+  let hadCreationRace = false;
   const today = utcDay(now);
   const days = Array.from(
     { length: PARTITION_DAYS_AHEAD + 1 },
@@ -155,16 +224,27 @@ export async function provisionWebhookEventPartitions(
       created.push(name);
     } catch (error) {
       // A concurrent run that created the same day first is not an error.
-      if (postgresErrorCode(error) === '42P07') continue;
+      if (getPostgresErrorCode(error) === '42P07') {
+        hadCreationRace = true;
+        continue;
+      }
       errors.push({ name, error });
     }
   }
 
-  const attachedAfter = new Set(
-    (await listPartitions(fromDb))
-      .filter(partition => partition.state === 'attached')
-      .map(partition => partition.name)
-  );
+  const attachedAfter =
+    errors.length === 0 && !hadCreationRace
+      ? new Set([
+          ...partitions
+            .filter(partition => partition.state === 'attached')
+            .map(partition => partition.name),
+          ...created,
+        ])
+      : new Set(
+          (await listWebhookEventPartitions(fromDb))
+            .filter(partition => partition.state === 'attached')
+            .map(partition => partition.name)
+        );
   const missingSoon = days
     .slice(0, 2)
     .map(webhookEventPartitionName)
@@ -201,7 +281,8 @@ const RETENTION_ORDER: Record<PartitionState, number> = {
  */
 export async function dropExpiredWebhookEventPartitions(
   fromDb: PartitionDb,
-  now: Date = new Date()
+  now: Date = new Date(),
+  existingPartitions?: WebhookEventPartition[]
 ): Promise<WebhookEventPartitionRetention> {
   const finalized: string[] = [];
   const dropped: string[] = [];
@@ -209,7 +290,7 @@ export async function dropExpiredWebhookEventPartitions(
   const cutoff = now.getTime() - WEBHOOK_EVENTS_RETENTION_DAYS * DAY_MS;
   let detachBlocked = false;
 
-  const partitions = (await listPartitions(fromDb)).sort(
+  const partitions = [...(existingPartitions ?? (await listWebhookEventPartitions(fromDb)))].sort(
     (left, right) => RETENTION_ORDER[left.state] - RETENTION_ORDER[right.state]
   );
 
@@ -267,7 +348,7 @@ export async function pruneExpiredWebhookEventSignatures(
   let deletedCount = 0;
 
   for (let batch = 0; batch < SIGNATURE_PRUNE_MAX_BATCHES; batch++) {
-    const { rows } = await fromDb.execute<{ event_signature: string }>(sql`
+    const result = await fromDb.execute(sql`
       DELETE FROM webhook_event_signatures
       WHERE event_signature IN (
         SELECT event_signature FROM webhook_event_signatures
@@ -275,20 +356,272 @@ export async function pruneExpiredWebhookEventSignatures(
         ORDER BY created_at
         LIMIT ${SIGNATURE_PRUNE_BATCH_SIZE}
       )
-      RETURNING event_signature
     `);
-    deletedCount += rows.length;
-    if (rows.length < SIGNATURE_PRUNE_BATCH_SIZE) return { deletedCount, hasMore: false };
+    const deleted = result.rowCount ?? 0;
+    deletedCount += deleted;
+    if (deleted < SIGNATURE_PRUNE_BATCH_SIZE) return { deletedCount, hasMore: false };
   }
 
   return { deletedCount, hasMore: true };
+}
+
+export type WebhookEventPartitionIndexReconciliation = {
+  created: string[];
+  rebuilt: string[];
+  inProgress: string[];
+  errors: PartitionError[];
+};
+
+type PartitionIndexInspection = {
+  target_schema: string;
+  target_name: string;
+  target_kind: string;
+  index_name: string | null;
+  index_kind: string | null;
+  index_table_schema: string | null;
+  index_table_name: string | null;
+  is_valid: boolean | null;
+  is_ready: boolean | null;
+  is_building: boolean;
+};
+
+type PartitionIndexTarget = { partitionName: string; indexName: string };
+
+async function inspectPartitionIndexes(
+  fromDb: PartitionExecutor,
+  targets: readonly PartitionIndexTarget[]
+): Promise<Map<string, PartitionIndexInspection>> {
+  if (targets.length === 0) return new Map<string, PartitionIndexInspection>();
+  const partitionNames = targets.map(target => target.partitionName);
+  const indexNames = targets.map(target => target.indexName);
+  const { rows } = await fromDb.execute<PartitionIndexInspection>(sql`
+    SELECT
+      target_namespace.nspname AS target_schema,
+      target_class.relname AS target_name,
+      target_class.relkind AS target_kind,
+      index_class.relname AS index_name,
+      index_class.relkind AS index_kind,
+      index_table_namespace.nspname AS index_table_schema,
+      index_table_class.relname AS index_table_name,
+      index_catalog.indisvalid AS is_valid,
+      index_catalog.indisready AS is_ready,
+      CASE
+        WHEN index_class.oid IS NULL THEN false
+        ELSE EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_stat_progress_create_index AS progress
+          WHERE progress.index_relid = index_class.oid
+        )
+      END AS is_building
+    FROM unnest(
+      ${sql.param(partitionNames)}::text[],
+      ${sql.param(indexNames)}::text[]
+    ) AS requested(target_name, index_name)
+    INNER JOIN pg_catalog.pg_class AS target_class
+      ON target_class.relname = requested.target_name
+    INNER JOIN pg_catalog.pg_namespace AS target_namespace
+      ON target_namespace.oid = target_class.relnamespace
+    LEFT JOIN pg_catalog.pg_class AS index_class
+      ON index_class.relnamespace = target_namespace.oid
+      AND index_class.relname = requested.index_name
+    LEFT JOIN pg_catalog.pg_index AS index_catalog
+      ON index_catalog.indexrelid = index_class.oid
+    LEFT JOIN pg_catalog.pg_class AS index_table_class
+      ON index_table_class.oid = index_catalog.indrelid
+    LEFT JOIN pg_catalog.pg_namespace AS index_table_namespace
+      ON index_table_namespace.oid = index_table_class.relnamespace
+    WHERE target_namespace.nspname = 'public'
+      AND target_class.relkind = 'r'
+  `);
+  const inspections = new Map<string, PartitionIndexInspection>();
+  for (const row of rows) inspections.set(row.target_name, row);
+  return inspections;
+}
+
+async function inspectPartitionIndex(
+  fromDb: PartitionExecutor,
+  partitionName: string,
+  indexName: string
+): Promise<PartitionIndexInspection | null> {
+  const inspections = await inspectPartitionIndexes(fromDb, [{ partitionName, indexName }]);
+  return inspections.get(partitionName) ?? null;
+}
+
+function assertManagedIndexTarget(
+  inspection: PartitionIndexInspection,
+  partitionName: string,
+  indexName: string
+): void {
+  if (inspection.index_kind !== 'i') {
+    throw new Error(
+      `${indexName} collides with public.${inspection.index_name} (kind ${inspection.index_kind ?? 'missing'})`
+    );
+  }
+  if (inspection.index_table_schema !== 'public' || inspection.index_table_name !== partitionName) {
+    throw new Error(
+      `${indexName} targets ${inspection.index_table_schema}.${inspection.index_table_name}, expected public.${partitionName}`
+    );
+  }
+}
+
+type PartitionIndexExecutor = PartitionExecutor & Pick<typeof defaultDb, '$client'>;
+
+const PARTITION_INDEX_LOCK_SQL =
+  "SELECT pg_try_advisory_xact_lock(hashtext('webhook_events_v2_partition_indexes')) AS locked";
+
+/**
+ * Reconciles at most one local Bitbucket observation index per run, preferring
+ * current/upcoming leaves and then retained history. Uses the caller's partition
+ * snapshot so a maintenance pass performs no second partition catalog scan.
+ *
+ * Overlapping runs serialize on a transaction-scoped advisory lock held by an
+ * open transaction. Transaction-mode pooling pins that transaction to one
+ * backend, so the lock, the concurrent index work on other connections, and
+ * the rollback that releases it all agree on the same lock holder. A run that
+ * cannot take the lock skips index maintenance rather than racing another
+ * run's concurrent build or dropping an index that run just rebuilt. While a
+ * build is already active on a leaf the pass stops, so it never starts a
+ * second concurrent build.
+ */
+export async function reconcileWebhookEventPartitionIndexes(
+  fromDb: PartitionIndexExecutor,
+  now: Date = new Date(),
+  existingPartitions?: WebhookEventPartition[]
+): Promise<WebhookEventPartitionIndexReconciliation> {
+  const created: string[] = [];
+  const rebuilt: string[] = [];
+  const inProgress: string[] = [];
+  const errors: PartitionError[] = [];
+
+  const client = await fromDb.$client.connect();
+  try {
+    await client.query('BEGIN');
+    const lock = await client.query<{ locked: boolean }>(PARTITION_INDEX_LOCK_SQL);
+    if (lock.rows[0]?.locked !== true) return { created, rebuilt, inProgress, errors };
+
+    const partitions = existingPartitions ?? (await listWebhookEventPartitions(fromDb));
+    const today = utcDay(now);
+    const cutoff = now.getTime() - WEBHOOK_EVENTS_RETENTION_DAYS * DAY_MS;
+    const candidates = partitions
+      .filter(partition => partition.state === 'attached')
+      .map(partition => ({ partition, day: webhookEventPartitionDay(partition.name) }))
+      .filter((entry): entry is { partition: WebhookEventPartition; day: Date } => {
+        if (entry.day === null) return false;
+        return entry.day.getTime() + DAY_MS > cutoff;
+      })
+      .sort((left, right) => {
+        const leftUpcoming = left.day.getTime() >= today.getTime();
+        const rightUpcoming = right.day.getTime() >= today.getTime();
+        if (leftUpcoming !== rightUpcoming) return leftUpcoming ? -1 : 1;
+        const dayOrder = leftUpcoming
+          ? left.day.getTime() - right.day.getTime()
+          : right.day.getTime() - left.day.getTime();
+        if (dayOrder !== 0) return dayOrder;
+        return left.partition.name.localeCompare(right.partition.name);
+      });
+
+    const targets = candidates.map(({ partition }) => ({
+      partitionName: partition.name,
+      indexName: webhookEventPartitionIndexName(partition.name),
+    }));
+    const inspections = await inspectPartitionIndexes(fromDb, targets);
+
+    for (const { partitionName, indexName } of targets) {
+      const inspection = inspections.get(partitionName) ?? null;
+      if (!inspection) continue;
+
+      let action: 'create' | 'rebuild' | null = null;
+      if (inspection.index_name === null) {
+        action = 'create';
+      } else {
+        try {
+          assertManagedIndexTarget(inspection, partitionName, indexName);
+        } catch (error) {
+          errors.push({ name: indexName, error });
+          return { created, rebuilt, inProgress, errors };
+        }
+        if (inspection.is_building) {
+          inProgress.push(indexName);
+          return { created, rebuilt, inProgress, errors };
+        }
+        if (inspection.is_valid && inspection.is_ready) continue;
+        action = 'rebuild';
+      }
+
+      try {
+        if (action === 'rebuild') {
+          // Re-check under the advisory lock before dropping: an index built by
+          // another path may have become valid since the first inspection.
+          const current = await inspectPartitionIndex(fromDb, partitionName, indexName);
+          if (current?.index_name === indexName) {
+            assertManagedIndexTarget(current, partitionName, indexName);
+            if (current.is_building) {
+              inProgress.push(indexName);
+              return { created, rebuilt, inProgress, errors };
+            }
+            if (current.is_valid && current.is_ready) {
+              return { created, rebuilt, inProgress, errors };
+            }
+          }
+          await fromDb.execute(sql.raw(buildWebhookEventPartitionIndexDropStatement(indexName)));
+        }
+        const definition = buildWebhookEventPartitionIndexDefinition(partitionName);
+        await fromDb.execute(sql.raw(definition.statement));
+
+        const after = await inspectPartitionIndex(fromDb, partitionName, indexName);
+        if (!after || after.index_name !== indexName) {
+          throw new Error(`Index public.${indexName} was not found after provisioning`);
+        }
+        assertManagedIndexTarget(after, partitionName, indexName);
+        if (!after.is_valid || !after.is_ready) {
+          throw new Error(
+            `Index public.${indexName} is not valid and ready after provisioning ` +
+              `(indisvalid=${after.is_valid}, indisready=${after.is_ready})`
+          );
+        }
+        if (action === 'rebuild') rebuilt.push(indexName);
+        else created.push(indexName);
+      } catch (error) {
+        if (getPostgresErrorCode(error) === '42P07') {
+          const raced = await inspectPartitionIndex(fromDb, partitionName, indexName);
+          if (raced && raced.index_name === indexName) {
+            try {
+              assertManagedIndexTarget(raced, partitionName, indexName);
+              if (raced.is_building) {
+                inProgress.push(indexName);
+                return { created, rebuilt, inProgress, errors };
+              }
+              if (raced.is_valid && raced.is_ready) {
+                return { created, rebuilt, inProgress, errors };
+              }
+            } catch (collisionError) {
+              errors.push({ name: indexName, error: collisionError });
+              return { created, rebuilt, inProgress, errors };
+            }
+          }
+        }
+        errors.push({ name: indexName, error });
+      }
+      return { created, rebuilt, inProgress, errors };
+    }
+
+    return { created, rebuilt, inProgress, errors };
+  } finally {
+    let rollbackFailed = false;
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      rollbackFailed = true;
+    }
+    client.release(rollbackFailed);
+  }
 }
 
 function isMissingPartitionError(error: unknown): boolean {
   // 23514 is also a check violation, so match the routing failure's message too.
   for (let current: unknown = error; current instanceof Error; current = current.cause) {
     if (
-      postgresErrorCode(current) === '23514' &&
+      getPostgresErrorCode(current) === '23514' &&
       current.message.includes(`no partition of relation "${PARENT_TABLE}"`)
     ) {
       return true;

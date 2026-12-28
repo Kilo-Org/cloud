@@ -2,30 +2,43 @@ import { Validator, type OutputUnit, type SchemaDraft } from '@cfworker/json-sch
 import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  mcpInvokeProcedureV1,
+  isGuardedMcpTarget,
+  isMcpDelegatedReadPath,
+  isMcpPostQuery,
+  mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForCatalogTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
+  MCP_ORG_PENDING_INTERACTIONS_PATH,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { ENVIRONMENT_SETUP_PROCEDURE_PREFIX } from '../../../packages/worker-utils/src/environment-setup-authority';
+import {
+  ENVIRONMENT_SETUP_PROCEDURE_PREFIX,
+  environmentSetupAgentOperations,
+} from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
-import { isGuardedRow } from './search';
+import { isGuardedRow, suggestSimilarPaths } from './search';
 import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
   validateCloudAgentAuthorityRequest,
+  type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
   type Catalog,
   type CatalogRow,
   type ForwardedAuth,
   type ProtectedRequestsApi,
 } from './types';
-import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
+import { traceHeaders, type TraceContext } from './trace';
+import { createToolSchemaCache } from './tool-schema-cache';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
 const PreDispatchUnavailableSchema = z.object({
   error: z.object({
@@ -60,13 +73,114 @@ function assertScopedCall(
       throw new Error('Cloud Agent authority kind does not match the catalog');
     }
   } catch {
-    throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
   }
 }
 
 /** Cap for a serialized tool result; over the cap the text is cut and marked. */
 export const MAX_RESULT_BYTES = 16 * 1024;
 export const TRUNCATION_MARKER = '[truncated]';
+/**
+ * Upstream catalog fetch deadline covering request + response body read.
+ * Exceeds the 120s synchronous gateway budget used by procedures such as
+ * reviewMemory.triggerAnalysis while still bounding hung upstream fetches.
+ */
+export const CATALOG_FETCH_TIMEOUT_MS = 150_000;
+/** Hard cap on raw upstream catalog response bytes buffered before JSON.parse. */
+export const MAX_CATALOG_RESPONSE_BYTES = 2 * 1024 * 1024;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
+type BoundedResponseRead =
+  | { ok: true; body: unknown }
+  | { ok: false; reason: 'too_large' }
+  | { ok: false; reason: 'read_error'; error: unknown };
+
+async function readBoundedResponseJson(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<BoundedResponseRead> {
+  const declared = response.headers?.get?.('content-length') ?? null;
+  if (declared !== null) {
+    const declaredBytes = Number(declared);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, reason: 'too_large' };
+    }
+  }
+  const reader = response.body?.getReader?.() as
+    | ReadableStreamDefaultReader<Uint8Array>
+    | undefined;
+  if (!reader) {
+    if (typeof response.text === 'function') {
+      try {
+        const text = await response.text();
+        if (UTF8_ENCODER.encode(text).byteLength > maxBytes) {
+          return { ok: false, reason: 'too_large' };
+        }
+        try {
+          return { ok: true, body: JSON.parse(text) };
+        } catch {
+          return { ok: true, body: null };
+        }
+      } catch (error) {
+        return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
+      }
+    }
+    try {
+      const parsed: unknown = await response.json();
+      const serialized = JSON.stringify(parsed);
+      if (serialized !== undefined && UTF8_ENCODER.encode(serialized).byteLength > maxBytes) {
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: true, body: parsed };
+    } catch {
+      return { ok: true, body: null };
+    }
+  }
+  if (signal?.aborted) {
+    await reader.cancel(signal.reason).catch(() => {});
+    return { ok: false, reason: 'read_error', error: signal.reason };
+  }
+  const onAbort = () => {
+    void reader.cancel(signal?.reason).catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        return { ok: false, reason: 'read_error', error: signal.reason };
+      }
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: 'too_large' };
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return { ok: true, body: JSON.parse(UTF8_DECODER.decode(combined)) };
+  } catch {
+    return { ok: true, body: null };
+  }
+}
 
 /**
  * Validators, cached per schema object (the schema is the cache key).
@@ -77,6 +191,29 @@ export const TRUNCATION_MARKER = '[truncated]';
  * code generation, so the worker can validate input on the network.
  */
 const validatorCache = new WeakMap<object, Validator>();
+
+/**
+ * Scoped schemas resolved by `callCatalogEndpoint`, bounded and time-limited.
+ * The cached schema object is reused as-is, so `validatorFor`'s WeakMap keyed
+ * by schema identity hits while warm instead of recompiling a Validator.
+ */
+const scopedSchemaCache = createToolSchemaCache({
+  maxEntries: 128,
+  ttlMs: 5 * 60 * 1000,
+});
+
+/** Drop every cached scoped schema; used by tests and scope invalidation. */
+export function clearScopedSchemaCache(): void {
+  scopedSchemaCache.clear();
+}
+
+function scopedSchemaFor(authority: CloudAgentAuthority, path: string): Record<string, unknown> {
+  const key = `${
+    authority.organizationId === null ? 'personal' : `org:${authority.organizationId}`
+  }\u0000${authority.environmentSetup ? 'environment-setup' : 'default'}\u0000${path}`;
+  // A rejected procedure throws here and is never cached.
+  return scopedSchemaCache.getOrBuild(key, () => cloudAgentAuthorityInputSchema(authority, path));
+}
 
 function draftFor(inputSchema: Record<string, unknown>): SchemaDraft {
   const declared = inputSchema['$schema'];
@@ -101,11 +238,66 @@ function isNoInputSchema(inputSchema: Record<string, unknown>): boolean {
   return Object.keys(inputSchema).filter(key => key !== '$schema').length === 0;
 }
 
+const MAX_SCHEMA_LOCATIONS = 5;
+
 function describeViolations(errors: OutputUnit[]): string[] {
   return errors.map(error => {
     const where = error.instanceLocation !== '#' ? error.instanceLocation : '(root)';
     return `${where} (${error.keyword}): ${error.error}`;
   });
+}
+
+/**
+ * Check whether an RFC 6901 JSON Pointer resolves to a real node inside the
+ * static bundled schema. `@cfworker/json-schema` emits synthetic child errors
+ * for `additionalProperties: false` whose `keywordLocation` contains the
+ * caller's rejected property name (e.g. `#/callerKey`); resolving against
+ * `inputSchema` guarantees only static schema pointers ever leave this module.
+ */
+function pointerExistsInSchema(schema: Record<string, unknown>, pointer: string): boolean {
+  if (pointer === '#') return true;
+  if (!pointer.startsWith('#/')) return false;
+  let current: unknown = schema;
+  for (const rawSegment of pointer.slice(2).split('/')) {
+    const key = rawSegment.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (current === null || typeof current !== 'object') return false;
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(key)) return false;
+      const index = Number(key);
+      if (index >= current.length) return false;
+      current = current[index];
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(current, key)) return false;
+      current = (current as Record<string, unknown>)[key];
+    }
+  }
+  return true;
+}
+
+/**
+ * Extract unique leaf static JSON Schema keyword locations (e.g.
+ * `#/properties/query/type`) from validation failures. Every returned pointer
+ * is verified to exist in `inputSchema`, and parent container pointers (such as
+ * `#/properties`) are dropped when a more specific child pointer is present.
+ */
+function extractSchemaLocations(
+  errors: OutputUnit[],
+  inputSchema: Record<string, unknown>
+): string[] {
+  const valid: string[] = [];
+  for (const error of errors) {
+    // `@cfworker/json-schema` sets `keywordLocation = instanceLocation` on
+    // `false` boolean subschemas (e.g. `additionalProperties: false`), which
+    // would either leak a caller key or collide with an existing root keyword
+    // such as `#/type`. The real parent keyword error stays in `errors`.
+    if (error.keyword === 'false') continue;
+    const location = error.keywordLocation;
+    if (!location || valid.includes(location)) continue;
+    if (!pointerExistsInSchema(inputSchema, location)) continue;
+    valid.push(location);
+  }
+  const leaves = valid.filter(loc => !valid.some(other => other.startsWith(`${loc}/`)));
+  return leaves.slice(0, MAX_SCHEMA_LOCATIONS);
 }
 
 /**
@@ -122,7 +314,10 @@ function describeViolations(errors: OutputUnit[]): string[] {
  * decoded value still goes through `assertInputMatchesSchema`, so an invalid
  * object is refused with its own violations instead of a bare `type` mismatch.
  */
-function decodeStringifiedInput(inputSchema: Record<string, unknown>, input: unknown): unknown {
+export function decodeStringifiedInput(
+  inputSchema: Record<string, unknown>,
+  input: unknown
+): unknown {
   if (typeof input !== 'string') return input;
   if (validatorFor(inputSchema).validate(input).valid) return input;
   let parsed: unknown;
@@ -135,10 +330,46 @@ function decodeStringifiedInput(inputSchema: Record<string, unknown>, input: unk
   return parsed;
 }
 
+function fitArrayPrefix(
+  array: unknown[],
+  maxBytes: number,
+  build: (items: unknown[], kept: number) => string
+): string | null {
+  // Measure the empty-array envelope once, then walk items linearly so each
+  // element is serialized at most once instead of re-stringifying on every
+  // probe. Reserve worst-case digit width for `returnedCount` and trim by one
+  // if the final serialization still exceeds `maxBytes`.
+  const maxDigits = String(array.length).length;
+  const emptyEnvelopeBytes = UTF8_ENCODER.encode(build([], 0)).byteLength;
+  if (emptyEnvelopeBytes > maxBytes) return null;
+
+  const budget = maxBytes - emptyEnvelopeBytes - Math.max(0, maxDigits - 1) * 2;
+  let usedBytes = 0;
+  let kept = 0;
+  for (let i = 0; i < array.length; i += 1) {
+    const serialized = JSON.stringify(array[i]) ?? 'null';
+    const itemBytes = UTF8_ENCODER.encode(serialized).byteLength + (i > 0 ? 1 : 0);
+    if (usedBytes + itemBytes > budget) break;
+    usedBytes += itemBytes;
+    kept = i + 1;
+  }
+
+  let candidate = build(array.slice(0, kept), kept);
+  while (UTF8_ENCODER.encode(candidate).byteLength > maxBytes && kept > 0) {
+    kept -= 1;
+    candidate = build(array.slice(0, kept), kept);
+  }
+  return UTF8_ENCODER.encode(candidate).byteLength <= maxBytes ? candidate : null;
+}
+
 /**
- * Serialize `data` for the tool result, capped at `maxBytes`. Over the cap the
- * JSON is cut at a byte boundary (partial trailing code points dropped) and the
- * `[truncated]` marker is appended so the total stays within the cap.
+ * Serialize `data` for the tool result, capped at `maxBytes`.
+ *
+ * When an oversized payload is a top-level array or an object whose largest
+ * field is an array, trailing whole items are dropped so the result stays valid,
+ * parseable JSON with `truncated`, `totalCount`, and `returnedCount`. Other
+ * oversized payloads (or caps too small for the envelope) fall back to a
+ * code-point-safe byte cut with the `[truncated]` marker.
  */
 export function serializeWithCap(
   data: unknown,
@@ -148,12 +379,80 @@ export function serializeWithCap(
   truncated: boolean;
 } {
   const full = JSON.stringify(data) ?? 'null';
-  const encoded = new TextEncoder().encode(full);
+  const encoded = UTF8_ENCODER.encode(full);
   if (encoded.byteLength <= maxBytes) {
     return { text: full, truncated: false };
   }
+  if (Array.isArray(data) && data.length > 0) {
+    const fitted = fitArrayPrefix(data, maxBytes, (items, kept) =>
+      JSON.stringify({
+        items,
+        truncated: true,
+        totalCount: data.length,
+        returnedCount: kept,
+        message: `Truncated ${data.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass filter or pagination parameters if the endpoint supports them.`,
+      })
+    );
+    if (fitted !== null) {
+      return { text: fitted, truncated: true };
+    }
+  } else if (typeof data === 'object' && data !== null) {
+    const record = data as Record<string, unknown>;
+    let bestKey: string | null = null;
+    let bestArray: unknown[] | null = null;
+    let bestBytes = 0;
+    for (const [key, value] of Object.entries(record)) {
+      if (Array.isArray(value) && value.length > 0) {
+        const valueBytes = UTF8_ENCODER.encode(JSON.stringify(value) ?? '[]').byteLength;
+        if (valueBytes > bestBytes) {
+          bestKey = key;
+          bestArray = value;
+          bestBytes = valueBytes;
+        }
+      }
+    }
+    if (bestKey !== null && bestArray !== null) {
+      const targetKey = bestKey;
+      const targetArray = bestArray;
+      // Drop continuation tokens/flags that would skip past the items removed
+      // from this page, and namespace truncation metadata so upstream fields
+      // such as `totalCount` or `truncated` are never overwritten.
+      const baseRecord = Object.create(null) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(record)) {
+        if (
+          key === targetKey ||
+          key === 'nextCursor' ||
+          key === 'next_cursor' ||
+          key === 'cursor' ||
+          key === 'nextPageToken' ||
+          key === 'next_page_token' ||
+          key === 'hasMore' ||
+          key === 'has_more'
+        ) {
+          continue;
+        }
+        baseRecord[key] = value;
+      }
+      const fitted = fitArrayPrefix(targetArray, maxBytes, (items, kept) =>
+        JSON.stringify({
+          ...baseRecord,
+          [targetKey]: items,
+          _truncation: {
+            truncated: true,
+            field: targetKey,
+            totalCount: targetArray.length,
+            returnedCount: kept,
+            message: `Truncated "${targetKey}" from ${targetArray.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass a smaller limit or filter parameters if the endpoint supports them.`,
+          },
+        })
+      );
+      if (fitted !== null) {
+        return { text: fitted, truncated: true };
+      }
+    }
+  }
   const marker = `\n${TRUNCATION_MARKER}`;
-  const budget = Math.max(0, maxBytes - new TextEncoder().encode(marker).byteLength);
+  const budget = Math.max(0, maxBytes - UTF8_ENCODER.encode(marker).byteLength);
   // Cut at a code-point boundary: TextDecoder defaults to non-fatal UTF-8,
   // then drop a trailing replacement character left by a split multi-byte
   // sequence.
@@ -227,11 +526,63 @@ function toTrpcFailure(status: number, body: TrpcErrorBody | null, path: string)
  * mutation (e.g. two agent profiles from one request). Safe to surface — no
  * token in it.
  */
-function ambiguousMutationFailure(path: string): JsonRpcFailure {
+function ambiguousMutationFailure(path: string, options?: ErrorOptions): JsonRpcFailure {
   return new JsonRpcFailure(
     INTERNAL_ERROR,
     `Could not reach the Kilo API for "${path}". This mutation may or may not have been applied — check the current state before retrying.`,
-    { path, ambiguous: true }
+    { path, ambiguous: true },
+    options
+  );
+}
+
+const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,40}$/;
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Extract only a bounded machine error code (for example `ECONNREFUSED` from
+ * a fetch `cause.code`) for structured diagnostics. Never returns messages or
+ * arbitrary thrown values, which may contain URLs, tokens, or payload text.
+ */
+function diagnosticErrorCode(error: unknown): string | undefined {
+  const candidates = [error, (error as { cause?: unknown } | null)?.cause];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const code = (candidate as { code?: unknown }).code;
+    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) return code;
+  }
+  return undefined;
+}
+
+function diagnosticErrorName(error: unknown): string {
+  if (error instanceof Error && SAFE_ERROR_NAME.test(error.name)) return error.name;
+  return 'NonError';
+}
+
+/**
+ * Emit one closed-vocabulary diagnostic for a rejected upstream fetch. The raw
+ * error message and request URL are never logged: both can contain credentials
+ * or request data.
+ */
+function logUpstreamFetchFailure(input: {
+  path: string;
+  kind: CatalogRow['kind'];
+  method: string;
+  aborted: boolean;
+  error: unknown;
+  trace?: TraceContext;
+}): void {
+  const errorCode = diagnosticErrorCode(input.error);
+  console.error(
+    JSON.stringify({
+      event: 'kilo_mcp.upstream_fetch.failed',
+      path: input.path,
+      kind: input.kind,
+      method: input.method,
+      aborted: input.aborted,
+      errorName: diagnosticErrorName(input.error),
+      ...(errorCode !== undefined ? { errorCode } : {}),
+      ...(input.trace !== undefined ? { traceId: input.trace.traceId } : {}),
+    })
   );
 }
 
@@ -262,8 +613,100 @@ function catalogRowFor(catalog: Catalog, path: string): CatalogRow | undefined {
   return Object.prototype.hasOwnProperty.call(catalog, path) ? catalog[path] : undefined;
 }
 
+/**
+ * Build a compact static summary of expected top-level input fields from a
+ * bundled JSON Schema so an agent can fix a wrong field name or missing
+ * required key in a single step without re-running `search`. Reads ONLY static
+ * schema metadata — never echoes caller keys or values.
+ */
+function collectSchemaProperties(
+  schema: Record<string, unknown>,
+  propertiesOut: Map<string, unknown>,
+  requiredOut: Set<string>,
+  depth = 0
+): void {
+  if (depth > 3) return;
+  const properties = schema['properties'];
+  if (typeof properties === 'object' && properties !== null && !Array.isArray(properties)) {
+    for (const [key, prop] of Object.entries(properties as Record<string, unknown>)) {
+      if (!propertiesOut.has(key)) propertiesOut.set(key, prop);
+    }
+  }
+  if (Array.isArray(schema['required'])) {
+    for (const key of schema['required']) {
+      if (typeof key === 'string') requiredOut.add(key);
+    }
+  }
+  // Collect fields from top-level schema compositions (e.g. organizations.* allOf schemas).
+  for (const combiner of ['allOf', 'anyOf', 'oneOf'] as const) {
+    const branches = schema[combiner];
+    if (!Array.isArray(branches)) continue;
+    for (const branch of branches) {
+      if (typeof branch === 'object' && branch !== null && !Array.isArray(branch)) {
+        // Only mark required keys from allOf (anyOf/oneOf branches have alternative requirements).
+        const targetRequired = combiner === 'allOf' ? requiredOut : new Set<string>();
+        collectSchemaProperties(
+          branch as Record<string, unknown>,
+          propertiesOut,
+          targetRequired,
+          depth + 1
+        );
+      }
+    }
+  }
+}
+
+function summarizeExpectedInput(inputSchema: Record<string, unknown>): string | null {
+  const collected = new Map<string, unknown>();
+  const requiredSet = new Set<string>();
+  collectSchemaProperties(inputSchema, collected, requiredSet);
+  const entries = [...collected.entries()];
+  if (entries.length === 0) return null;
+
+  // Place required fields first so truncation never drops a required parameter.
+  const ordered = [
+    ...entries.filter(([key]) => requiredSet.has(key)),
+    ...entries.filter(([key]) => !requiredSet.has(key)),
+  ];
+
+  const MAX_HINT_FIELDS = 10;
+  const formatted = ordered.slice(0, MAX_HINT_FIELDS).map(([key, prop]) => {
+    const reqMark = requiredSet.has(key) ? '*' : '';
+    if (typeof prop !== 'object' || prop === null || Array.isArray(prop)) {
+      return `${key}${reqMark}`;
+    }
+    const schemaProp = prop as Record<string, unknown>;
+    const enumValues = schemaProp['enum'];
+    if (Array.isArray(enumValues) && enumValues.length > 0 && enumValues.length <= 5) {
+      const literals = enumValues.map(v => JSON.stringify(v)).join('|');
+      return `${key}${reqMark} (${literals})`;
+    }
+    const typeVal = schemaProp['type'];
+    if (typeof typeVal === 'string') {
+      return `${key}${reqMark} (${typeVal})`;
+    }
+    return `${key}${reqMark}`;
+  });
+
+  const overflow =
+    entries.length > MAX_HINT_FIELDS ? `, … +${entries.length - MAX_HINT_FIELDS} more` : '';
+  const legend = requiredSet.size > 0 ? ' (* = required)' : '';
+  return `Expected fields: ${formatted.join(', ')}${overflow}${legend}.`;
+}
+
 /** The unknown-path refusal shared by `call` and `call_protected`. */
-function unknownPath(path: string): JsonRpcFailure {
+function unknownPath(
+  path: string,
+  suggestions: Array<{ path: string; kind: CatalogRow['kind'] }> = []
+): JsonRpcFailure {
+  if (suggestions.length > 0) {
+    const hint = suggestions.map(s => `"${s.path}" (${s.kind})`).join(', ');
+    return new JsonRpcFailure(
+      INVALID_PARAMS,
+      `Unknown path "${path}". Closest catalog paths: ${hint}. Run the search tool to inspect their input schemas before calling.`,
+      { path, suggestions }
+    );
+  }
   return new JsonRpcFailure(
     INVALID_PARAMS,
     `Unknown path "${path}". The call tool only accepts paths published in the Kilo catalog — run the search tool first and call one of the paths it returns.`,
@@ -298,32 +741,39 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
     throw new JsonRpcFailure(
       INVALID_PARAMS,
       `"${path}" takes no input; omit "input" for this endpoint.`,
-      { path }
+      { path, schemaLocations: ['#/noInput'] }
     );
   }
   if (sendInput && !schemaIsEmpty) {
     const { valid, errors } = validatorFor(row.inputSchema).validate(input);
     if (!valid) {
       const violations = describeViolations(errors);
+      const schemaLocations = extractSchemaLocations(errors, row.inputSchema);
+      const expectedHint = summarizeExpectedInput(row.inputSchema);
+
       throw new JsonRpcFailure(
         INVALID_PARAMS,
-        `Input does not match the published schema for "${path}": ${violations.join('; ')}`,
-        { path, violations }
+        `Input does not match the published schema for "${path}": ${violations.join('; ')}${
+          expectedHint ? `. ${expectedHint}` : ''
+        }`,
+        { path, violations, ...(schemaLocations.length > 0 ? { schemaLocations } : {}) }
       );
     }
   }
   if (!sendInput && !schemaIsEmpty) {
     const required = Array.isArray(row.inputSchema['required']) ? row.inputSchema['required'] : [];
     if (required.length > 0) {
+      const expectedHint = summarizeExpectedInput(row.inputSchema);
       throw new JsonRpcFailure(
         INVALID_PARAMS,
         `Input does not match the published schema for "${path}": (root): input is required (missing ${required
           .map(key => String(key))
-          .join(', ')})`,
-        { path, violations: ['(root): input is required'] }
+          .join(', ')})${expectedHint ? `. ${expectedHint}` : ''}`,
+        { path, violations: ['(root): input is required'], schemaLocations: ['#/required'] }
       );
     }
   }
+
   return sendInput;
 }
 
@@ -333,8 +783,10 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
  * the catalog row's `kind`:
  *
  * - `query`: usually `GET {WEB_BASE_URL}/api/trpc/{path}` with `?input=<JSON>`
- *   when input is sent. Request logs use POST to keep project IDs out of URLs.
- *   Query network failures are retryable regardless of transport.
+ *   when input is sent, or `?input={}` when input is omitted for a procedure
+ *   whose schema accepts an empty object. Request logs use POST to keep
+ *   project IDs out of URLs. Query network failures are retryable regardless
+ *   of transport.
  * - `mutation`: `POST` to the same URL with no `input` query parameter,
  *   `Content-Type: application/json`, and a JSON body (`{}` for a procedure
  *   that takes no input). tRPC accepts a mutation only on POST and its
@@ -372,6 +824,10 @@ export async function forwardCatalogCall(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
@@ -382,40 +838,106 @@ export async function fetchCatalogCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  trace?: TraceContext;
+}): Promise<unknown> {
+  const { row, input, auth } = options;
+  assertScopedCall(auth, row.path, input, row.kind);
+  return fetchCatalogCallAfterAuthority(options);
+}
+
+function utsAuthorityRefusal(
+  row: CatalogRow,
+  input: unknown,
+  auth: Extract<ForwardedAuth, { credential: 'uts' }>
+): string | null {
+  if (isGuardedRow(row)) {
+    return 'This connection cannot call that procedure. It is restricted from delegated MCP access.';
+  }
+  const org = auth.organizationId ?? null;
+  switch (auth.catalogScope) {
+    case KILO_MCP_CATALOG_INVOKE_SCOPE: {
+      if (isGuardedMcpTarget(row.path)) {
+        return 'This connection cannot call that procedure. It is restricted from delegated MCP access.';
+      }
+      const tenant = mcpInvokeTenantForCatalogTarget(row.path, row.inputSchema);
+      if (mcpInvokeTenantMatches(org, input, tenant)) return null;
+      if (org !== null) {
+        if (tenant.kind === 'personal') {
+          return 'This connection cannot call that procedure. It is a personal-account endpoint, but this connection is scoped to an organization. Reconnect with your personal account to call it.';
+        }
+        if (tenant.kind === 'org_selector') {
+          const hints = tenant.selectors.map(selector =>
+            selector === 'organizationIds' ? `${selector}: ["${org}"]` : `${selector}: "${org}"`
+          );
+          const multiNote =
+            hints.length > 1 ? ` (every supplied organization selector must match "${org}")` : '';
+          return `This connection cannot call that procedure. This connection is scoped to organization "${org}"; pass ${hints.join(' or ')}${multiNote}.`;
+        }
+        return `This connection cannot call that procedure. The supplied organization selector does not match this connection's bound organization ("${org}").`;
+      }
+      return 'This connection cannot call that procedure. This connection is scoped to your personal account; omit organization selectors or reconnect scoped to the target organization.';
+    }
+    case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
+      if (row.path !== MCP_ORG_PENDING_INTERACTIONS_PATH || row.kind !== 'query') {
+        return 'This connection cannot call that procedure. This token is scoped only to organization pending-interaction reads.';
+      }
+      if (org === null) {
+        return 'This connection cannot call that procedure. An organization-scoped token is required.';
+      }
+      if (mcpInvokeRequiredOrganizationMatches(org, input)) return null;
+      return `This connection cannot call that procedure. Pass organizationId set to "${org}".`;
+    default:
+      if (row.kind === 'query' && isMcpDelegatedReadPath(row.path)) {
+        return input === undefined
+          ? null
+          : 'This connection cannot call that procedure. Omit input when calling this read-only model endpoint.';
+      }
+      return `This connection cannot call that procedure. This connection only holds catalog.read scope (limited to ${Object.keys(MCP_DELEGATED_READ_PATHS).join(' and ')}); reconnect with kilo-mcp:catalog.invoke scope to call other procedures.`;
+  }
+}
+
+/**
+ * The upstream forwarding path once scoped authority has already been checked
+ * by the caller. Not exported: public entry points keep the fail-closed check.
+ */
+async function fetchCatalogCallAfterAuthority(options: {
+  row: CatalogRow;
+  input: unknown;
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+  fetchImpl?: typeof fetch;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
-    const org = auth.organizationId ?? null;
-    let allowed: boolean;
-    switch (auth.catalogScope) {
-      case KILO_MCP_CATALOG_INVOKE_SCOPE: {
-        const procedure = mcpInvokeProcedureV1(row.path);
-        allowed =
-          procedure !== undefined &&
-          procedure.kind === row.kind &&
-          mcpInvokeTenantMatches(procedure.tenant, org, input);
-        break;
-      }
-      case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
-        allowed =
-          row.path === MCP_ORG_PENDING_INTERACTIONS_PATH &&
-          row.kind === 'query' &&
-          mcpInvokeTenantMatches('organizationId', org, input);
-        break;
-      default:
-        allowed = row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
-    }
-    if (!allowed || isGuardedRow(row)) {
-      throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+    const refusal = utsAuthorityRefusal(row, input, auth);
+    if (refusal !== null) {
+      throw new JsonRpcFailure(JSON_RPC_ERROR_CODES.UNAUTHORIZED, refusal);
     }
   }
-  assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
-  const postInput = row.kind === 'mutation' || path === 'organizations.requestLogs.list';
+  const postInput = row.kind === 'mutation' || isMcpPostQuery(path);
   const url = new URL(`/api/trpc/${row.path}`, webBaseUrl);
-  if (!postInput && sendInput) {
-    url.searchParams.set('input', JSON.stringify(input));
+  if (!postInput) {
+    if (sendInput) {
+      url.searchParams.set('input', JSON.stringify(input));
+    } else if (
+      // Many tRPC queries declare `z.object({ ...optional })` without outer `.optional()`, so
+      // omitting `?input=` passes `undefined` and fails with HTTP 400. Sending `?input={}` matches
+      // tRPC clients and also satisfies `.optional()` object schemas.
+      !isNoInputSchema(row.inputSchema) &&
+      row.inputSchema['type'] === 'object' &&
+      validatorFor(row.inputSchema).validate({}).valid
+    ) {
+      url.searchParams.set('input', JSON.stringify({}));
+    }
   }
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -425,46 +947,143 @@ export async function fetchCatalogCall(options: {
             auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE ? path : undefined
           )
         : auth.authorization,
+    ...traceHeaders(options.trace),
   };
   if (auth.organizationId) {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? CATALOG_FETCH_TIMEOUT_MS;
+  const maxResponseBytes = options.maxResponseBytes ?? MAX_CATALOG_RESPONSE_BYTES;
+  const controller = new AbortController();
+  const onCallerAbort = () => {
+    controller.abort(options.signal?.reason);
+  };
+  if (options.signal?.aborted) {
+    controller.abort(options.signal.reason);
+  } else if (options.signal) {
+    options.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Upstream catalog fetch timed out', 'TimeoutError'));
+  }, timeoutMs);
+
   // An empty POST body is a 400. Use an empty object for procedures without input.
+  // Never follow redirects: the request carries the live Kilo bearer and organization header.
   const init: RequestInit = postInput
     ? {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
-        ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        redirect: 'manual',
+        signal: controller.signal,
         body: JSON.stringify(sendInput ? input : {}),
       }
-    : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
+    : {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      };
 
   let response: Response;
+  let bodyRead: BoundedResponseRead;
   try {
-    response = await fetchImpl(url.toString(), init);
-  } catch {
+    try {
+      response = await fetchImpl(url.toString(), init);
+    } catch (error) {
+      if (
+        options.signal?.aborted &&
+        (error === options.signal.reason || diagnosticErrorName(error) === 'AbortError')
+      ) {
+        throw error;
+      }
+      logUpstreamFetchFailure({
+        path,
+        kind: row.kind,
+        method: postInput ? 'POST' : 'GET',
+        aborted:
+          controller.signal.aborted === true ||
+          options.signal?.aborted === true ||
+          diagnosticErrorName(error) === 'AbortError' ||
+          diagnosticErrorName(error) === 'TimeoutError',
+        error,
+        trace: options.trace,
+      });
+      if (row.kind === 'mutation') {
+        // The request may have reached apps/web before the connection failed, so
+        // the write's outcome is unknown: say so instead of telling the agent to
+        // retry blindly.
+        throw ambiguousMutationFailure(path, { cause: error });
+      }
+      // Network-level failure: retryable, and safe to surface — no token in it.
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `Could not reach the Kilo API for "${path}". Retry the call.`,
+        { path, retryable: true },
+        { cause: error }
+      );
+    }
+
+    if (
+      String(response.type) === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      await response.body?.cancel().catch(() => {});
+      if (row.kind === 'mutation') {
+        throw ambiguousMutationFailure(path);
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API redirected "${path}" (HTTP ${response.status}); redirects are not followed.`,
+        { path, httpStatus: response.status }
+      );
+    }
+
+    bodyRead = await readBoundedResponseJson(response, maxResponseBytes, controller.signal);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onCallerAbort);
+  }
+
+  if (!bodyRead.ok) {
+    if (bodyRead.reason === 'read_error') {
+      if (options.signal?.aborted) {
+        throw bodyRead.error;
+      }
+      logUpstreamFetchFailure({
+        path,
+        kind: row.kind,
+        method: postInput ? 'POST' : 'GET',
+        aborted:
+          controller.signal.aborted === true ||
+          options.signal?.aborted === true ||
+          diagnosticErrorName(bodyRead.error) === 'AbortError' ||
+          diagnosticErrorName(bodyRead.error) === 'TimeoutError',
+        error: bodyRead.error,
+        trace: options.trace,
+      });
+      if (row.kind === 'mutation') {
+        throw ambiguousMutationFailure(path, { cause: bodyRead.error });
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `Could not reach the Kilo API for "${path}". Retry the call.`,
+        { path, retryable: true },
+        { cause: bodyRead.error }
+      );
+    }
     if (row.kind === 'mutation') {
-      // The request may have reached apps/web before the connection failed, so
-      // the write's outcome is unknown: say so instead of telling the agent to
-      // retry blindly.
       throw ambiguousMutationFailure(path);
     }
-    // Network-level failure: retryable, and safe to surface — no token in it.
     throw new JsonRpcFailure(
       INTERNAL_ERROR,
-      `Could not reach the Kilo API for "${path}". Retry the call.`,
-      { path, retryable: true }
+      `The Kilo API response for "${path}" exceeded the maximum allowed size.`,
+      { path, ...(response.ok ? {} : { httpStatus: response.status }) }
     );
   }
 
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
-  }
+  const body: unknown = bodyRead.body;
 
   if (
     auth.credential === 'uts' &&
@@ -547,6 +1166,8 @@ export async function callCatalogEndpoint(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -555,22 +1176,38 @@ export async function callCatalogEndpoint(options: {
   // models.list takes no input there, and cloudEnvironments.list is narrower —
   // and it carries the organization constraint. Building it refuses a procedure
   // outside the grant, and that refusal is the canned authority answer: the
-  // builder's own error never reaches the caller.
+  // builder's own error never reaches the caller. Environment setup procedures
+  // use the catalog row's schema instead, so only the grant membership is
+  // checked here.
   let scopedSchema: Record<string, unknown> | undefined;
   if (auth.cloudAgentAuthority !== undefined) {
-    try {
-      scopedSchema = cloudAgentAuthorityInputSchema(auth.cloudAgentAuthority, path);
-    } catch {
-      throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    if (path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
+      const operation = path.slice(ENVIRONMENT_SETUP_PROCEDURE_PREFIX.length);
+      if (
+        !auth.cloudAgentAuthority.environmentSetup ||
+        !Object.hasOwn(environmentSetupAgentOperations, operation)
+      ) {
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
+      }
+    } else {
+      try {
+        scopedSchema = scopedSchemaFor(auth.cloudAgentAuthority, path);
+      } catch {
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
+      }
     }
   }
 
   let inputSchema: Record<string, unknown>;
-  if (scopedSchema !== undefined && !path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
+  if (scopedSchema !== undefined) {
     inputSchema = scopedSchema;
   } else {
     if (!row) {
-      throw unknownPath(path);
+      const suggestions =
+        auth.cloudAgentAuthority === undefined
+          ? suggestSimilarPaths(catalog, path, { includeGuarded: false, limit: 3 })
+          : [];
+      throw unknownPath(path, suggestions);
     }
     inputSchema = row.inputSchema;
   }
@@ -578,7 +1215,7 @@ export async function callCatalogEndpoint(options: {
   // Decode before any payload check: the authority and the schema must judge the
   // value that is forwarded, not the client's JSON encoding of it.
   const decodedInput = decodeStringifiedInput(inputSchema, input);
-  assertScopedCall(auth, path, decodedInput);
+  assertScopedCall(auth, path, decodedInput, row?.kind);
   if (!row) {
     // A granted procedure missing from the catalog is drift; the authority
     // checks above still decided whether this caller may ask at all.
@@ -598,14 +1235,18 @@ export async function callCatalogEndpoint(options: {
     path,
     decodedInput
   );
-  return forwardCatalogCall({
-    row,
-    input: decodedInput,
-    auth,
-    webBaseUrl: options.webBaseUrl,
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
-  });
+  return serializeWithCap(
+    await fetchCatalogCallAfterAuthority({
+      row,
+      input: decodedInput,
+      auth,
+      webBaseUrl: options.webBaseUrl,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.trace ? { trace: options.trace } : {}),
+    }),
+    options.maxResultBytes
+  );
 }
 
 /**
@@ -614,6 +1255,13 @@ export async function callCatalogEndpoint(options: {
  * request is claimed by `submit_otp` after the user's authenticator code
  * verifies, and only then does `executeProtectedCall` run it.
  */
+export type ProtectedCallPendingPayload = {
+  status: 'otp_required';
+  request_id: string;
+  expires_at: string;
+  message: string;
+};
+
 export async function requestProtectedCall(options: {
   catalog: Catalog;
   path: string;
@@ -622,12 +1270,20 @@ export async function requestProtectedCall(options: {
   requests?: ProtectedRequestsApi;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ text: string; truncated: boolean }> {
+}): Promise<{ text: string; truncated: boolean; structuredContent: ProtectedCallPendingPayload }> {
   const { catalog, path, input, auth, requests } = options;
   assertScopedCall(auth, path, input);
   const row = catalogRowFor(catalog, path);
   if (!row) {
-    throw unknownPath(path);
+    const suggestions =
+      auth.cloudAgentAuthority === undefined && auth.adminEnabled === true
+        ? suggestSimilarPaths(catalog, path, {
+            includeGuarded: true,
+            guardedOnly: true,
+            limit: 3,
+          })
+        : [];
+    throw unknownPath(path, suggestions);
   }
   if (!isGuardedRow(row)) {
     throw new JsonRpcFailure(
@@ -668,17 +1324,19 @@ export async function requestProtectedCall(options: {
   }
   const { id, expiresAt } = created;
 
+  const payload: ProtectedCallPendingPayload = {
+    status: 'otp_required',
+    request_id: id,
+    expires_at: expiresAt,
+    message:
+      'Approval required: ask the user to read the current code from their authenticator app, then call submit_otp with this request_id and that code. The request expires at ' +
+      expiresAt +
+      '.',
+  };
   return {
-    text: JSON.stringify({
-      status: 'otp_required',
-      request_id: id,
-      expires_at: expiresAt,
-      message:
-        'Approval required: ask the user to read the current code from their authenticator app, then call submit_otp with this request_id and that code. The request expires at ' +
-        expiresAt +
-        '.',
-    }),
+    text: JSON.stringify(payload),
     truncated: false,
+    structuredContent: payload,
   };
 }
 
@@ -697,6 +1355,7 @@ export async function executeProtectedCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, inputJson } = options;
   if (options.auth.cloudAgentAuthority !== undefined) {
@@ -736,5 +1395,6 @@ export async function executeProtectedCall(options: {
     auth: options.auth,
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
   });
 }

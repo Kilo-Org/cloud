@@ -1,0 +1,15 @@
+workload: ci-bouncer-review
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/bouncer
+  repositoryId: '1395255492'
+  repositoryOwnerId: '201822503'
+  environment: bouncer-review
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main]
+  events: [schedule]
+  directWorkflow: true
+scopes: [uts:bot-token.mint]
+secrets: []

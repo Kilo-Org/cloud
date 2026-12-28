@@ -1,7 +1,11 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
 import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
-import { maskScreenshotDataUrl } from './browser-screenshot-masking';
+import {
+  MASK_FAILED_ERROR,
+  maskScreenshotDataUrl,
+  parsePngDimensions,
+} from './browser-screenshot-masking';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import type { EvalTabResult } from './tab-debugger';
 
@@ -12,9 +16,12 @@ import type { EvalTabResult } from './tab-debugger';
  * (`browser-agent-isolated-probe-script.ts`) in the tab's content-script world.
  */
 
-/** What one probe run asks the page; `selector` names a `target` probe's element. */
+/**
+ * What one probe run asks the page; `selector` names a `target` probe's
+ * element, and carries the JSON candidate array for a `hidden-text` probe.
+ */
 export interface IsolatedProbeRequest {
-  readonly kind: 'boxes' | 'focused' | 'frame' | 'hosted' | 'presence' | 'target';
+  readonly kind: 'boxes' | 'focused' | 'frame' | 'hidden-text' | 'presence' | 'target' | 'values';
   readonly selector?: string;
 }
 
@@ -41,7 +48,19 @@ export interface IsolatedAgentFrame {
 /** The sensitive-target classification the debugger probe answers too, read by `browser-agent-probes.ts`. */
 export interface IsolatedTargetProbe {
   readonly fields: readonly { readonly kind: string }[];
+  readonly inPaymentForm?: boolean | undefined;
   readonly paymentFormSubmit: boolean;
+}
+
+/**
+ * One `target` probe's answer: the single matched element's classification,
+ * and, for an `<iframe>`/`<frame>`, the frame it hosts. A frame the browser
+ * cannot name stays distinct from a non-frame element by keeping the key with
+ * an undefined `frameId`.
+ */
+export interface IsolatedTargetProbeAnswer {
+  readonly probe?: IsolatedTargetProbe | undefined;
+  readonly hostedFrame?: { readonly frameId: string | undefined } | undefined;
 }
 
 /** The WebExtension frame id of a tab's top-level document. */
@@ -56,9 +75,13 @@ const framePayloadSchema = z.object({
 });
 const targetProbeSchema = z.object({
   fields: z.array(z.object({ kind: z.string() })),
+  inPaymentForm: z.boolean().optional(),
   paymentFormSubmit: z.boolean(),
 });
-const targetPayloadSchema = z.object({ probe: targetProbeSchema.optional() });
+const targetPayloadSchema = z.object({
+  frameId: z.number().nullable().optional(),
+  probe: targetProbeSchema.optional(),
+});
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
   probe: targetProbeSchema.optional(),
@@ -72,8 +95,18 @@ const boxSchema = z.object({
 });
 const boxesPayloadSchema = z.object({
   fields: z.array(boxSchema),
-  owners: z.array(z.object({ box: boxSchema, frameId: z.number().nullable() })),
+  owners: z.array(
+    z.object({
+      box: boxSchema,
+      contentBox: boxSchema,
+      frameId: z.number().nullable(),
+      transformed: z.boolean(),
+    })
+  ),
+  viewport: z.object({ height: z.number(), width: z.number() }).optional(),
 });
+const hiddenTextPayloadSchema = z.object({ hidden: z.array(z.string()).optional() });
+const sensitiveValuesPayloadSchema = z.object({ values: z.array(z.string()).optional() });
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
 const parsePayload = <Payload>(value: unknown, schema: z.ZodType<Payload>): Payload | undefined => {
@@ -126,11 +159,15 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
     const payload = parsePayload(result, framePayloadSchema);
 
     if (payload !== undefined) {
-      const declared =
-        payload.origin === '' || payload.origin === 'null' ? 'opaque:null' : payload.origin;
+      const opaque = payload.origin === '' || payload.origin === 'null';
+      const fromUrl = toBrowserOrigin(payload.url);
       const frame = {
         id: String(frameId),
-        origin: toBrowserOrigin(payload.url) ?? declared,
+        // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
+        origin:
+          opaque && (fromUrl === undefined || frameId !== MAIN_FRAME_ID)
+            ? 'opaque:null'
+            : (fromUrl ?? payload.origin),
         url: payload.url,
       };
 
@@ -150,42 +187,39 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
   return { complete: main.length > 0, frames: [...main, ...children], owners };
 };
 
-/** The classification of the one element a selector names in frame `frameId`, or nothing when it names none or several. */
+/**
+ * The combined answer for the one element a selector names in frame
+ * `frameId`: its classification and, when it is an `<iframe>`/`<frame>`, its
+ * hosted frame. Nothing when the selector names none or several, or the
+ * payload is malformed.
+ */
 export const readIsolatedTargetProbe = async (
   probe: IsolatedAgentProbe,
   selector: string,
   frameId: number = MAIN_FRAME_ID
-): Promise<IsolatedTargetProbe | undefined> => {
+): Promise<IsolatedTargetProbeAnswer | undefined> => {
   const [answer] = await runProbe(probe, { kind: 'target', selector }, [frameId]);
+  const payload = parsePayload(answer?.result, targetPayloadSchema);
 
-  return parsePayload(answer?.result, targetPayloadSchema)?.probe;
-};
-
-const hostedPayloadSchema = z.object({ frameId: z.number().nullable().optional() });
-
-/**
- * Whether a selector names one `<iframe>`/`<frame>` of frame `frameId`'s
- * document, and the frame it hosts: `undefined` for any other element,
- * `{ frameId: undefined }` for a frame element whose frame the browser cannot name.
- */
-export const readIsolatedHostedFrame = async (
-  probe: IsolatedAgentProbe,
-  selector: string,
-  frameId: number = MAIN_FRAME_ID
-): Promise<{ readonly frameId: string | undefined } | undefined> => {
-  const [answer] = await runProbe(probe, { kind: 'hosted', selector }, [frameId]);
-  const payload = parsePayload(answer?.result, hostedPayloadSchema);
-
-  if (payload === undefined || !('frameId' in payload)) {
+  if (payload === undefined) {
     return undefined;
   }
 
-  return { frameId: payload.frameId === null ? undefined : String(payload.frameId) };
+  return {
+    ...(payload.probe === undefined ? {} : { probe: payload.probe }),
+    ...('frameId' in payload
+      ? { hostedFrame: { frameId: payload.frameId === null ? undefined : String(payload.frameId) } }
+      : {}),
+  };
 };
 
 /**
  * What has focus: the classification of a focused element, or the id of a
- * frame the probe cannot look into (a cross-origin document).
+ * frame the probe cannot look into (a cross-origin document). Returns an empty
+ * object when the payload has a null frame id or has neither a frame id nor a
+ * probe classification, and returns `undefined` when the probe answer is
+ * missing or fails parsing. Those fail-closed outcomes mean the focus state is
+ * unknown or sensitive, not that the focused element is safe.
  */
 export const readIsolatedFocusProbe = async (
   probe: IsolatedAgentProbe
@@ -223,6 +257,61 @@ export const readIsolatedSensitivePresence = async (
   return payload.closed ? 'unknown' : 'absent';
 };
 
+/** The hidden text and sensitive field values one or more readable frames report. */
+export interface IsolatedSnapshotProbes {
+  readonly hiddenText: ReadonlySet<string>;
+  readonly sensitiveValues: readonly string[];
+}
+
+/**
+ * The hidden text among `candidates` and the sensitive field values across
+ * `frameIds`, read in the content-script world: the two probe kinds run
+ * concurrently per listed frame, and an unreadable or malformed answer yields
+ * nothing instead of failing the snapshot.
+ */
+export const readIsolatedSnapshotProbes = async (
+  probe: IsolatedAgentProbe,
+  frameIds: readonly number[],
+  candidates: readonly string[]
+): Promise<IsolatedSnapshotProbes> => {
+  const ids = [...new Set(frameIds)];
+
+  if (ids.length === 0) {
+    return { hiddenText: new Set(), sensitiveValues: [] };
+  }
+
+  const hiddenPromise =
+    candidates.length === 0
+      ? Promise.resolve<readonly IsolatedProbeResult[]>([])
+      : runProbe(probe, { kind: 'hidden-text', selector: JSON.stringify(candidates) }, ids);
+  const valuesPromise = runProbe(probe, { kind: 'values' }, ids);
+  const [hiddenResults, valueResults] = await Promise.all([hiddenPromise, valuesPromise]);
+  const hiddenText = new Set<string>();
+  const sensitiveValues = new Set<string>();
+
+  for (const { result } of hiddenResults) {
+    const payload = parsePayload(result, hiddenTextPayloadSchema);
+
+    for (const text of payload?.hidden ?? []) {
+      if (text !== '') {
+        hiddenText.add(text);
+      }
+    }
+  }
+
+  for (const { result } of valueResults) {
+    const payload = parsePayload(result, sensitiveValuesPayloadSchema);
+
+    for (const value of payload?.values ?? []) {
+      if (value !== '') {
+        sensitiveValues.add(value);
+      }
+    }
+  }
+
+  return { hiddenText, sensitiveValues: [...sensitiveValues] };
+};
+
 const translate = (box: ScreenshotBox, offset: { left: number; top: number }): ScreenshotBox => ({
   height: box.height,
   left: box.left + offset.left,
@@ -230,20 +319,97 @@ const translate = (box: ScreenshotBox, offset: { left: number; top: number }): S
   width: box.width,
 });
 
+const MASK_GEOMETRY_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+
+interface MaskRect {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+const rectOfBox = (box: ScreenshotBox): MaskRect => ({
+  bottom: box.top + box.height,
+  left: box.left,
+  right: box.left + box.width,
+  top: box.top,
+});
+
+const intersectRect = (outer: MaskRect | undefined, inner: MaskRect): MaskRect =>
+  outer === undefined
+    ? inner
+    : {
+        bottom: Math.min(outer.bottom, inner.bottom),
+        left: Math.max(outer.left, inner.left),
+        right: Math.min(outer.right, inner.right),
+        top: Math.max(outer.top, inner.top),
+      };
+
+const clipBox = (box: ScreenshotBox, clip: MaskRect | undefined): ScreenshotBox | undefined => {
+  if (clip === undefined) {
+    return box;
+  }
+
+  const left = Math.max(box.left, clip.left);
+  const top = Math.max(box.top, clip.top);
+  const right = Math.min(box.left + box.width, clip.right);
+  const bottom = Math.min(box.top + box.height, clip.bottom);
+  const width = right - left;
+  const height = bottom - top;
+
+  return width > 0 && height > 0 ? { height, left, top, width } : undefined;
+};
+
+interface FrameMask {
+  readonly boxes: readonly ScreenshotBox[];
+  readonly hasHidden: boolean;
+}
+
+/** The viewport regions one isolated screenshot probe must black out, and its CSS viewport. */
+export interface IsolatedScreenshotGeometry {
+  readonly boxes: readonly ScreenshotBox[];
+  readonly viewport: { readonly height: number; readonly width: number } | undefined;
+}
+
 /**
  * The viewport regions an agent's screenshot must black out: every frame
  * element whose document is not readable (or was never seen), and every
- * sensitive field in a readable frame. A readable frame that answered no
- * geometry fails the whole capture closed.
+ * sensitive field in a readable frame. Child-frame geometry is translated by
+ * the enclosing content boxes and clipped to them; a transformed readable
+ * owner whose subtree hides anything is masked whole. The main frame must be
+ * present and readable, and a readable frame that answered no geometry fails
+ * the whole capture closed.
  */
-export const readIsolatedScreenshotMask = async (
+export const readIsolatedScreenshotGeometry = async (
   probe: IsolatedAgentProbe,
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
-): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
+): Promise<IsolatedScreenshotGeometry | { readonly error: string }> => {
+  const mainFrame = frames.find(frame => frame.parentId === undefined);
+  const isReadableOrigin = (origin: string): boolean =>
+    readableOrigins.some(pattern => originPatternMatches(pattern, origin));
+
+  if (mainFrame === undefined || !isReadableOrigin(mainFrame.origin)) {
+    return { error: MASK_GEOMETRY_ERROR };
+  }
+
+  const readable = new Set(
+    frames.filter(frame => isReadableOrigin(frame.origin)).map(frame => frame.id)
+  );
+  const frameIds = new Set<number>([MAIN_FRAME_ID]);
+
+  for (const id of readable) {
+    const frameId = Number(id);
+
+    if (Number.isInteger(frameId) && frameId >= 0 && String(frameId) === id) {
+      frameIds.add(frameId);
+    }
+  }
+
   const reports = new Map<string, z.infer<typeof boxesPayloadSchema>>();
 
-  for (const { frameId, result } of await runProbe(probe, { kind: 'boxes' })) {
+  for (const { frameId, result } of await runProbe(probe, { kind: 'boxes' }, [...frameIds])) {
     const payload = parsePayload(result, boxesPayloadSchema);
 
     if (payload !== undefined) {
@@ -251,54 +417,214 @@ export const readIsolatedScreenshotMask = async (
     }
   }
 
-  const readable = new Set(
-    frames
-      .filter(
-        frame =>
-          frame.parentId === undefined ||
-          readableOrigins.some(pattern => originPatternMatches(pattern, frame.origin))
-      )
-      .map(frame => frame.id)
-  );
-  const boxes: ScreenshotBox[] = [];
-  const pending = [{ id: String(MAIN_FRAME_ID), offset: { left: 0, top: 0 } }];
-
-  for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
-    const report = reports.get(next.id);
+  const walk = (
+    id: string,
+    offset: { readonly left: number; readonly top: number },
+    clip?: MaskRect
+  ): FrameMask | { readonly error: string } => {
+    const report = reports.get(id);
 
     if (report === undefined) {
-      return {
-        error:
-          'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-      };
+      return { error: MASK_GEOMETRY_ERROR };
     }
 
-    const { offset } = next;
+    const fieldBoxes: ScreenshotBox[] = [];
+    const directBoxes: ScreenshotBox[] = [];
+    const childBoxes: ScreenshotBox[] = [];
+    let hasHidden = report.fields.length > 0;
+    const pushClipped = (box: ScreenshotBox, target: ScreenshotBox[]): void => {
+      const clipped = clipBox(box, clip);
 
-    boxes.push(...report.fields.map(box => translate(box, offset)));
+      if (clipped !== undefined) {
+        target.push(clipped);
+      }
+    };
+
+    for (const field of report.fields) {
+      pushClipped(translate(field, offset), fieldBoxes);
+    }
 
     for (const owner of report.owners) {
       const childId = owner.frameId === null ? undefined : String(owner.frameId);
+      const ownerBox = translate(owner.box, offset);
 
-      if (childId !== undefined && readable.has(childId)) {
-        pending.push({
-          id: childId,
-          offset: { left: offset.left + owner.box.left, top: offset.top + owner.box.top },
-        });
+      if (childId === undefined || !readable.has(childId)) {
+        hasHidden = true;
+        pushClipped(ownerBox, directBoxes);
       } else {
-        boxes.push(translate(owner.box, offset));
+        const contentBox = translate(owner.contentBox, offset);
+        const child = walk(
+          childId,
+          {
+            left: offset.left + owner.contentBox.left,
+            top: offset.top + owner.contentBox.top,
+          },
+          intersectRect(clip, rectOfBox(contentBox))
+        );
+
+        if ('error' in child) {
+          return child;
+        }
+
+        hasHidden ||= child.hasHidden;
+
+        if (!owner.transformed) {
+          childBoxes.push(...child.boxes);
+        } else if (child.hasHidden) {
+          pushClipped(ownerBox, directBoxes);
+        }
       }
+    }
+
+    return { boxes: [...fieldBoxes, ...directBoxes, ...childBoxes], hasHidden };
+  };
+
+  const masked = walk(String(MAIN_FRAME_ID), { left: 0, top: 0 });
+
+  return 'error' in masked
+    ? masked
+    : {
+        boxes: masked.boxes,
+        viewport: reports.get(String(MAIN_FRAME_ID))?.viewport,
+      };
+};
+
+/**
+ * The viewport regions an agent's screenshot must black out, keyed by CSS
+ * pixels. See `readIsolatedScreenshotGeometry` for the fail-closed rules.
+ */
+export const readIsolatedScreenshotMask = async (
+  probe: IsolatedAgentProbe,
+  frames: readonly IsolatedAgentFrame[],
+  readableOrigins: readonly string[]
+): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
+  const geometry = await readIsolatedScreenshotGeometry(probe, frames, readableOrigins);
+
+  return 'error' in geometry ? geometry : { boxes: geometry.boxes };
+};
+
+/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
+export const mergeIsolatedScreenshotBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  if (first.length === 0) {
+    return second;
+  }
+
+  if (second.length === 0) {
+    return first;
+  }
+
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
     }
   }
 
-  return { boxes };
+  return merged;
+};
+
+/**
+ * Derives the screenshot's device-pixel scale from its PNG dimensions and the
+ * main frame's CSS viewport. Returns undefined when either is missing or the
+ * axes disagree beyond one-pixel rounding, so callers fail closed.
+ */
+const deriveScreenshotScale = (
+  dataUrl: string,
+  viewport: { readonly height: number; readonly width: number } | undefined
+): number | undefined => {
+  if (
+    viewport === undefined ||
+    !Number.isFinite(viewport.width) ||
+    !Number.isFinite(viewport.height) ||
+    !(viewport.width > 0) ||
+    !(viewport.height > 0)
+  ) {
+    return undefined;
+  }
+
+  const dimensions = parsePngDimensions(dataUrl);
+
+  if (dimensions === null) {
+    return undefined;
+  }
+
+  const horizontal = dimensions.width / viewport.width;
+  const vertical = dimensions.height / viewport.height;
+
+  if (
+    !Number.isFinite(horizontal) ||
+    !Number.isFinite(vertical) ||
+    !(horizontal > 0) ||
+    !(vertical > 0) ||
+    Math.abs(horizontal * viewport.height - dimensions.height) > 1 ||
+    Math.abs(vertical * viewport.width - dimensions.width) > 1
+  ) {
+    return undefined;
+  }
+
+  return horizontal;
+};
+
+/**
+ * An agent's screenshot on the scripting backend, with the supplied mask boxes
+ * blacked out. The mask scale comes from the captured PNG's dimensions and the
+ * main frame's CSS viewport, so CSS-pixel captures stay 1:1 while HiDPI or
+ * zoomed captures align. Anything that cannot be masked returns no image at all.
+ */
+export const maskIsolatedScreenshotData = async (input: {
+  readonly capture: EvalTabResult;
+  readonly boxes: readonly ScreenshotBox[];
+  readonly viewport: { readonly height: number; readonly width: number } | undefined;
+}): Promise<EvalTabResult> => {
+  if (!input.capture.ok) {
+    return input.capture;
+  }
+
+  const captured = capturedScreenshotSchema.safeParse(input.capture.value);
+
+  if (!captured.success) {
+    return { error: MASK_FAILED_ERROR, ok: false };
+  }
+
+  let scale = 1;
+
+  if (input.boxes.length > 0) {
+    const derived = deriveScreenshotScale(captured.data.dataUrl, input.viewport);
+
+    if (derived === undefined) {
+      return { error: MASK_FAILED_ERROR, ok: false };
+    }
+
+    scale = derived;
+  }
+
+  const masked = await maskScreenshotDataUrl({
+    boxes: input.boxes,
+    dataUrl: captured.data.dataUrl,
+    mediaType: 'image/png',
+    scale,
+  });
+
+  return masked.ok
+    ? { ok: true, value: { ...captured.data, dataUrl: masked.dataUrl, mediaType: 'image/png' } }
+    : { error: masked.error, ok: false };
 };
 
 /**
  * An agent's screenshot on the scripting backend, with every region it may not
- * see blacked out. The capture is in CSS pixels (`tabs.captureTab` at scale 1),
- * so the viewport boxes map onto it one to one. Anything that cannot be masked
- * returns no image at all.
+ * see blacked out. The mask scale comes from the captured PNG's dimensions and
+ * the main frame's CSS viewport, so CSS-pixel captures stay 1:1 while HiDPI or
+ * zoomed captures align. Anything that cannot be masked returns no image at all.
  */
 export const maskIsolatedAgentScreenshot = async (input: {
   readonly capture: EvalTabResult;
@@ -313,23 +639,22 @@ export const maskIsolatedAgentScreenshot = async (input: {
   const captured = capturedScreenshotSchema.safeParse(input.capture.value);
 
   if (!captured.success || input.probe === undefined) {
-    return { error: 'The screenshot could not be masked for this caller.', ok: false };
+    return { error: MASK_FAILED_ERROR, ok: false };
   }
 
-  const mask = await readIsolatedScreenshotMask(input.probe, input.frames, input.readableOrigins);
+  const mask = await readIsolatedScreenshotGeometry(
+    input.probe,
+    input.frames,
+    input.readableOrigins
+  );
 
   if ('error' in mask) {
     return { error: mask.error, ok: false };
   }
 
-  const masked = await maskScreenshotDataUrl({
+  return maskIsolatedScreenshotData({
     boxes: mask.boxes,
-    dataUrl: captured.data.dataUrl,
-    mediaType: 'image/png',
-    scale: 1,
+    capture: input.capture,
+    viewport: mask.viewport,
   });
-
-  return masked.ok
-    ? { ok: true, value: { ...captured.data, dataUrl: masked.dataUrl, mediaType: 'image/png' } }
-    : { error: masked.error, ok: false };
 };

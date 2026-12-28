@@ -1,5 +1,6 @@
 import { FirstPartyRefreshTokenSchema, UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 /**
@@ -37,7 +38,8 @@ export function isRandomCredential(value: string): boolean {
 }
 
 export async function sha256(value: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+  // Synchronous node:crypto digest, kept behind the async signature every caller awaits.
+  return new Uint8Array(createHash('sha256').update(value).digest());
 }
 
 const UuidSchema = z.uuid();

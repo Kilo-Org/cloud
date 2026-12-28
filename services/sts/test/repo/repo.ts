@@ -2,7 +2,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { isRegistrationDocument } from '../../src/policy/schema';
 
 export const serviceRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const repoRoot = join(serviceRoot, '..', '..');
@@ -25,6 +24,8 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // Held by several Workloads (auto-routing and o11y, auto-routing and its benchmark Worker).
   'O11Y_CF_AE_API_TOKEN',
   'OPENROUTER_API_KEY',
+  // Kilo's Vercel AI Gateway key: Web, AI Gateway and auto-routing.
+  'AI_GATEWAY_PROVIDER_API_KEY',
   'AUTO_ROUTING_DECISION_SECRET',
   // Held by git-token-service and apps/web; the D115 shared value is the only copy.
   'GITHUB_APP_CLIENT_SECRET',
@@ -32,10 +33,14 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // One value for the Vercel community dashboard and its own GitHub cron job
   // (community-contributions-dashboard and ci-community-dashboard-cron).
   'COMMUNITY_CONTRIBUTIONS_CRON_SECRET',
-  // The EU read replica of the Kilo database: Web and AI Gateway read it, and bouncer-watch's
-  // `BOUNCER_WATCH_REPLICA_URL` alias approves the same `/shared` row (services/sts/policy/
-  // bouncer-watch.yaml).
+  // The EU read replica of the Kilo database, which Web and AI Gateway read. bouncer-watch reads
+  // its own column-scoped login's URL instead (services/sts/policy/bouncer-watch.yaml).
   'POSTGRES_REPLICA_EU_URL',
+  // Dedicated HMAC secrets shared by Web (signer) and one Worker (verifier).
+  'USER_DATA_EXPORT_DISPATCH_SECRET',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  // The KWF o11y intake bearer token: o11y sends it, kwf-webhook /intake/o11y checks it.
+  'KWF_O11Y_INTAKE_TOKEN',
 ];
 
 export function policyFileNames(): string[] {
@@ -51,19 +56,10 @@ export function shippedPolicySources(): Record<string, string> {
   );
 }
 
-function shippedDocuments(): Array<{ file: string; document: unknown }> {
-  return Object.entries(shippedPolicySources()).map(([file, source]) => {
-    const document: unknown = parseYaml(source);
-    return { file, document };
-  });
-}
-
-/** Every policy file as parsed YAML, before schema validation; registrations are left out. */
+/** Every policy file as parsed YAML, before schema validation. */
 export function shippedPolicyDocuments(): Array<{ file: string; document: unknown }> {
-  return shippedDocuments().filter(({ document }) => !isRegistrationDocument(document));
-}
-
-/** Every registration file as parsed YAML, before schema validation. */
-export function shippedRegistrationDocuments(): Array<{ file: string; document: unknown }> {
-  return shippedDocuments().filter(({ document }) => isRegistrationDocument(document));
+  return Object.entries(shippedPolicySources()).map(([file, source]) => ({
+    file,
+    document: parseYaml(source) as unknown,
+  }));
 }

@@ -7,9 +7,9 @@ identity:
   repositoryOwnerId: '201822503'
   environment: review-bot
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main]
   events: [workflow_dispatch]
   directWorkflow: true
-audiences: [uts]
 scopes: [uts:bot-token.mint]
 secrets: []

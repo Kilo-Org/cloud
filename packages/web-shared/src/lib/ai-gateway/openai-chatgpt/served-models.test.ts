@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   isOpenAiModelServed,
+  lookupOpenAiModelSupport,
   openAiServedModelsMetadataSource,
   resetServedModelIdsCache,
 } from './served-models';
@@ -111,10 +113,13 @@ describe('isOpenAiModelServed', () => {
     await expect(isOpenAiModelServed('gpt-5.6-luna-pro')).resolves.toBe(true);
   });
 
-  it('keeps the route when the request throws', async () => {
+  it('distinguishes unknown support during an outage and backoff while keeping Responses eligible', async () => {
     fetchMock.mockRejectedValue(new Error('network down'));
 
+    await expect(lookupOpenAiModelSupport('gpt-5.6-luna-pro')).resolves.toBeNull();
+    await expect(lookupOpenAiModelSupport('gpt-5-nano')).resolves.toBeNull();
     await expect(isOpenAiModelServed('gpt-5.6-luna-pro')).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -190,6 +195,26 @@ describe('isOpenAiModelServed', () => {
 
     await expect(isOpenAiModelServed('gpt-5.6-luna-pro')).resolves.toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('skips the partner-key read when the caller already verified the key', async () => {
+    await db.insert(ai_gateway_metadata_cache).values({
+      url: openAiServedModelsMetadataSource.url,
+      data: { object: 'list', data: [{ id: 'gpt-5.6-luna' }] },
+    });
+    const read = jest.fn(async (_name: string, envValue: string) => envValue);
+    installServerSecretRead(read);
+    try {
+      await expect(lookupOpenAiModelSupport('gpt-5.6-luna')).resolves.toBe(true);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      await expect(isOpenAiModelServed('gpt-5.6-luna', { partnerKeyVerified: true })).resolves.toBe(
+        true
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('bounds only the request path, leaving the batch timeout to fetchMetadata', async () => {

@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
+  ALIAS_PROMOTION_READY_PAIRS_SQL,
   ALIAS_READINESS_LEASE_ID,
   acquireAliasPromotionLease,
   releaseAliasPromotionLease,
@@ -35,6 +36,25 @@ type ProfileSeed = {
   status?: string;
   runId?: string | null;
 };
+
+function seedPolicyConfig(router: 'efficient' | 'frontier' = 'efficient') {
+  sqlite
+    .prepare(
+      `INSERT INTO benchmark_config
+        (id, router, min_accuracy, switch_cost_factor, max_concurrency, updated_at)
+       VALUES (?, ?, 0.7, 3, 4, '2026-11-01')`
+    )
+    .run(router === 'efficient' ? 1 : 2, router);
+  sqlite
+    .prepare("INSERT INTO config_classifier_models (router, model) VALUES (?, 'vendor/classifier')")
+    .run(router);
+  sqlite
+    .prepare(
+      `INSERT INTO config_decider_models (router, model, variant, reasoning_effort)
+       VALUES (?, 'vendor/measured', NULL, NULL)`
+    )
+    .run(router);
+}
 
 function insertProfile(seed: ProfileSeed) {
   sqlite
@@ -288,6 +308,53 @@ describe('alias promotion readiness lease (real migrations)', () => {
     expect(busy).toEqual({ status: 'busy' });
     expect(leaseRow()?.token).toBe('token-a');
   });
+
+  it('seeks the ready partial index instead of scanning benchmark profiles', async () => {
+    const result = await db
+      .prepare(`EXPLAIN QUERY PLAN ${ALIAS_PROMOTION_READY_PAIRS_SQL}`)
+      .bind(JSON.stringify(['vendor/measured']), JSON.stringify(LIVE_IDENTITIES))
+      .all();
+    const detail = result.results.map(row => String(row.detail)).join('\n');
+    expect(detail).toMatch(
+      /SEARCH (?:profile|benchmark_profiles) USING INDEX IX_benchmark_profiles_ready_lookup \(router=\? AND engine_identity=\? AND repetitions=\? AND model=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:profile|benchmark_profiles)\b/);
+  });
+
+  it('collapses duplicate inputs and multiple ready variants into one ordered pair', async () => {
+    insertProfile({ model: 'vendor/measured', variant: '' });
+    insertProfile({ model: 'vendor/measured', variant: 'beta' });
+    insertProfile({ model: 'vendor/measured', variant: 'omega', engine: 'efficient:v0:stale' });
+    insertProfile({
+      model: 'vendor/frontier',
+      router: 'frontier',
+      engine: FRONTIER_ENGINE,
+      repetitions: 1,
+    });
+    const acquired = await acquireAliasPromotionLease(
+      db,
+      'token-a',
+      ['vendor/measured', 'vendor/frontier', 'vendor/measured'],
+      [...LIVE_IDENTITIES, ...LIVE_IDENTITIES]
+    );
+    expect(acquired).toMatchObject({
+      status: 'held',
+      ready: [
+        { router: 'efficient', model: 'vendor/measured' },
+        { router: 'frontier', model: 'vendor/frontier' },
+      ],
+    });
+  });
+
+  it('returns an empty ready list for empty models or identities', async () => {
+    insertProfile({ model: 'vendor/measured' });
+    expect(await acquire('token-a', [])).toMatchObject({ status: 'held', ready: [] });
+    const noIdentities = await acquireAliasPromotionLease(db, 'token-b', ['vendor/measured'], []);
+    expect(noIdentities).toEqual({ status: 'busy' });
+    await releaseAliasPromotionLease(db, 'token-a');
+    const emptyCurrent = await acquireAliasPromotionLease(db, 'token-b', ['vendor/measured'], []);
+    expect(emptyCurrent).toMatchObject({ status: 'held', ready: [] });
+  });
 });
 
 describe('POST /admin/alias-promotion (admin API)', () => {
@@ -338,6 +405,7 @@ describe('POST /admin/alias-promotion (admin API)', () => {
   });
 
   it('acquires, reports readiness, answers busy, and releases the exact token', async () => {
+    seedPolicyConfig('efficient');
     insertProfile({ model: 'vendor/measured' });
     const tokenA = crypto.randomUUID();
     const tokenB = crypto.randomUUID();
@@ -364,5 +432,28 @@ describe('POST /admin/alias-promotion (admin API)', () => {
     expect(
       await (await post({ action: 'acquire', token: tokenB, models: [] })).json()
     ).toMatchObject({ status: 'held' });
+  });
+
+  it('excludes routers without a saved policy config from the current identity set', async () => {
+    seedPolicyConfig('efficient');
+    insertProfile({ model: 'vendor/efficient' });
+    insertProfile({
+      router: 'frontier',
+      model: 'vendor/frontier',
+      engine: FRONTIER_ENGINE,
+      repetitions: 1,
+    });
+
+    const response = await post({
+      action: 'acquire',
+      token: crypto.randomUUID(),
+      models: ['vendor/efficient', 'vendor/frontier'],
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'held',
+      ready: [{ router: 'efficient', model: 'vendor/efficient' }],
+    });
   });
 });

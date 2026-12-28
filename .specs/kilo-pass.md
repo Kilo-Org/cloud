@@ -162,7 +162,7 @@ with welcome-promo overrides. Yearly subscriptions use a flat 50% monthly bonus.
 
 ### Paid Base-Credit Expiry (approved target behavior)
 
-These rules extend rules 8-12 and take effect only after `PAID_CREDIT_EXPIRATION_EFFECTIVE_AT` is set.
+These rules extend rules 8-12 and take effect from `PAID_CREDIT_EXPIRATION_EFFECTIVE_AT` (`2026-10-27T12:00:00Z`).
 
 - A base grant issued under `one_year` terms MUST expire one calendar year (UTC) after its own issuance. February 29
   MUST clamp to February 28. Yearly cadence anchors each monthly allotment to its issuance, not to the annual payment.
@@ -214,9 +214,9 @@ These rules extend rules 8-12 and take effect only after `PAID_CREDIT_EXPIRATION
     with resolvable payment details. A later-period invoice MUST NOT replace the earliest issuance reason.
 23. Non-null reasons other than `settlement_unresolved` MUST remain unchanged.
 24. A Stripe welcome promo MUST apply only when the user is a first-time subscriber and the stored reason is
-    `first_payment_fingerprint_claim`, `missing_fingerprint`, or `no_supported_fingerprint`.
-25. `fingerprint_previously_claimed`, `no_positive_settlement`, and `settlement_unresolved` MUST disqualify the Stripe
-    welcome promo.
+    `first_payment_fingerprint_claim`.
+25. `fingerprint_previously_claimed`, `missing_fingerprint`, `no_supported_fingerprint`, `no_positive_settlement`, and
+    `settlement_unresolved` MUST disqualify the Stripe welcome promo.
 26. A Stripe subscription with no stored reason MUST use first-time subscriber status alone as a legacy fallback.
 27. A store subscription MUST use first-time subscriber status alone; store flows do not record a payment-fingerprint
     eligibility reason.

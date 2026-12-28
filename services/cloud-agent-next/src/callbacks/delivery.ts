@@ -6,6 +6,10 @@ import {
   SecurityCallbackAttemptSchema,
   type SecurityCallbackDelivery,
 } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  CALLBACK_DELIVERY_ATTEMPT_HEADER,
+  CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
+} from '@kilocode/worker-utils/callback-delivery-attempt';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
   CallbackDeliveryIdentity,
@@ -30,7 +34,7 @@ function shouldRetry(status?: number): boolean {
 export type DeliveryResult =
   | { type: 'success' }
   | { type: 'retry'; delaySeconds: number }
-  | { type: 'failed'; error: string };
+  | { type: 'failed'; error: string; deadLetter?: boolean };
 
 /** Access and input errors cannot recover through redelivery. */
 export function classifyCallbackError(
@@ -57,6 +61,16 @@ export function classifyCallbackError(
 /** One delivery's outcome. `retryable` marks a refusal that redelivery can fix whatever its status. */
 export type TargetResult = { ok: boolean; status?: number; error?: string; retryable?: boolean };
 
+function ignoreBodyCancellation(): void {}
+
+function cancelUnreadBody(response: Response): void {
+  try {
+    void response.body?.cancel().catch(ignoreBodyCancellation);
+  } catch {
+    // A failed stream teardown must not change how the response was classified.
+  }
+}
+
 /**
  * The origin a 3xx answer points at, for the log. Only the origin: the path or
  * query of a redirect target can carry tokens. A missing or invalid Location
@@ -76,12 +90,20 @@ function redirectOrigin(response: Response, targetUrl: string): string | undefin
 async function deliverToTarget(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  attempts: number
 ): Promise<TargetResult> {
   try {
     const requestInit: RequestInit = {
       method: 'POST',
-      headers,
+      headers: {
+        ...headers,
+        // The receiver cannot know the queue's retry policy, so every delivery
+        // says which attempt it is and how many the sender allows. A refusal
+        // the receiver can retry is then distinguishable from the last one.
+        [CALLBACK_DELIVERY_ATTEMPT_HEADER]: String(attempts),
+        [CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER]: String(CALLBACK_DELIVERY_MAX_ATTEMPTS),
+      },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
       // A redirect would carry the target's headers (service credentials) to
@@ -92,6 +114,12 @@ async function deliverToTarget(
     };
     const response = await fetch(target.url, requestInit);
     const movedTo = redirectOrigin(response, target.url);
+    // A challenge refuses this Worker's credential (an expired token, a grant or receiver switch
+    // not live yet), not the callback itself: redeliver it like a 5xx.
+    const challenged =
+      (response.status === 401 || response.status === 403) &&
+      response.headers.has('www-authenticate');
+    cancelUnreadBody(response);
 
     logger
       .withFields({
@@ -108,11 +136,6 @@ async function deliverToTarget(
     if (response.status >= 300 && response.status < 400) {
       return { ok: false, status: response.status, error: 'Callback target redirected' };
     }
-    // A challenge refuses this Worker's credential (an expired token, a grant or receiver switch
-    // not live yet), not the callback itself: redeliver it like a 5xx.
-    const challenged =
-      (response.status === 401 || response.status === 403) &&
-      response.headers.has('www-authenticate');
     return challenged
       ? { ok: false, status: response.status, retryable: true }
       : { ok: false, status: response.status };
@@ -141,11 +164,7 @@ async function deliverSecurityCallback(
   if (!attempt.success) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
   }
-  // Production pins the binding, like every other receiver switch, so a missing or stale var can
-  // never refuse the typed target at delivery.
-  const configured =
-    env.ENVIRONMENT === 'production' ? 'binding' : env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
-  if (configured !== 'binding' || !env.SECURITY_AUTO_ANALYSIS) {
+  if (!env.SECURITY_AUTO_ANALYSIS) {
     return { ok: false, error: 'Security callback binding unavailable' };
   }
   try {
@@ -160,11 +179,30 @@ async function deliverSecurityCallback(
       })
     );
     const { status } = response;
+    cancelUnreadBody(response);
+    // 202 accepts the delivery. 409 means the named attempt is no longer live (it completed,
+    // expired, was cancelled or was replaced), so no receiver remains for this terminal status and
+    // a redelivery cannot make one. Count it as delivered, like an idempotent duplicate.
+    const outcome = status === 202 ? 'accepted' : status === 409 ? 'inactive_attempt' : 'refused';
     logger
-      .withFields({ messageId: payload.messageId, status, callbackKind: attempt.data.kind })
+      .withFields({
+        messageId: payload.messageId,
+        status,
+        callbackKind: attempt.data.kind,
+        outcome,
+      })
       .info('Security callback binding response received');
-    return { ok: status === 202, status };
-  } catch {
+    return { ok: status === 202 || status === 409, status };
+  } catch (err) {
+    logger
+      .withFields({
+        cloudAgentSessionId: payload.cloudAgentSessionId,
+        kiloSessionId: payload.kiloSessionId,
+        messageId: payload.messageId,
+        callbackKind: attempt.data.kind,
+        errorName: err instanceof Error ? err.name : 'unknown',
+      })
+      .error('Security callback binding failed');
     return { ok: false, error: 'Security callback binding failed' };
   }
 }
@@ -172,7 +210,7 @@ async function deliverSecurityCallback(
 /**
  * Delivers one execution callback with the headers `callbackAuth` resolves for its target. With no
  * credential under `sts` nothing is sent and the delivery retries like an unanswered request, so
- * a token outage or a switch fix within the retry window still delivers.
+ * a transient token outage within the retry window can recover.
  */
 export async function deliverCallbackJob(
   target: CallbackTarget,
@@ -211,7 +249,7 @@ export async function deliverCallbackJob(
   if (auth.kind === 'headers' && auth.legacyWebhook) {
     console.log('webhook_execution_callback_legacy_send');
   }
-  const result = await deliverToTarget(target, payload, auth.headers);
+  const result = await deliverToTarget(target, payload, auth.headers, attempts);
 
   return classifyCallbackDelivery(result, payload, attempts);
 }
@@ -225,10 +263,9 @@ export function classifyCallbackDelivery(
     return { type: 'success' };
   }
 
-  if (
-    attempts < CALLBACK_DELIVERY_MAX_ATTEMPTS &&
-    (result.retryable === true || shouldRetry(result.status))
-  ) {
+  const retryable = result.retryable === true || shouldRetry(result.status);
+
+  if (attempts < CALLBACK_DELIVERY_MAX_ATTEMPTS && retryable) {
     const delaySeconds = BASE_BACKOFF_SECONDS * 2 ** (attempts - 1);
     logger
       .withFields({
@@ -251,12 +288,13 @@ export function classifyCallbackDelivery(
       kiloSessionId: payload.kiloSessionId,
       messageId: payload.messageId,
       attempts,
-      resultType: 'failed',
+      resultType: retryable ? 'dead_letter' : 'failed',
       status: result.status,
     })
     .error('Callback delivery classified');
   return {
     type: 'failed',
     error: `Callback delivery failed after ${attempts} attempts: ${errorMsg}`,
+    ...(retryable ? { deadLetter: true } : {}),
   };
 }

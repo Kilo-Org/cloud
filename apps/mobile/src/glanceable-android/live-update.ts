@@ -7,7 +7,8 @@ import { type AndroidNotificationChannelId } from '@kilocode/notifications/schem
 import { requireOptionalNativeModule } from 'expo';
 
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
-import { launcherSessionUrl } from '@/lib/launcher-surfaces';
+import { LAUNCHER_SESSION_URL_PREFIX, launcherSessionUrl } from '@/lib/launcher-surfaces';
+import { parseTimestamp } from '@/lib/utils';
 
 /**
  * JS wrapper over the local `ActiveAgentsLiveUpdate` native module. The native
@@ -32,6 +33,8 @@ export type LiveUpdateCard = {
   openLabel: string;
   openUrl: string;
   approveLabel: string | null;
+  approveSessionId: string | null;
+  approvePermissionId: string | null;
   newAgentLabel: string | null;
   newAgentUrl: string;
 };
@@ -39,6 +42,7 @@ export type LiveUpdateCard = {
 type LiveUpdateNativeModule = {
   isPromotionCapable(): boolean;
   isDndAccessGranted(): boolean;
+  isDeviceLocked(): boolean;
   start(
     card: LiveUpdateCard,
     channelId: AndroidNotificationChannelId,
@@ -77,6 +81,19 @@ export function getDndAccessGranted(): boolean | null {
   return nativeModule?.isDndAccessGranted() ?? null;
 }
 
+/**
+ * Whether the device is locked behind a credential. False when the native
+ * module is absent (iOS, where the OS authentication flag guards the action),
+ * and fails closed to true if the native query throws.
+ */
+export function isDeviceLocked(): boolean {
+  try {
+    return nativeModule?.isDeviceLocked() ?? false;
+  } catch {
+    return true;
+  }
+}
+
 // i18n-dup-ok: 'glanceable.openSession' repeats the English word of the open-state keys of a pull
 // request, a finding and an invoice — a status adjective cs, pl, be and ru decline apart from the
 // imperative — and of two feature CTAs the catalogs render as a noun (fr "Ouverture", de "Offen",
@@ -85,20 +102,22 @@ const OPEN_SESSION_LABEL_KEY = 'glanceable.openSession';
 const APPROVE_LABEL_KEY = 'common.approve';
 
 /** No recorded ask: Open falls back to the Agents tab, never a guessed session. */
-const OPEN_AGENTS_URL = 'kiloapp:///cloud/sessions';
+const OPEN_AGENTS_URL = LAUNCHER_SESSION_URL_PREFIX;
 
 /** The two notification actions, both named by the one recorded waiting ask. */
 type NotificationActions = {
   openLabel: string;
   openUrl: string;
   approveLabel: string | null;
+  approveSessionId: string | null;
+  approvePermissionId: string | null;
 };
 
 /**
  * Only a cloud-agent permission ask that names its pending request offers
  * Approve; the action answers that request by id, so a surface with no request
- * named keeps Open alone. The session id goes into the Open intent and nowhere
- * else: never the title, the text, the compact text, or the label.
+ * named keeps Open alone. The session and permission ids stay out of visible
+ * copy: never the title, the text, the compact text, or the label.
  */
 export function buildNotificationActions(
   ask: WaitingAsk | null,
@@ -110,6 +129,8 @@ export function buildNotificationActions(
     openLabel: translate(OPEN_SESSION_LABEL_KEY),
     openUrl: ask === null ? OPEN_AGENTS_URL : launcherSessionUrl(ask.kiloSessionId),
     approveLabel: canApprove ? translate(APPROVE_LABEL_KEY) : null,
+    approveSessionId: canApprove ? ask.kiloSessionId : null,
+    approvePermissionId: canApprove ? ask.boundPermissionId : null,
   };
 }
 
@@ -142,15 +163,30 @@ export function end(): void {
   nativeModule?.end();
 }
 
+let widgetSnapshotWriteEpoch = 0;
+let lastWrittenWidgetSnapshot: GlanceableAgentsSnapshot | null = null;
+
 /** Persist before rendering; the native receiver owns the single future expiry. */
 export function setWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
-  const expiresAt = Date.parse(snapshot.expiresAt);
+  widgetSnapshotWriteEpoch += 1;
+  lastWrittenWidgetSnapshot = snapshot;
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
   const needsExpiry =
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
     isEligibleGlanceableWork(snapshot) &&
     Number.isFinite(expiresAt) &&
     expiresAt > Date.now();
   nativeModule?.setWidgetSnapshot(JSON.stringify(snapshot), needsExpiry ? expiresAt : 0);
+}
+
+/** Monotonic write counter: every snapshot write invalidates cached widget props. */
+export function getWidgetSnapshotWriteEpoch(): number {
+  return widgetSnapshotWriteEpoch;
+}
+
+/** The snapshot most recently handed to native storage, by reference. */
+export function getLastWrittenWidgetSnapshot(): GlanceableAgentsSnapshot | null {
+  return lastWrittenWidgetSnapshot;
 }
 
 /** Native storage is authoritative even when an obsolete headless task was already queued. */

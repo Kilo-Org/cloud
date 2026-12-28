@@ -1,16 +1,49 @@
 import { type ResourceKey } from 'i18next';
 
-import { type SupportedLanguage } from './languages';
+import { type SupportedLanguage } from './languages.ts';
+
+type NodeModuleBuiltin = {
+  createRequire: (filename: string | URL) => (id: string) => ResourceKey;
+};
+
+type ProcessWithBuiltinModule = {
+  process?: { getBuiltinModule?: (id: string) => NodeModuleBuiltin };
+};
+
+// `app.config.ts` imports the Focus-filter catalog builder under Node's native
+// TypeScript ESM loader, where module-scoped `require` is unavailable. Install a
+// module-relative fallback there; Metro and Node CJS keep their injected
+// `require`, whose literal catalog specifiers the resolver above depends on.
+const nodeModule = (globalThis as ProcessWithBuiltinModule).process?.getBuiltinModule?.(
+  'node:module'
+);
+
+function hasRequireBinding(): boolean {
+  try {
+    // CommonJS and Metro bundles expose `require` as a module-scoped binding;
+    // Node's ESM loader omits it, so reading it throws a ReferenceError there.
+    const binding: unknown = require;
+    return binding !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+if (nodeModule && !hasRequireBinding()) {
+  (globalThis as { require?: (id: string) => ResourceKey }).require = nodeModule.createRequire(
+    import.meta.url
+  );
+}
 
 /**
- * One loader per language. Metro keeps every catalog in the bundle, but a
- * catalog is only parsed when its loader runs, so a cold start parses one
- * catalog instead of 87. `require` is deliberate: a static
- * `import` would parse all 87 at startup, which is the cost this
- * module exists to avoid.
+ * One loader per language. `require` is deliberate: a static `import` would
+ * parse all 87 catalogs at startup.
  *
- * ponytail: lazy parse, not lazy download. Move the catalogs to hosted assets
- * if the bundle size itself becomes the problem.
+ * Metro redirects non-English `./locales/<tag>.json` requires from this module
+ * to bundled `.txt` assets (see `metro.config.js`), so the main JS bundle keeps
+ * only English and each catalog is read from disk on demand. Node/Vitest still
+ * resolves these requires to the JSON source files, preserving the synchronous
+ * loader contract.
  */
 export const CATALOG_LOADERS = {
   af: () => require('./locales/af.json') as ResourceKey,

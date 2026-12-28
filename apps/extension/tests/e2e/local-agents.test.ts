@@ -1,11 +1,14 @@
 /* eslint-disable import/no-nodejs-modules, max-lines, vitest/no-conditional-in-test, typescript-eslint/consistent-type-definitions -- the harness writes a temp profile, and frame predicates mirror the wire protocol */
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod';
 import { launchExtensionContext, readExtensionLocalStorage } from './extension-context-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
+import type { FixtureCleanup } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { FAKE_HUB_ID, startFakeHub } from './local-agents-hub-fixture';
+import type { FakeHub } from './local-agents-hub-fixture';
 import { LOCAL_AGENT_ERROR_CODES } from '../../src/shared/local-agents/jsonrpc';
 import {
   LOCAL_AGENT_PAIRING_KEY,
@@ -83,21 +86,41 @@ const listOpenTabs = (sidePanel: Page): Promise<unknown> =>
     "chrome.tabs.query({}).then(tabs => tabs.map(tab => ({ active: tab.active === true, id: tab.id, url: tab.url || '' })))"
   );
 
-test('local agents pair over loopback, list the session, and Stop all revokes it', async () => {
-  test.setTimeout(60_000);
-  const hub = await startFakeHub();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  await mockKiloApi(context, {});
-  // A real user answers the optional-permission prompt; automation cannot.
-  // The page grants it the way an accepted prompt would, keeping the flow deterministic.
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
+const withLocalAgentsHarness = (
+  run: (ctx: {
+    readonly cleanups: FixtureCleanup[];
+    readonly context: BrowserContext;
+    readonly extensionId: string;
+    readonly hub: FakeHub;
+    readonly sidePanel: Page;
+  }) => Promise<void>
+): Promise<void> =>
+  withFixtureCleanups(async cleanups => {
+    const hub = await startFakeHub();
+    cleanups.push(() => hub.close());
+    const { context, extensionId, userDataDir } = await launchExtensionContext();
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
+    await mockKiloApi(context, {});
+    // A real user answers the optional-permission prompt; automation cannot.
+    // The page grants it the way an accepted prompt would, keeping the flow deterministic.
+    await context.addInitScript({
+      content:
+        "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
+    });
     const sidePanel = await context.newPage();
 
+    await run({ cleanups, context, extensionId, hub, sidePanel });
+  });
+
+test('local agents pair over loopback, list the session, and Stop all revokes it', async () => {
+  test.setTimeout(60_000);
+  await withLocalAgentsHarness(async ({ context, extensionId, hub, sidePanel }) => {
     await enableLocalAgents(sidePanel, extensionId);
     await pairAndHandshake({ context, extensionId, hub, sidePanel });
 
@@ -155,25 +178,12 @@ test('local agents pair over loopback, list the session, and Stop all revokes it
       .parse(rpcOfMethod(hub, 'session.revoked')?.['params']);
     expect(revokedParams).toStrictEqual({ reason: 'user_stop', sessionHandle });
     await expect(sidePanel.getByText(sessionTitle)).toHaveCount(0);
-  } finally {
-    await context.close();
-    await hub.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });
 
 test('an agent session drives its tab through the runtime and Stop all ends it', async () => {
   test.setTimeout(90_000);
-  const hub = await startFakeHub();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withLocalAgentsHarness(async ({ context, extensionId, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${hub.pageUrl}?start=1`);
@@ -283,26 +293,12 @@ test('an agent session drives its tab through the runtime and Stop all ends it',
     // A call after Stop all is refused as user_stopped rather than touching the page.
     const stopped = await session.callTool('browser_snapshot', {}, grants);
     expect(stopped).toMatchObject({ code: -32_004, kind: 'error' });
-  } finally {
-    await context.close();
-    await hub.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });
 
 test('a session gets its own tab from the first navigate, without touching the user\u2019s', async () => {
   test.setTimeout(60_000);
-  const hub = await startFakeHub();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
-
+  await withLocalAgentsHarness(async ({ context, extensionId, hub, sidePanel }) => {
     await enableLocalAgents(sidePanel, extensionId);
     await pairAndHandshake({ context, extensionId, hub, sidePanel });
 
@@ -389,25 +385,12 @@ test('a session gets its own tab from the first navigate, without touching the u
         { timeout: 10_000 }
       )
       .toStrictEqual({ collapsed: true, color: 'grey', title: 'Kilo · ended' });
-  } finally {
-    await context.close();
-    await hub.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });
 
 test('a browser_tabs new reports the origin its opened tab loaded', async () => {
   test.setTimeout(60_000);
-  const hub = await startFakeHub();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withLocalAgentsHarness(async ({ cleanups, context, extensionId, hub, sidePanel }) => {
     const userPage = await context.newPage();
 
     await userPage.goto(hub.pageUrl);
@@ -428,48 +411,31 @@ test('a browser_tabs new reports the origin its opened tab loaded', async () => 
 
     // The destination answers with a redirect to a second loopback server, and the call reports where the tab loaded.
     const landing = await startFakeHub();
+    cleanups.push(() => landing.close());
     const landingOrigin = `http://127.0.0.1:${String(landing.port)}`;
 
-    try {
-      const answered = await sendAgentRpc(hub, session.controllerId, 900, 'tools.call', {
-        arguments: { action: 'new', url: hub.redirectUrl(landing.pageUrl) },
-        authorized: grants,
-        name: 'browser_tabs',
-        sessionHandle: session.sessionHandle,
-      });
+    const answered = await sendAgentRpc(hub, session.controllerId, 900, 'tools.call', {
+      arguments: { action: 'new', url: hub.redirectUrl(landing.pageUrl) },
+      authorized: grants,
+      name: 'browser_tabs',
+      sessionHandle: session.sessionHandle,
+    });
 
-      // The answer names both origins: the destination the call asked for and the origin the tab loaded.
-      expect(answered.error).toMatchObject({
-        code: LOCAL_AGENT_ERROR_CODES.originChanged,
-        data: { from: origin, to: landingOrigin },
-      });
+    // The answer names both origins: the destination the call asked for and the origin the tab loaded.
+    expect(answered.error).toMatchObject({
+      code: LOCAL_AGENT_ERROR_CODES.originChanged,
+      data: { from: origin, to: landingOrigin },
+    });
 
-      // The tab the call opened is on the redirect's target, so the answer describes the real load.
-      const listed = await listTabs(session.callTool, grants);
-      expect(listed.tabs.some(row => row.url.startsWith(landingOrigin))).toBe(true);
-    } finally {
-      await landing.close();
-    }
-  } finally {
-    await context.close();
-    await hub.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+    // The tab the call opened is on the redirect's target, so the answer describes the real load.
+    const listed = await listTabs(session.callTool, grants);
+    expect(listed.tabs.some(row => row.url.startsWith(landingOrigin))).toBe(true);
+  });
 });
 
 test('the first navigate loads a single-use destination once', async () => {
   test.setTimeout(60_000);
-  const hub = await startFakeHub();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
-
+  await withLocalAgentsHarness(async ({ context, extensionId, hub, sidePanel }) => {
     await enableLocalAgents(sidePanel, extensionId);
     await pairAndHandshake({ context, extensionId, hub, sidePanel });
 
@@ -513,26 +479,12 @@ test('the first navigate loads a single-use destination once', async () => {
 
     expect(toolTextOf(snapshot)).toContain('Bridge page');
     expect(hub.oncePageHits()).toBe(1);
-  } finally {
-    await context.close();
-    await hub.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });
 
 test('a session refuses a first navigate to a URL no grant can name', async () => {
   test.setTimeout(60_000);
-  const hub = await startFakeHub();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
-
+  await withLocalAgentsHarness(async ({ context, extensionId, hub, sidePanel }) => {
     await enableLocalAgents(sidePanel, extensionId);
     await pairAndHandshake({ context, extensionId, hub, sidePanel });
 
@@ -566,9 +518,5 @@ test('a session refuses a first navigate to a URL no grant can name', async () =
       .parse(await listOpenTabs(sidePanel));
 
     expect(after.filter(tab => !before.some(previous => previous.id === tab.id))).toHaveLength(0);
-  } finally {
-    await context.close();
-    await hub.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });

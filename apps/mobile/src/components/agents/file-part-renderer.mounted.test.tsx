@@ -4,16 +4,27 @@ import { readNativeConversation } from '@kilocode/cloud-agent-sdk/native-convers
 import { kilo2AssetKey } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type * as UrlAuthority from '@/lib/url-authority';
 
 import { AccessibleStatus } from '@/components/ui/accessible-status';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { __resetDocumentPreviewCacheForTests } from '@/lib/document-preview';
 import { FilePartRenderer } from './file-part-renderer';
 import {
   __resetFilePartCacheForTests,
   cacheFilePart,
+  clearFilePartCache,
   overwriteFilePartCacheEntry,
 } from './file-part-cache';
 import { __resetFilePartUrlResolverForTests } from './file-part-url-resolver';
+import { UntrustedTranscriptContext } from './untrusted-transcript-context';
+
+const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
 
 type FileInstance = {
   uri: string;
@@ -31,6 +42,7 @@ const fileInstances: FileInstance[] = [];
 
 const expoFileSystemMock = vi.hoisted(() => {
   const directoryCreate = vi.fn();
+  const directoryDelete = vi.fn();
   const fileText = vi.fn();
   // The native preview flow: a test switches the verdict per case.
   const previewBehavior = {
@@ -42,6 +54,9 @@ const expoFileSystemMock = vi.hoisted(() => {
     return {
       name,
       create: directoryCreate,
+      exists: true,
+      list: () => [],
+      delete: directoryDelete,
     };
   });
   const File = vi.fn(function FileMock(directoryOrUri: unknown, filename?: string) {
@@ -78,6 +93,7 @@ const expoFileSystemMock = vi.hoisted(() => {
     File,
     Paths: { cache: 'file:///cache' },
     directoryCreate,
+    directoryDelete,
     fileText,
     previewBehavior,
   };
@@ -87,6 +103,11 @@ vi.mock('expo-file-system', () => ({
   Directory: expoFileSystemMock.Directory,
   File: expoFileSystemMock.File,
   Paths: expoFileSystemMock.Paths,
+}));
+
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+  digestStringAsync: vi.fn((_algorithm: string, value: string) => Promise.resolve(value)),
 }));
 
 const shareRemoteFileMock = vi.hoisted(() => ({
@@ -103,6 +124,22 @@ vi.mock('@/lib/share-remote-file', () => ({
   getShareFailureKind: shareRemoteFileMock.getShareFailureKind,
   shareLocalFile: shareRemoteFileMock.shareLocalFile,
   shareRemoteFile: shareRemoteFileMock.shareRemoteFile,
+}));
+
+vi.mock('@/lib/url-authority', async importOriginal => {
+  const actual = await importOriginal<typeof UrlAuthority>();
+  return {
+    ...actual,
+    isAllowedArtifactUrl: (url: string) =>
+      actual.isAllowedArtifactUrl(url) || url.startsWith('https://example.test/'),
+  };
+});
+
+const tempFileMock = vi.hoisted(() => ({ registerTempFile: vi.fn() }));
+
+vi.mock('@/lib/temp-file-registry', () => ({
+  observeTempFileDeletion: vi.fn(() => () => undefined),
+  registerTempFile: tempFileMock.registerTempFile,
 }));
 
 type ActionSheetConfig = { options: string[]; cancelButtonIndex: number };
@@ -197,6 +234,8 @@ function makeFilePart(input: {
 beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
+  setSignOutActive(false);
+  __resetDocumentPreviewCacheForTests();
   __resetFilePartCacheForTests();
   __resetFilePartUrlResolverForTests();
   reactNativeMock.Platform.OS = 'ios';
@@ -204,7 +243,7 @@ beforeEach(() => {
   safeAreaMock.useSafeAreaInsets.mockReturnValue({ top: 0, bottom: 0 });
   getAttachmentDownloadUrlMutate.mockReset();
   getAttachmentDownloadUrlMutate.mockResolvedValue({
-    signedUrl: 'https://r2.example/signed',
+    signedUrl: `${R2_URL}/signed`,
     key: 'k',
     expiresAt: '2099-01-01T00:00:00Z',
   });
@@ -215,6 +254,7 @@ beforeEach(() => {
   shareRemoteFileMock.getSafeCacheFilename.mockImplementation(
     ({ id, filename }: { id: string; filename: string }) => `${id}-${filename}`
   );
+  tempFileMock.registerTempFile.mockReset();
   shareRemoteFileMock.getShareFailureKind.mockReturnValue('general');
   shareRemoteFileMock.shareLocalFile.mockResolvedValue(undefined);
   shareRemoteFileMock.shareRemoteFile.mockResolvedValue(undefined);
@@ -226,14 +266,24 @@ beforeEach(() => {
   );
 });
 
+afterEach(() => {
+  setSignOutActive(false);
+});
+
 async function mount(
   part: FilePart,
-  onLongPress?: () => void
+  onLongPress?: () => void,
+  untrusted = false
 ): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
-    ref.current = TestRenderer.create(createElement(FilePartRenderer, { part, onLongPress }));
+    const renderer = createElement(FilePartRenderer, { part, onLongPress });
+    ref.current = TestRenderer.create(
+      untrusted
+        ? createElement(UntrustedTranscriptContext.Provider, { value: true }, renderer)
+        : renderer
+    );
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -409,7 +459,7 @@ describe('FilePartRenderer mounted', () => {
     'forwards $mime long-press without replacing its normal tap',
     async ({ mime, filename, label }) => {
       expoFileSystemMock.fileText.mockResolvedValue('Attachment body');
-      const url = `https://example.test/${filename}`;
+      const url = `${R2_URL}/${filename}`;
       cacheFilePart('part-1', { url, mime, filename });
       const part = makeFilePart({ id: 'part-1', mime, filename, url: '' });
       const selected: string[] = [];
@@ -441,7 +491,7 @@ describe('FilePartRenderer mounted', () => {
   );
 
   it('plays a video part inline with native controls and shares it from the caption row', async () => {
-    const url = 'https://example.test/clip.mp4';
+    const url = `${R2_URL}/clip.mp4`;
     cacheFilePart('part-1', { url, mime: 'video/mp4', filename: 'clip.mp4' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'video/mp4', filename: 'clip.mp4', url: '' })
@@ -457,15 +507,25 @@ describe('FilePartRenderer mounted', () => {
 
     await press(first(pressableByLabel(renderer.root, 'Share clip.mp4')));
     await flushAsync();
-    expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledWith(
-      expect.objectContaining({ url, filename: 'clip.mp4' })
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url,
+        cacheDirectoryName: 'session-file-parts',
+        isAllowedUrl: expect.any(Function),
+      })
+    );
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
+      expect.stringContaining('clip.mp4'),
+      {
+        mimeType: 'video/mp4',
+      }
     );
 
     await unmount(renderer);
   });
 
   it('forwards image-error long-press without retrying until the normal tap', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const selected: string[] = [];
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' }),
@@ -485,7 +545,7 @@ describe('FilePartRenderer mounted', () => {
     expect(texts(renderer.root)).toContain('Image unavailable');
     await press(retry);
     expect(first(findByType(renderer.root, 'Image')).props.source).toEqual({
-      uri: 'https://x/a.png',
+      uri: `${R2_URL}/a.png`,
     });
     expect(selected).toEqual(['message-1']);
     await unmount(renderer);
@@ -517,14 +577,39 @@ describe('FilePartRenderer mounted', () => {
     await press(retry);
     await flushAsync();
     expect(first(findByType(renderer.root, 'Image')).props.source).toEqual({
-      uri: 'https://r2.example/signed',
+      uri: `${R2_URL}/signed`,
     });
     expect(selected).toEqual(['message-1']);
     await unmount(renderer);
   });
 
+  it('does not render untrusted or local-network FilePart URLs', async () => {
+    const hostileImage = await mount(
+      makeFilePart({
+        id: 'part-evil-image',
+        mime: 'image/png',
+        filename: 'shot.png',
+        url: 'https://outside.example/shot.png',
+      })
+    );
+    expect(findByType(hostileImage.root, 'Image')).toHaveLength(0);
+    expect(findByType(hostileImage.root, 'ImageViewer')).toHaveLength(0);
+    await unmount(hostileImage);
+
+    const hostileVideo = await mount(
+      makeFilePart({
+        id: 'part-local-video',
+        mime: 'video/mp4',
+        filename: 'clip.mp4',
+        url: 'http://127.0.0.1/clip.mp4',
+      })
+    );
+    expect(findByType(hostileVideo.root, 'VideoView')).toHaveLength(0);
+    await unmount(hostileVideo);
+  });
+
   it('opens the full-screen viewer when an image FilePart is tapped', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -539,13 +624,13 @@ describe('FilePartRenderer mounted', () => {
 
     const viewers = findByType(root, 'ImageViewer');
     expect(viewers).toHaveLength(1);
-    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: 'https://x/a.png' });
+    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: `${R2_URL}/a.png` });
 
     await unmount(renderer);
   });
 
   it('swaps the thumbnail to a retry row after the image reports an error', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -575,7 +660,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/signed',
+      url: `${R2_URL}/signed`,
       mime: 'image/png',
       filename: `${uuid}.png`,
       urlExpiresAt: Date.now() - 1000,
@@ -631,7 +716,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/stale',
+      url: `${R2_URL}/stale`,
       mime: 'image/png',
       filename: `${uuid}.png`,
       urlExpiresAt: Date.now() - 1000,
@@ -670,7 +755,7 @@ describe('FilePartRenderer mounted', () => {
     // render, so the chip disappears and the image shows the new URL.
     await act(async () => {
       renewHolder.resolve?.({
-        signedUrl: 'https://r2.example/fresh',
+        signedUrl: `${R2_URL}/fresh`,
         key: 'k',
         expiresAt: '2099-01-01T00:00:00Z',
       });
@@ -680,7 +765,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(pressableByLabel(root, 'Image unavailable, retry loading')).toHaveLength(0);
     const reRendered = findByType(root, 'Image')[0];
-    expect(reRendered?.props.source).toEqual({ uri: 'https://r2.example/fresh' });
+    expect(reRendered?.props.source).toEqual({ uri: `${R2_URL}/fresh` });
 
     await unmount(renderer);
   });
@@ -693,7 +778,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/signed',
+      url: `${R2_URL}/signed`,
       mime: 'image/png',
       filename: `${uuid}.png`,
       urlExpiresAt: Date.now() - 1000,
@@ -765,6 +850,7 @@ describe('FilePartRenderer mounted', () => {
     const markdown = findByType(root, 'ChatMarkdownText');
     expect(markdown).toHaveLength(1);
     expect(markdown[0]?.props.value).toBe('# Hello');
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
 
     await unmount(renderer);
   });
@@ -906,7 +992,6 @@ describe('FilePartRenderer mounted', () => {
       'file:///cache/session-file-parts/part-1-report.pdf',
       { mimeType: 'application/pdf' }
     );
-    expect(shareRemoteFileMock.shareRemoteFile).not.toHaveBeenCalled();
     expect(shareRemoteFileMock.downloadRemoteFile).not.toHaveBeenCalled();
 
     await unmount(renderer);
@@ -948,9 +1033,9 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
-  it('shares an http(s) URL via shareRemoteFile for "Open in external app"', async () => {
+  it('downloads an http(s) URL into the shared cache and shares it for "Open in external app"', async () => {
     cacheFilePart('part-1', {
-      url: 'https://x/report.pdf',
+      url: `${R2_URL}/report.pdf`,
       mime: 'application/pdf',
       filename: 'report.pdf',
     });
@@ -963,13 +1048,22 @@ describe('FilePartRenderer mounted', () => {
     await selectActionSheetOption('Open in external app');
     await flushAsync();
 
-    expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledTimes(1);
-    expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledWith({
-      url: 'https://x/report.pdf',
-      cacheDirectoryName: 'session-file-parts',
-      cacheKey: 'part-1',
-      filename: 'report.pdf',
-    });
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: `${R2_URL}/report.pdf`,
+        cacheDirectoryName: 'session-file-parts',
+        isAllowedUrl: expect.any(Function),
+      })
+    );
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
+      expect.stringContaining('report.pdf'),
+      { mimeType: 'application/pdf' }
+    );
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledWith(
+      expect.stringContaining('report.pdf')
+    );
 
     await unmount(renderer);
   });
@@ -1088,6 +1182,60 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
+  it('shows the load error when a text preview fails during a reverted sign-out', async () => {
+    const text = Promise.withResolvers<string>();
+    expoFileSystemMock.fileText.mockReturnValueOnce(text.promise);
+    cacheFilePart('part-1', {
+      url: 'data:text/markdown;base64,QUJD',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+    });
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'text/markdown', filename: 'readme.md', url: '' })
+    );
+    const root = renderer.root;
+
+    await press(first(pressableByLabel(root, 'Preview readme.md')));
+    await act(async () => {
+      setSignOutActive(true);
+      text.reject(new Error('boom'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      setSignOutActive(false);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(findByType(root, 'ActivityIndicator')).toHaveLength(0);
+    expect(pressableByLabel(root, 'Retry loading file')).toHaveLength(1);
+    expect(texts(root)).toContain('Could not load this file.');
+
+    await unmount(renderer);
+  });
+
+  it('shows an unavailable message without retry when the text download cannot succeed', async () => {
+    shareRemoteFileMock.downloadRemoteFile.mockRejectedValue(new Error('download-too-large'));
+    shareRemoteFileMock.getShareFailureKind.mockReturnValue('file-unavailable');
+    const renderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: `${R2_URL}/readme.md`,
+      })
+    );
+    const root = renderer.root;
+
+    await press(first(pressableByLabel(root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(texts(root)).toContain('This file is no longer available to download');
+    expect(pressableByLabel(root, 'Retry loading file')).toHaveLength(0);
+
+    await unmount(renderer);
+  });
+
   it('shows an unavailable row for an image with no usable URL', async () => {
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
@@ -1152,7 +1300,7 @@ describe('FilePartRenderer mounted', () => {
         id: 'part-1',
         mime: 'application/pdf',
         filename: 'report.pdf',
-        url: 'https://x/report.pdf',
+        url: `${R2_URL}/report.pdf`,
       })
     );
     const root = renderer.root;
@@ -1175,6 +1323,40 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
+  it('isolates untrusted document preview copies from trusted copies', async () => {
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'application/pdf',
+      filename: 'shared.pdf',
+      url: `${R2_URL}/shared.pdf`,
+    });
+    const trustedRenderer = await mount(part);
+    await press(first(pressableByLabel(trustedRenderer.root, 'Open shared.pdf')));
+    await selectActionSheetOption('Preview shared.pdf');
+    await flushAsync();
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    const trustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[0]?.[0] as {
+      cacheFilename: string;
+    };
+    await unmount(trustedRenderer);
+    showActionSheetWithOptions.mockClear();
+
+    const untrustedRenderer = await mount(part, undefined, true);
+    await press(first(pressableByLabel(untrustedRenderer.root, 'Open shared.pdf')));
+    await selectActionSheetOption('Preview shared.pdf');
+    await flushAsync();
+
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    const untrustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(trustedArgs.cacheFilename).toBe('doc-private-part-1-shared.pdf');
+    expect(untrustedArgs.cacheFilename).toBe('doc-public-part-1-shared.pdf');
+    expect(untrustedArgs.cacheFilename).not.toBe(trustedArgs.cacheFilename);
+
+    await unmount(untrustedRenderer);
+  });
+
   it('toasts "Preview unavailable" and drops the preview choice when no viewer handles the document', async () => {
     expoFileSystemMock.previewBehavior.canPreview = false;
     const copyDelete = vi.fn();
@@ -1187,7 +1369,7 @@ describe('FilePartRenderer mounted', () => {
         id: 'part-1',
         mime: 'application/pdf',
         filename: 'report.pdf',
-        url: 'https://x/report.pdf',
+        url: `${R2_URL}/report.pdf`,
       })
     );
     const root = renderer.root;
@@ -1218,7 +1400,7 @@ describe('FilePartRenderer mounted', () => {
         id: 'part-1',
         mime: 'application/pdf',
         filename: 'report.pdf',
-        url: 'https://x/report.pdf',
+        url: `${R2_URL}/report.pdf`,
       })
     );
     const root = renderer.root;
@@ -1233,8 +1415,32 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
+  it('toasts a terminal message when the document download cannot succeed', async () => {
+    shareRemoteFileMock.downloadRemoteFile.mockRejectedValue(new Error('download-too-large'));
+    shareRemoteFileMock.getShareFailureKind.mockReturnValue('file-unavailable');
+    const renderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'application/pdf',
+        filename: 'report.pdf',
+        url: `${R2_URL}/report.pdf`,
+      })
+    );
+    const root = renderer.root;
+
+    await press(first(pressableByLabel(root, 'Open report.pdf')));
+    await selectActionSheetOption('Preview report.pdf');
+    await flushAsync();
+
+    expect(toastMock.error).toHaveBeenCalledWith('This file is no longer available to download');
+    expect(toastMock.error).not.toHaveBeenCalledWith('Could not load this file. Try again.');
+    expect(findByType(root, 'ActivityIndicator')).toHaveLength(0);
+
+    await unmount(renderer);
+  });
+
   it('passes a share action to the image viewer and shares an http(s) URL via shareRemoteFile', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1253,13 +1459,18 @@ describe('FilePartRenderer mounted', () => {
     });
     await flushAsync();
 
-    expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledTimes(1);
-    expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledWith({
-      url: 'https://x/a.png',
-      cacheDirectoryName: 'session-file-parts',
-      cacheKey: 'part-1',
-      filename: 'shot.png',
-    });
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: `${R2_URL}/a.png`,
+        cacheDirectoryName: 'session-file-parts',
+        isAllowedUrl: expect.any(Function),
+      })
+    );
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
+      expect.stringContaining('shot.png'),
+      { mimeType: 'image/png' }
+    );
 
     await unmount(renderer);
   });
@@ -1330,7 +1541,7 @@ describe('FilePartRenderer mounted', () => {
   it('shares an http(s) markdown through the preview sheet via shareRemoteFile', async () => {
     expoFileSystemMock.fileText.mockResolvedValue('# Hello');
     cacheFilePart('part-1', {
-      url: 'https://x/readme.md',
+      url: `${R2_URL}/readme.md`,
       mime: 'text/markdown',
       filename: 'readme.md',
     });
@@ -1349,19 +1560,24 @@ describe('FilePartRenderer mounted', () => {
     });
     await flushAsync();
 
-    expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledTimes(1);
-    expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledWith({
-      url: 'https://x/readme.md',
-      cacheDirectoryName: 'session-file-parts',
-      cacheKey: 'part-1',
-      filename: 'readme.md',
-    });
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: `${R2_URL}/readme.md`,
+        cacheDirectoryName: 'session-file-parts',
+        isAllowedUrl: expect.any(Function),
+      })
+    );
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
+      expect.stringContaining('readme.md'),
+      { mimeType: 'text/markdown' }
+    );
 
     await unmount(renderer);
   });
 
   it('renders share failures inline in the image viewer instead of toasting', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1369,7 +1585,7 @@ describe('FilePartRenderer mounted', () => {
 
     await press(first(pressableByLabel(root, 'Open shot.png full screen')));
 
-    shareRemoteFileMock.shareRemoteFile.mockRejectedValueOnce(new Error('boom'));
+    shareRemoteFileMock.shareLocalFile.mockRejectedValueOnce(new Error('boom'));
 
     const viewers = findByType(root, 'ImageViewer');
     await act(async () => {
@@ -1386,7 +1602,7 @@ describe('FilePartRenderer mounted', () => {
   });
 
   it('toasts a share failure that lands after the viewer closed', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1395,7 +1611,7 @@ describe('FilePartRenderer mounted', () => {
     await press(first(pressableByLabel(root, 'Open shot.png full screen')));
 
     const shareHolder: { reject?: (error: Error) => void } = {};
-    shareRemoteFileMock.shareRemoteFile.mockReturnValueOnce(
+    shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(
       new Promise((_resolve, reject) => {
         shareHolder.reject = reject;
       })
@@ -1495,7 +1711,7 @@ describe('FilePartRenderer mounted', () => {
   });
 
   it('renders the retryable share error inline in the image viewer', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1503,7 +1719,7 @@ describe('FilePartRenderer mounted', () => {
 
     await press(first(pressableByLabel(root, 'Open shot.png full screen')));
 
-    shareRemoteFileMock.shareRemoteFile.mockRejectedValueOnce(new Error('network down'));
+    shareRemoteFileMock.downloadRemoteFile.mockRejectedValueOnce(new Error('network down'));
     shareRemoteFileMock.getShareFailureKind.mockReturnValueOnce('retry');
 
     const viewers = findByType(root, 'ImageViewer');
@@ -1615,7 +1831,7 @@ describe('FilePartRenderer mounted', () => {
 
     await act(async () => {
       presignHolder.resolve?.({
-        signedUrl: 'https://r2.example/signed',
+        signedUrl: `${R2_URL}/signed`,
         key: 'k',
         expiresAt: '2099-01-01T00:00:00Z',
       });
@@ -1682,14 +1898,14 @@ describe('FilePartRenderer mounted', () => {
     if (!image) {
       throw new Error('image not found');
     }
-    expect(image.props.source).toEqual({ uri: 'https://r2.example/signed' });
+    expect(image.props.source).toEqual({ uri: `${R2_URL}/signed` });
     expect(image.props.transition).toBe(0);
 
     await press(first(pressableByLabel(root, `Open ${uuid}.png full screen`)));
 
     const viewers = findByType(root, 'ImageViewer');
     expect(viewers).toHaveLength(1);
-    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: 'https://r2.example/signed' });
+    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: `${R2_URL}/signed` });
 
     await unmount(renderer);
   });
@@ -1755,7 +1971,7 @@ describe('FilePartRenderer mounted', () => {
     if (!image) {
       throw new Error('image not found');
     }
-    expect(image.props.source).toEqual({ uri: 'https://r2.example/signed' });
+    expect(image.props.source).toEqual({ uri: `${R2_URL}/signed` });
 
     await unmount(renderer);
   });
@@ -1844,7 +2060,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/signed',
+      url: `${R2_URL}/signed`,
       mime: 'image/png',
       filename: `${uuid}.png`,
     });
@@ -1871,7 +2087,7 @@ describe('FilePartRenderer mounted', () => {
     expect(getAttachmentDownloadUrlMutate.mock.calls.length).toBe(callsBefore + 1);
     expect(pressableByLabel(root, 'Image unavailable, retry loading')).toHaveLength(0);
     const reRendered = findByType(root, 'Image')[0];
-    expect(reRendered?.props.source).toEqual({ uri: 'https://r2.example/signed' });
+    expect(reRendered?.props.source).toEqual({ uri: `${R2_URL}/signed` });
 
     await unmount(renderer);
   });
@@ -1945,6 +2161,758 @@ describe('FilePartRenderer mounted', () => {
     expect(findByType(root, 'BottomSheet')).toHaveLength(0);
 
     await unmount(renderer);
+  });
+
+  it('drops a data: share and deletes its cache copy when the auth epoch changes during the write', async () => {
+    const write = Promise.withResolvers<undefined>();
+    const deleteSpy = vi.fn();
+    expoFileSystemMock.File.mockImplementationOnce(function FilePending(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      const instance = {
+        uri:
+          typeof directoryOrUri === 'string'
+            ? directoryOrUri
+            : `file:///cache/session-file-parts/${filename}`,
+        exists: true,
+        write: vi.fn(() => write.promise),
+        writeSync: vi.fn(),
+        text: vi.fn().mockResolvedValue('stale body'),
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        copy: vi.fn(() => Promise.resolve()),
+        extension: '.pdf',
+        delete: deleteSpy,
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await act(async () => {
+      bumpAuthEpoch();
+      write.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('drops a data: share and deletes its cache copy when the cache clears during the write', async () => {
+    const write = Promise.withResolvers<undefined>();
+    const deleteSpy = vi.fn();
+    expoFileSystemMock.File.mockImplementationOnce(function FilePendingClear(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      const instance = {
+        uri:
+          typeof directoryOrUri === 'string'
+            ? directoryOrUri
+            : `file:///cache/session-file-parts/${filename}`,
+        exists: true,
+        write: vi.fn(() => write.promise),
+        writeSync: vi.fn(),
+        text: vi.fn().mockResolvedValue('stale body'),
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        copy: vi.fn(() => Promise.resolve()),
+        extension: '.pdf',
+        delete: deleteSpy,
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await act(async () => {
+      clearFilePartCache();
+      write.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('drops a remote share and cleans up its downloaded copy and cache directory when the cache clears during download', async () => {
+    const download = Promise.withResolvers<{ uri: string; delete: () => void }>();
+    const deleteSpy = vi.fn();
+    shareRemoteFileMock.downloadRemoteFile.mockReturnValueOnce(download.promise);
+    const url = `${R2_URL}/report.pdf`;
+    cacheFilePart('part-1', {
+      url,
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url: '' })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await vi.waitFor(() => {
+      expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalled();
+    });
+    await act(async () => {
+      clearFilePartCache();
+      download.resolve({
+        uri: 'file:///cache/session-file-parts/stale-report.pdf',
+        delete: () => {
+          deleteSpy();
+        },
+      });
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(2);
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('drops a data: share and deletes its cache copy while a sign-out is pending', async () => {
+    const write = Promise.withResolvers<undefined>();
+    const deleteSpy = vi.fn();
+    expoFileSystemMock.File.mockImplementationOnce(function FilePendingSignOut(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      const instance = {
+        uri:
+          typeof directoryOrUri === 'string'
+            ? directoryOrUri
+            : `file:///cache/session-file-parts/${filename}`,
+        exists: true,
+        write: vi.fn(() => write.promise),
+        writeSync: vi.fn(),
+        text: vi.fn().mockResolvedValue('stale body'),
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        copy: vi.fn(() => Promise.resolve()),
+        extension: '.pdf',
+        delete: deleteSpy,
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await act(async () => {
+      setSignOutActive(true);
+      write.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('keeps a materialized data: share copy when the auth epoch changes during sharing', async () => {
+    const share = Promise.withResolvers<undefined>();
+    shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(share.promise);
+    const deleteSpy = vi.fn();
+    expoFileSystemMock.File.mockImplementationOnce(function FileForShare(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      const instance = {
+        uri:
+          typeof directoryOrUri === 'string'
+            ? directoryOrUri
+            : `file:///cache/session-file-parts/${filename}`,
+        exists: true,
+        write: vi.fn().mockResolvedValue(undefined),
+        writeSync: vi.fn(),
+        text: vi.fn().mockResolvedValue('stale body'),
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        copy: vi.fn(() => Promise.resolve()),
+        extension: '.pdf',
+        delete: deleteSpy,
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await flushAsync();
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      bumpAuthEpoch();
+      share.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('keeps a completed remote share copy and registers it for the reaper when the auth epoch changes during sharing', async () => {
+    const share = Promise.withResolvers<undefined>();
+    shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(share.promise);
+    const deleteSpy = vi.fn();
+    const downloadedUri = 'file:///cache/session-file-parts/part-1-report-share.pdf';
+    shareRemoteFileMock.downloadRemoteFile.mockReturnValueOnce({
+      uri: downloadedUri,
+      delete: deleteSpy,
+    });
+    const url = `${R2_URL}/report.pdf`;
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await flushAsync();
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      bumpAuthEpoch();
+      share.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledWith(downloadedUri);
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('clears the chip busy state when a share settles after a reverted sign-out', async () => {
+    const share = Promise.withResolvers<undefined>();
+    shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(share.promise);
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await flushAsync();
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setSignOutActive(true);
+      share.resolve(undefined);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      setSignOutActive(false);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(first(pressableByLabel(renderer.root, 'Open report.pdf')).props.disabled).toBe(false);
+    expect(findByType(renderer.root, 'ActivityIndicator')).toHaveLength(0);
+
+    await unmount(renderer);
+  });
+
+  it('drops a stale remote text preview and deletes its copy when the auth epoch changes during download', async () => {
+    const download = Promise.withResolvers<{
+      uri: string;
+      delete: () => void;
+    }>();
+    const deleteSpy = vi.fn();
+    shareRemoteFileMock.downloadRemoteFile.mockReturnValueOnce(download.promise);
+    expoFileSystemMock.fileText.mockResolvedValue('stale body');
+    const url = `${R2_URL}/readme.md`;
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'text/markdown', filename: 'readme.md', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Preview readme.md')));
+    await act(async () => {
+      bumpAuthEpoch();
+      download.resolve({
+        uri: 'file:///cache/session-file-parts/part-1-readme.md',
+        delete: () => {
+          deleteSpy();
+        },
+      });
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
+    expect(findByType(renderer.root, 'ChatMarkdownText')).toHaveLength(0);
+    expect(texts(renderer.root)).not.toContain('stale body');
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('drops a remote text preview and deletes its copy while a sign-out is pending', async () => {
+    const download = Promise.withResolvers<{
+      uri: string;
+      delete: () => void;
+    }>();
+    const deleteSpy = vi.fn();
+    shareRemoteFileMock.downloadRemoteFile.mockReturnValueOnce(download.promise);
+    expoFileSystemMock.fileText.mockResolvedValue('stale body');
+    const url = `${R2_URL}/readme.md`;
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'text/markdown', filename: 'readme.md', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Preview readme.md')));
+    await act(async () => {
+      setSignOutActive(true);
+      download.resolve({
+        uri: 'file:///cache/session-file-parts/part-1-readme.md',
+        delete: () => {
+          deleteSpy();
+        },
+      });
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
+    expect(findByType(renderer.root, 'ChatMarkdownText')).toHaveLength(0);
+    expect(texts(renderer.root)).not.toContain('stale body');
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('ignores an action-sheet selection that lands after the auth epoch changes', async () => {
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    expect(showActionSheetWithOptions).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      bumpAuthEpoch();
+      actionSheetCallback()(2);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
+    expect(shareRemoteFileMock.downloadRemoteFile).not.toHaveBeenCalled();
+    expect(findByType(renderer.root, 'BottomSheet')).toHaveLength(0);
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('drops a share error that lands after the auth epoch changes', async () => {
+    const url = `${R2_URL}/report.pdf`;
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+    const shareHolder: { reject?: (error: Error) => void } = {};
+    shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        shareHolder.reject = reject;
+      })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await act(async () => {
+      bumpAuthEpoch();
+      shareHolder.reject?.(new Error('boom'));
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('deletes a partially written cache file when the auth epoch changes before the write rejects', async () => {
+    const write = Promise.withResolvers<undefined>();
+    const deleteSpy = vi.fn();
+    expoFileSystemMock.File.mockImplementationOnce(function FilePendingReject(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      const instance = {
+        uri:
+          typeof directoryOrUri === 'string'
+            ? directoryOrUri
+            : `file:///cache/session-file-parts/${filename}`,
+        exists: true,
+        write: vi.fn(() => write.promise),
+        writeSync: vi.fn(),
+        text: vi.fn().mockResolvedValue('stale body'),
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        copy: vi.fn(() => Promise.resolve()),
+        extension: '.pdf',
+        delete: deleteSpy,
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await act(async () => {
+      bumpAuthEpoch();
+      write.reject(new Error('disk full'));
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('keeps the new session copy when a stale data: share for the same part settles after sign-out and sign-in', async () => {
+    const firstWrite = Promise.withResolvers<undefined>();
+    const disk = new Map<string, { exists: boolean }>();
+    const fileUris: string[] = [];
+
+    function trackedFile(
+      directoryOrUri: unknown,
+      filename: string | undefined,
+      write: () => Promise<void>
+    ) {
+      const uri =
+        typeof directoryOrUri === 'string'
+          ? directoryOrUri
+          : `file:///cache/session-file-parts/${filename}`;
+      const record = disk.get(uri) ?? { exists: true };
+      record.exists = true;
+      disk.set(uri, record);
+      fileUris.push(uri);
+      const instance = {
+        uri,
+        exists: true,
+        write: vi.fn(write),
+        writeSync: vi.fn(),
+        text: vi.fn().mockResolvedValue('stale body'),
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        copy: vi.fn(() => Promise.resolve()),
+        extension: '.pdf',
+        delete: vi.fn(() => {
+          const current = disk.get(uri);
+          if (current) {
+            current.exists = false;
+          }
+        }),
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    }
+
+    expoFileSystemMock.File.mockImplementationOnce(function FileFirstOperation(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      return trackedFile(directoryOrUri, filename, () => firstWrite.promise);
+    });
+    expoFileSystemMock.File.mockImplementationOnce(function FileSecondOperation(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      return trackedFile(directoryOrUri, filename, () => Promise.resolve());
+    });
+
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+      url: 'data:application/pdf;base64,QUJD',
+    });
+    const firstRenderer = await mount(part);
+    await press(first(pressableByLabel(firstRenderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    const staleUri = fileUris[0];
+    expect(staleUri).toBeDefined();
+
+    // Sign out, then sign back in before the previous session's write lands.
+    bumpAuthEpoch();
+    bumpAuthEpoch();
+    // The action sheet helper reads the first recorded invocation.
+    showActionSheetWithOptions.mockClear();
+
+    const secondRenderer = await mount(part);
+    await press(first(pressableByLabel(secondRenderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await flushAsync();
+    const sharedUri = shareRemoteFileMock.shareLocalFile.mock.calls[0]?.[0] as string | undefined;
+    expect(sharedUri).toBeDefined();
+    expect(sharedUri).not.toBe(staleUri);
+    expect(disk.get(sharedUri as string)?.exists).toBe(true);
+
+    await act(async () => {
+      firstWrite.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(disk.get(staleUri as string)?.exists).toBe(false);
+    expect(disk.get(sharedUri as string)?.exists).toBe(true);
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(sharedUri, {
+      mimeType: 'application/pdf',
+    });
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(secondRenderer);
+    await unmount(firstRenderer);
+  });
+
+  it('registers direct data: preview copies with the temp file registry', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Data');
+    const renderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'data:text/markdown;base64,QUJD',
+      })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(renderer.root, 'ChatMarkdownText')).props.value).toBe('# Data');
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledTimes(1);
+    expect(tempFileMock.registerTempFile.mock.calls[0]?.[0]).toMatch(
+      /^file:.*part-1-\d+-readme\.md$/
+    );
+
+    await unmount(renderer);
+  });
+
+  it('reuses a cached remote preview copy across repeated opens and URL renewals', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Cached body');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+      url: 'https://example.test/bundle/readme.md?signature=first',
+    });
+    const firstRenderer = await mount(part);
+
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(firstRenderer.root, 'ChatMarkdownText')).props.value).toBe(
+      '# Cached body'
+    );
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    const downloaded = shareRemoteFileMock.downloadRemoteFile.mock.results[0]?.value as
+      | { uri: string }
+      | undefined;
+    expect(downloaded?.uri).toBeDefined();
+    const downloadedUri = downloaded?.uri as string;
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledWith(downloadedUri);
+    await unmount(firstRenderer);
+
+    const renewedRenderer = await mount({
+      ...part,
+      url: 'https://example.test/bundle/readme.md?signature=second',
+    });
+    await press(first(pressableByLabel(renewedRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(renewedRenderer.root, 'ChatMarkdownText')).props.value).toBe(
+      '# Cached body'
+    );
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledTimes(2);
+    expect(tempFileMock.registerTempFile).toHaveBeenLastCalledWith(downloadedUri);
+
+    await unmount(renewedRenderer);
+  });
+
+  it('falls back to downloading when the cached remote preview copy is missing', async () => {
+    expoFileSystemMock.fileText.mockResolvedValueOnce('# First').mockResolvedValueOnce('# Second');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+      url: 'https://example.test/bundle/missing.md',
+    });
+    const firstRenderer = await mount(part);
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+    expect(first(findByType(firstRenderer.root, 'ChatMarkdownText')).props.value).toBe('# First');
+    await unmount(firstRenderer);
+
+    expoFileSystemMock.previewBehavior.exists = false;
+    const secondRenderer = await mount(part);
+    await press(first(pressableByLabel(secondRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(secondRenderer.root, 'ChatMarkdownText')).props.value).toBe('# Second');
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+
+    await unmount(secondRenderer);
+  });
+
+  it('falls back to downloading when the cached remote preview copy is unreadable', async () => {
+    expoFileSystemMock.fileText
+      .mockResolvedValueOnce('# First')
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockResolvedValueOnce('# Second');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+      url: 'https://example.test/bundle/unreadable.md',
+    });
+    const firstRenderer = await mount(part);
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+    expect(first(findByType(firstRenderer.root, 'ChatMarkdownText')).props.value).toBe('# First');
+    await unmount(firstRenderer);
+
+    const secondRenderer = await mount(part);
+    await press(first(pressableByLabel(secondRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(secondRenderer.root, 'ChatMarkdownText')).props.value).toBe('# Second');
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+
+    await unmount(secondRenderer);
+  });
+
+  it('isolates untrusted public transcript preview copies with a separate download filename', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Shared');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'shared.md',
+      url: 'https://example.test/bundle/shared.md',
+    });
+    const trustedRenderer = await mount(part);
+    await press(first(pressableByLabel(trustedRenderer.root, 'Preview shared.md')));
+    await flushAsync();
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    const trustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[0]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(trustedArgs.cacheFilename).not.toMatch(/^public-/);
+    await unmount(trustedRenderer);
+
+    const untrustedRenderer = await mount(part, undefined, true);
+    await press(first(pressableByLabel(untrustedRenderer.root, 'Preview shared.md')));
+    await flushAsync();
+
+    expect(first(findByType(untrustedRenderer.root, 'ChatMarkdownText')).props.value).toBe(
+      '# Shared'
+    );
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    const untrustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(untrustedArgs.cacheFilename).toMatch(/^public-part-1-\d+-[0-9a-f]{16}-shared\.md$/);
+    expect(untrustedArgs.cacheFilename).not.toBe(trustedArgs.cacheFilename);
+
+    await unmount(untrustedRenderer);
+  });
+
+  it('downloads distinct canonical URLs for the same part into different cache files', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Body');
+    const firstRenderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'https://example.test/bundle/first.md',
+      })
+    );
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+    await unmount(firstRenderer);
+
+    const secondRenderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'https://example.test/bundle/second.md',
+      })
+    );
+    await press(first(pressableByLabel(secondRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    const firstArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[0]?.[0] as {
+      cacheFilename: string;
+    };
+    const secondArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(firstArgs.cacheFilename).toBeDefined();
+    expect(secondArgs.cacheFilename).toBeDefined();
+    expect(secondArgs.cacheFilename).not.toBe(firstArgs.cacheFilename);
+
+    await unmount(secondRenderer);
   });
 });
 

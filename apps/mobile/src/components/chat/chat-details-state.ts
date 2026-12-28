@@ -1,6 +1,6 @@
 import { calculateContextUsagePercentage } from '@kilocode/cloud-agent-sdk/context-usage';
 import { type ModelUsage } from '@kilocode/harness-sdk';
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { chatTargetKind, decodeBackendTarget, decodeLocalTarget } from '@/lib/chat/backend-target';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
@@ -183,21 +183,30 @@ export function useChatDetails({
   hasMessages: boolean;
 }) {
   const [visible, setVisible] = useState(false);
-  const cost = chatCost(chatModelUsages(record.usage, modelOptions).map(one => one.cost));
+  const info = useMemo(
+    () => chatContextInfo(model, record.prompted, modelOptions),
+    [model, record.prompted, modelOptions]
+  );
+  const cost = useMemo(
+    () => chatCost(chatModelUsages(record.usage, modelOptions).map(one => one.cost)),
+    [record.usage, modelOptions]
+  );
+  const open = useCallback(() => {
+    setVisible(true);
+  }, []);
+  const close = useCallback(() => {
+    setVisible(false);
+  }, []);
   return {
     metrics: {
-      info: chatContextInfo(model, record.prompted, modelOptions),
+      info,
       totalCostMicrodollars: cost.kind === 'known' ? Math.round(cost.usd * 1_000_000) : null,
       hasMessages,
-      onPress: () => {
-        setVisible(true);
-      },
+      onPress: open,
     },
     sheet: {
       visible,
-      onClose: () => {
-        setVisible(false);
-      },
+      onClose: close,
       model,
       record,
       modelOptions,

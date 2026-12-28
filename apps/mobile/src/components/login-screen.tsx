@@ -3,31 +3,27 @@ import { type Href } from 'expo-router';
 import { Globe } from '@/components/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
 import logo from '@/../assets/images/logo.png';
 import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface';
 import { IdleAuth } from '@/components/login/idle-auth';
 import {
+  browserSignInHint,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveShortLocaleCode,
 } from '@/components/login-screen-state';
-import { Button } from '@/components/ui/button';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { SCREEN_BODY_CLASS, SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
-import { announcePendingLinkOutcome } from '@/lib/auth/pending-link';
-import {
-  readPendingLinkOffer,
-  setPendingLinkOffer,
-  takePendingLinkOutcome,
-} from '@/lib/auth/pending-link-state';
+import { readPendingLinkOffer, setPendingLinkOffer } from '@/lib/auth/pending-link-state';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -48,7 +44,9 @@ export function LoginScreen() {
   const colors = useThemeColors();
   const insets = useScreenInsets();
   const sideInsetStyle = useSideInsetStyle();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
+  const compactViewport = windowHeight <= 700;
   const fontScale = useLiveFontScale();
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
@@ -87,38 +85,34 @@ export function LoginScreen() {
 
   // One browser sign-in serves the SSO handoff and every provider the native
   // endpoints do not own.
-  const start = useCallback(async () => {
-    if (signingIn.current) {
-      return;
-    }
-    signingIn.current = true;
-    setPhase('starting');
-    // The browser handoff supersedes any native sheet still open.
-    const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
-    abortPendingNativeSignIn();
-    const controller = new AbortController();
-    try {
-      await signInWithUts(controller.signal);
-      if (!controller.signal.aborted) {
-        signedInRef.current = true;
-        setPhase('idle');
+  const start = useCallback(
+    async (mode?: 'signin' | 'sso', email?: string) => {
+      if (signingIn.current) {
+        return;
       }
-    } catch {
-      if (!controller.signal.aborted) {
-        setPhase('failed');
+      signingIn.current = true;
+      setPhase('starting');
+      // The browser handoff supersedes any native sheet still open.
+      const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
+      abortPendingNativeSignIn();
+      const controller = new AbortController();
+      const hint = browserSignInHint(mode, email);
+      try {
+        await signInWithUts(controller.signal, hint);
+        if (!controller.signal.aborted) {
+          signedInRef.current = true;
+          setPhase('idle');
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setPhase('failed');
+        }
+      } finally {
+        signingIn.current = false;
       }
-    } finally {
-      signingIn.current = false;
-    }
-  }, [signInWithUts]);
-
-  useEffect(() => {
-    const offer = readPendingLinkOffer();
-    const outcome = takePendingLinkOutcome();
-    if (!offer || Date.now() < offer.expiresAt) {
-      announcePendingLinkOutcome(outcome, offer);
-    }
-  }, []);
+    },
+    [signInWithUts]
+  );
 
   useEffect(() => {
     if (sessionEnded) {
@@ -163,7 +157,10 @@ export function LoginScreen() {
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
   const globeDisabled = isLoading || authFormBusy;
-  const headerRowStyle = { paddingTop: insets.top + 8, paddingEnd: 16 } as const;
+  const localeCode = resolveShortLocaleCode(i18n.resolvedLanguage ?? i18n.language);
+  const headerRowStyle = {
+    paddingTop: insets.top + (compactViewport ? 4 : 8),
+  } as const;
   const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
   return (
@@ -172,47 +169,77 @@ export function LoginScreen() {
       // eslint-disable-next-line react-native/no-inline-styles -- dynamic chrome and safe-area padding
       style={{ paddingBottom: bottomPadding, ...sideInsetStyle }}
     >
-      <View className="flex-row justify-end" style={headerRowStyle}>
-        <Pressable
-          onPress={() => {
-            setLanguagePickerBridge({ beforeReload: persistLoginDrafts });
-            pushOnce('/(auth)/language-picker' as Href);
-          }}
-          disabled={globeDisabled}
-          accessibilityRole="button"
-          accessibilityLabel={t('common.language')}
-          accessibilityState={{ disabled: globeDisabled }}
-          className={cn(
-            ICON_TARGET_BOX_CLASS,
-            'rounded-full active:opacity-70 disabled:opacity-50'
-          )}
-        >
-          <Globe size={22} color={colors.foreground} />
-        </Pressable>
+      <View className={cn(SCREEN_GUTTER_CLASS, 'items-center')} style={headerRowStyle}>
+        <View className="w-full max-w-sm flex-row justify-end">
+          <Pressable
+            onPress={() => {
+              setLanguagePickerBridge({ beforeReload: persistLoginDrafts });
+              pushOnce('/(auth)/language-picker' as Href);
+            }}
+            disabled={globeDisabled}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.language')}
+            accessibilityValue={{ text: localeCode }}
+            accessibilityState={{ disabled: globeDisabled }}
+            className={cn(
+              TOUCH_TARGET_CLASS,
+              'flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 active:opacity-70 disabled:opacity-50'
+            )}
+          >
+            <Globe size={16} color={colors.foreground} />
+            <Text variant="mono" className="text-foreground" numberOfLines={1}>
+              {localeCode}
+            </Text>
+          </Pressable>
+        </View>
       </View>
       <KeyboardAwareScrollView
         className="flex-1 bg-background"
-        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8')}
+        contentContainerClassName={cn(
+          SCREEN_BODY_CLASS,
+          'flex-grow items-center',
+          compactViewport ? 'gap-2 pt-1 pb-1' : 'gap-5 pt-6 pb-4'
+        )}
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View className="w-full max-w-sm items-center gap-2">
-          <Image source={logo} className="mb-1 h-16 w-16" accessibilityLabel={t('login.logo')} />
-          <Text variant="h3" className="text-center">
-            {t('login.welcome')}
-          </Text>
-        </View>
-
-        <View className="w-full max-w-sm gap-3">
-          {phase === 'failed' && (
-            <Text className="text-center text-sm text-destructive">
-              {t('login.couldNotCompleteSignIn')}
-            </Text>
-          )}
-
+        <View className={compactViewport ? 'w-full max-w-sm gap-3' : 'w-full max-w-sm gap-3 grow'}>
           <IdleAuth
             key={restoredDraft ? 'restored-draft' : 'blank-draft'}
+            compact={compactViewport}
+            header={
+              <>
+                <View
+                  className={
+                    compactViewport
+                      ? 'w-full max-w-sm items-center gap-2'
+                      : 'w-full max-w-sm items-center gap-3 pt-2'
+                  }
+                >
+                  <Image
+                    source={logo}
+                    className={compactViewport ? 'size-12' : 'size-14'}
+                    transition={0}
+                    accessibilityLabel={t('login.logo')}
+                  />
+                  <Text variant="h3" className="text-center">
+                    {t('login.welcome')}
+                  </Text>
+                  <Text variant="muted" className="text-center">
+                    {t('login.subtitle')}
+                  </Text>
+                </View>
+                {phase === 'failed' && (
+                  <Text
+                    className="text-center text-sm text-destructive"
+                    accessibilityLiveRegion="polite"
+                  >
+                    {t('login.couldNotCompleteSignIn')}
+                  </Text>
+                )}
+              </>
+            }
             start={start}
             initialEmail={draft?.email ?? ''}
             initialSsoRecovery={draft?.ssoRecovery ?? null}
@@ -228,14 +255,6 @@ export function LoginScreen() {
               updatePendingLink(null);
             }}
           />
-
-          <Button
-            variant="outline"
-            onPress={() => void start()}
-            accessibilityLabel={t('login.openSignInPageInBrowser')}
-          >
-            <Text className="text-center">{t('login.openSignInPageInBrowser')}</Text>
-          </Button>
         </View>
       </KeyboardAwareScrollView>
     </View>

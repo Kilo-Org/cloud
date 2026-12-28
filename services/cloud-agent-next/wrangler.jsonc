@@ -8,27 +8,30 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal", "webcrypto_modern_algorithms"],
   "preview_urls": false,
   "upload_source_maps": true,
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
-  "workers_dev": true,
+  "workers_dev": false,
   "dev": {
     "port": 8794,
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
   // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
-  // (services/sts/test/repo/worker-configs.ts).
+  // (services/sts/test/repo/worker-configs.ts). `/stream`, `/terminal` and the preview entry carry
+  // single-use tickets in the query string, so persisted logs keep no invocation URL. Logpush
+  // already ships each invocation and stays on: it has no redacted Axiom destination to move to.
   "observability": {
     "enabled": false,
     "head_sampling_rate": 1,
+    "redact_query_string": true,
     "logs": {
       "enabled": true,
       "head_sampling_rate": 1,
       "persist": true,
-      "invocation_logs": true,
+      "invocation_logs": false,
     },
     "traces": {
       "enabled": false,
@@ -37,6 +40,17 @@
     },
   },
   "logpush": true,
+  // Keyless GCP Cloud KMS access: Cloudflare exchanges the Worker's OIDC token through the
+  // `cloudflare-workers/kilo-federated` Workload Identity Provider. Decrypt-only IAM.
+  "federated_credentials": [
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "triggers": {
     "crons": ["17 2 * * *", "*/5 * * * *"],
   },
@@ -72,50 +86,46 @@
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
     "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
-    // The web origins that open /stream and /terminal. The staging web target
-    // reaches this Worker too, because cloud-agent-next has no staging
-    // deployment of its own.
-    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
+    // The web origins that open /stream and /terminal.
+    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
     "CONTAINER_BILLING_HEARTBEAT_SECONDS": "300",
+    "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "SANDBOX_SELECTION_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55",
-    "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
-    "BYOC_VERCEL_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
     // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
     // same name in the same version.
-    "BYOC_AWS_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
-    "VERCEL_SANDBOX_RUNTIME": "node24",
-    "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
-    "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
+    "BYOC_AWS_IDS": "org:*",
+    "AWS_EC2_BYOC_CONFIG": {
+      "approvedHostAmiIds": [
+        "ami-03db87ae65858bf34",
+        "ami-006d0d9635535d4c4",
+        "ami-04a806c47f80c5cf4",
+      ],
+      "release": {
+        "format": 1,
+        "templateVersion": 2,
+        "imageId": "ami-04a806c47f80c5cf4",
+        "proxyImageId": "ami-04a806c47f80c5cf4",
+        "template": {
+          "bucket": "kilo-byoc-release-481448018896",
+          "key": "templates/e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6/template.ec2.json",
+          "sha256": "e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6",
+        },
+      },
+    },
     // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
     // routes; flipping either here without those deployed breaks every user runtime prepare.
     "RUNTIME_HANDLE_ISSUER": "legacy",
     "SANDBOX_GRANT_ISSUER": "legacy",
-    // Inbound service credential (decision D59) of the tRPC internal guard and both balance
-    // bypasses: production takes only a scoped STS token. The development profile below keeps the
-    // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
-    // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
-    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
-    "CALLBACK_SENDER_AUTH_WEB": "sts",
-    "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
-    // Code Review independently of the web switch: its receiver admits a dual credential and the
-    // code review orchestrator stamps every target it registers with the private attempt proof
-    // and `?attemptId=` that an STS callback must carry. Targets registered before that proof
-    // rolled out must have drained first. src/callbacks/callback-auth.ts.
-    "CALLBACK_SENDER_AUTH_CODE_REVIEW": "sts",
-    // The two web senders (BYOC lookup, hosted-workspace pull request refresh) are fixed to STS in
-    // production by `webSenderAuth` (src/web-internal-auth.ts), so they have no var here.
-    "CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS": "binding",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -161,6 +171,12 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "GIT_COMMIT_SIGNER",
+      "service": "git-token-service",
+      "entrypoint": "GitCommitSigningRPCEntrypoint",
     },
     {
       "binding": "SECURITY_AUTO_ANALYSIS",
@@ -176,6 +192,7 @@
       "binding": "CONTAINER_USAGE_METER",
       "service": "container-usage-meter",
       "entrypoint": "ContainerUsageMeter",
+      "props": { "caller": "cloud-agent-next" },
     },
     // STS serves the runtime secret bundle and mints this Worker's outbound service tokens over
     // the account-internal binding. `props.caller` is what STS authorizes on and must equal this
@@ -422,6 +439,7 @@
         "max_batch_size": 5,
         // Keep aligned with CALLBACK_DELIVERY_MAX_ATTEMPTS = initial attempt + 4 redeliveries.
         "max_retries": 4,
+        "dead_letter_queue": "cloud-agent-next-callback-queue-dlq",
       },
       {
         "queue": "cloud-agent-next-report-queue",
@@ -430,6 +448,14 @@
       },
     ],
   },
+  // Per-sandbox control-log uploads. A healthy wrapper sends about 14 a minute.
+  "ratelimits": [
+    {
+      "name": "CONTROL_LOG_LIMITER",
+      "namespace_id": "1037",
+      "simple": { "limit": 120, "period": 60 },
+    },
+  ],
   /**
    * Named Environments
    * https://developers.cloudflare.com/workers/wrangler/configuration/#named-environments
@@ -458,17 +484,15 @@
       ],
       "vars": {
         "ENVIRONMENT": "development",
-        "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
-        "STS_ENVIRONMENT": "staging",
+        "STS_ENVIRONMENT": "development",
         "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
-        "GITHUB_APP_SLUG": "kiloconnect-development",
-        "GITHUB_APP_BOT_USER_ID": "242397087",
+        "GITHUB_APP_SLUG": "kilo-code-local-dev",
+        "GITHUB_APP_BOT_USER_ID": "367816113",
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
         "WORKER_URL": "http://localhost:8794",
-        "SANDBOX_TRANSPORT": "rpc",
         "CLI_TIMEOUT_SECONDS": "900",
         "REAPER_INTERVAL_MS": "300000",
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
@@ -477,14 +501,18 @@
         "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
-        "WORKSPACE_SNAPSHOT_IDS": "",
+        // Local QA of the `/v1` Sandbox API. Production keeps both unset.
+        "SANDBOX_V1_ENABLED_IDS": "*",
+        "SANDBOX_V1_MANAGED_COMPUTE_IDS": "*",
         "CLOUD_WAKEUP_ORG_IDS": "",
-        "BYOC_VERCEL_IDS": "",
-        "VERCEL_SANDBOX_RUNTIME": "node24",
-        "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
-        "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
       },
       "services": [
+        {
+          "binding": "STS",
+          "service": "sts-local",
+          "entrypoint": "SecretsBroker",
+          "props": { "caller": "cloud-agent-next" },
+        },
         { "binding": "SESSION_SYNC", "service": "session-sync-local" },
         {
           "binding": "SESSION_INGEST",
@@ -496,6 +524,12 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "cloud-agent-next" },
+        },
+        {
+          "binding": "GIT_COMMIT_SIGNER",
+          "service": "git-token-service-dev",
+          "entrypoint": "GitCommitSigningRPCEntrypoint",
         },
         {
           "binding": "NOTIFICATIONS",
@@ -506,12 +540,19 @@
           "binding": "CONTAINER_USAGE_METER",
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "UTS_TICKET_REDEEMER",
           "service": "uts-local",
           "entrypoint": "TicketRedeemer",
           "props": { "caller": "cloud-agent-next" },
+        },
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "cloud-agent-next-dev" },
         },
       ],
       "secrets_store_secrets": [
@@ -611,6 +652,7 @@
             "max_batch_size": 5,
             // Keep aligned with CALLBACK_DELIVERY_MAX_ATTEMPTS = initial attempt + 4 redeliveries.
             "max_retries": 4,
+            "dead_letter_queue": "cloud-agent-next-callback-queue-dlq-dev",
           },
           {
             "queue": "cloud-agent-next-report-queue-dev",
@@ -619,6 +661,13 @@
           },
         ],
       },
+      "ratelimits": [
+        {
+          "name": "CONTROL_LOG_LIMITER",
+          "namespace_id": "1038",
+          "simple": { "limit": 120, "period": 60 },
+        },
+      ],
     },
   },
 }

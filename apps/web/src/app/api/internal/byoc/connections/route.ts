@@ -5,6 +5,7 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { byoc_connections } from '@kilocode/db/schema';
+import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { and, eq } from 'drizzle-orm';
@@ -13,14 +14,10 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
-const querySchema = z
-  .object({ provider: z.literal('aws-ec2'), credentialId: z.uuid().optional() })
-  .and(
-    z.union([
-      z.object({ organizationId: z.uuid(), userId: z.never().optional() }),
-      z.object({ organizationId: z.never().optional(), userId: z.string().min(1) }),
-    ])
-  );
+const querySchema = withAwsSetupOwner({
+  provider: z.literal('aws-ec2'),
+  credentialId: z.uuid().optional(),
+});
 const headers = { 'Cache-Control': 'no-store' };
 
 /** The route's legacy credential: the internal API secret in `x-internal-api-key` only. */

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES } from '@kilocode/session-ingest-contracts';
+import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
+import {
+  MAX_GIT_BRANCH_LENGTH,
+  MAX_GIT_URL_LENGTH,
+  MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES,
+  MAX_SESSION_STATUS_LENGTH,
+} from '@kilocode/session-ingest-contracts';
+import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
 
-import { SessionItemSchema } from './session-sync';
+import { SessionItemSchema, sessionCloseReasonSchema } from './session-sync';
 
 describe('SessionItemSchema agent_notification validation', () => {
   it('parses a valid agent_notification item', () => {
@@ -23,6 +30,15 @@ describe('SessionItemSchema agent_notification validation', () => {
       data: { id: 'note_big', message: 'x'.repeat(501) },
     });
     expect(result.success).toBe(false);
+  });
+
+  it('accepts a message exactly 500 characters', () => {
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'agent_notification',
+        data: { id: 'note_max', message: 'x'.repeat(500) },
+      }).success
+    ).toBe(true);
   });
 
   it('rejects an empty message', () => {
@@ -177,6 +193,15 @@ describe('SessionItemSchema session_pr_link validation', () => {
       }).success
     ).toBe(false);
   });
+
+  it('accepts a prNumber at the PostgreSQL int4 upper bound', () => {
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'session_pr_link',
+        data: { platform: 'github', prUrl: 'https://x', prNumber: 2_147_483_647 },
+      }).success
+    ).toBe(true);
+  });
 });
 
 describe('SessionItemSchema session_status validation', () => {
@@ -279,29 +304,29 @@ describe('SessionItemSchema session_status validation', () => {
     });
   });
 
-  // A status label is a short token; the length bound keeps the value set open while
-  // stopping one field from dominating the item (and its RPC projection).
-  it('accepts an unknown status label at the length bound', () => {
-    const status = 'x'.repeat(256);
+  // A status label is a short token; the shared length bound keeps the value set
+  // open while stopping one field from dominating the item (and its RPC projection).
+  it('accepts an unknown status label at the shared length bound', () => {
+    const status = 'x'.repeat(MAX_SESSION_STATUS_LENGTH);
     expect(SessionItemSchema.safeParse({ type: 'session_status', data: { status } }).success).toBe(
       true
     );
   });
 
-  it('rejects a status label past the length bound', () => {
+  it('rejects a status label past the shared length bound', () => {
     expect(
       SessionItemSchema.safeParse({
         type: 'session_status',
-        data: { status: 'x'.repeat(257) },
+        data: { status: 'x'.repeat(MAX_SESSION_STATUS_LENGTH + 1) },
       }).success
     ).toBe(false);
   });
 
-  it('rejects a previous status past the length bound', () => {
+  it('rejects a previous status past the shared length bound', () => {
     expect(
       SessionItemSchema.safeParse({
         type: 'session_status',
-        data: { status: 'idle', previousStatus: 'x'.repeat(257) },
+        data: { status: 'idle', previousStatus: 'x'.repeat(MAX_SESSION_STATUS_LENGTH + 1) },
       }).success
     ).toBe(false);
   });
@@ -328,6 +353,20 @@ describe('SessionItemSchema kilo_meta validation', () => {
       },
     };
     expect(SessionItemSchema.parse(item)).toEqual(item);
+  });
+
+  it('shortens over-limit git metadata without leaving a lone surrogate', () => {
+    const gitUrl = `${'u'.repeat(MAX_GIT_URL_LENGTH - 1)}😀`;
+    const gitBranch = `${'b'.repeat(MAX_GIT_BRANCH_LENGTH - 1)}😀`;
+    const parsed = SessionItemSchema.parse({
+      type: 'kilo_meta',
+      data: { platform: 'cli', gitUrl, gitBranch },
+    });
+    expect(parsed.type).toBe('kilo_meta');
+    if (parsed.type === 'kilo_meta') {
+      expect(parsed.data.gitUrl).toBe('u'.repeat(MAX_GIT_URL_LENGTH - 1));
+      expect(parsed.data.gitBranch).toBe('b'.repeat(MAX_GIT_BRANCH_LENGTH - 1));
+    }
   });
 
   it('accepts a platform label at the length bound', () => {
@@ -477,5 +516,43 @@ describe('SessionItemSchema identity segments', () => {
         data: { id: 'message', messageID: 'msg_42' },
       }).success
     ).toBe(true);
+  });
+});
+
+describe('SessionItemSchema session_close validation', () => {
+  it('derives its close reasons from the canonical DB tuple', () => {
+    expect(sessionCloseReasonSchema.options).toEqual(SESSION_CLOSED_TURN_REASONS);
+  });
+
+  it.each(['completed', 'error', 'interrupted', 'superseded'] as const)(
+    'accepts the %s canonical close reason',
+    reason => {
+      expect(SessionItemSchema.safeParse({ type: 'session_close', data: { reason } }).success).toBe(
+        true
+      );
+    }
+  );
+
+  it('rejects a close reason the producer cannot report', () => {
+    expect(
+      SessionItemSchema.safeParse({ type: 'session_close', data: { reason: 'cancelled' } }).success
+    ).toBe(false);
+  });
+});
+
+describe('SessionItemSchema model validation', () => {
+  it('accepts a model id up to MAX_SESSION_MODEL_ID_LENGTH and rejects longer ids', () => {
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'model',
+        data: [{ id: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH) }],
+      }).success
+    ).toBe(true);
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'model',
+        data: [{ id: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH + 1) }],
+      }).success
+    ).toBe(false);
   });
 });

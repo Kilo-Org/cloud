@@ -1,9 +1,16 @@
+import {
+  WRAPPER_DISCONNECTED,
+  WRAPPER_NOT_CONNECTED,
+  WRAPPER_WRITE_FAILED,
+} from '@kilocode/app-shared/cloud-agent-error';
 import type { ControlPlaneRequestError } from '../../shared/control-plane-protocol.js';
 
-export const WRAPPER_NOT_CONNECTED = 'Wrapper is not connected';
-export const WRAPPER_WRITE_FAILED = 'Wrapper socket write failed';
-export const WRAPPER_DISCONNECTED = 'Wrapper disconnected';
-export const WRAPPER_REQUEST_TIMED_OUT = 'Wrapper request timed out';
+export {
+  WRAPPER_DISCONNECTED,
+  WRAPPER_NOT_CONNECTED,
+  WRAPPER_REQUEST_TIMED_OUT,
+  WRAPPER_WRITE_FAILED,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 export function classifyWrapperSocketLoss(error: ControlPlaneRequestError) {
   if (error.code !== 'not_ready') return undefined;

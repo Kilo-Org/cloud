@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { REMOTE_MCP_OAUTH_KEY } from '@/lib/storage-keys';
 
@@ -86,16 +87,16 @@ export async function readRemoteMcpOAuth(
 
 /**
  * Merges fields into this server's state. State saved for another URL is
- * replaced. The epoch check, the read and the write run in one synchronous
- * step after the disk read, so neither a concurrent write nor a sign-out can
- * land between them.
+ * replaced. The auth-transition check, the read and the write run in one
+ * synchronous step after the disk read, so neither a concurrent write nor a
+ * sign-out can land between them.
  */
 export async function writeRemoteMcpOAuth(
   owner: { readonly id: string; readonly url: string; readonly epoch: number },
   patch: Omit<Partial<RemoteMcpOAuthState>, 'url'>
 ): Promise<void> {
   await store.whenLoaded();
-  if (!isCurrentAuthEpoch(owner.epoch)) {
+  if (!isCurrentAuthEpoch(owner.epoch) || isSignOutActive()) {
     return;
   }
   const { id, url } = owner;
@@ -117,4 +118,9 @@ export async function forgetRemoteMcpOAuth(id: string): Promise<void> {
 /** Drops every server's state from memory and disk, which is what signing out does. */
 export function clearRemoteMcpOAuth(): void {
   store.clear();
+}
+
+/** Wait for the durable OAuth-state delete scheduled by clearRemoteMcpOAuth. */
+export async function waitForRemoteMcpOAuthClear(): Promise<void> {
+  await store.whenCleared();
 }

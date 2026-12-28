@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, describe, expect, test } from '@jest/globals';
 import { alias } from 'drizzle-orm/pg-core';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 
 import { POST } from './route';
@@ -91,9 +91,10 @@ async function expectOneCharge(payload: UsageRecordRequest) {
   expect(user?.microdollars_used).toBe(700);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   deliver.mockReset();
   deliver.mockResolvedValue({ delivered: true, status: 204 });
+  await db.delete(bouncer_usage_event_outbox).where(sql`true`);
 });
 afterEach(() => {
   jest.restoreAllMocks();
@@ -160,7 +161,7 @@ test('queue writer resolves opaque routing keys and bills replay once with indep
 });
 
 describe('usage writer post-commit Bouncer delivery', () => {
-  test('the writer delivers immediately with committed usage, balance and outbox visible', async () => {
+  test('the writer commits the outbox row and leaves delivery to the drainer without a request lifetime', async () => {
     const payload = await fixture();
     deliver.mockImplementation(async body => {
       // These independent pool queries cannot see an uncommitted usage transaction.
@@ -174,6 +175,11 @@ describe('usage writer post-commit Bouncer delivery', () => {
       status: 'recorded',
       result: { usageId: payload.core.id, newMicrodollarsUsed: 700 },
     });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending' });
+
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    expect(summary.delivered).toBe(1);
     expect(deliver).toHaveBeenCalledTimes(1);
     expect((await outboxRow(payload))?.status).toBe('delivered');
 
@@ -192,10 +198,15 @@ describe('usage writer post-commit Bouncer delivery', () => {
     });
 
     expect(await write(payload)).toMatchObject({ status: 'recorded' });
-    expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 1 });
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 0 });
     await expectOneCharge(payload);
 
     expect(await write(payload)).toMatchObject({ status: 'duplicate' });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 0 });
+
+    const retried = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    expect(retried.retried).toBe(1);
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 1 });
 
@@ -215,6 +226,11 @@ describe('usage writer post-commit Bouncer delivery', () => {
     const payload = await fixture();
     const results = await Promise.all([write(payload), write(payload)]);
     expect(results.map(result => result.status).sort()).toEqual(['duplicate', 'recorded']);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending' });
+
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    expect(summary.delivered).toBe(1);
     expect(deliver).toHaveBeenCalledTimes(1);
     expect((await outboxRow(payload))?.status).toBe('delivered');
     await expectOneCharge(payload);
@@ -235,6 +251,34 @@ describe('usage writer post-commit Bouncer delivery', () => {
     expect(
       await db.select().from(microdollar_usage).where(eq(microdollar_usage.id, payload.core.id))
     ).toHaveLength(0);
+  });
+
+  test('a database connection outage answers 503 without retrying or delivering', async () => {
+    const payload = await fixture();
+    const transaction = jest.spyOn(db, 'transaction').mockRejectedValue(
+      Object.assign(new Error('terminating connection due to administrator command'), {
+        code: '57P01',
+      })
+    );
+    const findExisting = jest.spyOn(db, 'select');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await POST(
+      new NextRequest('http://localhost/api/internal/usage/record', {
+        method: 'POST',
+        headers: { 'x-internal-api-key': internalApiSecret },
+        body: JSON.stringify(payload),
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('retry-after')).toBe('30');
+    await expect(response.json()).resolves.toEqual({ error: 'TEMPORARILY_UNAVAILABLE' });
+    expect(transaction).toHaveBeenCalledTimes(1);
+    // The redelivery lookup would hit the same unavailable database.
+    expect(findExisting).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toBeUndefined();
   });
 
   test('usage without a Bouncer outbox event performs no delivery', async () => {

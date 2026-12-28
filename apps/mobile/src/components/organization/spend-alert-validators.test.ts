@@ -88,6 +88,8 @@ describe('parseMultiplier', () => {
   });
 
   it('reports an inline error only while the multiplier is below 1x or above the cap', () => {
+    expect(multiplierError('0.9')).not.toBeNull();
+    expect(multiplierError('1')).toBeNull();
     expect(multiplierError('2')).toBeNull();
     expect(multiplierError('0.5')).not.toBeNull();
     expect(multiplierError('51')).not.toBeNull();

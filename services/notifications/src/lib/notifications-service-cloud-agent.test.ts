@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  NEEDS_INPUT_ATTENTION_KINDS,
   pushDataSchema,
   sendCloudAgentSessionNotificationInputSchema,
   sendSessionReadyNotificationInputSchema,
@@ -11,6 +12,7 @@ import {
 import {
   dispatchCloudAgentSessionPush,
   dispatchSessionReadyPush,
+  raiseIdForWaitingRow,
   type DispatchCloudAgentSessionPushDeps,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
@@ -545,6 +547,91 @@ describe('dispatchSessionReadyPush', () => {
   });
 });
 
+describe('preference read overlap and rejection safety', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockDispatchPush.mockResolvedValue({ kind: 'delivered', tokenCount: 1 });
+  });
+
+  it('starts the preference read before the session lookup settles', async () => {
+    let resolveSession!: (session: SessionRecord | null) => void;
+    let sessionSettled = false;
+    let prefsCalledWhileSessionPending = false;
+    const deps: DispatchCloudAgentSessionPushDeps = {
+      getSession: vi.fn(
+        () =>
+          new Promise<SessionRecord | null>(resolve => {
+            resolveSession = value => {
+              sessionSettled = true;
+              resolve(value);
+            };
+          })
+      ),
+      hasOrganizationAccess: vi.fn(async () => true),
+      readPreferences: vi.fn(async () => {
+        prefsCalledWhileSessionPending = !sessionSettled;
+        return ALL_ON;
+      }),
+      dispatchPush: mockDispatchPush,
+    };
+
+    const pending = dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps);
+
+    await Promise.resolve();
+    expect(deps.getSession).toHaveBeenCalledWith('user-1', 'ses_1');
+    expect(deps.readPreferences).toHaveBeenCalledWith('user-1');
+    expect(prefsCalledWhileSessionPending).toBe(true);
+
+    resolveSession({ title: 'Resolved title', organizationId: null, prUrl: null });
+    await expect(pending).resolves.toEqual({ dispatched: true });
+  });
+
+  it('does not leak an unhandled rejection when preferences fail before a missing session returns', async () => {
+    const deps = createDeps({ session: null, preferencesThrow: true });
+
+    await expect(
+      dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
+    ).resolves.toEqual({ dispatched: false, reason: 'missing_session' });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  it('does not leak an unhandled rejection when preferences fail before organization access returns false', async () => {
+    const deps = createDeps({
+      session: { organizationId: 'org-1' },
+      hasOrganizationAccess: false,
+      preferencesThrow: true,
+    });
+
+    await expect(
+      dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
+    ).resolves.toEqual({ dispatched: false, reason: 'missing_session' });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  it('propagates a session lookup failure without leaking a preference rejection', async () => {
+    const deps = createDeps({ preferencesThrow: true });
+    deps.getSession = vi.fn(async () => {
+      throw new Error('session lookup failed');
+    });
+
+    await expect(
+      dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
+    ).rejects.toThrow('session lookup failed');
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  it('fails closed with dispatch_failed when preferences reject after a valid session', async () => {
+    const deps = createDeps({ preferencesThrow: true });
+
+    await expect(
+      dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
+    ).resolves.toEqual({ dispatched: false, reason: 'dispatch_failed' });
+  });
+});
+
 describe('dispatchCloudAgentSessionPush per-category enforcement', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -910,6 +997,25 @@ describe('attention raise detail on push data', () => {
       cliSessionId: 'ses_1',
       category: 'status',
     });
+  });
+});
+
+describe('raiseIdForWaitingRow canonical waiting-status vocabulary', () => {
+  it('derives a raise id for every canonical needs-input attention kind', () => {
+    for (const kind of NEEDS_INPUT_ATTENTION_KINDS) {
+      expect(
+        raiseIdForWaitingRow({
+          status: kind,
+          statusUpdatedAt: '2026-09-18 21:00:00+00',
+        })
+      ).toBe('2026-09-18T21:00:00.000Z');
+    }
+  });
+
+  it('returns null for statuses outside the canonical attention kinds', () => {
+    expect(raiseIdForWaitingRow({ status: 'idle', statusUpdatedAt: new Date() })).toBeNull();
+    expect(raiseIdForWaitingRow({ status: 'busy', statusUpdatedAt: new Date() })).toBeNull();
+    expect(raiseIdForWaitingRow({ status: null, statusUpdatedAt: new Date() })).toBeNull();
   });
 });
 

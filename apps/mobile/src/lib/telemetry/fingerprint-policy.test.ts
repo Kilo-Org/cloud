@@ -19,6 +19,7 @@ import { reportAppError } from '@/lib/telemetry/app-error-reporting';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import {
   createNetworkErrorFetch,
+  flushPendingNetworkErrorReports,
   readTrpcResponseError,
   reportNetworkError,
   resetNetworkErrorReports,
@@ -190,6 +191,7 @@ describe('fingerprint policy', () => {
       });
 
       await wrapped('http://127.0.0.1:10416/api/trpc/session.list?batch=1');
+      await flushPendingNetworkErrorReports();
     };
 
     await report(400);

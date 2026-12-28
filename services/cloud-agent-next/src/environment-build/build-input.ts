@@ -23,16 +23,8 @@ export function buildInputMembers(record: BuildInputRecord): EnvironmentReferenc
   ];
 }
 
-/**
- * Only the AWS builder reads `egressPolicy`. Other targets omit it, so the
- * previous release's strict record schema still reads their builds after a
- * revert deploy.
- */
-function egressPolicyOf(
-  input: ProfileBuildInput,
-  target: EnvironmentBuildTarget
-): Pick<BuildInputRecord, 'egressPolicy'> {
-  if (target.provider !== 'aws-ec2') return {};
+/** Every target reads `egressPolicy`; omit it when the input left egress mode unspecified. */
+function egressPolicyOf(input: ProfileBuildInput): Pick<BuildInputRecord, 'egressPolicy'> {
   if (input.egressMode === undefined) return {};
   return {
     egressPolicy:
@@ -48,7 +40,7 @@ export function buildInputRecordOf(
   target: EnvironmentBuildTarget
 ): BuildInputRecord {
   const { reference, commands, plainVars } = input;
-  const policy = egressPolicyOf(input, target);
+  const policy = egressPolicyOf(input);
   if (reference.repositories !== undefined)
     return { reference, commands, plainVars, ...policy, target };
   if (input.repoFullName === undefined) throw new Error('A V1 build input has no repository path');

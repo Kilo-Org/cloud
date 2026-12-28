@@ -18,28 +18,25 @@ export type MagicLinkEmailError =
   (typeof MAGIC_LINK_EMAIL_ERRORS)[keyof typeof MAGIC_LINK_EMAIL_ERRORS];
 
 /**
- * Domain that is allowed to use + in email addresses for internal testing.
+ * Domains allowed to use + in email addresses for internal testing.
+ * `@kilocode.ai` enforces SAML SSO, so non-SSO synthetic E2E accounts use `@kilo.ai`.
  */
-const KILOCODE_DOMAIN = '@kilocode.ai';
+const INTERNAL_PLUS_DOMAINS = new Set(['@kilocode.ai', '@kilo.ai']);
 
 /**
- * Checks if an email is from the kilocode.ai domain.
- * Uses strict matching to ensure the domain is exactly @kilocode.ai,
- * not a subdomain or lookalike (e.g., @henkkilocode.ai).
+ * Checks if an email is from an internal Kilo domain.
+ * Uses strict matching to ensure the domain is exactly `@kilocode.ai` or `@kilo.ai`,
+ * not a subdomain or lookalike (e.g., `@henkkilocode.ai` or `@fakekilo.ai`).
  */
 function isKilocodeDomain(email: string): boolean {
   const atIndex = email.lastIndexOf('@');
   if (atIndex === -1) return false;
   const domain = email.slice(atIndex).toLowerCase();
-  return domain === KILOCODE_DOMAIN;
+  return INTERNAL_PLUS_DOMAINS.has(domain);
 }
 
 const emailFormatSchema = z.email();
 
-/**
- * The magic link signup rules, shared by `validateMagicLinkSignupEmail` and
- * `magicLinkSignupEmailSchema` so both enforce the same rule set.
- */
 const isSyntacticallyValid = (email: string): boolean => emailFormatSchema.safeParse(email).success;
 const isLowercase = (email: string): boolean => email === email.toLowerCase();
 const hasAllowedPlus = (email: string): boolean => !email.includes('+') || isKilocodeDomain(email);
@@ -65,12 +62,3 @@ export function validateMagicLinkSignupEmail(email: string): {
   }
   return { valid: true, error: null };
 }
-
-export const magicLinkSignupEmailSchema = z
-  .email({ message: 'Please enter a valid email address' })
-  .refine(isLowercase, {
-    message: 'Email address must be lowercase',
-  })
-  .refine(hasAllowedPlus, {
-    message: 'Email address cannot contain a + character',
-  });

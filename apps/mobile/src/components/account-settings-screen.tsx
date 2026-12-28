@@ -1,4 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
+import { randomUUID } from 'expo-crypto';
 import { type Href, useRouter } from 'expo-router';
 import {
   Ban,
@@ -10,6 +11,7 @@ import {
   Lock,
   Shield,
   Smartphone,
+  Terminal,
   UserRound,
 } from '@/components/ui/icons';
 import { type ReactNode } from 'react';
@@ -28,6 +30,7 @@ import { DirectionalLogOut } from '@/components/ui/directional-icons';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { attemptPushRegistrationReconciliation } from '@/lib/auth/push-registration-reconciliation';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { getResolvedLanguage, useLanguagePreference } from '@/lib/hooks/use-language-preference';
@@ -72,11 +75,12 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
 
   const signOutWeb = useMutation(
     trpc.user.signOutBrowserSessions.mutationOptions({
-      onSuccess: () => announcingToast.success(t('profile.signOutWeb.signedOut')),
+      onSuccess: () => {
+        announcingToast.success(t('profile.signOutWeb.signedOut'));
+      },
       onError: error => toast.error(error.message),
     })
   );
-
   let body: ReactNode = null;
   if (isLoading) {
     body = (
@@ -151,6 +155,23 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             }}
           />
         </SettingsTarget>
+        <SettingsTarget item={ACCOUNT_SETTINGS.personalAccessTokens}>
+          <ConfigureRow
+            icon={Terminal}
+            title={t(ACCOUNT_SETTINGS.personalAccessTokens.label)}
+            subtitle={t('profile.personalAccessTokens.rowSubtitle')}
+            subtitleNumberOfLines={2}
+            onPress={() => {
+              void openAppShellHandoff(
+                { page: 'personal-access-tokens' },
+                {
+                  label: t(ACCOUNT_SETTINGS.personalAccessTokens.label),
+                  retryOnError: true,
+                }
+              );
+            }}
+          />
+        </SettingsTarget>
         <SettingsTarget item={ACCOUNT_SETTINGS.providerKeys}>
           <ConfigureRow
             icon={Cpu}
@@ -214,7 +235,9 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
                 message: t('profile.signOutWeb.confirmMessage'),
                 confirmLabel: t('common.signOut'),
                 onConfirm: () => {
-                  signOutWeb.mutate(undefined);
+                  // Every fresh confirmation allocates its own attempt id so a new sign-out never
+                  // replays a prior failed-publication batch over sessions created in between.
+                  signOutWeb.mutate({ attemptId: randomUUID() });
                 },
               });
             }}

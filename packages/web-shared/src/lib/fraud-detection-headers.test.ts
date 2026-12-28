@@ -1,10 +1,14 @@
-import { describe, test, expect } from '@jest/globals';
+import { afterEach, describe, test, expect, jest } from '@jest/globals';
 import {
   EmptyFraudDetectionHeaders,
   getFraudDetectionHeaders,
 } from '@kilocode/web-shared/lib/fraud-detection-headers';
 
 describe('getFraudDetectionHeaders', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   test('returns null coordinates when both headers are absent', () => {
     const headers = getFraudDetectionHeaders(new Headers());
     expect(headers.http_x_vercel_ip_latitude).toBeNull();
@@ -63,6 +67,14 @@ describe('getFraudDetectionHeaders', () => {
     expect(headers.http_x_vercel_ip_country).toBe('US');
     expect(headers.http_x_vercel_ja4_digest).toBe('t13d1516h2_8daaf6152771_b186095e22b6');
     expect(headers.http_user_agent).toBe('test-agent/1.0');
+  });
+
+  test('records the address the platform observed over a client-supplied one', () => {
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL: '1' });
+    const headers = getFraudDetectionHeaders(
+      new Headers({ 'x-forwarded-for': '198.51.100.1', 'x-vercel-forwarded-for': '203.0.113.7' })
+    );
+    expect(headers.http_x_forwarded_for).toBe('203.0.113.7');
   });
 
   test('EmptyFraudDetectionHeaders holds null for both coordinates', () => {

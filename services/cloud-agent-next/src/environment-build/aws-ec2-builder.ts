@@ -1,4 +1,3 @@
-import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
@@ -7,6 +6,8 @@ import {
   awsStackProxyEgress,
   type AwsStackProxyEgressPolicy,
 } from '../aws-stack-proxy/egress-grants.js';
+import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import { isTransientAwsRequestError } from '../byoc/aws-errors.js';
 import { createAwsEc2RuntimeAccess } from '../byoc/aws-ec2-runtime.js';
 import { awsEc2Ref, createAwsEc2Lifecycle } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { createAwsEc2SnapshotCapture } from '../sandbox-control/aws-ec2-snapshot.js';
@@ -17,7 +18,11 @@ import {
 } from '../shared/environment-build-protocol.js';
 import type { Env } from '../types.js';
 import { readAwsBuildState } from './aws-build-state.js';
-import { BuilderRetryableError, BuilderStateInvalidError } from './builder-errors.js';
+import {
+  BuilderRetryableError,
+  BuilderStateInvalidError,
+  BuilderTargetMismatchError,
+} from './builder-errors.js';
 import type { BuilderLaunch } from './builder-provider.js';
 import type { BuilderLifecycleState } from './builder-state.js';
 import {
@@ -36,10 +41,7 @@ const RETRYABLE_START_REASONS: ReadonlySet<string> = new Set([
  * deadline. Setup reads reach this point already normalized to `ProviderLifecycleError`.
  */
 function awsBuilderStartFailure(error: unknown): unknown {
-  if (
-    error instanceof AwsRequestError &&
-    (error.status === 0 || error.status === 429 || error.status >= 500)
-  )
+  if (isTransientAwsRequestError(error))
     return new BuilderRetryableError('AWS builder request is temporarily unavailable');
   // A broker outage is not a build failure: the next tick retries once STS answers again.
   if (error instanceof SecretUnavailableError && error.retryable)
@@ -176,11 +178,11 @@ export function createAwsEc2BuilderLifecycle(
         throw new BuilderStateInvalidError();
       const { configuration, controller } = bind(allocation, state, assertActive, policy);
       try {
-        const config = await configuration();
-        await (await runtime(config)).verifyLaunch();
         const deadlineAt = Math.min(launch.deadlineAt, now() + 5 * 60_000);
-        const command = await downloadedStartup({
+        // R2 runtime startup preparation is independent of BYOC/AWS verification; overlap them.
+        const startup = downloadedStartup({
           env,
+          ctx,
           descriptor: env.RUNTIME_RELEASE_DESCRIPTOR,
           sandboxId: allocation.sandboxId,
           allocationId: allocation.allocationId,
@@ -188,6 +190,17 @@ export function createAwsEc2BuilderLifecycle(
           mainProcess: 'environment-builder',
           reportUrl: `${launch.runner.url}/startup-failure`,
         });
+        // Verification errors keep precedence; absorb a startup rejection until it is awaited.
+        void startup.catch(() => undefined);
+        const stored = await configuration();
+        const { config } = await (await runtime(stored)).verifyLaunch();
+        // The host AMI can change between preparation and launch; refuse a stale pinned base.
+        if (
+          awsEc2FilesystemBase(allocation.target.credentialId, config) !==
+          allocation.target.baseImage
+        )
+          throw new BuilderTargetMismatchError();
+        const command = await startup;
         assertActive();
         const ref = await controller.reserve(allocation.allocationId, undefined, config);
         await controller.launch(
@@ -242,7 +255,10 @@ export function createAwsEc2BuilderLifecycle(
     ) {
       const { controller, captures } = bind(allocation, state);
       const workspace = await controller.read();
-      if (workspace && (await controller.destroy(workspace.generation)) === 'pending')
+      if (
+        workspace &&
+        (await controller.destroy({ generation: workspace.generation })) === 'pending'
+      )
         return 'retryable' as const;
       const capture = readAwsBuildState(await state.get(), allocation).capture;
       if (capture && !publish && (await captures.discard(capture.id)) === 'pending')

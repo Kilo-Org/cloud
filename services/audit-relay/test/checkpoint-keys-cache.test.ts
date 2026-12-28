@@ -1,7 +1,7 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import worker, { ageCheckpointKeysCacheForTest, resetCheckpointKeysCacheForTest } from '../src';
-import { getSignerDOStub } from '../src/dos/SignerDO';
+import { SignerDO, getSignerDOStub, type CheckpointPublicKey } from '../src/dos/SignerDO';
 import { env } from './helpers';
 
 const URL = 'https://relay.test/.well-known/audit-checkpoint-keys.json';
@@ -60,6 +60,29 @@ it('serves a cached key set, shrinks max-age, and re-reads after the TTL', async
   const refreshed = await signerRequest();
   expect(await keysOf(refreshed)).toEqual({ keys: [ROTATED_KEY] });
   expect(refreshed.headers.get('cache-control')).toBe('public, max-age=60');
+});
+
+it('serves a concurrent cache miss even when the first signer read fails', async () => {
+  const started = Promise.withResolvers<void>();
+  const interrupted = Promise.withResolvers<CheckpointPublicKey[]>();
+  const read = vi
+    .spyOn(SignerDO.prototype, 'publicKeys')
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return interrupted.promise;
+    })
+    .mockResolvedValueOnce([KEY]);
+  try {
+    const first = signerRequest();
+    const settled = Promise.allSettled([first]);
+    await started.promise;
+    const second = signerRequest();
+    interrupted.reject(new Error('signer request interrupted'));
+    expect(await keysOf(await second)).toEqual({ keys: [KEY] });
+    await settled;
+  } finally {
+    read.mockRestore();
+  }
 });
 
 it('does not cache a failed read', async () => {

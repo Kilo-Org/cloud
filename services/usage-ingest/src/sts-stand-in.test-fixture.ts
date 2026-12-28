@@ -7,6 +7,7 @@ import { unstable_startWorker } from 'wrangler';
 
 /** The prefix of every token the stand-in issues; never a real credential. */
 export const STS_STAND_IN_TOKEN = 'sts-stand-in-token';
+export const STS_STAND_IN_BROKER_KEY = 'synthetic-usage-ingest-runtime-broker-key';
 
 /**
  * The opaque token the stand-in issues for one requested audience and scope. It records the
@@ -23,10 +24,10 @@ export function stsStandInToken(audience: string, scope: string): string {
  * `SecretsBroker` issues `stsStandInToken(audience, scope)`, which the queue writer's own STS token
  * client accepts as its mint.
  */
-export function stsStandIn(env?: string) {
+export function stsStandIn() {
   return {
     config: {
-      name: env === 'staging' ? 'sts-staging' : 'sts',
+      name: 'sts',
       main: fileURLToPath(new URL('./sts-stand-in.runtime-fixture.ts', import.meta.url).href),
       compatibility_date: '2026-09-18',
       vars: { STAND_IN_TOKEN: STS_STAND_IN_TOKEN },

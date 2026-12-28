@@ -1,6 +1,16 @@
 import type { ChatEvent, ChatEventVersion } from './normalizer';
+import type { PreparationAttempt } from './preparation-step';
 import { messageUpdatedDataSchema } from './schemas';
-import type { SessionSnapshot, SessionSnapshotPage, SessionSnapshotPageOutcome } from './types';
+import type {
+  KiloSessionId,
+  KiloSdkMessageHistory,
+  KiloSdkMessageHistoryPage,
+  SessionGoal,
+  SessionInfo,
+  SessionSnapshot,
+  SessionSnapshotPage,
+  SessionSnapshotPageOutcome,
+} from './types';
 import { partSettledAt } from './part-utils';
 import type { TransportSink } from './transport';
 
@@ -66,9 +76,13 @@ export function replaySnapshotPage(
   page: SessionSnapshotPage,
   version?: ChatEventVersion
 ): void {
-  sink.onServiceEvent({ type: 'session.created', info: page.info });
+  const replay = () => {
+    sink.onServiceEvent({ type: 'session.created', info: page.info });
 
-  replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+    replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+  };
+  if (sink.batch) sink.batch(replay);
+  else replay();
 }
 
 export function replaySnapshot(sink: TransportSink, snapshot: SessionSnapshot): void {
@@ -104,6 +118,84 @@ export function isSessionSnapshotFailure(value: unknown): value is SessionSnapsh
     typeof message === 'string' &&
     (kind === 'retryable_failure' || kind === 'too_large' || kind === 'invalid_data')
   );
+}
+
+/**
+ * The `cliSessionsV2.getSessionMessagesPage` payload a client received: the
+ * bounded history plus the session metadata and stream state returned beside
+ * it. Older servers omit the optional fields, so every one is read structurally.
+ */
+export type SessionMessagesPageResult = {
+  kiloSessionId: string;
+  history: KiloSdkMessageHistory | null;
+  sessionGoal?: SessionGoal | null;
+  watermarkEventId?: number | null;
+  preparationAttempts?: readonly PreparationAttempt[] | null;
+};
+
+function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessageHistoryPage {
+  return 'messages' in history && Array.isArray(history.messages);
+}
+
+/**
+ * Map the server's messages page payload into the SDK's snapshot-page outcome.
+ * This is the one mapping all clients use, so fields added to the server page
+ * (goal, watermark, preparation rows) cannot drift between mobile, web, and
+ * the extension.
+ *
+ * Typed history failures pass through verbatim. `pinSessionId` rewrites the
+ * page and replay row session ids to the requested session, for clients whose
+ * transcript filter matches on the requested id.
+ */
+export function sessionSnapshotPageOutcomeFromMessagesPage(
+  result: SessionMessagesPageResult,
+  options: { pinSessionId?: KiloSessionId } = {}
+): SessionSnapshotPageOutcome {
+  const { pinSessionId } = options;
+  const history = result.history;
+  if (history !== null && !isHistoryPage(history)) {
+    return history;
+  }
+
+  const info: SessionInfo = {
+    id: result.kiloSessionId,
+    ...(result.sessionGoal ? { goal: result.sessionGoal } : {}),
+  };
+  const preparationAttempts = Array.isArray(result.preparationAttempts)
+    ? result.preparationAttempts
+    : [];
+  const pageExtras = {
+    ...(result.watermarkEventId != null ? { watermarkEventId: result.watermarkEventId } : {}),
+    ...(preparationAttempts.length > 0 ? { preparationAttempts } : {}),
+  };
+  const page: SessionSnapshotPage & { kind: 'success' } =
+    history === null
+      ? {
+          kind: 'success',
+          info,
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+          ...pageExtras,
+        }
+      : {
+          kind: 'success',
+          info,
+          messages: history.messages as SessionSnapshotPage['messages'],
+          nextCursor: history.nextCursor,
+          omittedItemCount: history.omittedItemCount,
+          ...pageExtras,
+        };
+
+  if (pinSessionId === undefined) return page;
+  return {
+    ...page,
+    info: { ...page.info, id: pinSessionId },
+    messages: page.messages.map(message => ({
+      info: { ...message.info, sessionID: pinSessionId },
+      parts: message.parts.map(part => ({ ...part, sessionID: pinSessionId })),
+    })),
+  };
 }
 
 export function sessionSnapshotFailureMessage(

@@ -1,8 +1,10 @@
 import 'server-only';
-import { and, asc, eq, ilike, isNull, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, ilike, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
+import { unblockedAccountSql } from '@kilocode/db';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -13,6 +15,16 @@ import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 export const ORGANIZATION_MEMBER_SEARCH_LIMIT = 10;
 
 export const OrganizationMemberSearchQuerySchema = z.string().trim().min(2).max(100);
+
+const EXACT_EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
+
+export const OrganizationMemberSearchEmailSchema = z
+  .string()
+  .trim()
+  .min(3)
+  .max(254)
+  .transform(value => getDeliveredEmailAddress(value))
+  .refine(value => EXACT_EMAIL_RE.test(value), { message: 'Invalid email address' });
 
 /**
  * What a member search reveals about a person. Email, role, usage and
@@ -25,10 +37,10 @@ export type OrganizationMemberMatch = {
   image_url: string | null;
 };
 
-export type OrganizationMemberLookup = { query: string } | { memberId: string };
+export type OrganizationMemberLookup = { query: string } | { email: string } | { memberId: string };
 
 /** Not blocked in either column, matching `isBlockedAccount`. */
-const isUnblocked = and(isNull(kilocode_users.blocked_at), isNull(kilocode_users.blocked_reason));
+const isUnblocked = unblockedAccountSql();
 
 const isActivePerson = and(eq(kilocode_users.is_bot, false), isUnblocked);
 
@@ -43,12 +55,20 @@ const hasSearchableName = and(
   notLike(kilocode_users.google_user_name, '%＠%')
 );
 
-/** Case-insensitive prefix on any space-separated word of the name. */
+/**
+ * Case-insensitive prefix on any word of the name (start of string or after
+ * space, dot, hyphen, or underscore). Emails are excluded by
+ * `hasSearchableName`, so matching after `.`, `-`, or `_` only helps dotted or
+ * hyphenated names/handles without exposing email addresses.
+ */
 function nameHasWordStartingWith(query: string): SQL | undefined {
   const prefix = escapeLikePattern(query);
   return or(
     ilike(kilocode_users.google_user_name, `${prefix}%`),
-    ilike(kilocode_users.google_user_name, `% ${prefix}%`)
+    ilike(kilocode_users.google_user_name, `% ${prefix}%`),
+    ilike(kilocode_users.google_user_name, `%.${prefix}%`),
+    ilike(kilocode_users.google_user_name, `%-${prefix}%`),
+    ilike(kilocode_users.google_user_name, `%\\_${prefix}%`)
   );
 }
 
@@ -59,7 +79,10 @@ function nameHasWordStartingWith(query: string): SQL | undefined {
  * Deliberately stricter than `organizationMemberProcedure`: a Kilo admin, or an
  * owner of a parent organization, gets no search through elevation.
  */
-async function isDirectMember(userId: string, organizationId: string): Promise<boolean> {
+export async function isDirectOrganizationMember(
+  userId: string,
+  organizationId: string
+): Promise<boolean> {
   const [row] = await db
     .select({ id: organization_memberships.id })
     .from(organization_memberships)
@@ -82,40 +105,52 @@ async function isDirectMember(userId: string, organizationId: string): Promise<b
  * Active direct members of `organizationId` matching `lookup`, at most
  * {@link ORGANIZATION_MEMBER_SEARCH_LIMIT}, or null when `searcherId` may not
  * search it. A `query` must already satisfy
- * {@link OrganizationMemberSearchQuerySchema}. A `memberId` lookup answers with
- * that one person or nobody, under the same filters as a search, so a
- * person who never shows up in a search can't be resolved either.
+ * {@link OrganizationMemberSearchQuerySchema}, and an `email` must already
+ * satisfy {@link OrganizationMemberSearchEmailSchema} (exact case-insensitive
+ * match within `organizationId`). A `memberId` lookup answers with that one
+ * person or nobody, under the same filters as a search, so a person who never
+ * shows up in a search can't be resolved either.
  */
 export async function findOrganizationMembers(
   searcherId: string,
   organizationId: string,
   lookup: OrganizationMemberLookup
 ): Promise<OrganizationMemberMatch[] | null> {
-  if (!(await isDirectMember(searcherId, organizationId))) return null;
-
   const matches =
     'query' in lookup
       ? nameHasWordStartingWith(lookup.query)
-      : eq(kilocode_users.id, lookup.memberId);
+      : 'email' in lookup
+        ? eq(
+            sql`lower(${kilocode_users.google_user_email})`,
+            getDeliveredEmailAddress(lookup.email)
+          )
+        : eq(kilocode_users.id, lookup.memberId);
 
-  const rows = await db
-    .select({
-      id: kilocode_users.id,
-      name: kilocode_users.google_user_name,
-      image_url: kilocode_users.google_user_image_url,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        isActivePerson,
-        hasSearchableName,
-        matches
+  const [membership, rows] = await Promise.allSettled([
+    isDirectOrganizationMember(searcherId, organizationId),
+    db
+      .select({
+        id: kilocode_users.id,
+        name: kilocode_users.google_user_name,
+        image_url: kilocode_users.google_user_image_url,
+      })
+      .from(organization_memberships)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          isActivePerson,
+          hasSearchableName,
+          matches
+        )
       )
-    )
-    .orderBy(asc(kilocode_users.google_user_name), asc(kilocode_users.id))
-    .limit(ORGANIZATION_MEMBER_SEARCH_LIMIT);
+      .orderBy(asc(kilocode_users.google_user_name), asc(kilocode_users.id))
+      .limit(ORGANIZATION_MEMBER_SEARCH_LIMIT),
+  ]);
 
-  return rows.map(row => ({ ...row, image_url: validHttpsImageUrl(row.image_url) }));
+  if (membership.status === 'rejected') throw membership.reason;
+  if (!membership.value) return null;
+  if (rows.status === 'rejected') throw rows.reason;
+
+  return rows.value.map(row => ({ ...row, image_url: validHttpsImageUrl(row.image_url) }));
 }

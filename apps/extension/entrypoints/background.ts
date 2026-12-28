@@ -1,24 +1,33 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
-import { z } from 'zod';
+import { ACCOUNT_STORES_LOCK, readOwner } from '@/src/shared/account-lifecycle';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
-import { savePendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import {
+  memoryWriteScopeForSubject,
+  savePendingAgentMemoryDraft,
+} from '@/src/shared/agent-memories-storage';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import type { DownloadHold } from '@/src/shared/browser-download-hold';
 import type { DownloadHoldPermissionsApi } from '@/src/shared/browser-download-hold-listener';
+import { createStorageSessionResponseInterceptPersistence } from '@/src/shared/browser-download-intercept-state';
 import { createBrowserRuntime } from '@/src/shared/browser-runtime';
 import type { BrowserDownloadsApi, BrowserRuntime } from '@/src/shared/browser-runtime';
-import {
-  createBrowserTabGroupController,
-  createStorageSessionTabGroupPersistence,
-} from '@/src/shared/browser-tab-groups';
+import { createBrowserTabGroupController } from '@/src/shared/browser-tab-groups';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import {
   createStorageSessionLeasePersistence,
   createTabLeaseRegistry,
 } from '@/src/shared/browser-tab-leases';
+import { resolveExtensionApi } from '@/src/shared/extension-global-api';
+import type { ExtensionGlobalScope } from '@/src/shared/extension-global-api';
+import { isTrustedExtensionSender } from '@/src/shared/extension-sender';
 import { createRuntimeBrowserBridge } from '@/src/shared/local-agents/browser-bridge';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from '@/src/shared/local-agents/host';
+import {
+  createLocalAgentControllerRegistry,
+  createRegistryTabGroupPersistence,
+} from '@/src/shared/local-agents/registry';
+import type { LocalAgentStorageArea } from '@/src/shared/local-agents/storage';
 import {
   ADD_TO_MEMORY_MENU_ID,
   enableActionClickSidePanel,
@@ -38,15 +47,11 @@ import {
   DISPOSE_BROWSER_CALLER_MESSAGE,
   EVAL_TAB_MESSAGE,
   LIST_INSPECTABLE_TABS_MESSAGE,
-  PAGE_SNAPSHOT_MESSAGE,
   RELEASE_BROWSER_CALLER_MESSAGE,
-  VIEWPORT_SCREENSHOT_MESSAGE,
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
   discoverWebMcpToolsInTab,
   executeWebMcpToolInTab,
-  getPageSnapshotInTabWithScripting,
-  getViewportScreenshotWithTabsApi,
   isTabDebuggerRequest,
   listInspectableTabs,
   listInspectableTabsWithTabsApi,
@@ -58,11 +63,13 @@ import type {
   TabDebuggerRequest,
   TabDebuggerResponse,
 } from '@/src/shared/tab-debugger';
-import { webMcpDispatchHooks } from '@/src/shared/web-mcp-tools';
 
 interface ChromeRuntimeApi {
   readonly id?: string;
   readonly onInstalled?: {
+    readonly addListener: (listener: () => void) => void;
+  };
+  readonly onSuspend?: {
     readonly addListener: (listener: () => void) => void;
   };
   readonly onMessage?: {
@@ -76,68 +83,39 @@ interface ChromeRuntimeApi {
   };
 }
 
+export interface BackgroundExtensionApis {
+  contextMenus?: NativeContextMenusApi;
+  debugger?: ChromeDebuggerApi;
+  downloads?: BrowserDownloadsApi;
+  permissions?: DownloadHoldPermissionsApi;
+  runtime?: ChromeRuntimeApi & { getURL?: (path: string) => string };
+  scripting?: BrowserScriptingApi;
+  sidePanel?: Parameters<typeof enableActionClickSidePanel>[0] & NativeSidePanelOpenApi;
+  sidebarAction?: NativeSidebarActionApi;
+  tabGroups?: BrowserTabGroupsApi;
+  tabs?: NativeTabsApi;
+}
+
+const extensionScope = globalThis as typeof globalThis & {
+  browser?: BackgroundExtensionApis;
+  chrome?: BackgroundExtensionApis;
+};
+
 /*
  * The download hold, built while this worker's module is evaluated: `onDeterminingFilename`
  * only reaches an extension that was listening when the browser created the download, so the
  * listener cannot wait for `defineBackground` to run or for the first message.
  */
-const readChrome = (
-  globalThis as typeof globalThis & {
-    chrome?: {
-      downloads?: BrowserDownloadsApi;
-      permissions?: DownloadHoldPermissionsApi;
-      runtime?: { getURL?: (path: string) => string };
-    };
-  }
-).chrome;
-
 const profileDownloadHold = startDownloadHold({
-  downloads: () => readChrome?.downloads,
+  // Resolved per call so the global is read consistently with the rest of the worker.
+  downloads: () => resolveExtensionApi(extensionScope, 'downloads'),
   // `chrome-extension://` on Chrome, `moz-extension://` on Firefox: the one signal that separates a browser that
   // Raises `onDeterminingFilename` from one that never can, before the optional permission decides anything.
-  extensionOrigin: () => readChrome?.runtime?.getURL?.(''),
-  permissions: () => readChrome?.permissions,
+  extensionOrigin: () => resolveExtensionApi(extensionScope, 'runtime')?.getURL?.(''),
+  permissions: () => resolveExtensionApi(extensionScope, 'permissions'),
   // `storage` is the whole area multiplexer; the record's key selects `session:`.
   sessionStorage: () => storage,
 });
-
-/*
- * Trust boundary for the eval/debugger message path. Today only the extension's own pages (the
- * side panel) can reach this listener — there is no externally_connectable and no content script.
- * Accept only same-extension senders whose origin is an extension page, so adding a content script
- * later can't silently widen access to the dangerous eval path: a content script shares the
- * extension `id` but reports the host page's web origin, while an extension page reports an
- * extension-scheme origin (`chrome-extension://` on Chrome, `moz-extension://` on Firefox).
- */
-const extensionSchemeSchema = z
-  .string()
-  .refine(value => value.startsWith('chrome-extension://') || value.startsWith('moz-extension://'));
-
-const isExtensionScheme = (value: unknown): boolean =>
-  extensionSchemeSchema.safeParse(value).success;
-
-const extensionSenderSchema = z.object({
-  id: z.string().optional(),
-  origin: z.unknown().optional(),
-  url: z.unknown().optional(),
-});
-
-const isTrustedExtensionSender = (sender: unknown, runtimeId: string | undefined): boolean => {
-  if (runtimeId === undefined) {
-    return false;
-  }
-
-  const parsed = extensionSenderSchema.safeParse(sender);
-
-  if (!parsed.success) {
-    return false;
-  }
-
-  const { id, origin, url } = parsed.data;
-
-  // Same-extension is already pinned by `id === runtimeId`, so origin only separates an extension page from a content script.
-  return id === runtimeId && (isExtensionScheme(origin) || isExtensionScheme(url));
-};
 
 /*
  * One browser runtime per tabs API — in the browser, the one `chrome.tabs`
@@ -151,17 +129,24 @@ const browserRuntimes = new WeakMap<BrowserTabsApi, BrowserRuntime>();
 // One onRemoved listener per tabs API, wired lazily on the first message; the WeakSet keeps a second registration a no-op.
 const runtimeCleanupWiredTabsApis = new WeakSet<BrowserTabsApi>();
 
+const localAgentStorage: LocalAgentStorageArea = {
+  getItem: key => storage.getItem(key),
+  removeItem: key => storage.removeItem(key),
+  setItem: (key, value) => storage.setItem(key, value),
+};
+
+// One shared registry persists session rows and their tab groups for the host and runtime.
+const localAgentRegistry = createLocalAgentControllerRegistry({
+  createHandle: () => crypto.randomUUID(),
+  now: () => Date.now(),
+  storage: localAgentStorage,
+});
+
 /** `chrome.tabs.group` is the one tab-group call that lives on the tabs API; the rest are `chrome.tabGroups`. */
 type NativeTabsApi = BrowserTabsApi & Pick<BrowserTabGroupsApi, 'group'>;
 
-export const getBrowserRuntime = ({
-  debuggerApi,
-  downloadHold: hold,
-  downloadsApi,
-  scriptingApi,
-  tabGroupsApi,
-  tabsApi,
-}: {
+/** Every dependency of a cached browser runtime; the tabs API keys the one runtime per browser. */
+export interface BrowserRuntimeDependencies {
   readonly debuggerApi: ChromeDebuggerApi | undefined;
   /** The hold that decides a download before its file exists; absent on Firefox, which has no such event. */
   readonly downloadHold?: DownloadHold | undefined;
@@ -171,7 +156,40 @@ export const getBrowserRuntime = ({
   /** Absent on Firefox or without the `tabGroups` permission: sessions track their tabs by id. */
   readonly tabGroupsApi?: BrowserTabGroupsApi | undefined;
   readonly tabsApi: NativeTabsApi;
-}): BrowserRuntime => {
+}
+
+/** The runtime dependencies resolved from the extension globals; the tabs API is absent without a browser. */
+export interface BackgroundBrowserRuntimeDependencies extends Omit<
+  BrowserRuntimeDependencies,
+  'tabsApi'
+> {
+  readonly tabsApi: NativeTabsApi | undefined;
+}
+
+/**
+ * The one way background code assembles browser runtime dependencies: browser-first with chrome
+ * fallback per namespace, `downloads` resolved per call, and the profile hold omitted when absent.
+ */
+export const resolveBackgroundBrowserRuntimeDependencies = (
+  scope: ExtensionGlobalScope<BackgroundExtensionApis>,
+  downloadHold: DownloadHold | undefined
+): BackgroundBrowserRuntimeDependencies => ({
+  debuggerApi: resolveExtensionApi(scope, 'debugger'),
+  ...(downloadHold === undefined ? {} : { downloadHold }),
+  downloadsApi: () => resolveExtensionApi(scope, 'downloads'),
+  scriptingApi: resolveExtensionApi(scope, 'scripting'),
+  tabGroupsApi: resolveExtensionApi(scope, 'tabGroups'),
+  tabsApi: resolveExtensionApi(scope, 'tabs'),
+});
+
+export const getBrowserRuntime = ({
+  debuggerApi,
+  downloadHold: hold,
+  downloadsApi,
+  scriptingApi,
+  tabGroupsApi,
+  tabsApi,
+}: BrowserRuntimeDependencies): BrowserRuntime => {
   const existing = browserRuntimes.get(tabsApi);
 
   if (existing !== undefined) {
@@ -185,6 +203,7 @@ export const getBrowserRuntime = ({
     leases: createTabLeaseRegistry({
       persistence: createStorageSessionLeasePersistence(storage),
     }),
+    responseInterceptPersistence: createStorageSessionResponseInterceptPersistence(storage),
     scriptingApi,
     // Every session gets its group `Kilo · <title>`; an ended one collapses, greys and stays adoptable (D12).
     // `tabs.group` lives on the tabs API and the rest of the group surface on `chrome.tabGroups`.
@@ -195,6 +214,9 @@ export const getBrowserRuntime = ({
           ? { tabQuery: query => tabsApi.query(query) }
           : {
               ...(tabsApi.group === undefined ? {} : { group: tabsApi.group.bind(tabsApi) }),
+              ...(tabGroupsApi.get === undefined
+                ? {}
+                : { get: groupId => tabGroupsApi.get?.(groupId) }),
               tabGroupOf: async tabId => {
                 const tab = await tabsApi.get?.(tabId);
 
@@ -209,7 +231,7 @@ export const getBrowserRuntime = ({
                     },
                   }),
             },
-      persistence: createStorageSessionTabGroupPersistence(storage),
+      persistence: createRegistryTabGroupPersistence(localAgentRegistry),
     }),
     tabsApi,
   });
@@ -220,6 +242,18 @@ export const getBrowserRuntime = ({
     runtimeCleanupWiredTabsApis.add(tabsApi);
     tabsApi.onRemoved?.addListener(tabId => {
       void runtime.disposeTab(tabId);
+    });
+    // A tab leaving its Kilo group (ungrouped or moved elsewhere) loses the session's access to it.
+    tabsApi.onUpdated?.addListener((tabId, changeInfo) => {
+      if (changeInfo.groupId !== undefined) {
+        void runtime.noteTabGroupUpdated(tabId, changeInfo.groupId);
+      }
+    });
+    // Dissolving a Kilo tab group revokes every tab in the session and clears its stale group id.
+    tabGroupsApi?.onRemoved?.addListener(group => {
+      if (group.id !== undefined) {
+        void runtime.noteTabGroupRemoved(group.id);
+      }
     });
     // A tab opened from a tab in a session's group joins that session (D9).
     tabsApi.onCreated?.addListener(tab => {
@@ -233,35 +267,18 @@ export const getBrowserRuntime = ({
 };
 
 export const handleTabDebuggerRequest = async ({
-  debuggerApi,
-  downloadHold,
-  downloadsApi,
   request,
-  scriptingApi,
-  tabGroupsApi,
-  tabsApi,
-}: {
-  debuggerApi: ChromeDebuggerApi | undefined;
-  /** The one hold of the profile: passed here so the panel's first message cannot cache a runtime without it. */
-  downloadHold?: DownloadHold | undefined;
-  downloadsApi?: (() => BrowserDownloadsApi | undefined) | undefined;
+  ...dependencies
+}: BackgroundBrowserRuntimeDependencies & {
   request: TabDebuggerRequest;
-  scriptingApi: BrowserScriptingApi | undefined;
-  tabGroupsApi?: BrowserTabGroupsApi | undefined;
-  tabsApi: NativeTabsApi | undefined;
 }): Promise<TabDebuggerResponse> => {
+  const { debuggerApi, scriptingApi, tabsApi } = dependencies;
+
   // One runtime per tabs API, and the same tab-group surface for the panel and the agent bridge. The hold goes in
   // On both paths: the cache is keyed by the tabs API alone, so a panel message that created the runtime without it
   // Would leave the agent bridge reusing a runtime whose guard can only cancel a file after it starts.
   const runtimeFor = (tabs: NativeTabsApi): BrowserRuntime =>
-    getBrowserRuntime({
-      debuggerApi,
-      ...(downloadHold === undefined ? {} : { downloadHold }),
-      downloadsApi,
-      scriptingApi,
-      tabGroupsApi,
-      tabsApi: tabs,
-    });
+    getBrowserRuntime({ ...dependencies, tabsApi: tabs });
 
   try {
     if (request.type === LIST_INSPECTABLE_TABS_MESSAGE) {
@@ -284,39 +301,6 @@ export const handleTabDebuggerRequest = async ({
       return { error: 'Tab listing API is unavailable.', ok: false };
     }
 
-    if (request.type === PAGE_SNAPSHOT_MESSAGE) {
-      if (scriptingApi) {
-        return {
-          ok: true,
-          result: await getPageSnapshotInTabWithScripting({
-            scriptingApi,
-            tabId: request.tabId,
-            ...(request.query === undefined ? {} : { query: request.query }),
-            ...(request.textStart === undefined ? {} : { textStart: request.textStart }),
-            ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
-          }),
-          type: PAGE_SNAPSHOT_MESSAGE,
-        };
-      }
-
-      return { error: 'Page snapshot API is unavailable.', ok: false };
-    }
-
-    if (request.type === VIEWPORT_SCREENSHOT_MESSAGE) {
-      if (tabsApi) {
-        return {
-          ok: true,
-          result: await getViewportScreenshotWithTabsApi({
-            tabId: request.tabId,
-            tabsApi,
-          }),
-          type: VIEWPORT_SCREENSHOT_MESSAGE,
-        };
-      }
-
-      return { error: 'Viewport screenshot API is unavailable.', ok: false };
-    }
-
     if (request.type === WEB_MCP_DISCOVER_MESSAGE) {
       if (scriptingApi) {
         return {
@@ -324,6 +308,7 @@ export const handleTabDebuggerRequest = async ({
           result: await discoverWebMcpToolsInTab({
             scriptingApi,
             tabId: request.tabId,
+            tabsApi,
           }),
           type: WEB_MCP_DISCOVER_MESSAGE,
         };
@@ -363,6 +348,7 @@ export const handleTabDebuggerRequest = async ({
         result: await runtime.evalInTab({
           caller: request.caller,
           code: request.code,
+          expectedOrigin: request.expectedOrigin,
           tabId: request.tabId,
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
         }),
@@ -400,10 +386,14 @@ export const handleTabDebuggerRequest = async ({
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
       const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
+      const released = runtime?.disposeCaller(request.caller) ?? 0;
+
+      // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
+      await dependencies.downloadHold?.flush?.();
 
       return {
         ok: true,
-        released: runtime?.disposeCaller(request.caller) ?? 0,
+        released,
         type: DISPOSE_BROWSER_CALLER_MESSAGE,
       };
     }
@@ -418,7 +408,6 @@ export const handleTabDebuggerRequest = async ({
         ...(request.agent === undefined ? {} : { agent: request.agent }),
         arguments: request.arguments,
         caller: request.caller,
-        options: webMcpDispatchHooks(scriptingApi),
         ...(request.safeMode === undefined ? {} : { safeMode: request.safeMode }),
         tabId: request.tabId,
         ...(request.takeOver === undefined ? {} : { takeOver: request.takeOver }),
@@ -525,95 +514,94 @@ const handleAddToMemoryClick = (
     }
   }
 
-  // eslint-disable-next-line promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- keep open/save non-blocking in the SW click path
-  void savePendingAgentMemoryDraft(storage, draft).catch((error: unknown) => {
-    console.warn('Failed to save pending agent memory draft:', error);
-  });
+  // Keep open/save non-blocking in the SW click path.
+  void (async (): Promise<void> => {
+    try {
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+        const owner = await readOwner(storage);
+        if (owner === null) {
+          return;
+        }
+        await savePendingAgentMemoryDraft(
+          storage,
+          draft,
+          memoryWriteScopeForSubject(owner.subject)
+        );
+      });
+    } catch (error) {
+      console.warn('Failed to save pending agent memory draft:', error);
+    }
+  })();
 };
 
 export default defineBackground(() => {
-  const chromeApi = (
-    globalThis as typeof globalThis & {
-      chrome?: {
-        contextMenus?: NativeContextMenusApi;
-        debugger?: ChromeDebuggerApi;
-        downloads?: BrowserDownloadsApi;
-        runtime?: ChromeRuntimeApi;
-        scripting?: BrowserScriptingApi;
-        sidePanel?: Parameters<typeof enableActionClickSidePanel>[0] & NativeSidePanelOpenApi;
-        sidebarAction?: NativeSidebarActionApi;
-        tabGroups?: BrowserTabGroupsApi;
-        tabs?: NativeTabsApi;
-      };
-    }
-  ).chrome;
-
-  const browserGlobal = (
-    globalThis as typeof globalThis & {
-      browser?: {
-        contextMenus?: NativeContextMenusApi;
-        runtime?: ChromeRuntimeApi;
-        sidePanel?: NativeSidePanelOpenApi;
-        sidebarAction?: NativeSidebarActionApi;
-      };
-    }
-  ).browser;
+  // Resolve every extension API through one browser-first, chrome-fallback helper.
+  // This keeps lifecycle, messaging, side panel, and bridge paths from binding different namespaces.
+  const resolve = <TKey extends keyof BackgroundExtensionApis>(
+    key: TKey
+  ): BackgroundExtensionApis[TKey] | undefined => resolveExtensionApi(extensionScope, key);
 
   // Local agents register every listener here so one service-worker wake serves either feature.
   // The bridge resolves the runtime lazily: a CLI session opens it, not every worker boot.
-  const tabsApi = chromeApi?.tabs;
-  const debuggerApi = chromeApi?.debugger;
-  const scriptingApi = chromeApi?.scripting;
-  const tabGroupsApi = chromeApi?.tabGroups;
+  const tabsApi = resolve('tabs');
 
   // The hold decides every download of the profile; its listener was installed when this module was
   // Evaluated, so the first download of this worker already has an answer. Firefox has none: its guard
   // Cancels a file after it starts, and the runtime arms that tier when it is given no hold.
   startLocalAgentsHost({
     ...readLocalAgentsHostApis(),
+    registry: localAgentRegistry,
     ...(tabsApi === undefined
       ? {}
       : {
           bridge: createRuntimeBrowserBridge({
             activeTabId: async () => {
-              const tabs = await tabsApi.query({ active: true, lastFocusedWindow: true });
+              const tabs = await resolve('tabs')?.query({ active: true, lastFocusedWindow: true });
 
-              return tabs[0]?.id;
+              return tabs?.[0]?.id;
             },
-            runtime: () =>
-              getBrowserRuntime({
-                debuggerApi,
-                ...(profileDownloadHold === undefined ? {} : { downloadHold: profileDownloadHold }),
-                downloadsApi: () => chromeApi?.downloads,
-                scriptingApi,
-                tabGroupsApi,
-                tabsApi,
-              }),
+            runtime: () => {
+              const dependencies = resolveBackgroundBrowserRuntimeDependencies(
+                extensionScope,
+                profileDownloadHold
+              );
+
+              return getBrowserRuntime({
+                ...dependencies,
+                tabsApi: dependencies.tabsApi ?? tabsApi,
+              });
+            },
           }),
         }),
   });
 
-  const menusApi: NativeContextMenusApi | undefined =
-    browserGlobal?.contextMenus ?? chromeApi?.contextMenus;
-  const sidePanelOpen: NativeSidePanelOpenApi | undefined =
-    chromeApi?.sidePanel ?? browserGlobal?.sidePanel;
-  const sidebarAction: NativeSidebarActionApi | undefined =
-    browserGlobal?.sidebarAction ?? chromeApi?.sidebarAction;
+  const menusApi = resolve('contextMenus');
+  const sidePanelApi = resolve('sidePanel');
+  const sidePanelOpen: NativeSidePanelOpenApi | undefined = sidePanelApi;
+  const sidebarAction = resolve('sidebarAction');
 
-  void enableActionClickSidePanel(chromeApi?.sidePanel);
+  void enableActionClickSidePanel(sidePanelApi);
 
   void registerAddToMemoryMenu(menusApi);
-  const runtimeApi = browserGlobal?.runtime ?? chromeApi?.runtime;
+  const runtimeApi = resolve('runtime');
   runtimeApi?.onInstalled?.addListener(() => {
     void registerAddToMemoryMenu(menusApi);
+  });
+  runtimeApi?.onSuspend?.addListener(() => {
+    const tabs = resolve('tabs');
+    if (tabs === undefined) {
+      return;
+    }
+
+    void browserRuntimes.get(tabs)?.suspend();
   });
 
   menusApi?.onClicked.addListener((info, tab) => {
     handleAddToMemoryClick(info, tab, { sidePanelOpen, sidebarAction });
   });
 
-  chromeApi?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
-    if (!isTrustedExtensionSender(sender, chromeApi?.runtime?.id)) {
+  runtimeApi?.onMessage?.addListener((message, sender, sendResponse) => {
+    if (!isTrustedExtensionSender(sender, runtimeApi?.id)) {
       return;
     }
 
@@ -623,13 +611,8 @@ export default defineBackground(() => {
 
     void (async (): Promise<void> => {
       const response = await handleTabDebuggerRequest({
-        debuggerApi: chromeApi.debugger,
-        ...(profileDownloadHold === undefined ? {} : { downloadHold: profileDownloadHold }),
-        downloadsApi: () => chromeApi.downloads,
+        ...resolveBackgroundBrowserRuntimeDependencies(extensionScope, profileDownloadHold),
         request: message,
-        scriptingApi: chromeApi.scripting,
-        tabGroupsApi: chromeApi.tabGroups,
-        tabsApi: chromeApi.tabs,
       });
       sendResponse(response);
     })();

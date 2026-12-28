@@ -13,6 +13,8 @@ export type StorageVersions = {
   messages: Map<string, ChatEventVersion>;
   removals: Map<string, RowVersion>;
   removalFloors: Map<string, Map<string, number>>;
+  rowsByMessageKey: Map<string, Set<string>>;
+  sessionsByMessageId: Map<string, Set<string>>;
 };
 
 const MAX_REMOVAL_VERSIONS = 512;
@@ -27,13 +29,93 @@ export function rowVersionKey(messageKey: string, partId: string | undefined): s
   return partId === undefined ? messageKey : `${messageKey}\u0000${partId}`;
 }
 
+export function createStorageVersions(): StorageVersions {
+  return {
+    rows: new Map(),
+    messages: new Map(),
+    removals: new Map(),
+    removalFloors: new Map(),
+    rowsByMessageKey: new Map(),
+    sessionsByMessageId: new Map(),
+  };
+}
+
+function addRowToIndexes(versions: StorageVersions, key: string, row: RowVersion): void {
+  const messageKey = messageVersionKey(row.sessionId, row.messageId);
+  let rowKeys = versions.rowsByMessageKey.get(messageKey);
+  if (!rowKeys) {
+    rowKeys = new Set();
+    versions.rowsByMessageKey.set(messageKey, rowKeys);
+  }
+  rowKeys.add(key);
+  let sessionIds = versions.sessionsByMessageId.get(row.messageId);
+  if (!sessionIds) {
+    sessionIds = new Set();
+    versions.sessionsByMessageId.set(row.messageId, sessionIds);
+  }
+  sessionIds.add(row.sessionId);
+}
+
+function removeRowFromIndexes(versions: StorageVersions, key: string, row: RowVersion): void {
+  const messageKey = messageVersionKey(row.sessionId, row.messageId);
+  const rowKeys = versions.rowsByMessageKey.get(messageKey);
+  if (!rowKeys) return;
+  rowKeys.delete(key);
+  if (rowKeys.size > 0) return;
+  versions.rowsByMessageKey.delete(messageKey);
+  const sessionIds = versions.sessionsByMessageId.get(row.messageId);
+  if (!sessionIds) return;
+  sessionIds.delete(row.sessionId);
+  if (sessionIds.size === 0) versions.sessionsByMessageId.delete(row.messageId);
+}
+
+function removeRow(versions: StorageVersions, key: string): void {
+  const row = versions.rows.get(key);
+  if (!row) return;
+  versions.rows.delete(key);
+  removeRowFromIndexes(versions, key, row);
+}
+
+function releaseMessageVersionIfUnreferenced(versions: StorageVersions, messageKey: string): void {
+  const rowKeys = versions.rowsByMessageKey.get(messageKey);
+  if (rowKeys && rowKeys.size > 0) return;
+  versions.messages.delete(messageKey);
+}
+
+export function setRowVersion(versions: StorageVersions, key: string, row: RowVersion): void {
+  const previous = versions.rows.get(key);
+  if (previous) removeRowFromIndexes(versions, key, previous);
+  versions.rows.set(key, row);
+  addRowToIndexes(versions, key, row);
+
+  versions.removals.delete(key);
+  if (row.removed) {
+    versions.removals.set(key, row);
+    if (versions.removals.size > MAX_REMOVAL_VERSIONS) evictOldestRemoval(versions);
+  }
+
+  const messageKey = messageVersionKey(row.sessionId, row.messageId);
+  const latest = versions.messages.get(messageKey);
+  if (!latest || latest.sourceId !== row.version.sourceId || latest.cursor < row.version.cursor) {
+    versions.messages.set(messageKey, row.version);
+  }
+}
+
 function forgetMessageVersions(sessionStorage: SessionStorage, messageId: string): void {
   const versions = storageVersions.get(sessionStorage);
   if (!versions) return;
-  for (const [key, row] of versions.rows) {
-    if (row.messageId !== messageId) continue;
-    versions.messages.delete(messageVersionKey(row.sessionId, messageId));
-    if (!row.removed) versions.rows.delete(key);
+  const sessionIds = versions.sessionsByMessageId.get(messageId);
+  if (!sessionIds) return;
+  for (const sessionId of [...sessionIds]) {
+    const messageKey = messageVersionKey(sessionId, messageId);
+    const rowKeys = versions.rowsByMessageKey.get(messageKey);
+    if (rowKeys) {
+      for (const key of [...rowKeys]) {
+        const row = versions.rows.get(key);
+        if (row && !row.removed) removeRow(versions, key);
+      }
+    }
+    releaseMessageVersionIfUnreferenced(versions, messageKey);
   }
 }
 
@@ -44,21 +126,21 @@ function forgetPartVersion(
 ): void {
   const versions = storageVersions.get(sessionStorage);
   if (!versions) return;
-  for (const [key, row] of versions.rows) {
+  const sessionIds = versions.sessionsByMessageId.get(messageId);
+  if (!sessionIds) return;
+  for (const sessionId of [...sessionIds]) {
+    const messageKey = messageVersionKey(sessionId, messageId);
+    const key = rowVersionKey(messageKey, partId);
+    const row = versions.rows.get(key);
+    if (!row || row.messageId !== messageId || row.removed) continue;
+    removeRow(versions, key);
+    // The part row is still in storage here, so `partId` itself is among the
+    // ids: any other id means the message keeps another part.
     if (
-      row.messageId === messageId &&
-      key === rowVersionKey(messageVersionKey(row.sessionId, messageId), partId) &&
-      !row.removed
+      !sessionStorage.getMessageInfo(messageId) &&
+      !sessionStorage.getPartIds(messageId).some(id => id !== partId)
     ) {
-      versions.rows.delete(key);
-      // The part row is still in storage here, so `partId` itself is among the
-      // ids: any other id means the message keeps another part.
-      if (
-        !sessionStorage.getMessageInfo(messageId) &&
-        !sessionStorage.getPartIds(messageId).some(id => id !== partId)
-      ) {
-        versions.messages.delete(messageVersionKey(row.sessionId, messageId));
-      }
+      releaseMessageVersionIfUnreferenced(versions, messageKey);
     }
   }
 }
@@ -74,15 +156,9 @@ export function evictOldestRemoval(versions: StorageVersions): void {
   if (!oldest) return;
   const [oldKey, oldRow] = oldest;
   versions.removals.delete(oldKey);
-  versions.rows.delete(oldKey);
+  removeRow(versions, oldKey);
   const oldMessageKey = messageVersionKey(oldRow.sessionId, oldRow.messageId);
-  if (
-    ![...versions.rows.keys()].some(
-      rowKey => rowKey === oldMessageKey || rowKey.startsWith(`${oldMessageKey}\u0000`)
-    )
-  ) {
-    versions.messages.delete(oldMessageKey);
-  }
+  releaseMessageVersionIfUnreferenced(versions, oldMessageKey);
   let sourceFloors = versions.removalFloors.get(oldRow.sessionId);
   if (!sourceFloors) {
     sourceFloors = new Map();

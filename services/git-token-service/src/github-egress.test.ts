@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import type * as ServiceTokenClientModule from '@kilocode/service-token-client';
 import type { ServiceTokens } from '@kilocode/service-token-client';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as GitHubEgressRouteModule from '@kilocode/worker-utils/github-egress-route';
-import type { GitHubEgressInstallationDb } from '@kilocode/worker-utils/github-egress-route';
+import {
+  clearGitHubEgressRouteCacheForTest,
+  type GitHubEgressRouteDb,
+} from '@kilocode/worker-utils/github-egress-route';
 import { createGitHubEgressRoutes, type GitHubEgressEnv } from './github-egress.js';
-import { testSts } from './sts-test-fixture';
 
 const routeMocks = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock('@kilocode/worker-utils/github-egress-route', async importOriginal => {
@@ -13,27 +15,40 @@ vi.mock('@kilocode/worker-utils/github-egress-route', async importOriginal => {
   return { ...actual, resolveGitHubEgressInstallationRoute: routeMocks.resolve };
 });
 
-const serviceTokensMock = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock('@kilocode/service-token-client', async importOriginal => ({
-  ...(await importOriginal<typeof ServiceTokenClientModule>()),
-  createWorkerServiceTokens: serviceTokensMock.create,
-}));
-
 const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
-const OTHER_ORGANIZATION = '22222222-2222-4222-8222-22222222222b';
 const ORIGIN = 'https://egress.example.com';
 const STS_TOKEN = 'synthetic-sts-token';
 
+function issue(request: MintRequest): MintResult {
+  return {
+    status: 'ok',
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'issued',
+      audience,
+      scope,
+      token: STS_TOKEN,
+      jti: 'jti-1',
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  };
+}
+
 function fakeDb(
-  rows: () => { organizationId: string | null }[],
+  rows: () => { organizationId: string | null; enabled?: boolean | null }[],
   onSelect: () => void = () => {}
-): GitHubEgressInstallationDb {
+): GitHubEgressRouteDb {
   return {
     select: () => {
       onSelect();
-      return { from: () => ({ innerJoin: () => ({ where: async () => rows() }) }) };
+      return {
+        from: () => ({
+          innerJoin: () => ({
+            where: () => ({ orderBy: async () => rows() }),
+          }),
+        }),
+      };
     },
-  } as unknown as GitHubEgressInstallationDb;
+  } as unknown as GitHubEgressRouteDb;
 }
 
 function fakeTokens(): ServiceTokens {
@@ -42,7 +57,6 @@ function fakeTokens(): ServiceTokens {
 
 function env(overrides: Partial<GitHubEgressEnv> = {}): GitHubEgressEnv {
   return {
-    GITHUB_EGRESS_ORG_IDS: ORGANIZATION,
     GITHUB_EGRESS_ORIGIN: ORIGIN,
     ...overrides,
   };
@@ -51,9 +65,9 @@ function env(overrides: Partial<GitHubEgressEnv> = {}): GitHubEgressEnv {
 let logSpy: MockInstance<typeof console.log>;
 
 beforeEach(() => {
+  clearGitHubEgressRouteCacheForTest();
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   routeMocks.resolve.mockClear();
-  serviceTokensMock.create.mockReset();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -68,7 +82,7 @@ function routeFailures(): Record<string, unknown>[] {
 }
 
 describe('createGitHubEgressRoutes', () => {
-  it('keeps every installation direct without an enrollment', async () => {
+  it('keeps a missing installation direct without reading the database', async () => {
     const db = fakeDb(
       () => {
         throw new Error('the database must not be read');
@@ -77,32 +91,27 @@ describe('createGitHubEgressRoutes', () => {
         throw new Error('the database must not be read');
       }
     );
-    const routes = createGitHubEgressRoutes({ GITHUB_EGRESS_ORG_IDS: '' }, undefined, {
+    const routes = createGitHubEgressRoutes(env(), undefined, {
       db,
       serviceTokens: { get: vi.fn() },
     });
-    await expect(routes.forInstallation('123')).resolves.toBeNull();
-    const blank = createGitHubEgressRoutes({ GITHUB_EGRESS_ORG_IDS: ' , ' }, undefined, {
-      db,
-      serviceTokens: { get: vi.fn() },
-    });
-    await expect(blank.forInstallation('123')).resolves.toBeNull();
+    await expect(routes.forInstallation('')).resolves.toBeNull();
   });
 
-  it('keeps an installation of an unenrolled organization direct', async () => {
+  it('keeps an installation without an enabled organization direct', async () => {
     const routes = createGitHubEgressRoutes(env(), undefined, {
-      db: fakeDb(() => [{ organizationId: OTHER_ORGANIZATION }]),
+      db: fakeDb(() => []),
       serviceTokens: fakeTokens(),
       transport: vi.fn(),
     });
     await expect(routes.forInstallation('201')).resolves.toBeNull();
   });
 
-  it('sends an enrolled installation through the egress with its organization and STS token', async () => {
+  it('sends an enabled installation through the egress with its organization and STS token', async () => {
     const transport = vi.fn(async () => Response.json({ id: 101 }));
     const serviceTokens = fakeTokens();
     const routes = createGitHubEgressRoutes(env(), undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
       serviceTokens,
       transport,
     });
@@ -140,9 +149,9 @@ describe('createGitHubEgressRoutes', () => {
     );
   });
 
-  it('fails closed for an enrolled installation with no origin', async () => {
+  it('fails closed for an enabled installation with no origin', async () => {
     const routes = createGitHubEgressRoutes(env({ GITHUB_EGRESS_ORIGIN: '' }), undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
       serviceTokens: fakeTokens(),
       transport: vi.fn(),
     });
@@ -163,7 +172,7 @@ describe('createGitHubEgressRoutes', () => {
         })
     );
     const routes = createGitHubEgressRoutes(env(), undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
       serviceTokens: fakeTokens(),
       transport,
     });
@@ -196,7 +205,7 @@ describe('createGitHubEgressRoutes', () => {
       return { route: 'shared', organizationId: ORGANIZATION };
     });
     const routes = createGitHubEgressRoutes(env(), undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
       serviceTokens: fakeTokens(),
       transport: vi.fn(async () => Response.json({ id: 101 })),
     });
@@ -231,14 +240,14 @@ describe('createGitHubEgressRoutes', () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
-  it('logs one closed code when the enrollment query fails and keeps no raw error', async () => {
-    const failure = new Error('synthetic enrollment query detail');
+  it('logs one closed code when the route query fails and keeps no raw error', async () => {
+    const failure = new Error('synthetic route query detail');
     const routes = createGitHubEgressRoutes(env(), undefined, {
       db: {
         select: () => {
           throw failure;
         },
-      } as unknown as GitHubEgressInstallationDb,
+      } as unknown as GitHubEgressRouteDb,
       serviceTokens: fakeTokens(),
     });
 
@@ -250,15 +259,33 @@ describe('createGitHubEgressRoutes', () => {
         code: 'egress_route_source_unavailable',
       },
     ]);
-    expect(JSON.stringify(loggedLines())).not.toContain('synthetic enrollment query detail');
+    expect(JSON.stringify(loggedLines())).not.toContain('synthetic route query detail');
   });
 
-  it('logs one closed code when the enrollment database is not configured', async () => {
-    const routes = createGitHubEgressRoutes(
-      { GITHUB_EGRESS_ORG_IDS: ORGANIZATION, GITHUB_EGRESS_ORIGIN: ORIGIN },
-      undefined,
-      { serviceTokens: fakeTokens() }
-    );
+  it('fails closed and logs one closed code when the installation query rejects', async () => {
+    const failure = new Error('synthetic async route query detail');
+    const routes = createGitHubEgressRoutes(env(), undefined, {
+      db: fakeDb(() => {
+        throw failure;
+      }),
+      serviceTokens: fakeTokens(),
+    });
+
+    await expect(routes.forInstallation('221')).rejects.toBe(failure);
+    expect(routeFailures()).toEqual([
+      {
+        event: 'github_egress_route_failed',
+        caller: 'git-token-service',
+        code: 'egress_route_source_unavailable',
+      },
+    ]);
+    expect(JSON.stringify(loggedLines())).not.toContain('synthetic async route query detail');
+  });
+
+  it('logs one closed code when the route database is not configured', async () => {
+    const routes = createGitHubEgressRoutes({ GITHUB_EGRESS_ORIGIN: ORIGIN }, undefined, {
+      serviceTokens: fakeTokens(),
+    });
 
     await expect(routes.forInstallation('216')).rejects.toThrow('HYPERDRIVE');
     expect(routeFailures()).toEqual([
@@ -272,7 +299,7 @@ describe('createGitHubEgressRoutes', () => {
 
   it('logs one closed code when the STS binding is missing', async () => {
     const routes = createGitHubEgressRoutes(env(), undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
       transport: vi.fn(async () => Response.json({ id: 101 })),
     });
 
@@ -287,18 +314,33 @@ describe('createGitHubEgressRoutes', () => {
   });
 
   it('shares one service-token client across route resolvers in the isolate', async () => {
-    const client = { get: vi.fn(async () => STS_TOKEN) };
-    serviceTokensMock.create.mockReturnValue(client);
-    const binding = testSts({});
+    const mintTokens = vi.fn(async (request: MintRequest) => issue(request));
+    const binding = { mintTokens };
     const transport = vi.fn(async () => Response.json({ id: 101 }));
-    const first = createGitHubEgressRoutes({ ...env(), STS: binding }, undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
-      transport,
-    });
-    const second = createGitHubEgressRoutes({ ...env(), STS: binding }, undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
-      transport,
-    });
+    const first = createGitHubEgressRoutes(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env(),
+        STS: binding,
+      },
+      undefined,
+      {
+        db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
+        transport,
+      }
+    );
+    const second = createGitHubEgressRoutes(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env(),
+        STS: binding,
+      },
+      undefined,
+      {
+        db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
+        transport,
+      }
+    );
 
     const firstFetch = await first.forInstallation('218');
     const secondFetch = await second.forInstallation('219');
@@ -306,8 +348,12 @@ describe('createGitHubEgressRoutes', () => {
     await firstFetch('https://api.github.com/repos/o/r');
     await secondFetch('https://api.github.com/repos/o/r');
 
-    expect(serviceTokensMock.create).toHaveBeenCalledOnce();
-    expect(serviceTokensMock.create).toHaveBeenCalledWith(binding);
-    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [{ audience: 'github-egress-rest', scope: 'github-egress-rest:git-token-service' }],
+      },
+      expect.any(String)
+    );
   });
 });

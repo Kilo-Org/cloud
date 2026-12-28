@@ -12,6 +12,7 @@ import {
   kilocode_users,
   organization_memberships,
   organization_seats_purchases,
+  organization_paid_seat_coverage,
   organization_user_limits,
   organization_user_usage,
   organizations,
@@ -30,7 +31,7 @@ import {
 } from '@kilocode/container-usage';
 import { recordOrganizationConsumption } from '@kilocode/worker-utils/organization-consumption';
 import { and, eq, sql } from 'drizzle-orm';
-import { applyHeartbeatWithDb, applyStartWithDb } from '../src/postgres';
+import { resolveBillingPolicy, applyHeartbeatWithDb, applyStartWithDb } from '../src/postgres';
 import { type BillingConfig } from '../src/billing-config';
 
 vi.mock('cloudflare:workers', () => ({
@@ -153,8 +154,12 @@ async function fixture() {
     services: new Set(['cloud-agent-next']),
     userIds: new Set(),
     orgIds: new Set(),
-    cloudAgentUserIds: new Set(),
+
     cloudAgentOrgIds: new Set([f.orgId]),
+    cloudAgentExemptOrgIds: new Set(),
+    cloudAgentShadowUserIds: new Set(),
+    cloudAgentShadowOrgIds: new Set(),
+    cloudAgentConfigValid: true,
     warnRemainingMicrodollars: 10_000_000,
   };
   const fingerprint = await usageContextFingerprint(context);
@@ -226,38 +231,67 @@ async function fixture() {
 }
 
 describe('native organization compute accounting', () => {
+  it('uses the same policy for status and starts and preserves open intervals across flag changes', async () => {
+    const f = await fixture();
+    const policy = () =>
+      resolveBillingPolicy(
+        client.db,
+        f.config,
+        f.context.service,
+        f.context.subject,
+        new Date(f.start)
+      );
+    f.config.cloudAgentOrgIds = new Set();
+    expect(await policy()).toEqual({ policy: 'shadow', admitted: true });
+    expect(await f.admission()).toMatchObject({ billingMode: 'shadow', dedup: false });
+    f.config.cloudAgentOrgIds = new Set(['*']);
+    expect(await policy()).toEqual({ policy: 'charged', admitted: true });
+    expect(await f.admission()).toMatchObject({ billingMode: 'shadow', dedup: true });
+    expect(await f.heartbeat()).toMatchObject({ billingMode: 'shadow' });
+    expect((await f.payer()).microdollars_used).toBe(0);
+    const paid = await fixture();
+    paid.config.cloudAgentOrgIds = new Set(['*']);
+    expect(await paid.admission()).toMatchObject({ billingMode: 'paid' });
+    paid.config.cloudAgentOrgIds = new Set([f.orgId]);
+    expect(await paid.admission()).toMatchObject({ billingMode: 'paid', dedup: true });
+    expect(await paid.heartbeat()).toMatchObject({ billingMode: 'paid' });
+    expect(await paid.heartbeat()).toMatchObject({ dedup: true });
+    expect((await paid.payer()).microdollars_used).toBe(3_000_000);
+  });
+  it('refuses an invalid configuration before opening an interval', async () => {
+    const f = await fixture();
+    f.config.cloudAgentConfigValid = false;
+    expect(await f.admission()).toMatchObject({ kind: 'rejected', code: 'shadow_not_admitted' });
+    expect(
+      await client.db
+        .select({ id: container_usage_interval.id })
+        .from(container_usage_interval)
+        .where(eq(container_usage_interval.id, f.intervalId))
+    ).toHaveLength(0);
+  });
+
+  it('defers a missing invoice instead of charging an active subscriber', async () => {
+    const f = await fixture();
+    await client.db.insert(organization_seats_purchases).values({
+      organization_id: f.orgId,
+      subscription_stripe_id: 'sub_' + f.orgId,
+      subscription_status: 'active',
+      seat_count: 1,
+      amount_usd: 19,
+      starts_at: new Date(f.start).toISOString(),
+      expires_at: new Date(f.start + 86400000).toISOString(),
+    });
+    await expect(f.admission()).rejects.toThrow('payment evidence pending');
+    expect((await f.payer()).microdollars_used).toBe(0);
+  });
   it.each([
     {
       plan: 'teams',
       owner: 'self',
       trialEnded: true,
       seats: ['active'],
-      explicit: false,
-      billingMode: 'paid',
-    },
-    {
-      plan: 'enterprise',
-      owner: 'self',
-      trialEnded: true,
-      seats: [],
-      explicit: false,
-      billingMode: 'shadow',
-    },
-    {
-      plan: 'enterprise',
-      owner: 'self',
-      trialEnded: true,
-      seats: [],
       explicit: true,
-      billingMode: 'paid',
-    },
-    {
-      plan: 'enterprise',
-      owner: 'self',
-      trialEnded: false,
-      seats: [],
-      explicit: false,
-      billingMode: 'paid',
+      billingMode: 'shadow',
     },
     {
       plan: 'enterprise',
@@ -270,25 +304,24 @@ describe('native organization compute accounting', () => {
     {
       plan: 'enterprise',
       owner: 'self',
-      trialEnded: false,
-      seats: ['past_due'],
+      trialEnded: true,
+      seats: [],
       explicit: false,
-      billingMode: 'shadow',
+      billingMode: 'paid',
     },
     {
       plan: 'enterprise',
       owner: 'self',
       trialEnded: false,
       seats: ['trialing'],
-      explicit: false,
+      explicit: true,
       billingMode: 'paid',
     },
-    // An old active purchase must not hide a newer cancellation.
     {
-      plan: 'enterprise',
+      plan: 'teams',
       owner: 'self',
-      trialEnded: false,
-      seats: ['active', 'ended'],
+      trialEnded: true,
+      seats: ['active', 'past_due'],
       explicit: false,
       billingMode: 'paid',
     },
@@ -296,50 +329,33 @@ describe('native organization compute accounting', () => {
       plan: 'enterprise',
       owner: 'parent',
       trialEnded: true,
-      seats: [],
-      explicit: false,
-      billingMode: 'shadow',
-    },
-    {
-      plan: 'enterprise',
-      owner: 'parent',
-      trialEnded: false,
-      seats: [],
-      explicit: false,
-      billingMode: 'paid',
-    },
-    {
-      plan: 'enterprise',
-      owner: 'parent',
-      trialEnded: false,
       seats: ['active'],
       explicit: false,
       billingMode: 'shadow',
     },
     {
       plan: 'teams',
-      owner: 'parent',
+      owner: 'contract',
       trialEnded: true,
       seats: [],
-      explicit: false,
-      billingMode: 'paid',
+      explicit: true,
+      billingMode: 'shadow',
     },
     {
       plan: 'enterprise',
       owner: 'deleted-parent',
       trialEnded: true,
-      seats: [],
+      seats: ['active'],
       explicit: false,
       billingMode: 'paid',
     },
-    // A child can hold its own subscription while the parent is in its trial.
     {
       plan: 'enterprise',
       owner: 'parent-with-child-seats',
       trialEnded: false,
       seats: ['active'],
       explicit: false,
-      billingMode: 'shadow',
+      billingMode: 'paid',
     },
   ] as const)(
     'uses $billingMode billing for a $plan $owner org (trial ended: $trialEnded, seats: $seats, explicit: $explicit)',
@@ -385,8 +401,31 @@ describe('native organization compute accounting', () => {
           }))
         );
       }
+      if (owner === 'contract') f.config.cloudAgentExemptOrgIds = new Set([ownerId]);
+      if (seats.some(status => status === 'active'))
+        await client.db.insert(organization_paid_seat_coverage).values({
+          organization_id: seatOrgId,
+          subscription_stripe_id: 'sub_' + seatOrgId,
+          invoice_stripe_id: 'in_' + seatOrgId,
+          period_start: new Date(f.start - 1000).toISOString(),
+          period_end: new Date(f.start + 86400000).toISOString(),
+          paid_seat_quantity: 1,
+          net_paid_amount_cents: 1900,
+          subscription_status: 'active',
+          status: 'active',
+          stripe_event_version: 1,
+        });
       if (billingMode === 'shadow') await f.limit(0);
 
+      expect(
+        await resolveBillingPolicy(
+          client.db,
+          f.config,
+          f.context.service,
+          f.context.subject,
+          new Date(f.start)
+        )
+      ).toEqual({ policy: billingMode === 'paid' ? 'charged' : 'exempt', admitted: true });
       expect(await f.admission()).toMatchObject({ kind: 'applied', billingMode, dedup: false });
       expect(await f.admission()).toMatchObject({ kind: 'applied', billingMode, dedup: true });
       expect(await f.heartbeat()).toMatchObject({ billingMode, budget: { verdict: 'continue' } });
@@ -707,22 +746,15 @@ describe('native organization compute accounting', () => {
         waitUntil: (promise: Promise<unknown>) => pending.push(promise),
       } as unknown as ExecutionContext,
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString },
         KILOCODE_BACKEND_BASE_URL: 'https://app.kilo.ai',
         INTERNAL_API_SECRET_PROD: { get: async () => 'fixture-secret' },
-        WEB_INTERNAL_AUTH: 'sts',
         WORKER_ENV: 'production',
         STS: {
-          getBundle: async () => ({
-            status: 'ok',
-            workload: 'container-usage-meter',
-            environment: 'production',
-            etag: '"container-meter-fixture"',
-            stale: false,
-            fetchedAt: new Date().toISOString(),
-            secrets: { CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: { value: '', version: 1 } },
-            missing: [],
-          }),
+          getBundle: async () => {
+            throw new Error('Enrollment must not require a secret read');
+          },
           mintTokens: async (request: { tokens: { audience: string; scope: string }[] }) => ({
             status: 'ok',
             tokens: request.tokens.map(({ audience, scope }) => ({

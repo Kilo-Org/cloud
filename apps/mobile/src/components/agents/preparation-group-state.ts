@@ -1,4 +1,9 @@
-import { type PreparationAttempt, type PreparationStepSnapshot } from '@kilocode/cloud-agent-sdk';
+import {
+  isNonFatalCommandPhaseKey,
+  PREPARATION_STEP_KEYS,
+  type PreparationAttempt,
+  type PreparationStepSnapshot,
+} from '@kilocode/cloud-agent-sdk';
 
 /**
  * The named step the wrapper emits when a runtime replacement restored only
@@ -6,7 +11,7 @@ import { type PreparationAttempt, type PreparationStepSnapshot } from '@kilocode
  * `safeError`, so the group must not hide it behind a green "Preparation
  * complete". Mirrors the web preparation row.
  */
-const RESTORE_INCOMPLETE_STEP_KEY = 'restore_incomplete';
+const RESTORE_INCOMPLETE_STEP_KEY = PREPARATION_STEP_KEYS.restoreIncomplete;
 
 /**
  * The phase that owns the individual setup commands. Its own name is a progress
@@ -14,10 +19,7 @@ const RESTORE_INCOMPLETE_STEP_KEY = 'restore_incomplete';
  * failed command under it does, and without one the group keeps the generic
  * failure title.
  */
-const SETUP_COMMANDS_STEP_KEY = 'setup_commands';
-
-/** Non-fatal command phases whose failures still need to be visible after completion. */
-const REPORTED_COMMAND_PHASE_KEYS = new Set(['session_setup_commands', 'start_commands']);
+const SETUP_COMMANDS_STEP_KEY = PREPARATION_STEP_KEYS.setupCommands;
 
 export function findRestoreIncompleteStep(
   attempt: PreparationAttempt
@@ -37,7 +39,7 @@ export function failedStageStep(attempt: PreparationAttempt): PreparationStepSna
   }
   const reportedPhaseIds = new Set(
     attempt.steps
-      .filter(step => step.kind === 'phase' && REPORTED_COMMAND_PHASE_KEYS.has(step.key))
+      .filter(step => step.kind === 'phase' && isNonFatalCommandPhaseKey(step.key))
       .map(step => step.id)
   );
   const failed = attempt.steps.filter(
@@ -73,6 +75,19 @@ export function incompleteRestoreText(attempt: PreparationAttempt): string | und
 }
 
 /**
+ * The notice the wrapper records when a retained workspace expired and the
+ * session started fresh. It is informational, never a failure; a terminal
+ * failure still owns the group header. Mirrors the web preparation row.
+ */
+export function workspaceResetText(attempt: PreparationAttempt): string | undefined {
+  if (attempt.status === 'failed') {
+    return undefined;
+  }
+  const resetStep = attempt.steps.find(step => step.key === PREPARATION_STEP_KEYS.workspaceReset);
+  return resetStep?.latestDetail ?? resetStep?.label;
+}
+
+/**
  * An incomplete restore keeps the group open so the missing-files detail is
  * visible without a tap — the invisibility this step exists to remove. Every
  * unfinished attempt already opens; a completed one opens only for this step or
@@ -93,7 +108,7 @@ export function preparationGroupExpandedByDefault(attempt: PreparationAttempt): 
 export function hasReportedCommandFailure(attempt: PreparationAttempt): boolean {
   const phaseIds = new Set(
     attempt.steps
-      .filter(step => step.kind === 'phase' && REPORTED_COMMAND_PHASE_KEYS.has(step.key))
+      .filter(step => step.kind === 'phase' && isNonFatalCommandPhaseKey(step.key))
       .map(step => step.id)
   );
   return attempt.steps.some(

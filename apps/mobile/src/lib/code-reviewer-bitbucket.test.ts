@@ -1,5 +1,13 @@
 import { type TFunction } from 'i18next';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE,
+  BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
+  BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
+  BITBUCKET_ROLE_REFUSAL_MESSAGES,
+  BITBUCKET_TOKEN_MAX_LENGTH as SHARED_BITBUCKET_TOKEN_MAX_LENGTH,
+} from '@kilocode/app-shared/integrations-errors';
 
 import {
   BITBUCKET_TOKEN_MAX_LENGTH,
@@ -57,7 +65,9 @@ describe('readBitbucketToken', () => {
   });
 
   it('accepts a token at the server limit and refuses a longer one', () => {
-    const atLimit = 'a'.repeat(BITBUCKET_TOKEN_MAX_LENGTH);
+    expect(SHARED_BITBUCKET_TOKEN_MAX_LENGTH).toBe(8_192);
+    expect(BITBUCKET_TOKEN_MAX_LENGTH).toBe(SHARED_BITBUCKET_TOKEN_MAX_LENGTH);
+    const atLimit = 'a'.repeat(8_192);
     expect(readBitbucketToken(atLimit)).toEqual({ kind: 'ready', token: atLimit });
     expect(readBitbucketToken(`${atLimit}a`)).toEqual({ kind: 'too-long' });
   });
@@ -188,12 +198,23 @@ describe('bitbucketConnectionFailure', () => {
   });
 
   it('reads every role refusal sentence as a role problem on either surface', () => {
+    const roleRefusalMessages = [
+      BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
+      BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
+      BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE,
+    ];
+    expect(BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE).toBe(
+      'You do not have the required organizational role to access this feature'
+    );
+    expect(BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE).toBe(
+      'You do not have access to this organization'
+    );
+    expect(BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE).toBe(
+      'The current user cannot manage this organization integration'
+    );
+    expect(BITBUCKET_ROLE_REFUSAL_MESSAGES).toEqual(roleRefusalMessages);
     for (const tokenRefusal of ['first-connect', 'replace-token'] as const) {
-      for (const message of [
-        'You do not have the required organizational role to access this feature',
-        'You do not have access to this organization',
-        'The current user cannot manage this organization integration',
-      ]) {
+      for (const message of roleRefusalMessages) {
         // The sentence names the organization whose rule refused, so the role
         // problem reads as this one organization's rather than a rule in the
         // abstract.
@@ -247,6 +268,36 @@ describe('bitbucketConnectionFailure', () => {
           message: 'prReview.connect.providerCheckFailedMessage',
         });
       }
+    }
+  });
+});
+
+describe('shared Bitbucket contract', () => {
+  it('derives the mobile token limit and role refusals from the shared contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/app-shared/integrations-errors', () => ({
+      BITBUCKET_TOKEN_MAX_LENGTH: 5,
+      BITBUCKET_ROLE_REFUSAL_MESSAGES: ['shared role denial'],
+    }));
+    try {
+      const mobile = await import('./code-reviewer-bitbucket');
+      expect(mobile.BITBUCKET_TOKEN_MAX_LENGTH).toBe(5);
+      expect(mobile.readBitbucketToken('12345')).toEqual({ kind: 'ready', token: '12345' });
+      expect(mobile.readBitbucketToken('123456')).toEqual({ kind: 'too-long' });
+      expect(
+        mobile.bitbucketConnectionFailure(
+          { data: { code: 'UNAUTHORIZED', message: 'shared role denial' } },
+          translate,
+          'first-connect',
+          ORGANIZATION
+        )
+      ).toEqual({
+        kind: 'role-refused',
+        message: `codeReviewer.bitbucketConnect.deniedConnectRole ${ORGANIZATION}`,
+      });
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/integrations-errors');
+      vi.resetModules();
     }
   });
 });

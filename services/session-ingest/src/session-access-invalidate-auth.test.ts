@@ -38,7 +38,12 @@ import {
   createInvalidateAuth,
   type InvalidateCredentialEnv,
 } from './session-access-invalidate-auth';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
@@ -97,6 +102,7 @@ function stubFetch() {
 function makeEnv(vars: Record<string, string | undefined>) {
   let reads = 0;
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({
       INTERNAL_API_SECRET: async () => {
         reads += 1;
@@ -218,8 +224,8 @@ describe('invalidation credentials', () => {
       'insufficient_scope',
     ],
     ['a workload other than web', () => token({}, 'cloud-agent-next'), 403, 'insufficient_scope'],
-    ['another environment', () => token({ env: 'staging' }), 401, 'invalid_token'],
-    ['another issuer', () => token({ iss: STS_ISSUERS.staging }), 401, 'invalid_token'],
+    ['another environment', () => token({ env: 'development' }), 401, 'invalid_token'],
+    ['another issuer', () => token({ iss: 'https://sts.example.test' }), 401, 'invalid_token'],
     [
       'an expired token',
       () => {
@@ -352,6 +358,9 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.diff',
         'session-ingest:sessions.delete-personal',
         'session-ingest:live.connect',
+        'session-ingest:active-sessions.read',
+        'session-ingest:live.register',
+        'session-ingest:live.command',
         'session-ingest:instances.read',
         // Production requires STS without a selector, so the rename arm is ready and advertised.
         'session-ingest:sessions.rename-notify',
@@ -362,7 +371,7 @@ describe('invalidation credentials', () => {
     expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
   });
 
-  it('advertises scoped roster credentials when the receiver is on', async () => {
+  it('advertises scoped roster credentials', async () => {
     const fixture = await createUtsFixture('production');
     const { env } = makeEnv(vars);
     const metadata = await app.request(
@@ -371,7 +380,6 @@ describe('invalidation credentials', () => {
       {
         ...env,
         WORKER_ENV: 'production',
-        SESSION_INGEST_LIVE_ROSTER: 'on',
         UTS_FEED: fixture.feed,
       }
     );
@@ -388,7 +396,7 @@ describe('invalidation credentials', () => {
   it('names the local origin and issuer when the deployment names the local STS', async () => {
     const { env } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
     const metadata = await app.request(
@@ -407,7 +415,7 @@ describe('invalidation credentials', () => {
     const fetches = stubFetch();
     const { env, reads } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
     const fixture = await createUtsFixture('development');
@@ -440,7 +448,11 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.diff',
         'session-ingest:sessions.delete-personal',
         'session-ingest:live.connect',
+        'session-ingest:active-sessions.read',
+        'session-ingest:live.register',
+        'session-ingest:live.command',
         'session-ingest:instances.read',
+        'session-ingest:sessions.rename-notify',
         'session-ingest:dev-connections.manage',
       ].sort()
     );
@@ -469,7 +481,10 @@ describe('invalidation while the UTS user receiver is active', () => {
       STS_ENVIRONMENT: 'production',
     });
     const fixture = await createUtsFixture('production');
-    const env = { ...vars, UTS_FEED: fixture.feed };
+    const env = {
+      ...vars,
+      UTS_FEED: fixture.feed,
+    };
     const minted = await fixture.mint({
       aud: 'session-ingest',
       scope: 'session-ingest:sessions.read',

@@ -205,4 +205,13 @@ describe('scanHoles', () => {
     expect(result.agedHoles).toEqual(initial.state.holes);
     expect(f.lists.map(options => options.startAfter)).toContain(`${f.prefix}0000000000002504`);
   });
+  it('marks a forward scan paused at the hole cap unfinished, with no cursor to prove it', async () => {
+    const f = fixture();
+    // One batch every three sequences: each opens a hole, past the 256-hole forward cap.
+    for (let at = 1; at <= 1 + 3 * 299; at += 3) await f.put(at, at);
+    const result = await f.scan();
+    expect(result.state.holes.length).toBeGreaterThanOrEqual(256);
+    expect(result.state.forwardCursor).toBeUndefined();
+    expect(result.state.forwardScanUnfinished).toBe(true);
+  });
 });

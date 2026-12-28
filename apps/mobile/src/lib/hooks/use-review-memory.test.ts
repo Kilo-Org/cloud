@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
     mutationFn?: (enabled: boolean) => unknown;
     onSuccess?: (data: { enabled: boolean }) => void;
     onError?: (error: Error) => void;
+    onSettled?: () => unknown;
   } | null,
   role: 'member' as string | undefined,
   push: vi.fn(),
@@ -215,6 +216,22 @@ describe('useSetReviewMemoryEnabled', () => {
 });
 
 describe('useReviewMemoryProposalActions', () => {
+  it('starts invalidating the summary and proposal list without blocking on refetches', () => {
+    const scope = '00000000-0000-4000-8000-000000000001';
+    const options = mountProposalActions(scope);
+
+    const result = options.onSettled?.();
+
+    expect(result).toBeUndefined();
+    expect(state.queryClient.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(state.queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['reviewMemory.summary', { organizationId: scope, platform: 'github' }],
+    });
+    expect(state.queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['reviewMemory.proposals'],
+    });
+  });
+
   it('offers a billing role the plan copy and the step when the organization trial has lapsed', () => {
     state.role = 'billing_manager';
     const options = mountProposalActions('org-1');

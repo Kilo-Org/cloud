@@ -98,6 +98,18 @@ function runMatrix(fixture, base, args = [], extraEnv = {}) {
   });
 }
 
+// A merge-queue entry carries the previous entry's group commit as the event
+// base, plus the resolved cumulative base from the caller's base step.
+function runMergeGroup(fixture, { baseSha, eventBase }, args = []) {
+  const eventPath = join(fixture.dir, 'merge-group-event.json');
+  writeFileSync(eventPath, JSON.stringify({ merge_group: { base_sha: eventBase } }));
+  return run(fixture, args, {
+    GITHUB_EVENT_NAME: 'merge_group',
+    GITHUB_EVENT_PATH: eventPath,
+    BASE_SHA: baseSha,
+  });
+}
+
 // The document the changes job publishes, from this fixture's own detector.
 function detectorDocument(fixture, base, args = []) {
   const result = spawnSync(
@@ -198,6 +210,38 @@ test('excludes and the test-script and test-file requirements decide the rows', 
   assert.deepEqual(rows(every), ['leaf packages/leaf', 'reader packages/reader']);
   assert.equal(sorted(every.map(row => row.dir)).includes('packages/no-test-script'), false);
   assert.equal(sorted(every.map(row => row.dir)).includes('packages/no-test-file'), false);
+});
+
+test('a workspace whose tests use the .mjs extension is a row', t => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
+  const base = fixture.head();
+  for (const [name, file] of [
+    ['esm-test', 'test'],
+    ['esm-spec', 'spec'],
+  ]) {
+    const pkgDir = join(fixture.dir, 'packages', name);
+    mkdirSync(join(pkgDir, 'src'), { recursive: true });
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name, scripts: { test: 'node --test src/*.mjs' } }, null, 2)}\n`
+    );
+    writeFileSync(join(pkgDir, 'src', `index.${file}.mjs`), 'export {};\n');
+  }
+
+  assert.deepEqual(
+    rows(
+      JSON.parse(
+        runMatrix(fixture, base, [
+          '--include',
+          'packages/esm-test',
+          '--include',
+          'packages/esm-spec',
+        ]).stdout
+      )
+    ),
+    ['esm-spec packages/esm-spec', 'esm-test packages/esm-test']
+  );
 });
 
 test('without a base revision the matrix covers every workspace with tests', t => {
@@ -341,6 +385,47 @@ test('an empty selection for the same base selects no rows', t => {
   });
   assert.doesNotMatch(result.stderr, /selecting every workspace with tests/);
   assert.deepEqual(JSON.parse(result.stdout), []);
+});
+
+// Entry 2's own change is `tool`; entry 1 changed `leaf`. The cumulative base
+// is the original main tip, so the matrix includes leaf and its reader too.
+test('a merge group entry selects from the resolved BASE_SHA, not the event base', t => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
+  const main = fixture.head();
+  edit(fixture.dir, 'packages/leaf/src/index.ts', 'export const leaf = 5;\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 1 changes leaf');
+  const entry1 = fixture.head();
+  edit(fixture.dir, 'packages/tool/src/tool.test.ts', 'test("tool", () => {});\n// entry 2\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 2 changes tool');
+
+  const result = runMergeGroup(fixture, { baseSha: main, eventBase: entry1 });
+  assert.deepEqual(rows(JSON.parse(result.stdout)), [
+    'leaf packages/leaf',
+    'reader packages/reader',
+    'tool packages/tool',
+  ]);
+});
+
+test('a merge group entry with an empty BASE_SHA selects every workspace with tests', t => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
+  edit(fixture.dir, 'packages/leaf/src/index.ts', 'export const leaf = 6;\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 1 changes leaf');
+  const entry1 = fixture.head();
+  edit(fixture.dir, 'packages/tool/src/tool.test.ts', 'test("tool", () => {});\n// entry 2\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 2 changes tool');
+
+  const result = runMergeGroup(fixture, { baseSha: '', eventBase: entry1 });
+  assert.deepEqual(rows(JSON.parse(result.stdout)), [
+    'leaf packages/leaf',
+    'reader packages/reader',
+    'tool packages/tool',
+  ]);
 });
 
 test('the supplied document yields the same matrix as a fresh selection', t => {

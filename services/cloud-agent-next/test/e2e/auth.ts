@@ -254,7 +254,7 @@ export function mintStreamTicket(
  * shape: audience `cloud-agent-preview`, purpose `preview`, `port` in the
  * ticket. The Worker exchanges this short-lived entry ticket for a host-bound
  * session cookie it signs itself, so the default TTL is 60 seconds (matching
- * the web `signPreviewTicket` `PREVIEW_TICKET_TTL_SECONDS`); the harness never
+ * the Worker's preview entry ticket TTL); the harness never
  * mints a session token. The negative-observation overrides (`audience`, `purpose`,
  * `expiresInSeconds`) exist so `preview-http` can mint a wrong-audience or
  * already-expired ticket without a second signer.

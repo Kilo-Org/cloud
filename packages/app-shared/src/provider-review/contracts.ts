@@ -2,9 +2,10 @@
  * Provider-discriminated identity and DTO contracts for the PR/MR review
  * layer (GitHub, GitLab, Bitbucket).
  *
- * This module is pure vocabulary: the provider types plus two pure key
- * helpers, `providerPrRefKey` and `gitlabInstanceOrigin`. The helpers only
- * build and fold strings; they perform no I/O and hold no state, so identity
+ * This module is pure vocabulary: the provider types plus the pure key
+ * helpers (`providerPrRefKey`, `gitlabInstanceOrigin`, `providerPrLegacyKey`,
+ * `providerPrScopedKey`, `providerPrIdentityKey`). The helpers only build and
+ * fold strings; they perform no I/O and hold no state, so identity
  * normalization belongs here rather than in a mapper. The server mappers
  * (s2–s4), the router, and the mobile presentation all derive their shapes
  * from here, so a provider difference never leaks past its mapper.
@@ -93,6 +94,70 @@ export function gitlabInstanceOrigin(instanceHint?: string): string {
   const scheme = rest.match(/^[a-z][a-z0-9+.-]*:\/\//);
   if (scheme) rest = rest.slice(scheme[0].length);
   return (rest.split('/')[0] ?? '').split('?')[0] ?? '';
+}
+
+/**
+ * The normalized legacy `owner/repo#number` base every pre-provider
+ * persistence surface (route slots, viewed files, recents) was
+ * written against. Case folding lives here so the bytes cannot drift between
+ * surfaces.
+ */
+export function providerPrLegacyKey(pr: { owner: string; repo: string; number: number }): string {
+  return `${pr.owner.toLowerCase()}/${pr.repo.toLowerCase()}#${pr.number}`;
+}
+
+/**
+ * Fold an optional provider ref into a legacy persistence key. An absent ref
+ * and a GitHub ref keep the legacy bytes unchanged, while GitLab and Bitbucket
+ * refs append `@<providerPrRefKey>` exactly once so the same
+ * repository/number on another provider or GitLab instance can never share a
+ * key. The ONE implementation every persistence surface (viewed files, drafts,
+ * route bridges) uses.
+ */
+export function providerPrScopedKey(ref: ProviderPrRef | undefined, legacyKey: string): string {
+  return !ref || ref.platform === 'github' ? legacyKey : `${legacyKey}@${providerPrRefKey(ref)}`;
+}
+
+/**
+ * The canonical provider-scoped persistence key for a GitHub-shaped triple
+ * plus its optional provider ref: the normalized legacy base, with the
+ * provider suffix when the ref names a non-GitHub provider.
+ */
+export function providerPrIdentityKey(
+  pr: { owner: string; repo: string; number: number },
+  ref?: ProviderPrRef
+): string {
+  return providerPrScopedKey(ref, providerPrLegacyKey(pr));
+}
+
+/**
+ * The fingerprint input the server hashes into `resource_key`: the provider
+ * identity fields (`platform`, project path/workspace, the number, and the
+ * GitLab instance hint) plus the intent-defining fields. Field names, values
+ * and insertion order are part of the ledger contract — mobile callers and the
+ * server combine provider fields through this ONE builder so a same-key retry
+ * on either side hashes the identical bytes.
+ */
+export function providerFingerprintInput(
+  ref: GitLabMrRef | BitbucketPrRef,
+  fields: Record<string, unknown>
+): Record<string, unknown> {
+  if (ref.platform === 'gitlab') {
+    return {
+      platform: 'gitlab',
+      projectPath: ref.projectPath,
+      instanceHint: ref.instanceHint,
+      number: ref.mrIid,
+      ...fields,
+    };
+  }
+  return {
+    platform: 'bitbucket',
+    workspace: ref.workspace,
+    repoSlug: ref.repoSlug,
+    number: ref.prId,
+    ...fields,
+  };
 }
 
 /** An author or reviewer identity. `login` is the provider username. */
@@ -237,6 +302,39 @@ export type ProviderPrCheck = {
 export type ProviderPrChecksResult = {
   checks: ProviderPrCheck[];
 };
+
+/** The four rollup buckets every provider's checks are classified into. */
+export type ProviderPrCheckRollupStatus = 'success' | 'failure' | 'pending' | 'skipped';
+
+/**
+ * Classify one check/status into exactly one rollup bucket. This is the sole
+ * classifier shared by the web check mapper, the mobile checks section, and
+ * the provider read-model normalizer, so rollup totals and rendered groups
+ * can never drift apart.
+ *
+ * Anything that has not reached a terminal conclusion (non-completed status,
+ * or completed with a null/unknown conclusion) counts as pending so no check
+ * is dropped from the sum.
+ */
+export function providerPrCheckRollupStatus(
+  status: string,
+  conclusion: string | null
+): ProviderPrCheckRollupStatus {
+  if (status !== 'completed') {
+    return 'pending';
+  }
+  const value = conclusion ?? '';
+  if (/^success$/i.test(value)) {
+    return 'success';
+  }
+  if (/failure|error|cancelled|timed_out|action_required|stale/i.test(value)) {
+    return 'failure';
+  }
+  if (/skipped|neutral/i.test(value)) {
+    return 'skipped';
+  }
+  return 'pending';
+}
 
 /**
  * Why a merge is blocked right now. `code` is the stable machine id the

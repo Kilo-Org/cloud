@@ -7,9 +7,9 @@ import {
 } from '@/lib/auth/admission';
 import { retryableAdmissionError } from '@/lib/auth/auth-error-messages';
 
-export async function resolveAdmission(): Promise<
-  { admission: AdmissionPayload } | { admission: undefined }
-> {
+export type ResolvedAdmission = { admission: AdmissionPayload } | { admission: undefined };
+
+export async function resolveAdmission(): Promise<ResolvedAdmission> {
   try {
     const admission = await getAdmission();
     if (admission) {

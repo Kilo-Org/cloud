@@ -1,14 +1,20 @@
+/* eslint-disable max-lines -- one account-boundary suite shares its in-test encrypted-kv and secure-store disks */
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Tool } from '@kilocode/harness-sdk';
+import { type ModelRequest, type Tool, type ToolDefinition } from '@kilocode/harness-sdk';
 
-import { REMOTE_MCP_SERVERS_KEY, SETTINGS_TOOLS_ENABLED_KEY } from '@/lib/storage-keys';
+import {
+  CHAT_BACKENDS_KEY,
+  REMOTE_MCP_SERVERS_KEY,
+  SETTINGS_TOOLS_ENABLED_KEY,
+} from '@/lib/storage-keys';
 
 import {
   addChatBackend,
   clearChatBackends,
   listChatBackends,
+  type StoredChatBackend,
   waitForChatBackends,
 } from './backend-store';
 
@@ -45,10 +51,6 @@ const kiloMcpConfig = vi.hoisted(() => ({
   KILO_MCP_URL: 'https://mcp.example' as string | undefined,
 }));
 vi.mock('@/lib/config', () => kiloMcpConfig);
-// The signed-in session's own token: the one credential a discovery sends.
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve('token-one'),
-}));
 // One epoch for the whole file: nothing here bumps it, and the secure-store
 // preference a boundary clears writes through `isCurrentAuthEpoch`.
 vi.mock('@/lib/auth/auth-epoch', () => ({
@@ -73,6 +75,8 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
       this.kind = fields.kind;
     }
   },
+  clearRemoteMcpSessions: vi.fn(),
+  invalidateRemoteMcpSessions: vi.fn(),
   remoteMcpTools: () => Effect.succeed([tool]),
 }));
 
@@ -93,6 +97,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     encryptedKv.delete(`${scope}:${key}`);
     return Promise.resolve();
   },
+  listEntries: (scope: string) => {
+    const prefix = `${scope}:`;
+    return Promise.resolve(
+      [...encryptedKv.keys()]
+        .filter(full => full.startsWith(prefix))
+        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
+    );
+  },
 }));
 
 // The remote MCP store and the settings-tools switch ride on the shared
@@ -100,22 +112,25 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
 // `import typeof`) into the node test environment. Mock the native boundary
 // with an in-test disk: the real stores under test can be seeded, read and
 // cleared, and a test can wait until a write has landed.
-const secureStore = vi.hoisted(() => ({ disk: new Map<string, string>() }));
+const secureStore = vi.hoisted(() => ({
+  disk: new Map<string, string>(),
+  deleteGates: new Map<string, Promise<undefined>>(),
+}));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: (key: string) => Promise.resolve(secureStore.disk.get(key) ?? null),
   setItemAsync: (key: string, value: string) => {
     secureStore.disk.set(key, value);
     return Promise.resolve();
   },
-  deleteItemAsync: (key: string) => {
+  deleteItemAsync: async (key: string) => {
+    await secureStore.deleteGates.get(key);
     secureStore.disk.delete(key);
-    return Promise.resolve();
   },
 }));
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'a0000000-0000-4000-8000-000000000001' }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   getCommittedConnectivityStatus: () => 'online',
@@ -129,7 +144,15 @@ const { clearSettingsToolsEnabled, isSettingsToolsEnabled, setSettingsToolsEnabl
   await import('./settings-tools-switch');
 const { ensureKiloMcp, forgetKiloMcp, kiloMcpState, kiloMcpTools, mcpEnabledFor, setMcpEnabled } =
   await import('./kilo-mcp');
-const { clearChatsForSignOut, releaseChatsForAccountSwitch } = await import('./sign-out');
+const { forgetCallResults, mcpCallResultOf, rememberCallResult } =
+  await import('./remote-mcp-call-results');
+const { clearNativeToolSchemaCache, nativeRequest } = await import('./native-request');
+const {
+  clearChatsForSignOut,
+  forgetMcpState,
+  releaseChatsForAccountSwitch,
+  waitForMcpStateClears,
+} = await import('./sign-out');
 const { wipeChats } = await import('./store');
 const { askedIn, rememberAsked } = await import('./pending');
 const { setWebSearchEnabled, webSearchEnabledFor } = await import('./web-search-setting');
@@ -157,6 +180,48 @@ function addServer(): void {
   });
 }
 
+/** A custom backend the account added, so the clear has a credential to erase. */
+function addTestChatBackend(): StoredChatBackend {
+  return addChatBackend({
+    name: 'Private',
+    baseUrl: 'https://private.example/v1',
+    apiKind: 'chat_completions',
+    apiKey: 'test-account-key',
+    headers: { 'x-private-header': 'test-account-header' },
+    models: [{ id: 'model', name: 'Model', tools: false, images: false, reasoning: false }],
+    allowLocalHttp: false,
+  });
+}
+
+/** Its converted identity shows a schema-cache hit or miss across a clear. */
+const schemaTool: ToolDefinition = {
+  name: 'lookup',
+  description: 'Looks something up',
+  parameters: {
+    type: 'object',
+    properties: { query: { type: 'string', description: 'What to find' } },
+    required: ['query'],
+  },
+};
+
+const schemaRequest: ModelRequest = {
+  model: 'system',
+  maxTokens: 1024,
+  cacheKey: 'chat',
+  tools: [schemaTool],
+  prompt: {
+    system: [{ text: 'Be brief.', cache: false }],
+    messages: [{ role: 'user', cache: false, parts: [{ kind: 'text', text: 'Hi' }] }],
+  },
+};
+
+const nativeOptions = { id: 'request-1', ceiling: 0, tools: true, images: false };
+
+/** Converts the schema tool through the real cache, so its identity shows a hit or miss. */
+function nativeRequestWithSchemaTool(): ReturnType<typeof nativeRequest> {
+  return nativeRequest(schemaRequest, nativeOptions);
+}
+
 /**
  * Seeds the two secured preferences the boundary drops, and waits until both
  * writes are on the fake disk and both stores have published them: a clear can
@@ -164,16 +229,36 @@ function addServer(): void {
  */
 async function seedSecuredPreferences(): Promise<void> {
   addServer();
-  setSettingsToolsEnabled(false);
+  setSettingsToolsEnabled(true);
   await vi.waitFor(() => {
     expect(
       parseRemoteMcpServers(secureStore.disk.get(REMOTE_MCP_SERVERS_KEY) ?? null)
     ).toHaveLength(1);
-    expect(secureStore.disk.get(SETTINGS_TOOLS_ENABLED_KEY)).toBe('false');
+    expect(secureStore.disk.get(SETTINGS_TOOLS_ENABLED_KEY)).toBe('true');
     // A store publishes one microtask after its write lands.
     expect(listRemoteMcpServers()).toHaveLength(1);
     expect(remoteMcpState()).toHaveLength(1);
   });
+}
+
+/** Seeds a custom backend and waits until its credential is on the fake disk. */
+async function seedChatBackend(): Promise<void> {
+  await waitForChatBackends();
+  const backend = addTestChatBackend();
+  await vi.waitFor(() => {
+    expect(secureStore.disk.get(CHAT_BACKENDS_KEY) ?? '').toContain(backend.id);
+    expect(listChatBackends()).toEqual([backend]);
+  });
+}
+
+/** Defers the next durable delete of one key until the returned release runs. */
+function holdSecureStoreDelete(key: string): () => void {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  secureStore.deleteGates.set(key, promise);
+  return () => {
+    secureStore.deleteGates.delete(key);
+    resolve(undefined);
+  };
 }
 
 beforeEach(() => {
@@ -181,8 +266,11 @@ beforeEach(() => {
   // module-level singleton, the way the app holds it.
   forgetKiloMcp();
   forgetChatPlaces();
+  forgetCallResults();
+  clearNativeToolSchemaCache();
   encryptedKv.clear();
   secureStore.disk.clear();
+  secureStore.deleteGates.clear();
   clearRemoteMcpServers();
   clearSettingsToolsEnabled();
   clearChatBackends();
@@ -232,6 +320,19 @@ describe('remembered question targets', () => {
       images: [],
       failureKey: null,
     });
+  });
+
+  it('drops orphaned image rows left by a wiped chat', async () => {
+    encryptedKv.set(
+      'chat-kept-question-images:gone:orphan-ref',
+      JSON.stringify({ media: 'image/png', data: 'eA==' })
+    );
+
+    await clearChatsForSignOut('user-1');
+
+    expect(
+      [...encryptedKv.keys()].filter(key => key.startsWith('chat-kept-question-images:'))
+    ).toEqual([]);
   });
 
   it('keeps the questions and targets when an account switch retains its stored chats', async () => {
@@ -286,6 +387,73 @@ describe('remembered question targets', () => {
     expect(warnings[0]).not.toContain('gone');
     // The questions go with the rows, so a refusal leaves both in place.
     expect(await askedIn('gone')).toEqual({ ...question, failureKey: null });
+  });
+});
+
+describe('the centralized MCP teardown', () => {
+  it('clears every MCP cache and store idempotently', async () => {
+    await ensureKiloMcp(place);
+    await seedSecuredPreferences();
+    await seedChatBackend();
+    rememberCallResult({
+      tool: 'lookup',
+      callId: 'call_kept',
+      content: [{ type: 'text', text: 'kept' }],
+      structuredContent: undefined,
+    });
+    const cachedSchema = nativeRequestWithSchemaTool();
+    expect(cachedSchema.tools).toHaveLength(1);
+    expect(nativeRequestWithSchemaTool().tools?.[0]).toBe(cachedSchema.tools?.[0]);
+    expect(kiloMcpState()).toEqual({ status: 'ready', tools: [tool] });
+    expect(listRemoteMcpServers()).toHaveLength(1);
+    expect(isSettingsToolsEnabled()).toBe(true);
+    expect(listChatBackends()).toHaveLength(1);
+    expect(mcpCallResultOf('call_kept')).toBeDefined();
+
+    forgetMcpState();
+    forgetMcpState();
+    await waitForMcpStateClears();
+
+    expect(kiloMcpState()).toEqual({ status: 'idle' });
+    expect(kiloMcpTools()).toEqual([]);
+    expect(listRemoteMcpServers()).toEqual([]);
+    expect(remoteMcpState()).toEqual([]);
+    expect(isSettingsToolsEnabled()).toBe(false);
+    expect(listChatBackends()).toEqual([]);
+    expect(mcpCallResultOf('call_kept')).toBeUndefined();
+    expect(nativeRequestWithSchemaTool().tools?.[0]).not.toBe(cachedSchema.tools?.[0]);
+    expect(secureStore.disk.has(REMOTE_MCP_SERVERS_KEY)).toBe(false);
+    expect(secureStore.disk.has(SETTINGS_TOOLS_ENABLED_KEY)).toBe(false);
+    expect(secureStore.disk.has(CHAT_BACKENDS_KEY)).toBe(false);
+  });
+
+  it.each([
+    ['remote MCP servers', REMOTE_MCP_SERVERS_KEY, seedSecuredPreferences],
+    ['settings tools switch', SETTINGS_TOOLS_ENABLED_KEY, seedSecuredPreferences],
+    ['custom chat backends', CHAT_BACKENDS_KEY, seedChatBackend],
+  ] as const)('waits for the durable %s delete before settling', async (_name, key, seed) => {
+    await seed();
+    const release = holdSecureStoreDelete(key);
+    try {
+      forgetMcpState();
+      let settled = false;
+      const observing = (async () => {
+        await waitForMcpStateClears();
+        settled = true;
+      })();
+      const { promise: tick, resolve: endTick } = Promise.withResolvers<undefined>();
+      setTimeout(endTick, 0);
+      await tick;
+      expect(settled).toBe(false);
+      expect(secureStore.disk.has(key)).toBe(true);
+
+      release();
+      await observing;
+      expect(settled).toBe(true);
+      expect(secureStore.disk.has(key)).toBe(false);
+    } finally {
+      release();
+    }
   });
 });
 
@@ -355,7 +523,7 @@ describe('the remote MCP connection and its stored servers', () => {
     await seedSecuredPreferences();
     expect(listRemoteMcpServers()).toHaveLength(1);
     expect(remoteMcpState()).toHaveLength(1);
-    expect(isSettingsToolsEnabled()).toBe(false);
+    expect(isSettingsToolsEnabled()).toBe(true);
 
     await clearChatsForSignOut('user-1');
 
@@ -363,7 +531,7 @@ describe('the remote MCP connection and its stored servers', () => {
     expect(remoteMcpState()).toEqual([]);
     // The group switch is account-scoped: the next account starts from its
     // default rather than inheriting the previous account's choice.
-    expect(isSettingsToolsEnabled()).toBe(true);
+    expect(isSettingsToolsEnabled()).toBe(false);
     // The erase reaches the disk, not only the snapshots the screens read.
     await vi.waitFor(() => {
       expect(secureStore.disk.has(REMOTE_MCP_SERVERS_KEY)).toBe(false);
@@ -375,12 +543,13 @@ describe('the remote MCP connection and its stored servers', () => {
     await seedSecuredPreferences();
     expect(listRemoteMcpServers()).toHaveLength(1);
     expect(remoteMcpState()).toHaveLength(1);
+    expect(isSettingsToolsEnabled()).toBe(true);
 
     await releaseChatsForAccountSwitch();
 
     expect(listRemoteMcpServers()).toEqual([]);
     expect(remoteMcpState()).toEqual([]);
-    expect(isSettingsToolsEnabled()).toBe(true);
+    expect(isSettingsToolsEnabled()).toBe(false);
     await vi.waitFor(() => {
       expect(secureStore.disk.has(REMOTE_MCP_SERVERS_KEY)).toBe(false);
       expect(secureStore.disk.has(SETTINGS_TOOLS_ENABLED_KEY)).toBe(false);
@@ -399,15 +568,7 @@ describe('custom backend credentials at account boundaries', () => {
     ['account switch', releaseChatsForAccountSwitch],
   ])('removes the departing account profile on %s', async (_boundary, clear) => {
     await waitForChatBackends();
-    const backend = addChatBackend({
-      name: 'Private',
-      baseUrl: 'https://private.example/v1',
-      apiKind: 'chat_completions',
-      apiKey: 'test-account-key',
-      headers: { 'x-private-header': 'test-account-header' },
-      models: [{ id: 'model', name: 'Model', tools: false, images: false, reasoning: false }],
-      allowLocalHttp: false,
-    });
+    const backend = addTestChatBackend();
     expect(listChatBackends()).toEqual([backend]);
     await clear();
     expect(listChatBackends()).toEqual([]);

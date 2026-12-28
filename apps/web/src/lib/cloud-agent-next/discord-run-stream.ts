@@ -25,7 +25,7 @@ export class DiscordRunStreamError extends Error {
 export async function issueDiscordRunStreamTicket(reference: string): Promise<string> {
   const unavailable = (retryable: boolean) => new DiscordRunStreamError(retryable);
   const environment = utsDeploymentEnvironment();
-  if (!environment || environment === 'staging') throw unavailable(false);
+  if (environment === null) throw unavailable(false);
   const path = '/internal/discord-stream/issue';
   const request = { audience: 'uts', scope: DISCORD_RUN_STREAM_PATHS[path] } as const;
   const budget = CONTROL_PLANE_UPSTREAM_BUDGET_MS;

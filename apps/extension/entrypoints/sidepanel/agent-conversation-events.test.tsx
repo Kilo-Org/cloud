@@ -5,15 +5,19 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import {
   AgentConversationItemView,
+  getConversationItemTabLabel,
+  isSameConversationItem,
   retryStartEvents,
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
 import {
   createAssistantMessage,
+  createCompactionSummary,
   createConversationErrorEvent,
   createToolCall,
   createUserMessage,
 } from '@/src/shared/agent-conversation';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type {
   AgentConversationEvent,
   GroupedConversationItem,
@@ -33,6 +37,98 @@ vi.mock('#imports', () => ({
 
 type ToolCallEvent = Extract<AgentConversationEvent, { type: 'tool-call' }>;
 type ToolResultEvent = Extract<AgentConversationEvent, { type: 'tool-result' }>;
+
+describe('conversation item memoization', () => {
+  const createScreenshotExchange = (): Extract<
+    GroupedConversationItem,
+    { type: 'tool-exchange' }
+  > => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const result = {
+      id: 'tr-1',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: 'Example Domain',
+    };
+
+    return { result, toolCall, type: 'tool-exchange' };
+  };
+
+  it('treats fresh grouped wrappers around unchanged references as equal', () => {
+    const event = createAssistantMessage('hello');
+    const { toolCall } = createScreenshotExchange();
+
+    expect(isSameConversationItem({ event, type: 'event' }, { event, type: 'event' })).toBe(true);
+    expect(
+      isSameConversationItem({ event, type: 'event' }, { event: { ...event }, type: 'event' })
+    ).toBe(false);
+    expect(
+      isSameConversationItem(
+        { toolCall, type: 'tool-exchange' },
+        { toolCall, type: 'tool-exchange' }
+      )
+    ).toBe(true);
+  });
+
+  it('does not re-run tool formatting when only the item wrapper changes', () => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const result = {
+      id: 'tr-1',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: 'Example Domain',
+    };
+    const tabLabels = new Map([[7, 'Example']]);
+    const view = render(
+      <AgentConversationItemView
+        item={{ result, toolCall, type: 'tool-exchange' }}
+        tabLabels={tabLabels}
+      />
+    );
+
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
+    view.rerender(
+      <AgentConversationItemView
+        item={{ result, toolCall, type: 'tool-exchange' }}
+        tabLabels={tabLabels}
+      />
+    );
+
+    expect(jsonStringify).not.toHaveBeenCalled();
+    jsonStringify.mockRestore();
+  });
+
+  it('resolves the tab label from tabLabels and accepts a pre-resolved tabLabel', () => {
+    const toolCall = createToolCall({ arguments: {}, name: 'kilo_browser_snapshot', tabId: 7 });
+    const item: GroupedConversationItem = { toolCall, type: 'tool-exchange' };
+
+    expect(getConversationItemTabLabel(item, new Map([[7, 'Tab Seven']]))).toBe('Tab Seven');
+    expect(
+      getConversationItemTabLabel(
+        { event: createAssistantMessage('hello'), type: 'event' },
+        new Map([[7, 'Tab Seven']])
+      )
+    ).toBeUndefined();
+
+    const view = render(<AgentConversationItemView item={item} tabLabel="Tab Seven" />);
+    expect(view.container.textContent).toContain('Tab Seven');
+
+    view.rerender(
+      <AgentConversationItemView item={item} tabLabels={new Map([[7, 'Tab Seven']])} />
+    );
+    expect(view.container.textContent).toContain('Tab Seven');
+  });
+});
 
 describe('workflow tool exchange rendering', () => {
   const renderToolExchange = (
@@ -422,6 +518,19 @@ describe('agent tool exchange rendering', () => {
   });
 });
 
+describe('compaction summary rendering', () => {
+  it('renders left-aligned with the visible summary prefix', () => {
+    const summary = createCompactionSummary(`${SUMMARY_PREFIX}Earlier context`);
+    const { container } = render(
+      <AgentConversationItemView item={{ event: summary, type: 'event' }} />
+    );
+
+    expect(container.textContent).toContain('Compacted earlier context');
+    expect(container.textContent).toContain('Earlier context');
+    expect(container.firstElementChild?.className).toContain('justify-start');
+  });
+});
+
 describe('markdown links', () => {
   const renderAssistantText = (text: string): ReturnType<typeof render> =>
     render(
@@ -459,6 +568,14 @@ describe('markdown links', () => {
     const userScript = renderUserText('[Run](javascript:alert(1))');
     expect(userScript.container.querySelector('a')).toBeNull();
     expect(userScript.container.textContent).toContain('Run');
+  });
+
+  it('does not emit images for markdown image syntax', () => {
+    const assistant = renderAssistantText('![Tracking](https://evil.example/pixel.png)');
+    expect(assistant.container.querySelector('img')).toBeNull();
+
+    const user = renderUserText('![Tracking](https://evil.example/pixel.png)');
+    expect(user.container.querySelector('img')).toBeNull();
   });
 });
 
@@ -531,6 +648,15 @@ describe('error notice rendering', () => {
 });
 
 describe('error retry scope', () => {
+  it('does not treat a compaction summary as a user turn when retrying', () => {
+    const summary = createCompactionSummary(`${SUMMARY_PREFIX}Earlier context`);
+    const user = createUserMessage('question');
+    const error = createConversationErrorEvent({ retry: 'turn', title: 'The server is busy.' });
+    const events = [summary, user, createAssistantMessage('partial'), error];
+
+    expect(retryStartEvents(events, error.id)).toStrictEqual(events.slice(0, 2));
+  });
+
   it('retries the user message the error answered, not the newest one', () => {
     const earlierUser = createUserMessage('first question');
     const earlierAnswer = createAssistantMessage('first answer');
@@ -549,6 +675,31 @@ describe('error retry scope', () => {
     const events = [first, error, second];
 
     expect(retryStartEvents(events, error.id)).toBeUndefined();
+  });
+
+  it('keeps the original reference for a historical error that already lacks retry', () => {
+    const historical = createConversationErrorEvent({ title: 'Already superseded.' });
+    const newer = createUserMessage('newer question');
+    const kept = withRetryOnlyOnLatestError([historical, newer]);
+
+    expect(kept[0]).toBe(historical);
+  });
+
+  it('keeps the same stripped reference for a superseded retryable error across calls', () => {
+    const moved = createConversationErrorEvent({ retry: 'turn', title: 'Old failure.' });
+    const events = [createUserMessage('first question'), moved, createUserMessage('second')];
+
+    const first = withRetryOnlyOnLatestError(events);
+    const second = withRetryOnlyOnLatestError(events);
+
+    expect(first[1]).not.toBe(moved);
+    expect(second[1]).toBe(first[1]);
+    expect(
+      isSameConversationItem(
+        { event: first[1]!, type: 'event' },
+        { event: second[1]!, type: 'event' }
+      )
+    ).toBe(true);
   });
 
   it('drops the retry affordance only from an error the transcript moved past', () => {

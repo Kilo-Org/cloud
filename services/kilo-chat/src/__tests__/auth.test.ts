@@ -15,6 +15,10 @@ import {
   NOTIFICATIONS_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
+import {
   FIXTURE_REVOKED_SESSION,
   FIXTURE_REVOKED_SUBJECT,
   FIXTURE_SESSION,
@@ -25,10 +29,15 @@ import { authMiddleware, type AuthContext } from '../auth';
 import { POST_AS_USER_STS } from '../auth-internal';
 import { KiloChatService } from '../index';
 import { bootstrapConversationForTest, unwrap } from './helpers';
-import { serviceClaims, signToken as signAccessToken, testSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken as signAccessToken,
+  testSigner,
+} from '@kilocode/sts-contracts/testing';
 
 type MockEnv = {
   STS: Env['STS'];
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   HYPERDRIVE: { connectionString: string };
   WORKER_ENV: string;
 };
@@ -66,6 +75,7 @@ vi.mock('@kilocode/db/client', () => ({
 }));
 
 const defaultEnv: MockEnv = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET }),
   HYPERDRIVE: { connectionString: 'postgres://test' },
   WORKER_ENV: 'production',
@@ -381,6 +391,8 @@ describe('UTS bearer on the chat routes', () => {
     userRow.exists = true;
   });
 
+  const developmentSts = stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET });
+
   async function utsRequest(
     token: string,
     options: { feed?: Env['UTS_FEED'] | null; workerEnv?: string } = {}
@@ -395,8 +407,9 @@ describe('UTS bearer on the chat routes', () => {
     });
     const ctx = createExecutionContext();
     const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...workerEnv,
-      STS: defaultEnv.STS,
+      STS: developmentSts,
       WORKER_ENV: options.workerEnv ?? 'development',
       UTS_FEED: feed ?? undefined,
     };
@@ -452,7 +465,7 @@ describe('UTS bearer on the chat routes', () => {
     ['a delegated actor', { act: { sub: 'sandbox-1' } }, 403],
     ['an unregistered scope of this audience', { scope: 'kilo-chat:badges.read' }, 403],
     ['a combined scope', { scope: `${CHAT} kilo-chat:badges.read` }, 401],
-    ['the wrong environment', { env: 'staging' }, 401],
+    ['the wrong environment', { env: 'production' }, 401],
     ['an expired token', { iat: 1, exp: 2 }, 401],
     ['the mobile client', { client_id: 'kilo-mobile' }, 403],
     ['no session', { sid: undefined }, 401],
@@ -513,7 +526,7 @@ describe('UTS bearer on the chat routes', () => {
         ...POST_AS_USER_STS,
         issuer: LOCAL_STS_ISSUER,
         workload: 'web',
-        environment: 'staging',
+        environment: 'development',
       })
     );
     const token = await signAccessToken(await testSigner(), claims);
@@ -641,6 +654,7 @@ describe('UTS bearer on the chat routes', () => {
     const { feed } = await fixture;
     const ctx = createExecutionContext();
     const worker = new KiloChatService(ctx, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...workerEnv,
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET, GATEWAY_TOKEN_SECRET: TEST_JWT_SECRET }),
       WORKER_ENV: 'development',
@@ -688,5 +702,55 @@ describe('UTS bearer on the chat routes', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('5');
     expect(downstreamCalls).toBe(0);
+  });
+
+  it('observes verified UTS and legacy user bearers and emits nothing for invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const invalidLegacy = await signToken({
+        audience: KILO_CHAT_AUDIENCE,
+        env: 'development',
+        secret: 'wrong-secret-that-must-fail-verification',
+      });
+      expect((await utsRequest(invalidLegacy)).response.status).toBe(401);
+      expect(observed()).toEqual([]);
+
+      expect((await utsRequest(await mint())).response.status).toBe(200);
+      const legacy = await signToken({ audience: KILO_CHAT_AUDIENCE, env: 'development' });
+      expect((await utsRequest(legacy)).response.status).toBe(200);
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'kilo-chat',
+          route: 'chat.use',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'kilo-chat',
+          route: 'chat.use',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

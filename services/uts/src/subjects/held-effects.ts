@@ -1,8 +1,15 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import {
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  UTS_REFUSAL_ACCOUNT_DELETED,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+  type AuthorityHoldEffectKind,
+} from '@kilocode/uts-contracts';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHoldEffects, authorityHolds } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import { verifiedFeedEntries } from '../revocation/store';
 
 export function rejectAuthorityEffect(sqlState: '22023' | '40001'): never {
   throw new IdentityStoreError(sqlState === '40001' ? 'retryable' : 'permanent', {
@@ -38,8 +45,14 @@ export async function beginAuthorityEffect(
     operationId: string;
     subject: string;
     workload: string;
-    kind: string;
+    kind: AuthorityHoldEffectKind;
     body: Record<string, unknown>;
+    /**
+     * A web-mirror reconciliation sub-operation: it already fenced prepared holds under
+     * `lockMirrorAuthority` (and the deleted path fences prepared holds here), so a
+     * historical committed hold must not permanently refuse it with a retryable 503.
+     */
+    mirrorReconciliation?: boolean;
   }
 ) {
   const h = authorityHolds;
@@ -59,17 +72,24 @@ export async function beginAuthorityEffect(
     .innerJoin(h, eq(h.intentId, e.intentId))
     .where(eq(e.operationId, input.operationId));
   if (planned === undefined) {
-    const [active] = await tx
-      .select({ id: h.intentId })
-      .from(h)
-      .where(
-        and(
-          eq(h.subject, input.subject),
-          inArray(h.state, input.workload === 'web' ? ['prepared', 'committed'] : ['prepared'])
-        )
-      )
-      .limit(1);
-    if (active) rejectAuthorityEffect('40001');
+    // A user's or staff member's own sign out only ends sessions and carries no authority version,
+    // so a hold that already committed must not fence it forever; a hold still being prepared does.
+    const reason = typeof input.body.reason === 'string' ? input.body.reason : '';
+    const standaloneSignOut =
+      input.kind === 'end-browser-sessions' &&
+      input.body.source_version === 0 &&
+      (reason === 'sign_out' || reason === 'staff_signout');
+    const fenceCommitted =
+      input.workload === 'web' && !standaloneSignOut && input.mirrorReconciliation !== true;
+    // uts.authority_holds only indexes subject through single-state partial indexes
+    // (`state = 'prepared'` and `state = 'committed'`). Literal predicates let PostgreSQL prove
+    // partial-index implication, unlike a parameterized `state IN (...)`.
+    const { rows } = await tx.execute<{ subject: string }>(
+      fenceCommitted
+        ? sql`select ${h.subject} from ${h} where ${h.subject} = ${input.subject} and ${h.state} = 'prepared' union all select ${h.subject} from ${h} where ${h.subject} = ${input.subject} and ${h.state} = 'committed' limit 1`
+        : sql`select ${h.subject} from ${h} where ${h.subject} = ${input.subject} and ${h.state} = 'prepared' limit 1`
+    );
+    if (rows.length > 0) rejectAuthorityEffect('40001');
     return { kind: 'unheld' } as const;
   }
   if (
@@ -86,7 +106,7 @@ export async function beginAuthorityEffect(
       kind: 'replay',
       outcome: saved.outcome === 'applied' ? 'already_applied' : saved.outcome,
       error: saved.error,
-      feedEntries: saved.feed_entries,
+      feedEntries: await verifiedFeedEntries(tx, saved.feed_entries),
       mailboxAction: saved.mailbox_action,
     } as const;
   }
@@ -123,7 +143,7 @@ export async function settleAuthorityEffect(
   input: {
     subject: string;
     operationId: string;
-    effectKind: string;
+    effectKind: AuthorityHoldEffectKind;
     hold: { intentId: string; position: number };
     result: EffectResult;
   }
@@ -134,10 +154,10 @@ export async function settleAuthorityEffect(
   if (
     outcome !== 'applied' &&
     outcome !== 'already_applied' &&
-    !(outcome === 'no_subject' && effectKind !== 'membership') &&
+    !(outcome === 'no_subject' && effectKind !== UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED) &&
     !(
       outcome === 'refused' &&
-      (error === 'credential_recovery_required' || error === 'account_deleted')
+      (error === UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED || error === UTS_REFUSAL_ACCOUNT_DELETED)
     )
   )
     return;

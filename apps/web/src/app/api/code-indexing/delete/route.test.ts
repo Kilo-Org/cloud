@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { code_indexing_manifest, type Organization, type User } from '@kilocode/db/schema';
+import {
+  code_indexing_manifest,
+  organization_audit_logs,
+  type Organization,
+  type User,
+} from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -60,14 +65,36 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
 const ROUTE = '/api/code-indexing/delete';
 
-function createRequest(body?: string, headers: Record<string, string> = {}) {
+function createRequest(body?: string, headers: Record<string, string | undefined> = {}) {
+  const requestHeaders = new Headers({
+    'Content-Type': 'application/json',
+    'sec-fetch-site': 'same-origin',
+    'x-pathname': ROUTE,
+  });
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) requestHeaders.delete(name);
+    else requestHeaders.set(name, value);
+  }
   return new NextRequest(`http://localhost:3000${ROUTE}`, {
     method: 'POST',
     body,
-    // The app middleware sets `x-pathname` on every request.
-    headers: { 'Content-Type': 'application/json', 'x-pathname': ROUTE, ...headers },
+    headers: requestHeaders,
   });
 }
+
+test('refuses a body over the byte bound without authenticating or deleting', async () => {
+  mockAvailability.enabled = true;
+  mockedGetUserFromAuth.mockClear();
+  const deletesBefore = milvusDeletes().length;
+
+  const response = await POST(
+    createRequest(JSON.stringify({ projectId: 'project-1', filePaths: ['x'.repeat(1024 * 1024)] }))
+  );
+
+  expect(response.status).toBe(413);
+  expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  expect(milvusDeletes()).toHaveLength(deletesBefore);
+});
 
 /** A browser session of `user`, as `getUserFromAuth` resolves it. */
 function signInWithSession(user: User) {
@@ -120,6 +147,9 @@ describe('POST /api/code-indexing/delete', () => {
     await db
       .delete(code_indexing_manifest)
       .where(inArray(code_indexing_manifest.organization_id, [organization.id, member.id]));
+    await db
+      .delete(organization_audit_logs)
+      .where(eq(organization_audit_logs.organization_id, organization.id));
     await db.insert(code_indexing_manifest).values({
       organization_id: organization.id,
       kilo_user_id: owner.id,
@@ -135,6 +165,127 @@ describe('POST /api/code-indexing/delete', () => {
     await db
       .delete(code_indexing_manifest)
       .where(inArray(code_indexing_manifest.organization_id, [organization.id, member.id]));
+  });
+
+  test('refuses a cookie-authenticated sibling-origin delete before changing anything', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          filePaths: ['src/old.ts'],
+        }),
+        { origin: 'https://sibling.example', 'sec-fetch-site': 'same-site' }
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(milvusDeletes()).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test.each([
+    ['an absent provenance', { 'sec-fetch-site': undefined }],
+    ['a cross-site fetch', { 'sec-fetch-site': 'cross-site' }],
+    ['a same-site fetch', { 'sec-fetch-site': 'same-site' }],
+    ['a foreign origin', { origin: 'https://evil.example', 'sec-fetch-site': undefined }],
+    [
+      'a contradictory same-origin fetch with a foreign origin',
+      { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+    ],
+  ])('refuses a cookie-authenticated delete with %s', async (_label, headers) => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          filePaths: ['src/old.ts'],
+        }),
+        headers
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(milvusDeletes()).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test.each([
+    ['text/plain', 'text/plain'],
+    ['form encoding', 'application/x-www-form-urlencoded'],
+    ['an absent content type', undefined],
+  ])(
+    'refuses a cookie-authenticated delete with %s before changing anything',
+    async (_label, contentType) => {
+      signInWithSession(member);
+
+      const response = await POST(
+        createRequest(
+          JSON.stringify({
+            organizationId: organization.id,
+            projectId: 'acme/app',
+            filePaths: ['src/old.ts'],
+          }),
+          { 'content-type': contentType }
+        )
+      );
+
+      expect(response.status).toBe(415);
+      expect(milvusDeletes()).toEqual([]);
+      expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    }
+  );
+
+  test('accepts a cookie-authenticated JSON content type with charset', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/old.ts'],
+        }),
+        { 'content-type': 'Application/JSON; charset=utf-8' }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 1 });
+    expect(await manifestFiles(organization.id)).toEqual([]);
+  });
+
+  test('keeps a bearer-authenticated delete exempt from browser provenance and content-type checks', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: member,
+      credential: 'human_bearer',
+    } as never);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/old.ts'],
+        }),
+        {
+          origin: 'https://evil.example',
+          'sec-fetch-site': 'cross-site',
+          'content-type': undefined,
+        }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 1 });
+    expect(await manifestFiles(organization.id)).toEqual([]);
   });
 
   test('returns 400 for malformed JSON body', async () => {
@@ -181,6 +332,36 @@ describe('POST /api/code-indexing/delete', () => {
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
   });
 
+  test('returns the UTS discovery challenge on an anonymous 401 and changes nothing', async () => {
+    const challenge =
+      'Bearer resource_metadata="https://api.example.test/.well-known/oauth-protected-resource"';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Unauthorized' },
+        { status: 401, headers: { 'www-authenticate': challenge, 'cache-control': 'no-store' } }
+      ),
+      utsDiscoveryChallenge: true,
+    });
+
+    const response = await POST(
+      createRequest(JSON.stringify({ organizationId: organization.id, projectId: 'acme/app' }))
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(challenge);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      error: 'User not authenticated - no user to set on context',
+      message: 'User not authenticated - no user to set on context',
+    });
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ uts: expect.any(Object) })
+    );
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
   test('returns a selected UTS session 503 unchanged, without deleting', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,
@@ -202,6 +383,32 @@ describe('POST /api/code-indexing/delete', () => {
     await expect(response.json()).resolves.toEqual({
       success: false,
       error: 'Session check unavailable',
+    });
+    expect(milvusDeletes()).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test('returns an unchecked legacy bearer 503 unchanged, without deleting', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      sessionCheckUnavailable: { retryAfterSeconds: 60 },
+      authorizationRefused: true,
+      credentialsRejected: false,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Account check unavailable' },
+        { status: 503, headers: { 'retry-after': '60' } }
+      ),
+    } as never);
+
+    const response = await POST(
+      createRequest(JSON.stringify({ organizationId: organization.id, projectId: 'acme/app' }))
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Account check unavailable',
     });
     expect(milvusDeletes()).toEqual([]);
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
@@ -241,7 +448,7 @@ describe('POST /api/code-indexing/delete', () => {
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
   });
 
-  test('lets an organization member delete files through its membership', async () => {
+  test('returns 403 when a member requests a delete across branches', async () => {
     signInWithSession(member);
 
     const response = await POST(
@@ -250,6 +457,129 @@ describe('POST /api/code-indexing/delete', () => {
           organizationId: organization.id,
           projectId: 'acme/app',
           filePaths: ['src/old.ts'],
+        })
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('returns 403 when a member requests a delete with more filePaths than the member limit', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: [
+            'src/old.ts',
+            ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+          ],
+        })
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('returns 403 when a member requests a delete with a blank gitBranch', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: '   ',
+          filePaths: ['src/old.ts'],
+        })
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('returns 400 for filePaths beyond the hard delete cap', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: Array.from({ length: 1001 }, (_, index) => `src/file-${index}.ts`),
+        })
+      )
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Validation failed' });
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test('lets an owner delete more than the member filePaths limit with an audit log', async () => {
+    signInWithSession(owner);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/large',
+          gitBranch: 'main',
+          filePaths: [
+            'src/large.ts',
+            ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+          ],
+        })
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 0 });
+    await expect(
+      db
+        .select({
+          actorId: organization_audit_logs.actor_id,
+          details: organization_audit_logs.details,
+        })
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toEqual([
+      {
+        actorId: owner.id,
+        details: {
+          id: 'codeIndex.deleteRequested',
+          projectId: 'acme/large',
+          gitBranch: 'main',
+        },
+      },
+    ]);
+  });
+
+  test('lets an organization member delete files through its membership', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/old.ts', 'src/missing.ts'],
         })
       )
     );
@@ -269,7 +599,7 @@ describe('POST /api/code-indexing/delete', () => {
     expect(milvusDeletes()).toHaveLength(0);
   });
 
-  test('binds a staff organization write proof to this REST pathname and method', async () => {
+  test('denies a non-member staff write without an approved support grant and changes nothing', async () => {
     signInWithSession(admin);
 
     const response = await withEnforcedAdminNetwork(() =>
@@ -281,22 +611,14 @@ describe('POST /api/code-indexing/delete', () => {
               projectId: 'acme/app',
               filePaths: ['src/old.ts'],
             }),
-            ALLOWED_ADMIN_ADDRESS
+            { ...ALLOWED_ADMIN_ADDRESS, 'sec-fetch-site': 'same-origin' }
           )
         )
       )
     );
 
-    expect(response.status).toBe(403);
-    const body = (await response.json()) as { stepUp?: { binding?: unknown } };
-    expect(body.stepUp?.binding).toEqual({
-      actionClass: 'support_write',
-      surface: 'rest',
-      route: ROUTE,
-      method: 'post',
-      targetKind: 'organization',
-      targetId: organization.id,
-    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: false, deletedFiles: 0 });
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
     expect(milvusDeletes()).toHaveLength(0);
   });
@@ -341,6 +663,7 @@ describe('POST /api/code-indexing/delete', () => {
       JSON.stringify({
         organizationId: organization.id,
         projectId: 'acme/app',
+        gitBranch: 'main',
         filePaths: ['src/old.ts'],
       });
 

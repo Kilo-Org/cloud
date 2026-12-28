@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { getAutoFreeCandidates } from './resolution';
-import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getOpenRouterChatModelIdsFromDatabase,
+  isValidOpenRouterModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { getConfiguredAutoFreeModels } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
@@ -26,6 +29,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   getOpenRouterChatModelIdsFromDatabase: jest.fn(),
+  isValidOpenRouterModelId: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
@@ -53,6 +57,11 @@ describe('getAutoFreeCandidates', () => {
     jest
       .mocked(getOpenRouterChatModelIdsFromDatabase)
       .mockResolvedValue(new Set(['test/present:free']));
+    jest
+      .mocked(isValidOpenRouterModelId)
+      .mockImplementation(async modelId =>
+        (await getOpenRouterChatModelIdsFromDatabase()).has(modelId)
+      );
     configure([AUTO_SMALL_TARGET_MODELS.free, 'test/present:free', 'test/absent:free']);
   });
 
@@ -63,7 +72,19 @@ describe('getAutoFreeCandidates', () => {
     }
   );
 
-  it('includes free models Vercel serves unless they are opted out of Vercel routing', async () => {
+  it('omits paused models and falls back if the active model leaves the catalog', async () => {
+    jest.mocked(getConfiguredAutoFreeModels).mockResolvedValue([
+      { model: 'test/present:free', weight: 0, reasoning: {} },
+      { model: 'test/active:free', weight: 1, reasoning: {} },
+    ]);
+    jest
+      .mocked(getOpenRouterChatModelIdsFromDatabase)
+      .mockResolvedValueOnce(new Set(['test/present:free', 'test/active:free']));
+    expect(await getAutoFreeCandidates(null)).toEqual(['test/active:free']);
+    expect(await getAutoFreeCandidates('chat_completions')).toEqual(['openrouter/free']);
+  });
+
+  it('includes free models only Vercel serves, even when they are opted out of Vercel routing', async () => {
     configure(['test/present:free', 'reflection/beam-free']);
     expect(await getAutoFreeCandidates('chat_completions')).toEqual([
       'reflection/beam-free',
@@ -73,7 +94,21 @@ describe('getAutoFreeCandidates', () => {
     jest.mocked(getRuntimeGatewayRoutingConfig).mockResolvedValue({
       vercelOptOutModels: new Set(['reflection/beam-free']),
     });
-    expect(await getAutoFreeCandidates('chat_completions')).toEqual(['test/present:free']);
+    expect(await getAutoFreeCandidates('chat_completions')).toEqual([
+      'reflection/beam-free',
+      'test/present:free',
+    ]);
+  });
+
+  it('skips an opted-out Vercel model while the OpenRouter model list is unavailable', async () => {
+    jest.mocked(getOpenRouterChatModelIdsFromDatabase).mockResolvedValue(new Set());
+    jest.mocked(isValidOpenRouterModelId).mockResolvedValue(true);
+    jest.mocked(getRuntimeGatewayRoutingConfig).mockResolvedValue({
+      vercelOptOutModels: new Set(['reflection/beam-free']),
+    });
+    configure(['reflection/beam-free']);
+
+    expect(await getAutoFreeCandidates('chat_completions')).toEqual(['openrouter/free']);
   });
 
   it('includes the kilo-auto/small free model when the OpenRouter catalog lists it', async () => {
@@ -86,7 +121,7 @@ describe('getAutoFreeCandidates', () => {
     );
   });
 
-  it('skips configured models that are not free or need a non-default AI SDK provider', async () => {
+  it('skips configured models that are not free or are auto models', async () => {
     jest
       .mocked(getOpenRouterChatModelIdsFromDatabase)
       .mockResolvedValue(
@@ -94,7 +129,10 @@ describe('getAutoFreeCandidates', () => {
       );
     configure(['test/present:free', 'test/paid', 'anthropic/claude-free:free', 'kilo-auto/free']);
 
-    expect(await getAutoFreeCandidates('chat_completions')).toEqual(['test/present:free']);
+    expect(await getAutoFreeCandidates('chat_completions')).toEqual([
+      'anthropic/claude-free:free',
+      'test/present:free',
+    ]);
   });
 
   describe('custom LLMs', () => {

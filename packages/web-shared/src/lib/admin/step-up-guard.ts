@@ -25,11 +25,18 @@ import {
 } from '@kilocode/web-shared/lib/admin/step-up-binding';
 import { evaluateStepUp } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
+import { isFreshPasskeyAuthTimeMs } from '@kilocode/uts-contracts';
 
 export type RunStepUpGuardParams = {
   userId: string;
   credential: PrivilegedCredentialKind;
   webSessionId?: string | null;
+  /**
+   * When a UTS browser session carries `amr` including `'passkey'`, its `auth_time` (verified
+   * directly by UTS). Satisfies session-class step-up within `policy.maxAgeMs`; never satisfies
+   * operation-class single-use step-up.
+   */
+  utsPasskeyVerifiedAt?: Date | null;
   actionClass: PrivilegedActionClass;
   /** The target account or organization this request acts on, when known. */
   target: PrivilegedTarget;
@@ -38,6 +45,29 @@ export type RunStepUpGuardParams = {
   method: string | null;
   surface: StepUpSurface;
 };
+
+/**
+ * Projects a UTS browser session's own passkey verification into a fresh session-class
+ * `AdminStepUpState`, or `null` when absent, stale, or for an operation-class action.
+ */
+export function freshUtsSessionStepUpState(
+  utsPasskeyVerifiedAt: Date | null | undefined,
+  actionClass: PrivilegedActionClass,
+  now: Date = new Date()
+): Extract<AdminStepUpState, { status: 'fresh' }> | null {
+  if (isOperationStepUpClass(actionClass)) return null;
+  if (!(utsPasskeyVerifiedAt instanceof Date)) return null;
+  const verifiedMs = utsPasskeyVerifiedAt.getTime();
+  if (!Number.isFinite(verifiedMs)) return null;
+  const policy = stepUpPolicyFor(actionClass);
+  if (!isFreshPasskeyAuthTimeMs(verifiedMs, policy.maxAgeMs, now.getTime())) return null;
+  return {
+    status: 'fresh',
+    method: 'webauthn_uv',
+    verifiedAt: utsPasskeyVerifiedAt.toISOString(),
+    expiresAt: new Date(verifiedMs + policy.maxAgeMs).toISOString(),
+  };
+}
 
 export function stepUpErrorCodeForState(state: AdminStepUpState): StepUpErrorCode {
   switch (state.status) {
@@ -134,6 +164,8 @@ type StepUpRefusalParams = {
   actionClass: PrivilegedActionClass;
   /** The operation a retry must name, when the refusal can name one. */
   operation: StepUpOperation | null;
+  /** The measured step-up state when an evaluation produced the refusal. */
+  state?: AdminStepUpState | null;
 };
 
 /**
@@ -151,6 +183,7 @@ export function stepUpRequirement(params: StepUpRefusalParams): StepUpRequiredEr
       params.operation && isOperationStepUpClass(params.actionClass)
         ? refusalBinding(params.actionClass, params.operation)
         : null,
+    state: params.state ?? null,
   });
 }
 
@@ -214,6 +247,11 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
     target: params.target,
   });
 
+  if (params.credential === 'uts_session' && params.webSessionId) {
+    const utsFresh = freshUtsSessionStepUpState(params.utsPasskeyVerifiedAt, params.actionClass);
+    if (utsFresh !== null) return utsFresh;
+  }
+
   let state: AdminStepUpState;
   try {
     const evaluation = await evaluateStepUp({
@@ -238,6 +276,7 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
       code: stepUpErrorCodeForState(state),
       actionClass: params.actionClass,
       operation,
+      state,
       message: 'MFA is required for this action',
     });
   }

@@ -1,11 +1,14 @@
+import {
+  REVIEW_SUMMARY_HISTORY_END,
+  REVIEW_SUMMARY_HISTORY_ENTRY,
+  REVIEW_SUMMARY_HISTORY_START,
+  REVIEW_SUMMARY_MARKER,
+} from '@kilocode/app-shared/code-review';
 import { stripReviewSummaryFooter } from './usage-footer';
 import { stripGitLabPublicationMarker } from './gitlab-publication-marker';
 
-export const REVIEW_SUMMARY_HISTORY_START = '<!-- kilo-review-history -->';
-export const REVIEW_SUMMARY_HISTORY_END = '<!-- /kilo-review-history -->';
-export const REVIEW_SUMMARY_HISTORY_ENTRY = '<!-- kilo-review-history-entry -->';
+export { REVIEW_SUMMARY_HISTORY_END, REVIEW_SUMMARY_HISTORY_ENTRY, REVIEW_SUMMARY_HISTORY_START };
 
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 const DEFAULT_HISTORY_MAX_CHARACTERS = 24_000;
 const MIN_TRUNCATED_ENTRY_BODY_CHARACTERS = 300;
 
@@ -25,7 +28,19 @@ type HistoryEntry = {
 };
 
 export function stripReviewSummaryHistory(body: string): string {
-  return body.replace(createHistoryBlockPattern(), '').trimEnd();
+  const ranges = findHistoryBlockRanges(body);
+  if (ranges.length === 0) {
+    return body.trimEnd();
+  }
+
+  let result = '';
+  let previousEnd = 0;
+  for (const range of ranges) {
+    result += body.slice(previousEnd, range.start);
+    previousEnd = range.end;
+  }
+  result += body.slice(previousEnd);
+  return result.trimEnd();
 }
 
 export function getCurrentReviewSummaryForContext(body: string): string {
@@ -98,11 +113,75 @@ export function buildPreviousReviewSummaryHistory(
   });
 }
 
-function createHistoryBlockPattern(): RegExp {
-  return new RegExp(
-    `^[ \\t]*${escapeRegExp(REVIEW_SUMMARY_HISTORY_START)}[ \\t]*(?:\\r?\\n)[\\s\\S]*?^[ \\t]*${escapeRegExp(REVIEW_SUMMARY_HISTORY_END)}[ \\t]*(?:\\r?\\n)?`,
-    'gm'
-  );
+function findHistoryBlockRanges(body: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let pendingStart = -1;
+  let position = 0;
+
+  while (position <= body.length) {
+    if (pendingStart === -1) {
+      const startEnd = matchMarkerLineAt(body, position, REVIEW_SUMMARY_HISTORY_START, true);
+      if (startEnd !== null) {
+        pendingStart = position;
+        position = startEnd;
+        continue;
+      }
+    } else {
+      const end = matchMarkerLineAt(body, position, REVIEW_SUMMARY_HISTORY_END, false);
+      if (end !== null) {
+        ranges.push({ start: pendingStart, end });
+        pendingStart = -1;
+        position = end;
+        continue;
+      }
+    }
+
+    const nextNewline = body.indexOf('\n', position);
+    if (nextNewline === -1) {
+      break;
+    }
+    position = nextNewline + 1;
+  }
+
+  return ranges;
+}
+
+function matchMarkerLineAt(
+  body: string,
+  lineStart: number,
+  marker: string,
+  requireNewline: boolean
+): number | null {
+  const nextNewline = body.indexOf('\n', lineStart);
+  if (nextNewline === -1 && requireNewline) {
+    return null;
+  }
+
+  let contentEnd = nextNewline === -1 ? body.length : nextNewline;
+  if (nextNewline !== -1 && contentEnd > lineStart && body.charCodeAt(contentEnd - 1) === 13) {
+    contentEnd -= 1;
+  }
+
+  let index = lineStart;
+  while (index < contentEnd && isHorizontalWhitespace(body.charCodeAt(index))) {
+    index += 1;
+  }
+  if (!body.startsWith(marker, index)) {
+    return null;
+  }
+  index += marker.length;
+  while (index < contentEnd && isHorizontalWhitespace(body.charCodeAt(index))) {
+    index += 1;
+  }
+  if (index !== contentEnd) {
+    return null;
+  }
+
+  return nextNewline === -1 ? body.length : nextNewline + 1;
+}
+
+function isHorizontalWhitespace(charCode: number): boolean {
+  return charCode === 32 || charCode === 9;
 }
 
 function prepareVisibleSummaryForHistory(body: string): string {
@@ -112,8 +191,8 @@ function prepareVisibleSummaryForHistory(body: string): string {
 }
 
 function extractExistingHistoryEntries(body: string): HistoryEntry[] {
-  return Array.from(body.matchAll(createHistoryBlockPattern())).flatMap(match => {
-    const block = match[0];
+  return findHistoryBlockRanges(body).flatMap(range => {
+    const block = body.slice(range.start, range.end);
     const withoutOuterMarkers = block
       .replace(createLineMarkerPattern(REVIEW_SUMMARY_HISTORY_START), '')
       .replace(createLineMarkerPattern(REVIEW_SUMMARY_HISTORY_END), '')
@@ -296,7 +375,7 @@ function formatShortSha(sha: string): string {
 function stripLeadingKiloReviewMarker(body: string): string {
   return body
     .trimStart()
-    .replace(new RegExp(`^${escapeRegExp(KILO_REVIEW_MARKER)}[ \\t]*(?:\\r?\\n)?`), '')
+    .replace(new RegExp(`^${escapeRegExp(REVIEW_SUMMARY_MARKER)}[ \\t]*(?:\\r?\\n)?`), '')
     .trimStart();
 }
 

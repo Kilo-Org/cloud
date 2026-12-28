@@ -10,11 +10,17 @@ import {
 } from '@kilocode/uts-contracts';
 import { withIdentityStore } from '../db/client';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { browserSessionConnectionById, sidebarSessionConnection } from '../sso-authority/prefetch';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import { verifySubject } from './endpoint';
+import { verifyExchangeCaller, verifySubject } from './endpoint';
 import { sidebarGrant } from './workspace-grant-store';
-import { readWorkspaceBrowserAdmission, type WorkspaceGrantDeps } from './worktree-runtime';
+import {
+  chargeWorkspaceBudget,
+  readWorkspaceBrowserAdmission,
+  withWorkspaceGrantPrefetch,
+  type WorkspaceGrantDeps,
+} from './worktree-runtime';
 
 export async function handleWorkspaceSidebarGrant(
   request: Request,
@@ -22,23 +28,23 @@ export async function handleWorkspaceSidebarGrant(
 ): Promise<Response> {
   if (request.method !== 'POST')
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-  const caller = await deps.callers(
-    request.headers.get('authorization'),
-    UTS_RUNTIME_DELEGATION_STS_SCOPE
-  );
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
-    return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
-  }
+  const caller = await verifyExchangeCaller(deps, request, {
+    scope: UTS_RUNTIME_DELEGATION_STS_SCOPE,
+    workload: UTS_RUNTIME_DELEGATION_ACTOR,
+  });
+  if (caller instanceof Response) return caller;
   try {
-    const body = await readBoundedText(request.body, 12 * 1024);
-    const parsed = SidebarGrantRequestSchema.safeParse(JSON.parse(body ?? 'null'));
+    const parsed = SidebarGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);
     const input = parsed.data;
+    const budget = chargeWorkspaceBudget(deps, caller.workload, input.action);
+    if (budget !== null) return budget;
     const { parent } = input;
     const now = Math.floor(Date.now() / 1000);
     let source: { id: string; issuedAt: Date; kid: string } | undefined;
     let proofExpiresAt: number | undefined;
+    let proofKid: string | undefined;
+    let proofIssuedAt: number | undefined;
     if (input.action === 'register') {
       const verified = await readWorkspaceBrowserAdmission(
         deps,
@@ -77,6 +83,8 @@ export async function handleWorkspaceSidebarGrant(
         return oauthError('invalid_grant', 403);
       }
       proofExpiresAt = claims.exp;
+      proofKid = checked.subject.kid;
+      proofIssuedAt = claims.iat;
     }
     if (
       'operation' in input &&
@@ -84,14 +92,44 @@ export async function handleWorkspaceSidebarGrant(
       input.operation.childSessionId === parent.workspaceSessionId
     )
       return oauthError('invalid_grant', 403);
-    const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      sidebarGrant(store, deps.config.environment, input, source)
+    if (input.action === 'revoke') {
+      await withIdentityStore(deps.connectionString, deps.ctx, store =>
+        sidebarGrant(store, deps.config.environment, input, undefined, null)
+      );
+      return new Response(null, { status: 204 });
+    }
+    const row = await withWorkspaceGrantPrefetch(
+      deps,
+      parent,
+      store =>
+        source !== undefined
+          ? store.drizzle(db => browserSessionConnectionById(db, source.id))
+          : store.drizzle(db => sidebarSessionConnection(db, parent.grantId)),
+      (store, authority, sessionSso, personal) =>
+        sidebarGrant(
+          store,
+          deps.config.environment,
+          input,
+          source,
+          authority,
+          proofKid,
+          proofIssuedAt,
+          sessionSso,
+          personal
+        )
     );
-    if (input.action === 'revoke') return new Response(null, { status: 204 });
+    if (input.action === 'status')
+      return jsonResponse({ allowed: row !== null && 'allowed' in row && row.allowed }, 200, {
+        'Cache-Control': 'no-store',
+      });
     const issuedAt = Math.floor(Date.now() / 1000);
     // Recheck against the time after the identity-store call: a proof may lapse while it runs.
     if (
       !row ||
+      !('deadline' in row) ||
+      !('parent' in row) ||
+      row.deadline === undefined ||
+      row.parent === undefined ||
       row.deadline <= issuedAt ||
       (proofExpiresAt !== undefined && proofExpiresAt <= issuedAt)
     )
@@ -121,7 +159,6 @@ export async function handleWorkspaceSidebarGrant(
     if (signed.status !== 'signed') return oauthError('server_error', 500);
     return jsonResponse({ token: signed.tokens[0] }, 200, { 'Cache-Control': 'no-store' });
   } catch (error) {
-    if (error instanceof SyntaxError) return oauthError('invalid_request', 400);
     return failureResponse(error, 'workspace_sidebar_grant');
   }
 }

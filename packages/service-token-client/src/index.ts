@@ -1,21 +1,27 @@
 export { ServiceTokenError } from './errors';
-export type { ServiceTokenDeniedReason, ServiceTokenErrorDetail } from './errors';
 export {
+  WORKER_ATTEMPT_TIMEOUT_MS,
+  brokerProofFromEnv,
   createWorkerServiceTokens,
   workerServiceTokensFor,
-  WORKER_ATTEMPT_TIMEOUT_MS,
 } from './worker';
-export type { MintBinding } from './worker';
-export { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from './http';
-export type { HttpServiceTokensOptions, IdentityTokenSource } from './http';
-export {
-  DENIED_RECHECK_MS,
-  HELD_TOKEN_MARGIN_SECONDS,
-  MINT_BATCH_WINDOW_MS,
-  createServiceTokens,
-} from './client';
-export type { MintTransport, ServiceTokensOptions } from './client';
 export type {
+  BrokerProofEnv,
+  BrokerProofOptions,
+  MintBinding,
+  WorkerServiceTokensOptions,
+} from './worker';
+export { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from './http';
+export type { IdentityTokenSource } from '@kilocode/sts-contracts';
+export {
+  STS_GITHUB_EGRESS_GIT_AUDIENCE,
+  STS_GITHUB_EGRESS_REST_AUDIENCE,
+} from '@kilocode/sts-contracts/service-names';
+export { createServiceTokens } from './client';
+export type { MintHooks, MintTransport } from './client';
+export type {
+  HeldServiceToken,
+  HeldServiceTokens,
   ServiceTokenReadOptions,
   ServiceTokenRequest,
   ServiceTokens,

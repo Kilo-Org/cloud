@@ -7,9 +7,86 @@ import {
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { recordAuthEvent, type AuthAuditRequest } from './auth-audit';
 import { utsInternalConnection } from './uts-internal-connection';
 
 const OPERATION = 'end-browser-sessions';
+
+/** The operation's accepted reasons; `sign_out` is the user's own sign-out everywhere. */
+export type EndBrowserSessionsReason =
+  (typeof UTS_SUBJECT_OPERATIONS)['end-browser-sessions']['reasons'][number];
+
+/**
+ * Who asked and why, as the caller derived it after its own authorization. UTS never authorizes
+ * with these: the STS token's workload and scope decide. A user's sign-out is the default.
+ */
+export type EndUtsBrowserSessionsOptions = {
+  actor?: string;
+  reason?: EndBrowserSessionsReason;
+};
+
+/**
+ * Whether a sign-out must have UTS end the account's browser sessions before it rotates the local
+ * pepper. A deployment with the account copy or the legacy authority holds a UTS copy to end, and
+ * so does any registered deployment this sign-out can reach: in production and staging that is
+ * always configured, while local development and tests have no connection without a local STS.
+ * The one deployment that skips the confirmation is therefore a rollback with no reachable UTS,
+ * where the local pepper rotation is the whole sign-out.
+ */
+export function requiresUtsSignOutConfirmation(): boolean {
+  const environment = utsBrowserSessionServingEnvironment();
+  return (
+    webAccountCopyEnabled() ||
+    webAuthorityEnabled() ||
+    (environment !== null && utsInternalConnection(environment) !== null)
+  );
+}
+
+/**
+ * The Web session a sign-out ends, as its operation id keys it: the session id the auth read
+ * resolved, else the pepper it rotated.
+ */
+export function signOutEndedSession(auth: {
+  webSessionId?: string;
+  webSessionPepper?: string | null;
+}): string {
+  return auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+}
+
+/**
+ * Records one sign-out audit event. Scheduling never throws into the sign-out: a failed audit
+ * write is warned about once here, always caught.
+ */
+export async function recordSignOut(
+  audit: AuthAuditRequest,
+  entry:
+    | { outcome: 'success'; method: string; userId?: string | null }
+    | { outcome: 'failure'; method: string; userId?: string | null; failureReason: string }
+): Promise<void> {
+  await recordAuthEvent(audit, { action: 'auth.sign_out', ...entry }).catch(() =>
+    warnExceptInTest('Could not schedule the Web sign-out audit')
+  );
+}
+
+/**
+ * Ends the account's UTS browser sessions before the legacy pepper rotates. A deployment with no
+ * UTS copy and no registered deployment to reach holds nothing to end, so its pepper rotation is
+ * the whole revocation. A copy, an authority or a registered deployment cannot be skipped and
+ * cannot be confirmed without a connection, and answers retryable.
+ */
+export async function endUtsBrowserSessionsFor(
+  environment: UtsEnvironment | undefined,
+  userId: string,
+  endedSession: string
+): Promise<boolean> {
+  if (!requiresUtsSignOutConfirmation()) return true;
+  const target = environment ?? utsBrowserSessionServingEnvironment();
+  return target !== null && (await endUtsBrowserSessionsOf(target, userId, endedSession));
+}
 
 /**
  * One sign-out's operation id, the same on every retry: a version 8 UUID from the user and the Web
@@ -28,17 +105,19 @@ function signOutOperationId(userId: string, endedSession: string): string {
 }
 
 /**
- * A user's own "sign out everywhere" without a live UTS session handle to end the others with:
- * ends every UTS browser session of the account (`POST /internal/subjects/end-browser-sessions`,
- * reason `sign_out`), so no other browser's next authorization signs it back in. `endedSession`
- * names the Web session (or authority generation) this sign-out ends; it keys the operation id.
- * True only once UTS confirms; any failure, including an environment with no grant, is false and
- * the sign-out must not report success.
+ * A standalone "sign out everywhere" without a live UTS session handle to end the others with:
+ * ends every UTS browser session of the account (`POST /internal/subjects/end-browser-sessions`)
+ * so no other browser's next authorization signs it back in. `endedSession` names the Web session
+ * (or authority generation) this sign-out ends; it keys the operation id. The default actor and
+ * reason are the user's own sign-out; staff sign-outs name the admin and `staff_signout`. True only
+ * once UTS confirms; any failure, including an environment with no grant, is false and the
+ * sign-out must not report success.
  */
 export async function endUtsBrowserSessionsOf(
   environment: UtsEnvironment,
   userId: string,
-  endedSession: string
+  endedSession: string,
+  { actor = `user:${userId}`, reason = 'sign_out' }: EndUtsBrowserSessionsOptions = {}
 ): Promise<boolean> {
   const connection = utsInternalConnection(environment);
   if (connection === null) return false;
@@ -56,8 +135,8 @@ export async function endUtsBrowserSessionsOf(
         body: JSON.stringify({
           operation_id: operationId,
           subject: userId,
-          reason: 'sign_out',
-          actor: `user:${userId}`,
+          reason,
+          actor,
           // Ending sessions takes only access away, so the operation carries no version order.
           source_version: 0,
         }),

@@ -9,6 +9,10 @@ import { createTRPCClient, httpLink } from '@trpc/client';
 import { z } from 'zod';
 
 import { reviewOverviewFixture } from '@/components/pr-review/pr-review-overview-copy-fixture';
+import {
+  fixtureErrorResponse,
+  fixtureResponse,
+} from '@/components/pr-review/pr-review-fixture-http';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { FIXTURE_WRITE_REFUSED } from '@/lib/pr-review/pr-review-copy-fixture-route';
 
@@ -108,14 +112,6 @@ const checks = {
 } satisfies inferRouterOutputs<MobileRouter>['githubPrReview']['listChecks'];
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
-type FixtureReadData =
-  | RouterOutputs['githubPrReview']['getPullRequest']
-  | RouterOutputs['githubPrReview']['listChecks']
-  | RouterOutputs['githubPrReview']['listFiles']
-  | RouterOutputs['user']['getMe']
-  | ProviderPrSummary
-  | ProviderPrMergeState
-  | ProviderReviewCapabilities;
 
 /**
  * The GitLab merge request the provider route shape reads. The screens
@@ -150,17 +146,11 @@ const providerMergeState: ProviderPrMergeState = {
 };
 
 /**
- * GitLab's capability list as the ROUTER answers it, which is not the shared
- * constant: the server's MR list drops `request_changes` because the provider
- * has no such review event (`GITLAB_MR_REVIEW_CAPABILITIES`,
- * apps/web/src/lib/provider-review/gitlab-write.ts). The submit screen feeds
- * this list straight into its chips, so a fixture on the shared constant would
- * paint a control the real route never shows.
+ * GitLab's capability list as the ROUTER answers it: the shared constant
+ * already omits `request_changes` because the provider has no such review
+ * event, so the fixture and route stay aligned.
  */
-const gitlabCapabilities: ProviderReviewCapabilities = {
-  ...GITLAB_REVIEW_CAPABILITIES,
-  reviewEvents: ['approve', 'comment'],
-};
+const gitlabCapabilities: ProviderReviewCapabilities = GITLAB_REVIEW_CAPABILITIES;
 
 /**
  * The GitHub overview a surface reads. The navigator prints fetch-to-completion
@@ -176,14 +166,6 @@ function githubOverview(surface: string | undefined) {
     ...reviewOverviewFixture,
     counts: { ...reviewOverviewFixture.counts, changedFiles: fileCount },
   };
-}
-
-function fixtureResponse(data: FixtureReadData): Response {
-  // eslint-disable-next-line unicorn/prefer-response-static-json -- React Native's fetch polyfill has no static Response.json.
-  return new Response(JSON.stringify({ result: { data } }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
 }
 
 const FIXTURE_URL = 'review-copy-fixture-trpc';
@@ -207,21 +189,6 @@ function fixtureFilesPage(url: string, surface: string | undefined) {
     files: surfaceFiles.slice(offset, offset + 100),
     nextCursor: offset + 100 < surfaceFiles.length ? offset + 100 : null,
   };
-}
-
-/** A read failure in the shape the tRPC http link raises as its error. */
-function readFailure(path: string): Response {
-  const body = JSON.stringify({
-    error: {
-      message: 'No checks endpoint for this ref',
-      code: -32603,
-      data: { code: 'NOT_FOUND', httpStatus: 404, path, stack: '' },
-    },
-  });
-  return new Response(body, {
-    status: 404,
-    headers: { 'content-type': 'application/json' },
-  });
 }
 
 /**
@@ -263,7 +230,12 @@ export function createFixtureClient(surface: string | undefined) {
           }
           if (url.includes('/githubPrReview.listChecks')) {
             return surface === 'checks-not-available'
-              ? readFailure('githubPrReview.listChecks')
+              ? fixtureErrorResponse({
+                  path: 'githubPrReview.listChecks',
+                  message: 'No checks endpoint for this ref',
+                  code: 'NOT_FOUND',
+                  httpStatus: 404,
+                })
               : fixtureResponse(checks);
           }
           if (url.includes('/githubPrReview.listFiles')) {

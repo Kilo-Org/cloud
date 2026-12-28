@@ -7,7 +7,6 @@ import {
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { logger } from '../logger.js';
 import {
   awsAccountAccess,
@@ -15,9 +14,13 @@ import {
   type AwsBootstrapSnapshot,
 } from './aws-account-access.js';
 import { ByocAwsProviderError } from './aws-errors.js';
+import { readAwsEc2HostAmiIds } from './aws-ec2-release-config.js';
+import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import {
   awsEc2TierSupport,
+  isAwsEc2StackReady,
   readAwsEc2StackForTiers,
+  resolveAwsEc2Stack,
   validateAwsEc2Stack,
 } from './aws-ec2-stack.js';
 import { createAwsRoleSessionCache } from './aws-runtime-access.js';
@@ -30,63 +33,131 @@ import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
  */
 async function approvedHostImages(env: Env, ctx?: SecretsExecutionContext): Promise<string> {
   try {
-    return await readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx);
+    return await readAwsEc2HostAmiIds(env, ctx);
   } catch (error) {
     if (error instanceof SecretUnavailableError && error.retryable) throw error;
     throw new ByocAwsProviderError('byoc_aws_not_ready');
   }
 }
 
-export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContext) {
+const STACK_SNAPSHOT_TTL_MS = 15_000;
+
+export type AwsEc2RuntimeCallContext = {
+  env: Env;
+  ctx?: SecretsExecutionContext;
+};
+
+function sessionCacheKey(configuration: AwsEc2ByocConfiguration, fingerprint: string): string {
+  return [
+    configuration.region,
+    configuration.roleArn,
+    configuration.externalId,
+    configuration.stackId,
+    configuration.bucket,
+    fingerprint,
+  ].join('\n');
+}
+
+type RuntimeRequest = {
+  configuration: AwsEc2ByocConfiguration;
+  context: AwsEc2RuntimeCallContext;
+};
+
+function createAwsEc2RuntimeStateCache(coalesceInFlight: boolean) {
+  // Scope Hop-1 in-flight coalescing to this runtime handle, so separate handles (for example
+  // separate Durable Object instances in one isolate) never await each other's AWS I/O.
+  const coalesceScope = {};
   return createAwsRoleSessionCache(
     // A cached customer session outlives one launch, so it is only served while the bootstrap
     // principal and role it was minted under are still the current bundle's. One snapshot keys
     // the session and mints it, so a revalidation between two reads cannot mix the two.
-    async (configuration: AwsEc2ByocConfiguration) => {
-      const snapshot = await readAwsBootstrapSnapshot(env, ctx);
+    async ({ configuration, context }: RuntimeRequest) => {
+      const snapshot = await readAwsBootstrapSnapshot(context.env, context.ctx);
       return {
-        cacheKey: `${JSON.stringify(configuration)}\n${snapshot.fingerprint}`,
+        cacheKey: sessionCacheKey(configuration, snapshot.fingerprint),
         key: snapshot,
       };
     },
-    async (configuration: AwsEc2ByocConfiguration, snapshot: AwsBootstrapSnapshot) => {
+    async ({ configuration, context }: RuntimeRequest, snapshot: AwsBootstrapSnapshot) => {
       const { credentials, ...access } = await awsAccountAccess(
-        env,
+        context.env,
         configuration,
-        ctx,
-        snapshot.configuration
+        context.ctx,
+        snapshot.configuration,
+        { fingerprint: snapshot.fingerprint, coalesceInFlight, coalesceScope }
       );
       const ec2 = createAwsEc2Client({ credentials, region: configuration.region });
+      let lastSettled:
+        | { stack: AwsStack; config: AwsEc2ByocConfiguration; readAt: number }
+        | undefined;
+      let pendingStack: Promise<AwsEc2ByocConfiguration> | undefined;
       return {
         ...access,
         ec2,
-        verifyLaunch: async () =>
-          validateAwsEc2Stack({
+        async verifyLaunch(context: AwsEc2RuntimeCallContext) {
+          const approvedImages = await approvedHostImages(context.env, context.ctx);
+          const validated = await validateAwsEc2Stack({
             config: configuration,
-            approvedImages: await approvedHostImages(env, ctx),
+            approvedImages,
             read: signal => access.readStack(configuration.stackId, signal),
-            validateTemplate: signal => ec2.validateLaunchTemplate(configuration, signal),
-          }),
+            validateTemplate: (resolved, signal) => ec2.validateLaunchTemplate(resolved, signal),
+          });
+          lastSettled = {
+            stack: validated.stack,
+            config: validated.config,
+            readAt: Date.now(),
+          };
+          return { ...validated, approvedImages };
+        },
+        async resolveStack(context: AwsEc2RuntimeCallContext) {
+          if (lastSettled && Date.now() - lastSettled.readAt <= STACK_SNAPSHOT_TTL_MS)
+            return lastSettled.config;
+          if (coalesceInFlight && pendingStack !== undefined) return pendingStack;
+          const request = (async () => {
+            const approvedImages = await approvedHostImages(context.env, context.ctx);
+            const stack = await access.readStack(configuration.stackId, AbortSignal.timeout(8000));
+            const resolved = resolveAwsEc2Stack(stack, configuration, approvedImages);
+            lastSettled = { stack, config: resolved, readAt: Date.now() };
+            return resolved;
+          })();
+          if (!coalesceInFlight) return request;
+          pendingStack = request;
+          try {
+            return await request;
+          } finally {
+            if (pendingStack === request) pendingStack = undefined;
+          }
+        },
         /**
          * A stack created before sandbox size tiers has no output and allows one size.
-         * Read the stack now rather than infer support from an AWS denial, which can
-         * also mean a role or policy problem.
+         * Reuse the settled stack snapshot from `verifyLaunch()` when fresh; otherwise read live
+         * rather than inferring support from an AWS denial.
          */
         async assertTierSupport(instanceType: AwsEc2InstanceType, deadlineAt: number) {
           if (instanceType === AWS_EC2_INSTANCE_TYPE) return;
-          const read = await readAwsEc2StackForTiers({
-            read: signal => access.readStack(configuration.stackId, signal),
-            deadlineAt,
-          });
-          if (read.kind === 'forbidden') throw new ProviderLifecycleError('byoc_aws_forbidden');
-          if (read.kind === 'unavailable')
-            throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
-          const support = awsEc2TierSupport(read.stack);
+          let stack: AwsStack;
+          if (
+            lastSettled &&
+            Date.now() - lastSettled.readAt <= STACK_SNAPSHOT_TTL_MS &&
+            isAwsEc2StackReady(lastSettled.stack)
+          ) {
+            stack = lastSettled.stack;
+          } else {
+            const read = await readAwsEc2StackForTiers({
+              read: signal => access.readStack(configuration.stackId, signal),
+              deadlineAt,
+            });
+            if (read.kind === 'forbidden') throw new ProviderLifecycleError('byoc_aws_forbidden');
+            if (read.kind === 'unavailable')
+              throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
+            stack = read.stack;
+          }
+          const support = awsEc2TierSupport(stack);
           if (support === 'supported') return;
           if (support === 'unavailable') {
             logger
               .withTags({ logTag: 'aws_ec2_stack_unavailable_for_tier_check' })
-              .withFields({ provider: 'aws-ec2', instanceType, status: read.stack.status })
+              .withFields({ provider: 'aws-ec2', instanceType, status: stack.status })
               .warn('AWS stack is not in a stable state for the sandbox size tier check');
             throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
           }
@@ -98,6 +169,41 @@ export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContex
         },
       };
     },
-    Date.now
+    Date.now,
+    { coalesceInFlight }
   );
+}
+
+export type AwsEc2RuntimeAccessOptions = {
+  /**
+   * Share in-flight session mints and stack reads across concurrent callers. Leave enabled for a
+   * per-invocation handle; a handle reused across requests must set `false` so each request's AWS
+   * I/O runs inside its own I/O context and only settled credentials and stack snapshots are
+   * reused.
+   */
+  coalesceInFlight?: boolean;
+};
+
+/**
+ * Creates one runtime-access cache. The returned accessor takes the active invocation's `{ env,
+ * ctx }` on every call so cached sessions never capture another request's ExecutionContext and
+ * every bootstrap check and stack read runs against the current env and ctx.
+ */
+export function createAwsEc2RuntimeAccess(
+  env?: Env,
+  ctx?: SecretsExecutionContext,
+  options: AwsEc2RuntimeAccessOptions = {}
+) {
+  const cached = createAwsEc2RuntimeStateCache(options.coalesceInFlight ?? true);
+  return async (configuration: AwsEc2ByocConfiguration, callContext?: AwsEc2RuntimeCallContext) => {
+    const active = callContext ?? (env === undefined ? undefined : { env, ctx });
+    if (active === undefined)
+      throw new Error('AWS EC2 runtime access requires an Env or per-call context');
+    const state = await cached({ configuration, context: active });
+    return {
+      ...state,
+      verifyLaunch: () => state.verifyLaunch(active),
+      resolveStack: () => state.resolveStack(active),
+    };
+  };
 }

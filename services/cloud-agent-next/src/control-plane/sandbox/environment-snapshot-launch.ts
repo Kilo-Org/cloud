@@ -1,13 +1,15 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import { workspaceFailureUserMessage } from '@kilocode/worker-utils/cloud-agent-failure';
+import type { WorkspaceSpecRecord } from './workspace-spec.js';
 import type { EnvironmentBuild } from '../../environment-build/environment-build-do.js';
 import type { SnapshotResolution } from '../../environment-build/coordinator.js';
 import { SNAPSHOT_LOOKUP_BUDGET_MS } from '../../environment-build/policy.js';
+import type { BuildAdmission } from '../../environment-build/sqlite-schema.js';
 import {
   sameEnvironmentScope,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
-import type { BuildState } from '../../environment-build/sqlite-schema.js';
+import { isTerminal } from '../../environment-build/store.js';
 import type {
   SnapshotProvider,
   SnapshotRestoreRequest,
@@ -80,6 +82,26 @@ export function environmentLaunchCandidate(
   return { candidate: { reference, actorUserId, buildCommands } };
 }
 
+/**
+ * The environment candidate a workspace owns before its first chat. A routed
+ * candidate reads the route's admitted environment; a workspace-first one reads
+ * the persisted environment pin, so the requested build is never replaced by a
+ * plain image.
+ */
+export function workspaceEnvironmentLaunchCandidate(
+  workspace: WorkspaceSpecRecord | null
+): EnvironmentCandidateResult {
+  const reference = workspace?.spec.environment ?? null;
+  if (reference === null) return { reason: 'no_environment' };
+  return {
+    candidate: {
+      reference,
+      actorUserId: workspace?.spec.owner.userId ?? '',
+      buildCommands: workspace?.spec.environmentSetupCommandCount ?? 0,
+    },
+  };
+}
+
 export type EnvironmentLookup =
   | { kind: 'resolved'; resolution: SnapshotResolution }
   | { kind: 'timeout' }
@@ -95,6 +117,8 @@ export async function lookupEnvironmentSnapshot(input: {
   candidate: EnvironmentLaunchCandidate;
   /** The session's pinned provider; the coordinator compares snapshots against it. */
   provider: SnapshotProvider;
+  /** Set for a `/v1` workspace: a build this lookup admits needs its live entitlement. */
+  admission?: BuildAdmission;
   launchDeadlineAt: number;
   now?: () => number;
 }): Promise<EnvironmentLookup> {
@@ -112,6 +136,7 @@ export async function lookupEnvironmentSnapshot(input: {
           reference: input.candidate.reference,
           actorUserId: input.candidate.actorUserId,
           provider: input.provider,
+          ...(input.admission === undefined ? {} : { admission: input.admission }),
         }),
         remaining,
         'Environment snapshot lookup timed out',
@@ -193,15 +218,8 @@ function buildIdOf(resolution: SnapshotResolution): string | null {
   return resolution.build?.buildId ?? null;
 }
 
-const TERMINAL_BUILD_STATES: ReadonlySet<BuildState> = new Set([
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-]);
-
 function buildIsActive(resolution: SnapshotResolution): boolean {
-  return resolution.build != null && !TERMINAL_BUILD_STATES.has(resolution.build.state);
+  return resolution.build != null && !isTerminal(resolution.build.state);
 }
 
 function blockedEnvironment(
@@ -232,7 +250,6 @@ function blockedEnvironment(
         environmentId,
         buildId,
       };
-    case 'scope_mismatch':
     case 'newer_than_session':
       return {
         reason: 'environment_snapshot_unavailable',
@@ -240,20 +257,9 @@ function blockedEnvironment(
         environmentId,
         buildId,
       };
+    case 'scope_mismatch':
     case 'expired':
-      return {
-        reason: 'environment_snapshot_expired',
-        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
-        environmentId,
-        buildId,
-      };
     case 'incompatible':
-      return {
-        reason: 'environment_snapshot_incompatible',
-        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
-        environmentId,
-        buildId,
-      };
     case 'missing':
       break;
   }
@@ -343,6 +349,30 @@ function blockedEnvironment(
       }
       break;
     case 'not_needed':
+      if (resolution.reason === 'scope_mismatch') {
+        return {
+          reason: 'environment_snapshot_unavailable',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
+          environmentId,
+          buildId,
+        };
+      }
+      if (resolution.reason === 'expired') {
+        return {
+          reason: 'environment_snapshot_expired',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
+          environmentId,
+          buildId,
+        };
+      }
+      if (resolution.reason === 'incompatible') {
+        return {
+          reason: 'environment_snapshot_incompatible',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
+          environmentId,
+          buildId,
+        };
+      }
       return {
         reason: 'environment_not_built',
         detail: 'Environment has no snapshot. Build the environment first.',

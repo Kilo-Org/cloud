@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearToolImages,
   getToolImage,
+  getToolImagesRevision,
   MAX_TOOL_IMAGES,
   rememberToolImage,
 } from './agent-tool-images';
@@ -65,5 +66,31 @@ describe('agent tool images', () => {
     });
     expect(getToolImage('part-0')).toBe('data:image/png;base64,renewed');
     expect(getToolImage('part-1')).toBeUndefined();
+  });
+
+  it('increments the revision on accepted remember, eviction, and clear', () => {
+    const start = getToolImagesRevision();
+    rememberToolImage('part-rev-1', {
+      dataUrl: 'data:image/png;base64,AAA=',
+      mime: 'image/png',
+    });
+    expect(getToolImagesRevision()).toBe(start + 1);
+
+    rememberToolImage('part-rev-rejected', {
+      dataUrl: 'https://example.com/screenshot.png',
+      mime: 'image/png',
+    });
+    expect(getToolImagesRevision()).toBe(start + 1);
+
+    for (let index = 0; index < MAX_TOOL_IMAGES; index += 1) {
+      rememberToolImage(`part-rev-${index}`, {
+        dataUrl: `data:image/png;base64,${index}`,
+        mime: 'image/png',
+      });
+    }
+    expect(getToolImagesRevision()).toBe(start + 1 + MAX_TOOL_IMAGES);
+
+    clearToolImages();
+    expect(getToolImagesRevision()).toBe(start + 2 + MAX_TOOL_IMAGES);
   });
 });

@@ -18,6 +18,7 @@ import {
 import { PrAvatar } from '@/components/pr-review/pr-review-overview-parts';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
+import { COMPACT_H11_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
 import { type ThemeColors, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type PrOverviewDto } from '@/lib/pr-review/merge/merge-blocked-reasons';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
@@ -152,6 +153,7 @@ function PrLinkedIssues({ issues }: Readonly<{ issues: PrOverviewDto['linkedIssu
           return (
             <Pressable
               key={issue.number}
+              hitSlop={COMPACT_H11_HIT_SLOP_DP}
               accessibilityRole="link"
               accessibilityLabel={t('prReview.overview.openIssueA11y', { number: issue.number })}
               onPress={() => {

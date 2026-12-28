@@ -3,7 +3,6 @@ import { AlertCircle, ImageOff } from '@/components/ui/icons';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { z } from 'zod';
 
 import { ImageViewer } from '@/components/ui/image-viewer';
 import { Image } from '@/components/ui/image';
@@ -18,8 +17,8 @@ import {
 } from './tool-card-attachments';
 import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
 import { getFilename } from './tool-card-utils';
-
-const toolInputFilePathSchema = z.object({ filePath: z.string() });
+import { toolInputFields } from './tool-input-fields';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 function UnavailableRow({
   icon: Icon,
@@ -50,8 +49,9 @@ function ToolCardImageAttachment({
   onImageError,
 }: Readonly<ToolCardImageAttachmentsProps & { label: string }>) {
   const { t } = useTranslation();
-  const uri = useToolCardImageUri(part.id);
-  const pending = isToolCardImagePending(part.id);
+  const untrusted = useIsUntrustedTranscript();
+  const uri = useToolCardImageUri(part.id, !untrusted);
+  const pending = !untrusted && isToolCardImagePending(part.id);
   const [aspectRatio, setAspectRatio] = useState<number | undefined>(undefined);
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
   const failed = imageFailed ?? failedUri === uri;
@@ -141,7 +141,7 @@ export function ToolCardImageAttachments({
   // entries would show the same cached bytes instead of their own content.
   // Prefer the first attachment's filename; fall back to tool input filePath.
   const attachmentFilename = attachments[0]?.filename;
-  const filePath = toolInputFilePathSchema.safeParse(part.state.input).data?.filePath ?? '';
+  const filePath = toolInputFields(part).filePath ?? '';
   const label = attachmentFilename ?? getFilename(filePath === '' ? part.tool : filePath);
 
   return (

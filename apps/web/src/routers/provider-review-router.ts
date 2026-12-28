@@ -30,11 +30,23 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
-import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
-import { prIntentFingerprint, type PrLedgerIntent } from '@kilocode/app-shared/pr-review';
+import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
 import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  OPERATION_PERSISTENCE_FAILED_MESSAGE as PROVIDER_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE as PROVIDER_REPLAY_FAILED_MESSAGE,
+  OPERATION_SETTLE_FAILED_MESSAGE as PROVIDER_LEDGER_SETTLE_FAILED_MESSAGE,
+  CommentAnchorSchema,
+  operationAmbiguousMessage,
+  prIntentFingerprint,
+  type PrLedgerIntent,
+} from '@kilocode/app-shared/pr-review';
+import {
+  providerFingerprintInput,
   providerPrRefKey,
   providerPrTerm,
+  PROVIDER_REVIEW_EVENTS,
   ProviderReviewError,
   type ProviderPrPlatform,
   type ProviderPrRef,
@@ -45,9 +57,11 @@ import {
   markReconcilePending,
   recordOperationAcceptance,
   settleOperation,
-  type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { assertTermsAccepted } from './github-pr-review-router';
 import * as gitlabRead from '@/lib/provider-review/gitlab-read';
 import {
@@ -97,36 +111,25 @@ const pageCursor = z.string().min(1).max(2048).optional();
 // becomes retry-safe; when absent, the write runs unledgered (older clients).
 const operationKeySchema = z.string().min(1).max(128).optional();
 
-// The diff position an inline comment anchors to — the same shape the
-// GitHub createReviewComment input carries (minus startSide/commitSha, which
-// GitLab positions and Bitbucket inline blocks do not use). A `startLine`
-// marks the first line of a multi-line range ending at `line`.
-const inlineAnchorShape = {
-  path: z.string().min(1).max(1024),
-  side: z.enum(['LEFT', 'RIGHT']),
-  line: z.number().int().positive(),
-  startLine: z.number().int().positive().optional(),
-};
-const startLineOrderIssue = {
-  message: 'startLine must be <= line',
-  path: ['startLine'],
-};
+// The diff position an inline comment anchors to — the shared comment anchor
+// (minus startSide/commitSha, which GitLab positions and Bitbucket inline
+// blocks do not use). A `startLine` marks the first line of a multi-line range
+// ending at `line`.
+const providerInlineAnchorInput = CommentAnchorSchema;
 
-const providerInlineAnchorInput = z
-  .object(inlineAnchorShape)
+const providerInlineCommentInput = CommentAnchorSchema.extend({
+  body: z.string().min(1).max(65_535),
+})
   .strict()
-  .refine(
-    value => value.startLine === undefined || value.startLine <= value.line,
-    startLineOrderIssue
-  );
-
-const providerInlineCommentInput = z
-  .object({ ...inlineAnchorShape, body: z.string().min(1).max(65_535) })
-  .strict()
-  .refine(
-    value => value.startLine === undefined || value.startLine <= value.line,
-    startLineOrderIssue
-  );
+  // Keep the legacy comment key order so the submitReview batch fingerprint
+  // bytes stay stable for in-flight operation keys.
+  .transform(comment => ({
+    path: comment.path,
+    side: comment.side,
+    line: comment.line,
+    ...(comment.startLine !== undefined ? { startLine: comment.startLine } : {}),
+    body: comment.body,
+  }));
 
 const gitlabIdentityShape = {
   platform: z.literal('gitlab'),
@@ -246,12 +249,15 @@ const ReplyToCommentInput = z.discriminatedUnion('platform', [
 ]);
 
 const SubmitReviewInput = providerRefInput({
-  event: z.enum(['approve', 'request_changes', 'comment']),
+  event: z.enum(PROVIDER_REVIEW_EVENTS),
   body: z.string().min(1).max(65_535).optional(),
   // The inline batch a review submits BEFORE the summary note/approval. s1's
   // submit_review fingerprint already folds `comments`, so a review with a
   // different batch can never replay under the same key.
   comments: z.array(providerInlineCommentInput).max(100).optional(),
+  // The revision the reviewer saw. GitLab refuses the review when the head moved;
+  // Bitbucket has no head fence for a review, so it is not applied there.
+  expectedHeadSha: z.string().min(6).max(64).optional(),
   operationKey: operationKeySchema,
 });
 
@@ -320,6 +326,7 @@ async function gitlabOwner(
   ctx: TRPCContext,
   input: { organizationId?: string }
 ): Promise<GitLabReviewOwner> {
+  assertSignedOrganizationScope(ctx, input.organizationId);
   if (input.organizationId) {
     await ensureOrganizationAccess(ctx, input.organizationId);
     return {
@@ -351,7 +358,7 @@ type ProviderRefIdentity = Extract<ProviderPrRef, { platform: 'gitlab' | 'bitbuc
  * its arm, so the ref carries the parsed values as-is; the `never` default
  * makes a new provider a compile error here instead of an untyped ref.
  */
-function providerRef(input: ProviderRefIdentity): ProviderPrRef {
+function providerRef(input: ProviderRefIdentity): ProviderRefIdentity {
   switch (input.platform) {
     case 'gitlab':
       return {
@@ -411,18 +418,6 @@ async function providerCall<T>(work: () => Promise<T>): Promise<T> {
 const PROVIDER_LEDGER_DOMAIN = 'pr' as const;
 const PROVIDER_LEDGER_LEASE_SECONDS = 120;
 
-const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
-const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
-const PROVIDER_REPLAY_FAILED_MESSAGE = 'This action did not complete. Please try again.';
-// The provider effect committed but the settle failed: the row is still
-// non-terminal, so a success receipt would falsely claim a retry-safe replay.
-const PROVIDER_LEDGER_SETTLE_FAILED_MESSAGE =
-  'The action completed, but we could not record the result. Please try again.';
-// The reconcile-pending write failed, so the ambiguous marker's promise (a
-// same-key retry reconciles instead of re-executing) does not hold.
-const PROVIDER_LEDGER_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
-
 /**
  * The provider ledger resource identity: the s1 canonical ref key (platform
  * + normalized instance origin + repository path + number — so a GitLab
@@ -442,41 +437,10 @@ export function providerLedgerResourceKey(
   return `${providerPrRefKey(ref)}::${fingerprint}`;
 }
 
-/**
- * The fingerprint input: the provider identity fields s1 folds into the
- * resource (platform, projectPath/workspace, mrIid/prId as `number`, the
- * GitLab instance hint) plus the intent-defining fields.
- */
-function gitlabFingerprintInput(
-  input: { projectPath: string; mrIid: number; instanceHint?: string },
-  fields: Record<string, unknown>
-): Record<string, unknown> {
-  return {
-    platform: 'gitlab',
-    projectPath: input.projectPath,
-    instanceHint: input.instanceHint,
-    number: input.mrIid,
-    ...fields,
-  };
-}
-
-function bitbucketFingerprintInput(
-  input: { workspace: string; repoSlug: string; prId: number },
-  fields: Record<string, unknown>
-): Record<string, unknown> {
-  return {
-    platform: 'bitbucket',
-    workspace: input.workspace,
-    repoSlug: input.repoSlug,
-    number: input.prId,
-    ...fields,
-  };
-}
-
 function ambiguousProviderError(platform: ProviderPrPlatform): TRPCError {
   return new TRPCError({
     code: 'CONFLICT',
-    message: `Couldn't confirm — check the ${providerPrTerm(platform)} before retrying.`,
+    message: operationAmbiguousMessage(providerPrTerm(platform)),
   });
 }
 
@@ -493,29 +457,6 @@ async function bestEffortLedgerWrite(work: () => Promise<unknown>): Promise<void
       `Failed to write provider PR operation ledger row: ${error instanceof Error ? error.message : String(error)}`
     );
   }
-}
-
-/** `pr_operation_settled` outbox payload (DEC-05): no free text, no resource keys. */
-function providerSettledOutboxEvent(params: {
-  distinctId: string;
-  intent: PrLedgerIntent;
-  outcome: 'completed' | 'failed' | 'ambiguous';
-  reconcileResult?: 'confirmed_completed' | 'confirmed_absent' | 'unresolved';
-  startedAt: number;
-}): OutboxEventInput {
-  return {
-    eventName: PR_OPERATION_SETTLED_EVENT,
-    distinctId: params.distinctId,
-    properties: {
-      source: 'web',
-      surface: 'pr',
-      phase: 'terminal',
-      intent: params.intent,
-      outcome: params.outcome,
-      ...(params.reconcileResult !== undefined ? { reconcile_result: params.reconcileResult } : {}),
-      duration_ms: Math.max(0, Date.now() - params.startedAt),
-    },
-  };
 }
 
 type ReplayedResult<T> = T & { replayed: true };
@@ -548,7 +489,7 @@ async function settleCompletedProviderRow(
       status: 'completed',
       outcomeCode: 'ok',
       canonicalResult,
-      outboxEvent: providerSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: base.distinctId,
         intent: base.intent,
         outcome: 'completed',
@@ -589,7 +530,7 @@ async function settleFailedProviderRow(
       rowId: row.id,
       status: 'failed',
       outcomeCode,
-      outboxEvent: providerSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: base.distinctId,
         intent: base.intent,
         outcome: 'failed',
@@ -613,7 +554,7 @@ async function failProviderRowAmbiguous(
   try {
     const updated = await markReconcilePending(db, {
       rowId: row.id,
-      outboxEvent: providerSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: base.distinctId,
         intent: base.intent,
         outcome: 'ambiguous',
@@ -1103,7 +1044,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'create_review_comment',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             body: input.body,
             ...anchorFields,
           }),
@@ -1125,7 +1066,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'create_review_comment',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           body: input.body,
           ...anchorFields,
         }),
@@ -1155,7 +1096,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'reply_comment',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             commentId: input.discussionId,
             body: input.body,
           }),
@@ -1177,7 +1118,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'reply_comment',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           commentId: input.commentId,
           body: input.body,
         }),
@@ -1212,10 +1153,11 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'submit_review',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             event: input.event,
             body: input.body,
             comments: input.comments,
+            ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
           }),
           operationKey: input.operationKey,
           write: () =>
@@ -1227,6 +1169,7 @@ export const providerReviewRouter = createTRPCRouter({
               event: input.event,
               body: input.body,
               ...(input.comments ? { comments: input.comments } : {}),
+              ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
             }),
           reconcileAmbiguous: true,
         });
@@ -1236,7 +1179,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'submit_review',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           event: input.event,
           body: input.body,
           comments: input.comments,
@@ -1266,7 +1209,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'resolve_thread',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             threadId: input.discussionId,
           }),
           operationKey: input.operationKey,
@@ -1288,7 +1231,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'resolve_thread',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           threadId: input.threadId,
         }),
         operationKey: input.operationKey,
@@ -1314,7 +1257,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'unresolve_thread',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             threadId: input.discussionId,
           }),
           operationKey: input.operationKey,
@@ -1334,7 +1277,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'unresolve_thread',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           threadId: input.threadId,
         }),
         operationKey: input.operationKey,
@@ -1380,14 +1323,14 @@ export const providerReviewRouter = createTRPCRouter({
       };
       const fingerprintInput =
         input.platform === 'gitlab'
-          ? gitlabFingerprintInput(input, {
+          ? providerFingerprintInput(providerRef(input), {
               method: input.squash ? 'squash' : 'merge',
               commitTitle: input.commitTitle,
               commitMessage: input.commitMessage,
               deleteBranch: input.deleteBranch,
               expectedHeadSha: input.expectedHeadSha,
             })
-          : bitbucketFingerprintInput(input, {
+          : providerFingerprintInput(providerRef(input), {
               method: 'merge',
               commitMessage: input.commitMessage,
               deleteBranch: input.deleteBranch,
@@ -1490,7 +1433,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'enable_auto_merge',
-        fingerprintInput: gitlabFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           expectedHeadSha: input.expectedHeadSha,
         }),
         operationKey: input.operationKey,
@@ -1527,7 +1470,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'disable_auto_merge',
-        fingerprintInput: gitlabFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           expectedHeadSha: input.expectedHeadSha,
         }),
         operationKey: input.operationKey,

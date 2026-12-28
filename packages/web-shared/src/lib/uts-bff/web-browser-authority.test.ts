@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
+import { inArray, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   kilocode_users,
@@ -12,18 +12,28 @@ import {
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  REPORT_WINDOW_MS,
+  resetReportWindowsForTest,
+} from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import {
   cleanupExpiredBrowserAuthorityRows,
   consumeBrowserContinuation,
   deleteUserBrowserAuthorities,
   deletedBrowserCookies,
   createBrowserBinding,
+  createLegacyBrowserBinding,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   publishBrowserAuthority,
   readBrowserAuthority,
+  readBrowserAuthorityWithUser,
   recoverBrowserAuthority,
   replaceOAuthStartWithVerification,
+  resetBrowserAuthorityReportForTest,
+  registerOpenAiConnectIntent,
+  restoreBrowserContinuation,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
   type BrowserAuthority,
@@ -52,13 +62,22 @@ beforeEach(() => {
   now = Date.parse('2026-01-01T12:00:00Z');
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   jest.clearAllMocks();
+  resetReportWindowsForTest();
+  resetBrowserAuthorityReportForTest();
   mockInsert.mockReset().mockResolvedValue(undefined);
   mockLimit.mockReset();
   mockReturning.mockReset();
   // Bind the stubs to the actual drizzle port the authority module imports. Spying after the
   // real module is loaded avoids any jest.mock hoisting/load-order dependency; no query reaches
   // the driver.
-  jest.spyOn(db, 'insert').mockImplementation((() => ({ values: mockInsert })) as never);
+  jest.spyOn(db, 'insert').mockImplementation((() => ({
+    values: (row: InitialInsert) => ({
+      returning: async () => {
+        await mockInsert(row);
+        return [row];
+      },
+    }),
+  })) as never);
   jest
     .spyOn(db, 'select')
     .mockImplementation((() => ({ from: () => ({ where: mockSelectWhere }) })) as never);
@@ -297,7 +316,7 @@ describe('scoped browser binding publication', () => {
 });
 
 describe('scoped browser binding selection', () => {
-  test('two unused candidates fail closed without writes, then their cookie expiry permits a fresh start', async () => {
+  test('two unused candidates are signed out and cleared, then their cookie expiry permits a fresh start', async () => {
     const a = await bootstrap();
     const b = await bootstrap();
     const jar: Jar = new Map();
@@ -310,9 +329,14 @@ describe('scoped browser binding selection', () => {
     expect(hasBrowserBinding(before)).toBe(true);
     expect(hasScopedBrowserAuthority(before)).toBe(false);
     mockLimit.mockResolvedValueOnce([b.row, a.row]);
-    expect(await readBrowserAuthority(`${LEGACY}; ${before}`, true)).toEqual({
-      kind: 'unavailable',
-    });
+    const stale = await readBrowserAuthority(`${LEGACY}; ${before}`, true);
+    expect(stale).toEqual({ kind: 'stale' });
+    const names = [responsePair(a.result), responsePair(b.result)].map(pair =>
+      pair.slice(0, pair.indexOf('='))
+    );
+    expect(staleBrowserAuthorityCookies(stale, `${LEGACY}; ${before}`, true)).toEqual(
+      names.map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`)
+    );
     expect(cookieHeader(jar)).toBe(before);
     expect(mockInsert).toHaveBeenCalledTimes(2);
     expect(mockUpdate).not.toHaveBeenCalled();
@@ -330,6 +354,157 @@ describe('scoped browser binding selection', () => {
     });
   });
 
+  test('a publication in flight still answers retry while unused candidates compete', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const header = `${responsePair(a.result)}; ${responsePair(b.result)}`;
+    mockLimit.mockResolvedValueOnce([
+      {
+        ...a.row,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: new Date(now + 60_000).toISOString(),
+      },
+      b.row,
+    ]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+  });
+
+  test('an invalid reservation keeps competing unused bindings on retry and clears nothing', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const header = `${responsePair(a.result)}; ${responsePair(b.result)}`;
+    mockLimit.mockResolvedValueOnce([
+      {
+        ...a.row,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: null,
+      },
+      b.row,
+    ]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'unavailable' });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([]);
+  });
+
+  test('an unused binding with a credential for another generation is signed out and cleared', async () => {
+    const candidate = await bootstrap();
+    const binding = responsePair(candidate.result);
+    const foreign = `__Host-kilo-web-authority-${OLD_GENERATION}=foreign-credential`;
+    const header = `${binding}; ${foreign}`;
+    mockLimit.mockResolvedValueOnce([candidate.row]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'stale' });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([
+      `${binding.slice(0, binding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+      `__Host-kilo-web-authority-${OLD_GENERATION}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
+  });
+
+  test('a malformed cookie answers unavailable and reports cookie_parse in the plain read', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const value = 'a'.repeat(43);
+    const malformed = `__Host-kilo-web-authority-malformed=${value}`;
+    expect(await readBrowserAuthority(malformed, true)).toEqual({ kind: 'unavailable' });
+    expect(mockLimit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'browser_authority_unreadable',
+      outcome: 'unavailable',
+      reason: 'cookie_parse',
+      count: 1,
+    });
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain(value);
+  });
+
+  test('a malformed cookie reports cookie_parse in the joined read', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const value = 'b'.repeat(43);
+    expect(
+      await readBrowserAuthorityWithUser(`__Host-kilo-web-authority-malformed=${value}`, true)
+    ).toEqual({ kind: 'unavailable' });
+    expect(mockLimit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+      event: 'browser_authority_unreadable',
+      outcome: 'unavailable',
+      reason: 'cookie_parse',
+    });
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain(value);
+  });
+
+  test('a past binding deadline is signed out, not a retry', async () => {
+    const initial = await bootstrap();
+    now += INITIAL_TTL + 1000;
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(responsePair(initial.result), true)).toEqual({
+      kind: 'stale',
+    });
+
+    const live = await bootstrap();
+    const published = await publish(live.row, OLD_GENERATION, responsePair(live.result));
+    const expiredBinding = {
+      ...published.row,
+      binding_expires_at: new Date(now - 1000).toISOString(),
+    };
+    mockLimit.mockResolvedValueOnce([expiredBinding]);
+    expect(
+      await readBrowserAuthority(
+        `${responsePair(live.result)}; ${responsePair(published.result)}`,
+        true
+      )
+    ).toEqual({ kind: 'stale' });
+  });
+
+  test('an expired binding with a live reservation keeps the retry answer and clears nothing', async () => {
+    const initial = await bootstrap();
+    now += INITIAL_TTL + 1000;
+    const header = responsePair(initial.result);
+    mockLimit.mockResolvedValueOnce([
+      {
+        ...initial.row,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: new Date(now + 60_000).toISOString(),
+      },
+    ]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'unavailable' });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([]);
+  });
+
+  test('a bounded diagnostic names the reason and no cookie, user or session value', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const initial = await bootstrap();
+    const header = responsePair(initial.result);
+    now += INITIAL_TTL + 1000;
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0]?.[0]);
+    expect(JSON.parse(line)).toEqual({
+      event: 'browser_authority_unreadable',
+      outcome: 'stale',
+      reason: 'expired_binding',
+      count: 1,
+    });
+    expect(line).not.toContain(initial.row.binding_hash);
+    expect(line).not.toContain(initial.row.generation);
+    expect(line).not.toContain(header.slice(header.indexOf('=') + 1));
+
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    now += REPORT_WINDOW_MS;
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(warn.mock.calls[1]?.[0]))).toMatchObject({
+      reason: 'expired_binding',
+      count: 2,
+    });
+  });
+
   test('multiple established bindings fail closed even when just one credential is present', async () => {
     const a = await bootstrap();
     const b = await bootstrap();
@@ -342,11 +517,89 @@ describe('scoped browser binding selection', () => {
       responsePair(second.result),
     ];
     mockLimit.mockResolvedValueOnce([second.row, first.row]);
-    expect(await readBrowserAuthority(both.join('; '), true)).toEqual({ kind: 'unavailable' });
+    const competing = await readBrowserAuthority(both.join('; '), true);
+    expect(competing).toEqual({ kind: 'unavailable', competing: true });
+    expect(staleBrowserAuthorityCookies(competing, both.join('; '), true)).toEqual([]);
+    // An ended row that still names a subject is a row fault, not a clean ended binding.
     mockLimit.mockResolvedValueOnce([first.row, { ...second.row, state: 'ended' }]);
     expect(await readBrowserAuthority(both.slice(0, 3).reverse().join('; '), true)).toEqual({
       kind: 'unavailable',
     });
+  });
+
+  async function liveBesideEnded() {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const live = await publish(a.row, OLD_GENERATION, responsePair(a.result));
+    const ended: BrowserAuthority = { ...b.row, state: 'ended', generation: NEW_GENERATION };
+    const endedBinding = responsePair(b.result);
+    const jar: Jar = new Map();
+    apply(jar, b.result);
+    apply(jar, a.result);
+    apply(jar, live.result);
+    return { live, ended, endedBinding, jar };
+  }
+
+  test('a sole live binding is selected beside a clean ended one, whose cookie alone is expired', async () => {
+    const { live, ended, endedBinding, jar } = await liveBesideEnded();
+    const header = cookieHeader(jar);
+    mockLimit.mockResolvedValueOnce([ended, live.row]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({
+      kind: 'current',
+      authority: live.row,
+      credential: live.credential,
+      superseded: [ended.binding_hash],
+    });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([
+      `${endedBinding.slice(0, endedBinding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
+
+    apply(jar, response(staleBrowserAuthorityCookies(selected, header, true)));
+    expect(cookieHeader(jar)).not.toContain(endedBinding);
+    mockLimit.mockResolvedValueOnce([live.row]);
+    expect(await readBrowserAuthority(cookieHeader(jar), true)).toEqual({
+      kind: 'current',
+      authority: live.row,
+      credential: live.credential,
+    });
+  });
+
+  test('an ended binding with a publication in flight still competes with a live one', async () => {
+    const { live, ended, jar } = await liveBesideEnded();
+    const header = cookieHeader(jar);
+    mockLimit.mockResolvedValueOnce([
+      live.row,
+      {
+        ...ended,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: new Date(now + 60_000).toISOString(),
+      },
+    ]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'unavailable', competing: true });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([]);
+  });
+
+  test('only clean ended bindings select the most recently ended one and expire the rest', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const older: BrowserAuthority = { ...a.row, state: 'ended', generation: OLD_GENERATION };
+    const newer: BrowserAuthority = {
+      ...b.row,
+      state: 'ended',
+      generation: NEW_GENERATION,
+      expires_at: new Date(now + DAY).toISOString(),
+    };
+    const olderBinding = responsePair(a.result);
+    const header = `${olderBinding}; ${responsePair(b.result)}`;
+    mockLimit.mockResolvedValueOnce([older, newer]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'ended', authority: newer, superseded: [older.binding_hash] });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([
+      `${olderBinding.slice(0, olderBinding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
   });
 
   test('malformed markers, invalid name binding, duplicates and excess candidates do not query primary', async () => {
@@ -358,9 +611,7 @@ describe('scoped browser binding selection', () => {
       '__Host-kilo-web-binding-missing-value',
       `__Host-kilo-web-binding=${'a'.repeat(43)}`,
       valid.replace(/=.*/, `=${'b'.repeat(43)}`),
-      valid.replace('__Host-', ''),
       `${valid}; ${valid}`,
-      `${'padding='.padEnd(32 * 1024, 'a')}; ${valid}`,
       tooMany,
     ]) {
       const header = `${LEGACY}; ${candidate}`;
@@ -370,6 +621,20 @@ describe('scoped browser binding selection', () => {
     expect(mockLimit).not.toHaveBeenCalled();
   });
 
+  test('on HTTPS, unprefixed planted cookies and unrelated bulk neither select nor spoil the authority', async () => {
+    const candidate = await bootstrap();
+    const binding = responsePair(candidate.result);
+    const live = await publish(candidate.row, NEW_GENERATION, binding);
+    const planted = `kilo-web-authority-${OLD_GENERATION}=planted; kilo-web-binding-${'c'.repeat(64)}=${'c'.repeat(43)}`;
+    const header = `${'padding='.padEnd(32 * 1024, 'a')}; ${planted}; ${binding}; ${responsePair(live.result)}`;
+    mockLimit.mockResolvedValueOnce([live.row]);
+    expect(await readBrowserAuthority(header, true)).toMatchObject({ kind: 'current' });
+    expect(await readBrowserAuthority(`${planted}; ${LEGACY}`, true)).toEqual({ kind: 'unbound' });
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL: '1' });
+    expect(hasScopedBrowserAuthority(`${planted}; ${LEGACY}`)).toBe(false);
+    expect(hasScopedBrowserAuthority(`__Host-${planted}; ${LEGACY}`)).toBe(true);
+  });
+
   test('unknown and uncheckable bindings and malformed credentials never become legacy authority', async () => {
     const candidate = await bootstrap();
     const binding = responsePair(candidate.result);
@@ -377,7 +642,7 @@ describe('scoped browser binding selection', () => {
     const valid = responsePair(live.result);
     const header = `${binding}; ${valid}; ${LEGACY}`;
     mockLimit.mockResolvedValueOnce([]);
-    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
     mockLimit.mockRejectedValueOnce(new Error('unavailable test primary'));
     expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
     mockLimit.mockResolvedValueOnce([live.row]);
@@ -393,6 +658,41 @@ describe('scoped browser binding selection', () => {
     expect(hasBrowserBinding(LEGACY)).toBe(false);
     expect(hasScopedBrowserAuthority(LEGACY)).toBe(false);
     expect(mockLimit).toHaveBeenCalledTimes(3);
+  });
+
+  test('binding presence mirrors the strict parser: unprefixed and case-variant spellings are absent on HTTPS', () => {
+    const secureRuntime = { VERCEL: '1' };
+    expect(hasBrowserBinding('kilo-web-binding-abc=planted', secureRuntime)).toBe(false);
+    expect(hasBrowserBinding('__HOST-kilo-web-binding-abc=planted', secureRuntime)).toBe(false);
+    expect(hasBrowserBinding('__Host-KILO-WEB-BINDING-abc=planted', secureRuntime)).toBe(false);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real', secureRuntime)).toBe(true);
+    // Local development (no Vercel runtime) keeps the bare name.
+    expect(hasBrowserBinding('kilo-web-binding-abc=local', {})).toBe(true);
+  });
+
+  test.each([
+    ['confirmed production labels', { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }],
+    ['production NODE_ENV', { NODE_ENV: 'production' }],
+    ['an HTTPS app origin override', { APP_URL_OVERRIDE: 'https://app.example.test' }],
+  ])('binding presence ignores bare cookies on an HTTPS runtime (%s)', (_label, runtime) => {
+    expect(hasBrowserBinding('kilo-web-binding-abc=planted', runtime)).toBe(false);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real', runtime)).toBe(true);
+  });
+
+  test('binding presence keeps bare cookies when an explicit HTTP override serves development', () => {
+    const runtime = { NODE_ENV: 'production', APP_URL_OVERRIDE: 'http://app.example.test' };
+    expect(hasBrowserBinding('kilo-web-binding-abc=local', runtime)).toBe(true);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real', runtime)).toBe(true);
+  });
+
+  test('binding presence defaults to the process runtime environment', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    expect(hasBrowserBinding('kilo-web-binding-abc=planted')).toBe(false);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real')).toBe(true);
   });
 
   test('an authority cookie without its binding cookie reads as signed out and is expired', async () => {
@@ -447,10 +747,14 @@ describe('scoped browser binding selection', () => {
     ).toEqual([]);
     const other = await bootstrap();
     mockLimit.mockResolvedValueOnce([latest.row, { ...other.row, state: 'ended' }]);
-    const ambiguous = `${responsePair(other.result)}; ${header}`;
+    const otherBinding = responsePair(other.result);
+    const withEnded = `${otherBinding}; ${header}`;
     expect(
-      staleBrowserAuthorityCookies(await readBrowserAuthority(ambiguous, true), ambiguous, true)
-    ).toEqual([]);
+      staleBrowserAuthorityCookies(await readBrowserAuthority(withEnded, true), withEnded, true)
+    ).toEqual([
+      `${otherBinding.slice(0, otherBinding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+      `__Host-kilo-web-authority-${NEW_GENERATION}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
   });
 });
 
@@ -575,41 +879,71 @@ test('a signed-out NextAuth generation ends only through its own live NextAuth r
   );
 });
 
-test.each(['absent', 'present', 'probe failure'])(
-  'cleanup and deletion use the owning connection: %s',
-  async stage => {
-    const predicate = jest.fn();
-    const transaction = {
-      execute: jest.fn(async () => {
-        if (stage === 'probe failure') throw new Error('synthetic catalog outage');
-        return { rows: [{ absent: stage === 'absent' }] };
-      }),
-      delete: jest.fn(() => ({ where: predicate })),
-      update: jest.fn(() => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) })),
-    };
-    jest
-      .spyOn(db, 'transaction')
-      .mockImplementation((async (run: (tx: typeof transaction) => Promise<unknown>) =>
-        run(transaction)) as never);
-    const globalExecute = jest.spyOn(db, 'execute').mockImplementation((() => {
-      throw new Error('Must use the owning transaction');
-    }) as never);
-    const expire = cleanupExpiredBrowserAuthorityRows(new Date(now));
-    const remove = deleteUserBrowserAuthorities(transaction as never, 'synthetic-user');
-    if (stage === 'probe failure') {
-      await Promise.all([
-        expect(expire).rejects.toThrow('synthetic catalog outage'),
-        expect(remove).rejects.toThrow('synthetic catalog outage'),
-      ]);
-    } else {
-      await Promise.all([expire, remove]);
-    }
-    expect(globalExecute).not.toHaveBeenCalled();
-    expect(transaction.execute).toHaveBeenCalledTimes(2);
-    expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 3 : 0);
-    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 1 : 0);
+test('recovery never claims an expired sign-out everywhere that already rotated the pepper', async () => {
+  const { result, row } = await bootstrap();
+  const binding = responsePair(result);
+  const live = await publish(row, NEW_GENERATION, binding);
+  const header = `${binding}; ${responsePair(live.result)}`;
+  mockLimit.mockResolvedValueOnce([live.row]);
+  const selected = await readBrowserAuthority(header, true);
+  if (selected.kind !== 'current') throw new Error('Expected the live NextAuth generation');
+  mockReturning.mockResolvedValueOnce([]);
+  expect(await recoverBrowserAuthority(selected, header, true)).toBeUndefined();
+  const where = mockUpdateWhere.mock.lastCall?.[0];
+  if (where === undefined) throw new Error('Expected a fenced end');
+  const condition = new PgDialect().sqlToQuery(where);
+  expect(condition.sql).toMatch(/"reservation_rotated" = \$\d+/);
+  expect(condition.params).toContain(false);
+});
+
+test('expired cleanup removes an expired binding whatever reservation it held, a rotated one included', async () => {
+  // The cleanup is one delete whose rows only the database decides, so this runs on the primary.
+  jest.restoreAllMocks();
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const row = (
+    reservation: Partial<typeof web_browser_authorities.$inferInsert>
+  ): typeof web_browser_authorities.$inferInsert => ({
+    binding_hash: `cleanup-${randomUUID()}`,
+    generation: randomUUID(),
+    state: 'live',
+    family: 'nextauth',
+    credential_hash: 'synthetic-credential-hash',
+    user_id: `synthetic-user-${randomUUID()}`,
+    expires_at: at(-DAY),
+    binding_expires_at: at(-DAY),
+    ...reservation,
+  });
+  const rotated = row({
+    reservation_hash: 'synthetic-end-all',
+    reservation_action: 'end_all',
+    reservation_rotated: true,
+    reservation_expires_at: at(-DAY),
+  });
+  const reserved = row({
+    reservation_hash: 'synthetic-live-end',
+    reservation_action: 'end',
+    reservation_expires_at: at(DAY),
+  });
+  const current = row({ binding_expires_at: at(DAY) });
+  const rows = [rotated, reserved, current];
+  const hashes = rows.map(value => value.binding_hash);
+  await db.insert(web_browser_authorities).values(rows);
+  try {
+    await cleanupExpiredBrowserAuthorityRows(new Date());
+
+    const remaining = await db
+      .select({ binding: web_browser_authorities.binding_hash })
+      .from(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
+    expect(remaining.map(value => value.binding).sort()).toEqual(
+      [reserved.binding_hash, current.binding_hash].sort()
+    );
+  } finally {
+    await db
+      .delete(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
   }
-);
+});
 
 test.each(['publication first', 'deletion first', 'deletion in progress'] as const)(
   'user-row fencing protects the binding tombstone in %s',
@@ -627,7 +961,6 @@ test.each(['publication first', 'deletion first', 'deletion in progress'] as con
     const ownerCanCommit = Promise.withResolvers<void>();
     const dialect = new PgDialect();
     const tx = {
-      execute: async () => ({ rows: [{ absent: false }] }),
       select: () => ({
         from: (table: unknown) => ({
           where: (predicate: SQL) => ({
@@ -773,11 +1106,11 @@ test('proof loss rolls back the authority-first claim transaction', async () => 
   const operations: string[] = [];
   let held = false;
   const tx = {
-    update: () => ({
-      set: () => ({
+    select: () => ({
+      from: () => ({
         where: () => ({
-          returning: async () => {
-            operations.push('reserve authority');
+          for: async () => {
+            operations.push('lock authority');
             held = true;
             return [{ generation: row.generation }];
           },
@@ -809,7 +1142,7 @@ test('proof loss rolls back the authority-first claim transaction', async () => 
   await expect(
     consumeBrowserContinuation('stale-receipt', row, 'legacy_sign_in', 'issue')
   ).resolves.toBeUndefined();
-  expect(operations).toEqual(['reserve authority', 'proof missing', 'rollback']);
+  expect(operations).toEqual(['lock authority', 'proof missing', 'rollback']);
   expect(held).toBe(false);
 });
 
@@ -826,16 +1159,22 @@ test.each([null, 'subject-bound-operation'])(
     const events: string[] = [];
     const mockCommitClaim = jest.fn<(update: Partial<BrowserAuthority>) => void>();
     const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: async () => {
+              events.push('lock');
+              return [{ generation: row.generation }];
+            },
+          }),
+        }),
+      }),
       update: () => ({
         set: (update: Partial<BrowserAuthority>) => ({
           where: () => {
-            if (update.reservation_action === 'issue') {
-              events.push('reserve');
-              return { returning: async () => [{ generation: row.generation }] };
-            }
             events.push('bind');
             mockCommitClaim(update);
-            return undefined;
+            return { returning: async () => [{ generation: row.generation }] };
           },
         }),
       }),
@@ -862,7 +1201,6 @@ test.each([null, 'subject-bound-operation'])(
     }) as never);
 
     const result = await consumeBrowserContinuation('state', row, 'uts_start', 'issue', {
-      pending: 'ordinary-operation',
       onClaim: proof => {
         expect(proof).toBe(continuation);
         return claimedOperation;
@@ -870,13 +1208,15 @@ test.each([null, 'subject-bound-operation'])(
     });
     if (claimedOperation === null) {
       expect(result).toBeUndefined();
-      expect(events).toEqual(['reserve', 'consume', 'rollback']);
+      expect(events).toEqual(['lock', 'consume', 'rollback']);
       expect(mockCommitClaim).not.toHaveBeenCalled();
     } else {
       expect(result).toBe(continuation);
-      expect(events).toEqual(['reserve', 'consume', 'bind', 'commit']);
+      expect(events).toEqual(['lock', 'consume', 'bind', 'commit']);
       expect(mockCommitClaim).toHaveBeenCalledWith({
         reservation_hash: createHash('sha256').update(claimedOperation).digest('hex'),
+        reservation_action: 'issue',
+        reservation_rotated: false,
         reservation_expires_at: continuation.expires_at,
       });
     }
@@ -1039,4 +1379,231 @@ test('a successor publication consumes the deletion sentinel instead of carrying
   expect(
     deletedBrowserCookies({ kind: 'ended', authority: ordinaryEnd }, responsePair(result), true)
   ).toBeNull();
+});
+
+test('a rollback restores the exact claimed continuation without overwriting a live claim', async () => {
+  const { row } = await bootstrap();
+  const continuation = {
+    proof_hash: 'synthetic-proof-hash',
+    binding_hash: row.binding_hash,
+    generation: row.generation,
+    kind: 'uts_start' as const,
+    user_id: null,
+    captcha_guid: null,
+    facts: null,
+    expires_at: new Date(now + 600_000).toISOString(),
+  };
+  const onConflictDoNothing = jest.fn(async () => undefined);
+  const values = jest.fn((_row: BrowserContinuation) => ({ onConflictDoNothing }));
+  jest.mocked(db.insert).mockImplementation((() => ({ values })) as never);
+
+  await restoreBrowserContinuation(continuation);
+
+  expect(db.insert).toHaveBeenCalledWith(web_browser_continuations);
+  expect(values).toHaveBeenCalledWith(continuation);
+  expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
+});
+
+test('a sign-in reclaims an expired end-all that never rotated, but never a rotated one', async () => {
+  // Claimability is decided by the database predicate, so this runs on the primary.
+  jest.restoreAllMocks();
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const row = (rotated: boolean): typeof web_browser_authorities.$inferInsert => ({
+    binding_hash: `reclaim-${randomUUID()}`,
+    generation: randomUUID(),
+    state: 'live',
+    family: 'uts',
+    credential_hash: 'synthetic-credential-hash',
+    user_id: `synthetic-user-${randomUUID()}`,
+    expires_at: at(DAY),
+    binding_expires_at: at(DAY),
+    reservation_hash: 'synthetic-abandoned-end-all',
+    reservation_action: 'end_all',
+    reservation_rotated: rotated,
+    reservation_expires_at: at(-DAY),
+  });
+  const unrotated = row(false);
+  const rotated = row(true);
+  const hashes = [unrotated.binding_hash, rotated.binding_hash];
+  await db.insert(web_browser_authorities).values([unrotated, rotated]);
+  try {
+    const claim = async (inserted: typeof unrotated) => {
+      const [authority] = await db
+        .select()
+        .from(web_browser_authorities)
+        .where(inArray(web_browser_authorities.binding_hash, [inserted.binding_hash]));
+      const state = `synthetic-state-${randomUUID()}`;
+      await storeBrowserContinuation(state, authority, { kind: 'uts_start' });
+      const claimed = await consumeBrowserContinuation(
+        state,
+        authority,
+        'uts_start',
+        'issue',
+        'synthetic-operation'
+      );
+      const [after] = await db
+        .select()
+        .from(web_browser_authorities)
+        .where(inArray(web_browser_authorities.binding_hash, [inserted.binding_hash]));
+      return { claimed, after };
+    };
+
+    const healed = await claim(unrotated);
+    expect(healed.claimed).toBeDefined();
+    expect(healed.after).toMatchObject({ reservation_action: 'issue', reservation_rotated: false });
+    expect(healed.after.reservation_hash).not.toBe('synthetic-abandoned-end-all');
+
+    const kept = await claim(rotated);
+    expect(kept.claimed).toBeUndefined();
+    expect(kept.after).toMatchObject({
+      reservation_hash: 'synthetic-abandoned-end-all',
+      reservation_action: 'end_all',
+      reservation_rotated: true,
+    });
+  } finally {
+    await db
+      .delete(web_browser_continuations)
+      .where(inArray(web_browser_continuations.binding_hash, hashes));
+    await db
+      .delete(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
+  }
+});
+
+test('deletion compares captcha_guid as a typed UUID only for UUID user IDs', async () => {
+  const user = randomUUID();
+  const capture = async (userId: string) => {
+    let predicate: SQL | undefined;
+    const connection = {
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => [],
+          }),
+        }),
+      }),
+      delete: () => ({
+        where: async (where: SQL) => {
+          predicate = where;
+        },
+      }),
+    };
+    await deleteUserBrowserAuthorities(connection as never, userId);
+    if (predicate === undefined) throw new Error('Expected a continuation delete predicate');
+    return new PgDialect().sqlToQuery(predicate);
+  };
+
+  const uuidQuery = await capture(user);
+  expect(uuidQuery.sql).not.toContain('::text');
+  expect(uuidQuery.sql).toMatch(/"captcha_guid" = \$\d+/);
+  expect(uuidQuery.params).toEqual([user, user]);
+
+  const other = 'oauth/google/fixture';
+  const otherQuery = await capture(other);
+  expect(otherQuery.sql).not.toContain('captcha_guid');
+  expect(otherQuery.params).toEqual([other]);
+});
+
+function legacyBindingTransaction(events: string[]) {
+  return {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          for: async () => {
+            events.push('lock');
+            return [{ blocked_at: null, blocked_reason: null, web_session_pepper: null }];
+          },
+        }),
+        innerJoin: () => ({
+          where: () => ({
+            for: async () => {
+              events.push('lookup');
+              return [];
+            },
+          }),
+        }),
+      }),
+    }),
+    insert: () => ({
+      values: async () => {
+        events.push('insert');
+      },
+    }),
+  };
+}
+
+test.each(['createLegacyBrowserBinding', 'registerOpenAiConnectIntent'] as const)(
+  '%s reads the NextAuth secret before opening the binding transaction',
+  async operation => {
+    const events: string[] = [];
+    const prior = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => {
+      events.push('secret');
+      return 'synthetic-nextauth-secret';
+    });
+    const tx = legacyBindingTransaction(events);
+    jest.spyOn(db, 'transaction').mockImplementation((async (
+      work: (connection: typeof tx) => Promise<unknown>
+    ) => {
+      events.push('transaction');
+      return work(tx);
+    }) as never);
+    try {
+      const userId = randomUUID();
+      const session = { userId, webSessionId: randomUUID(), webSessionPepper: null };
+      if (operation === 'createLegacyBrowserBinding') {
+        await createLegacyBrowserBinding(true, session);
+      } else {
+        await registerOpenAiConnectIntent({
+          intentId: randomUUID(),
+          userId,
+          cookieHeader: null,
+          secure: true,
+          lifetimeSeconds: 900,
+          unboundSession: { ...session, family: 'nextauth' },
+        });
+      }
+    } finally {
+      globalThis.__kilocodeServerSecretRead = prior;
+    }
+    expect(events[0]).toBe('secret');
+    expect(events[1]).toBe('transaction');
+  }
+);
+
+test('registerOpenAiConnectIntent skips the NextAuth secret for non-legacy unbound sessions', async () => {
+  const events: string[] = [];
+  const prior = globalThis.__kilocodeServerSecretRead;
+  installServerSecretRead(async () => {
+    events.push('secret');
+    return 'synthetic-nextauth-secret';
+  });
+  const tx = legacyBindingTransaction(events);
+  jest.spyOn(db, 'transaction').mockImplementation((async (
+    work: (connection: typeof tx) => Promise<unknown>
+  ) => {
+    events.push('transaction');
+    return work(tx);
+  }) as never);
+  try {
+    const userId = randomUUID();
+    const result = await registerOpenAiConnectIntent({
+      intentId: randomUUID(),
+      userId,
+      cookieHeader: null,
+      secure: true,
+      lifetimeSeconds: 900,
+      unboundSession: {
+        userId,
+        webSessionId: randomUUID(),
+        webSessionPepper: null,
+        family: 'uts',
+      },
+    });
+    expect(result).not.toBeNull();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = prior;
+  }
+  expect(events).not.toContain('secret');
+  expect(events).toContain('transaction');
 });

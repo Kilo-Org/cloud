@@ -151,7 +151,7 @@ describe('POST /api/auth/step-up', () => {
       options: { challenge: 'stored-challenge', rpId: 'localhost' },
     });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('admin-step-up-options', {
-      request: expect.any(NextRequest),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'admin-step-up-options:user-1',
     });
     expect(mockCreateStepUpOptions).toHaveBeenCalledWith({
@@ -216,7 +216,7 @@ describe('POST /api/auth/step-up', () => {
       expiresAt: '2030-01-01T00:00:00.000Z',
     });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('admin-step-up-verify', {
-      request: expect.any(NextRequest),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'admin-step-up-verify:user-1',
     });
     expect(mockVerifyStepUp).toHaveBeenCalledWith(

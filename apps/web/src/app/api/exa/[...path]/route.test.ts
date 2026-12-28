@@ -124,7 +124,6 @@ describe('POST /api/exa/[...path]', () => {
       ...process.env,
       EXA_API_KEY: 'test-exa-key',
       USAGE_INGEST_PUBLISH_SECRET: undefined,
-      USAGE_PUBLISHER_AUTH: 'legacy',
     });
     // Default: user is within free tier, no existing row
     mockedGetExaMonthlyUsage.mockResolvedValue({ usage: 0, freeAllowance: null });
@@ -825,7 +824,7 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedRecordExaUsage).not.toHaveBeenCalled();
     });
 
-    it('does not record cost when costDollars is missing', async () => {
+    it('reports a completed call whose cost Exa omitted, and records no guess', async () => {
       setUserAuth();
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
@@ -834,7 +833,13 @@ describe('POST /api/exa/[...path]', () => {
       await flushAfterCallbacks();
 
       expect(mockedRecordExaUsage).not.toHaveBeenCalled();
-      expect(mockedCaptureException).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockedCaptureException).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          tags: expect.objectContaining({ usage_failure_stage: 'cost_missing' }),
+        })
+      );
     });
 
     it('does not record cost when costDollars is zero', async () => {

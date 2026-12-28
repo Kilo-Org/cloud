@@ -2,13 +2,15 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { isSpeculativeHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -24,8 +26,8 @@ export const metadata: Metadata = {
 /**
  * Device auth runs before the app has a session, so it cannot mint a hand-off token. This is the
  * one shell page that starts from an unauthenticated browser, with a callback path restricted to
- * the shell and device auth. Where `UTS_BROWSER_SESSIONS` does not select UTS it is the NextAuth
- * SSO form, with no marketing aside and no link that leaves the shell, as before; where it does, a
+ * the shell and device auth. On unregistered deployments where UTS is not served it is the NextAuth
+ * SSO form, with no marketing aside and no link that leaves the shell, as before; where UTS serves, a
  * button navigates to the UTS sign-in start, which returns to that callback path. Like the SSO
  * form, it renders no link.
  */
@@ -73,8 +75,8 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     // A signed-in browser returns to the app; `?uts=1` is a reauth opt-in, not a new identity.
     if (state.status === 'signed_in') redirect(callbackPath);
   }
-  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
-  if (entry.surface === 'nextauth') {
+  const surface = servesUtsBrowserSignIn();
+  if (!surface) {
     return (
       <div className="flex flex-col items-center">
         <SignInForm
@@ -87,6 +89,7 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
           ssoMode
           emailOnly
           shell
+          claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
         />
       </div>
     );
@@ -94,6 +97,24 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
 
   const reconnect = hasNextAuthSessionCookie(headersList.get('cookie'));
   const hint = signInRoutingHintFromSearch(params);
+
+  // A direct or same-origin arrival with no NextAuth session to reconnect starts the UTS
+  // sign-in immediately, exactly as the button below navigates. A reconnect, or any other
+  // arrival, keeps showing the button.
+  const fetchSite = headersList.get('sec-fetch-site');
+  // A speculative prefetch must not auto-redirect: it never becomes the real navigation.
+  if (
+    !isSpeculativeHeaders(headersList) &&
+    !reconnect &&
+    (fetchSite === 'none' || fetchSite === 'same-origin')
+  ) {
+    const startParams = new URLSearchParams({
+      callbackPath: getSignInCallbackUrl({ ...params, callbackPath, signup: undefined }),
+    });
+    if (hint?.sso ?? true) startParams.set('sso', 'true');
+    if (hint?.domain) startParams.set('domain', hint.domain);
+    redirect(`/api/auth/uts/start?${startParams.toString()}`);
+  }
 
   return (
     <div className="flex flex-col items-center gap-4 text-center">

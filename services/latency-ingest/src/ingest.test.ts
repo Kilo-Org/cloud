@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 // so import Node's explicitly to keep the two types identical.
 import { fileURLToPath, URL } from 'node:url';
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import {
+  MAX_PROCEDURE_LENGTH,
+  MAX_PROCEDURES_PER_SAMPLE,
+} from '@kilocode/app-shared/observability';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
@@ -76,7 +80,9 @@ function makeDeps(overrides: Partial<LatencyIngestDeps> = {}) {
     rateLimiter: {
       limit: async ({ key }) => {
         keys.push(key);
-        return { success: true };
+        return {
+          success: true,
+        };
       },
     },
     minAppVersion: '1.0.12',
@@ -249,6 +255,34 @@ describe('handleLatencyIngest body validation', () => {
     expect(durationLines(lines)).toMatchObject([{ status: 400, outcome: 'invalid_body' }]);
   });
 
+  it('rejects invalid sample identifiers before logging any client line', async () => {
+    const invalidSamples = [
+      sample({ requestId: 'r'.repeat(65) }),
+      sample({ requestId: 'bad id' }),
+      sample({ requestId: 'bad/id' }),
+      sample({
+        procedures: Array.from(
+          { length: MAX_PROCEDURES_PER_SAMPLE + 1 },
+          (_, index) => `p${index}`
+        ),
+      }),
+      sample({ procedures: ['p'.repeat(MAX_PROCEDURE_LENGTH + 1)] }),
+      sample({ procedures: ['user/getMe'] }),
+      sample({ procedures: ['user.get Me'] }),
+    ];
+
+    for (const invalid of invalidSamples) {
+      const { deps, lines } = makeDeps();
+      const response = await handleLatencyIngest(post({ samples: [invalid] }), deps);
+
+      expect(response.status).toBe(400);
+      expect(sampleLines(lines)).toHaveLength(0);
+      expect(durationLines(lines)).toMatchObject([
+        { route: '/v1/latency', method: 'POST', status: 400, outcome: 'invalid_body' },
+      ]);
+    }
+  });
+
   it('returns 400 on an unknown extra key', async () => {
     const { deps } = makeDeps();
     const request = post({ samples: [sample()], userId: 'should-not-be-accepted' });
@@ -346,6 +380,30 @@ describe('handleLatencyIngest body validation', () => {
     expect(durationLines(lines)).toMatchObject([{ status: 413, outcome: 'payload_too_large' }]);
   });
 
+  it('releases the body stream lock when the cap is exceeded', async () => {
+    const { deps } = makeDeps();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024));
+      },
+    });
+    const request = new Request(ENDPOINT, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${BEARER}`,
+        'x-kilo-app-version': '1.0.12',
+        'content-type': 'application/json',
+      },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    const response = await handleLatencyIngest(request, deps);
+
+    expect(response.status).toBe(413);
+    expect(body.locked).toBe(false);
+  });
+
   it('answers 413 instead of rejecting when cancel rejects over the cap', async () => {
     const { deps, lines } = makeDeps();
     // This stream always has more data, so the read loop takes the over-cap
@@ -378,6 +436,28 @@ describe('handleLatencyIngest body validation', () => {
 });
 
 describe('handleLatencyIngest accepted batches', () => {
+  it('accepts UUID and fallback request ids and dot-separated procedure paths', async () => {
+    const { deps, lines } = makeDeps();
+    const samples = [
+      sample({
+        requestId: '2f1c0d3e-4a5b-6789:00.11_a',
+        procedures: ['organization.members.list', 'agent_session.read'],
+      }),
+      sample({ requestId: 'req-abc-123', procedures: [] }),
+    ];
+
+    const response = await handleLatencyIngest(post({ samples }), deps);
+
+    expect(response.status).toBe(204);
+    expect(sampleLines(lines)).toMatchObject([
+      {
+        requestId: '2f1c0d3e-4a5b-6789:00.11_a',
+        procedures: ['organization.members.list', 'agent_session.read'],
+      },
+      { requestId: 'req-abc-123', procedures: [] },
+    ]);
+  });
+
   it('returns 204 and logs one line per sample', async () => {
     const { deps, lines } = makeDeps();
     const samples = [sample(), sample({ requestId: 'req-2', procedures: ['activeSessions.list'] })];
@@ -668,8 +748,7 @@ describe('handleLatencyIngest bearer admission', () => {
 
   it('answers 503 while the revocation feed is unavailable', async () => {
     // A production fixture: no other test in this file builds that environment's verifier, so
-    // this request is the cold one that must observe the unavailable feed. Staging has no
-    // latency-ingest resource origin, so the gate would refuse the configuration instead.
+    // this request is the cold one that must observe the unavailable feed.
     const unavailable = await createUtsFixture('production');
     const { deps } = makeDeps({ environment: 'production', feed: unavailable.feed });
     const token = await unavailable.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts' });
@@ -709,6 +788,62 @@ describe('handleLatencyIngest bearer admission', () => {
 
     expect(response.status).toBe(503);
   });
+
+  it('attributes a thrown signing-secret read error without logging the raw message', async () => {
+    const { deps, lines } = makeDeps({
+      readNextAuthSecret: async () => {
+        throw new TypeError(`read failed for ${NEXTAUTH_SECRET}`);
+      },
+    });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+    expect(lines).toContainEqual({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'TypeError',
+    });
+    expect(durationLines(lines)).toEqual([
+      expect.objectContaining({
+        route: '/v1/latency',
+        status: 503,
+        outcome: 'auth_unavailable',
+      }),
+    ]);
+    const serialized = JSON.stringify(lines);
+    expect(serialized).not.toContain(NEXTAUTH_SECRET);
+    expect(serialized).not.toContain('read failed');
+  });
+
+  it('bounds an unexpected secret-read error class without logging a custom error name', async () => {
+    const { deps, lines } = makeDeps({
+      readNextAuthSecret: async () => {
+        const error = new Error(`read failed for ${NEXTAUTH_SECRET}`);
+        error.name = `Secret-${NEXTAUTH_SECRET}`;
+        throw error;
+      },
+    });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+    expect(lines).toContainEqual({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'Error',
+    });
+    expect(durationLines(lines)).toEqual([
+      expect.objectContaining({
+        route: '/v1/latency',
+        status: 503,
+        outcome: 'auth_unavailable',
+      }),
+    ]);
+    const serialized = JSON.stringify(lines);
+    expect(serialized).not.toContain(NEXTAUTH_SECRET);
+    expect(serialized).not.toContain('read failed');
+  });
 });
 
 const TEST_CTX = {
@@ -742,6 +877,7 @@ function stsBinding(reply: BundleBinding['getBundle'] = async () => okBundle({ N
 describe('worker entrypoint', () => {
   function env(overrides: Partial<LatencyIngestEnv> = {}): LatencyIngestEnv {
     return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       MIN_APP_VERSION: '1.0.12',
       LATENCY_RATE_LIMITER: { limit: async () => ({ success: true }) },
       WORKER_ENV: 'production',
@@ -790,7 +926,7 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
@@ -808,12 +944,49 @@ describe('worker entrypoint', () => {
     expect(response.status).toBe(503);
   });
 
+  it('attributes secret configuration failures with bounded reasons', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const cases: Array<{ overrides: Partial<LatencyIngestEnv>; reason: string }> = [
+      {
+        overrides: { WORKER_ENV: 'production', STS: undefined, NEXTAUTH_SECRET },
+        reason: 'binding_missing',
+      },
+      {
+        overrides: {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' })).binding,
+        },
+        reason: 'empty',
+      },
+      {
+        overrides: { WORKER_ENV: 'development', STS: undefined, NEXTAUTH_SECRET: undefined },
+        reason: 'not_configured',
+      },
+    ];
+
+    for (const { overrides, reason } of cases) {
+      log.mockClear();
+
+      const response = await worker.fetch(post({ samples: [sample()] }), env(overrides), TEST_CTX);
+
+      expect(response.status).toBe(503);
+      const lines = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(lines).toContainEqual({
+        type: 'secret_read_error',
+        secret: 'NEXTAUTH_SECRET',
+        errorClass: 'LatencyIngestSecretConfigError',
+        secretReason: reason,
+      });
+      expect(JSON.stringify(lines)).not.toContain(NEXTAUTH_SECRET);
+    }
+  });
+
   it('answers 503 when the STS bundle does not serve the secret', async () => {
     const sts = stsBinding(async () => okBundle({}, ['NEXTAUTH_SECRET']));
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
@@ -825,7 +998,7 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
@@ -837,11 +1010,42 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
     expect(response.status).toBe(503);
+  });
+
+  it('attributes an STS denial and keeps the auth_unavailable duration line', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const sts = stsBinding(async () => ({ status: 'denied', reason: 'unknown_workload' }));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+    const lines = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(lines).toContainEqual({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'SecretUnavailableError',
+      secretReason: 'denied',
+      retryable: false,
+      errorCode: 'denied',
+    });
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        route: '/v1/latency',
+        method: 'POST',
+        status: 503,
+        outcome: 'auth_unavailable',
+      })
+    );
+    expect(JSON.stringify(lines)).not.toContain(NEXTAUTH_SECRET);
   });
 
   it('reads the plain development secret without consulting STS', async () => {
@@ -849,7 +1053,12 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ WORKER_ENV: 'development', NEXTAUTH_SECRET, STS: sts.binding }),
+      env({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        WORKER_ENV: 'development',
+        NEXTAUTH_SECRET,
+        STS: sts.binding,
+      }),
       TEST_CTX
     );
 

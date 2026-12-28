@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AckWait, PREVIEW_TUNNEL_RECENT_IDS, RecentIds } from './tunnel-state.js';
+import { PREVIEW_TUNNEL_DATA_MAX_BYTES } from '../shared/preview-tunnel-protocol.js';
+import { AckWait, PREVIEW_TUNNEL_RECENT_IDS, RecentIds, TunnelState } from './tunnel-state.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -22,6 +23,40 @@ describe('RecentIds', () => {
     recent.add(2);
     expect(recent.has(1)).toBe(true);
     expect(recent.size).toBe(2);
+  });
+});
+
+describe('TunnelState.sendEncoded', () => {
+  it('sends an already encoded frame as-is', () => {
+    const sent: Array<string | Uint8Array> = [];
+    const socket = {
+      send(data: string | Uint8Array) {
+        sent.push(data);
+      },
+    } as unknown as WebSocket;
+    const state = new TunnelState(socket, 1);
+    const bytes = new Uint8Array([3, 0, 0, 0, 1]);
+    expect(state.sendEncoded(bytes)).toBe(true);
+    expect(sent).toEqual([bytes]);
+  });
+});
+
+describe('TunnelState.send', () => {
+  it('returns false when a frame cannot be encoded', () => {
+    const sent: Array<string | Uint8Array> = [];
+    const socket = {
+      send(data: string | Uint8Array) {
+        sent.push(data);
+      },
+    } as unknown as WebSocket;
+    const state = new TunnelState(socket, 1);
+    const frame = {
+      type: 'data',
+      stream: 1,
+      bytes: new Uint8Array(PREVIEW_TUNNEL_DATA_MAX_BYTES + 1),
+    } as const;
+    expect(state.send(frame)).toBe(false);
+    expect(sent).toEqual([]);
   });
 });
 

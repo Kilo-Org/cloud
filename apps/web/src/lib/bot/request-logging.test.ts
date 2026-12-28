@@ -1,11 +1,10 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createBotRequest as createBotRequestRow,
-  linkBotRequestToSession,
-  markBotRequestCloudAgentSessionTerminal,
+  markBotRequestCloudAgentSessionTerminalStrict,
   recordBotRequestCloudAgentSession,
-  recordBotRequestCloudAgentSessionResult,
-  recordBotRequestCloudAgentSessionResultError,
+  recordBotRequestCloudAgentSessionResultErrorStrict,
+  recordBotRequestCloudAgentSessionResultStrict,
 } from '@/lib/bot/request-logging';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -199,7 +198,7 @@ describe('bot request logging', () => {
       cloudAgentSessionId,
     });
 
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId,
       status: 'failed',
@@ -235,13 +234,13 @@ describe('bot request logging', () => {
       spawnGroupId,
       cloudAgentSessionId,
     });
-    await recordBotRequestCloudAgentSessionResultError({
+    await recordBotRequestCloudAgentSessionResultErrorStrict({
       botRequestId,
       cloudAgentSessionId,
       errorMessage: 'previous fetch error',
     });
 
-    await recordBotRequestCloudAgentSessionResult({
+    await recordBotRequestCloudAgentSessionResultStrict({
       botRequestId,
       cloudAgentSessionId,
       finalMessage: 'final assistant message',
@@ -260,6 +259,61 @@ describe('bot request logging', () => {
     expect(row.final_message_error).toBeNull();
   });
 
+  it('persists terminal status and a completed result in one update without overwriting stored results', async () => {
+    const botRequestId = await createBotRequest();
+    const spawnGroupId = randomUUID();
+    const cloudAgentSessionId = `cas-child-terminal-result-${randomUUID()}`;
+    const fetchedAt = new Date('2026-01-05T06:07:08.000Z').toISOString();
+    createdCloudAgentSessionIds.add(cloudAgentSessionId);
+
+    await recordBotRequestCloudAgentSession({
+      botRequestId,
+      spawnGroupId,
+      cloudAgentSessionId,
+    });
+
+    await markBotRequestCloudAgentSessionTerminalStrict({
+      botRequestId,
+      cloudAgentSessionId,
+      status: 'completed',
+      executionId: 'execution-terminal-result',
+      finalMessage: 'final assistant message',
+      fetchedAt,
+    });
+
+    const row = expectSingleRow(
+      await db
+        .select()
+        .from(bot_request_cloud_agent_sessions)
+        .where(eq(bot_request_cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId))
+    );
+
+    expect(row.status).toBe('completed');
+    expect(row.execution_id).toBe('execution-terminal-result');
+    expect(row.final_message).toBe('final assistant message');
+    expect(new Date(row.final_message_fetched_at ?? '').toISOString()).toBe(fetchedAt);
+    expect(row.final_message_error).toBeNull();
+
+    await markBotRequestCloudAgentSessionTerminalStrict({
+      botRequestId,
+      cloudAgentSessionId,
+      status: 'completed',
+      finalMessage: 'replacement message',
+      resultError: 'missing-final-summary',
+    });
+
+    const preserved = expectSingleRow(
+      await db
+        .select()
+        .from(bot_request_cloud_agent_sessions)
+        .where(eq(bot_request_cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId))
+    );
+
+    expect(preserved.final_message).toBe('final assistant message');
+    expect(preserved.final_message_error).toBeNull();
+    expect(new Date(preserved.final_message_fetched_at ?? '').toISOString()).toBe(fetchedAt);
+  });
+
   it('records a bounded child Cloud Agent session result error', async () => {
     const botRequestId = await createBotRequest();
     const spawnGroupId = randomUUID();
@@ -271,13 +325,13 @@ describe('bot request logging', () => {
       spawnGroupId,
       cloudAgentSessionId,
     });
-    await recordBotRequestCloudAgentSessionResult({
+    await recordBotRequestCloudAgentSessionResultStrict({
       botRequestId,
       cloudAgentSessionId,
       finalMessage: 'stale final message',
     });
 
-    await recordBotRequestCloudAgentSessionResultError({
+    await recordBotRequestCloudAgentSessionResultErrorStrict({
       botRequestId,
       cloudAgentSessionId,
       errorMessage: 'x'.repeat(4100),
@@ -293,19 +347,6 @@ describe('bot request logging', () => {
     expect(row.final_message).toBeNull();
     expect(row.final_message_fetched_at).toBeNull();
     expect(row.final_message_error).toHaveLength(4000);
-  });
-
-  it('continues linking the legacy Cloud Agent session column', async () => {
-    const botRequestId = await createBotRequest();
-    const cloudAgentSessionId = `cas-legacy-link-${randomUUID()}`;
-
-    await linkBotRequestToSession(botRequestId, cloudAgentSessionId);
-
-    const row = expectSingleRow(
-      await db.select().from(bot_requests).where(eq(bot_requests.id, botRequestId))
-    );
-
-    expect(row.cloud_agent_session_id).toBe(cloudAgentSessionId);
   });
 
   it('throws when the insert fails so callers can surface the error', async () => {

@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { BotKeyRecordSchema as CanonicalBotKeyRecordSchema } from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BOT_KEY_LENGTH,
-  BOT_KEY_LOOKUP_TIMEOUT_MS,
-  BOT_KEY_LOOKUPS_PER_SECOND_PER_ADDRESS,
   BOT_KEY_PREFIX,
-  clearBotKeyLookupAdmission,
+  BotKeyRecordSchema,
+  MAX_PENDING_LOOKUPS,
+  PAT_LOOKUPS_PER_SECOND_PER_ADDRESS,
+  PAT_LOOKUP_TIMEOUT_MS,
   createBotKeyString,
   hashSecret,
   parseBotKey,
@@ -20,11 +22,10 @@ import {
   SCOPE,
   SESSION_SCOPE,
   bearer,
+  gate,
   harness,
   type Harness,
 } from './helpers';
-
-beforeEach(() => clearBotKeyLookupAdmission());
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const KEY_ID = '22222222-2222-4222-8222-222222222222';
@@ -58,11 +59,16 @@ async function instance(botKeys: BotKeyConfig | null): Promise<Harness> {
   return await harness(botKeys === null ? {} : { botKeys });
 }
 
-async function verify(h: Harness, key: string, route: Partial<Route> = {}): Promise<VerifyResult> {
+async function verify(
+  h: Harness,
+  key: string,
+  route: Partial<Route> = {},
+  clientAddress = '203.0.113.7'
+): Promise<VerifyResult> {
   return await h.verifier.verify(
     bearer(key),
     { issuer: 'uts', scope: SCOPE, ...route },
-    { ...h.ctx, clientAddress: '203.0.113.7' }
+    { ...h.ctx, clientAddress }
   );
 }
 
@@ -103,6 +109,23 @@ describe('org bot key format', () => {
 });
 
 describe('org bot key verification', () => {
+  it('shares the canonical lookup record schema with sts-contracts', () => {
+    expect(BotKeyRecordSchema).toBe(CanonicalBotKeyRecordSchema);
+  });
+
+  it('refuses a lookup record whose audience or scope is malformed', async () => {
+    for (const bad of [{ audience: 'Bad Audience' }, { scope: 'kilo-gateway' }] as const) {
+      const h = await instance(
+        fakeBotKeys(() => ({ status: 'found', record: record(bad as Partial<BotKeyRecord>) }))
+      );
+      expect(await verify(h, createBotKeyString())).toMatchObject({
+        ok: false,
+        status: 503,
+        reason: 'bot_key_lookup_unavailable',
+      });
+    }
+  });
+
   it('accepts a known key and names its organization', async () => {
     const botKeys = fakeBotKeys(() => ({ status: 'found', record: record() }));
     const h = await instance(botKeys);
@@ -143,6 +166,20 @@ describe('org bot key verification', () => {
     const h = await instance(fakeBotKeys(() => ({ status: 'found', record: record() })));
     h.feed.list = { ...h.feed.list, revokedPatIds: new Set([KEY_ID]) };
     expect(await verify(h, createBotKeyString())).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'bot_key_revoked',
+    });
+  });
+
+  it('finds a revocation on a refresh route while the held list is still warm', async () => {
+    const h = await instance(fakeBotKeys(() => ({ status: 'found', record: record() })));
+    const key = createBotKeyString();
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    expect(await verify(h, key)).toMatchObject({ ok: true, credential: 'bot_key' });
+    h.feed.headIssuedAt = Date.now();
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set([KEY_ID]) };
+    expect(await verify(h, key, { feed: 'refresh' })).toMatchObject({
       ok: false,
       status: 401,
       reason: 'bot_key_revoked',
@@ -233,7 +270,7 @@ describe('org bot key verification', () => {
   it('bounds uncached lookups per client address before any lookup', async () => {
     const botKeys = fakeBotKeys(() => ({ status: 'not_found' }));
     const h = await instance(botKeys);
-    for (let i = 0; i < BOT_KEY_LOOKUPS_PER_SECOND_PER_ADDRESS; i++) {
+    for (let i = 0; i < PAT_LOOKUPS_PER_SECOND_PER_ADDRESS; i++) {
       expect((await verify(h, createBotKeyString())).ok).toBe(false);
     }
     const lookupsBefore = botKeys.hashes.length;
@@ -246,9 +283,123 @@ describe('org bot key verification', () => {
     expect(botKeys.hashes.length).toBe(lookupsBefore);
   });
 
+  it('counts the IPv6 clients of one /64 against one per-address window', async () => {
+    const h = await instance(fakeBotKeys());
+    for (let i = 1; i <= PAT_LOOKUPS_PER_SECOND_PER_ADDRESS; i++) {
+      expect(
+        await verify(h, createBotKeyString(), {}, `2001:db8:1:2::${i.toString(16)}`)
+      ).toMatchObject({ reason: 'bot_key_not_found' });
+    }
+    expect(await verify(h, createBotKeyString(), {}, '2001:0DB8:0001:0002:ffff::9')).toMatchObject({
+      status: 429,
+      reason: 'bot_key_rate_limited',
+    });
+    for (const other of ['2001:db8:1:3::1', '203.0.113.8']) {
+      expect(await verify(h, createBotKeyString(), {}, other)).toMatchObject({
+        reason: 'bot_key_not_found',
+      });
+    }
+  });
+
+  it('looks an unknown key up once, and waits out a failed lookup before the next', async () => {
+    const botKeys = fakeBotKeys();
+    const h = await instance(botKeys);
+    const unknown = createBotKeyString();
+    for (let i = 0; i < 3; i++) {
+      expect(await verify(h, unknown)).toMatchObject({ status: 401, reason: 'bot_key_not_found' });
+    }
+    expect(botKeys.hashes).toHaveLength(1);
+
+    let failed = 0;
+    const down = await instance({
+      lookup: async () => {
+        failed++;
+        throw new Error('UTS unreachable');
+      },
+    });
+    const key = createBotKeyString();
+    for (let i = 0; i < 2; i++) {
+      expect(await verify(down, key)).toMatchObject({
+        status: 503,
+        reason: 'bot_key_lookup_unavailable',
+      });
+    }
+    expect(failed).toBe(1);
+  });
+
+  it('caches a found key across requests and refuses immediately when revoked via the feed', async () => {
+    const botKeys = fakeBotKeys(() => ({ status: 'found', record: record() }));
+    const h = await instance(botKeys);
+    const key = createBotKeyString();
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    for (let i = 0; i < PAT_LOOKUPS_PER_SECOND_PER_ADDRESS + 5; i++) {
+      expect(await verify(h, key)).toMatchObject({ ok: true, credential: 'bot_key' });
+    }
+    expect(botKeys.hashes).toHaveLength(1);
+
+    // Revocation feed overrides and evicts the positive cache immediately.
+    h.feed.headIssuedAt = Date.now();
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set([KEY_ID]) };
+    expect(await verify(h, key, { feed: 'refresh' })).toMatchObject({
+      status: 401,
+      reason: 'bot_key_revoked',
+    });
+
+    // Once evicted, a subsequent lookup re-queries UTS instead of serving the stale cached record.
+    h.feed.headIssuedAt = Date.now() + 1_000;
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set() };
+    botKeys.answer = () => ({ status: 'not_found' });
+    expect(await verify(h, key, { feed: 'refresh' })).toMatchObject({
+      status: 401,
+      reason: 'bot_key_not_found',
+    });
+    expect(botKeys.hashes).toHaveLength(2);
+  });
+
+  it(
+    `keeps at most ${MAX_PENDING_LOOKUPS} lookups pending, whatever their addresses`,
+    { timeout: 15_000 },
+    async () => {
+      const held = gate();
+      let started = 0;
+      const h = await instance({
+        lookup: async () => {
+          started++;
+          await held.promise;
+          return { status: 'not_found' };
+        },
+      });
+      // Warm issuer JWKS and revocation feed so the burst exercises MAX_PENDING_LOOKUPS rather
+      // than the cold-dependency WaiterGate (`warm()` only prefetches JWKS without bootstrap).
+      h.verifier.warm({
+        waitUntil: p => {
+          h.background.push(p);
+        },
+      });
+      await Promise.all(h.background.splice(0));
+      await h.verifier.checkUtsPatRecord(
+        { sub: 'warm-user', patId: 'warm-pat' },
+        { waitUntil: p => h.background.push(p) }
+      );
+      await Promise.all(h.background.splice(0));
+      const settled: VerifyResult[] = [];
+      const requests = Array.from({ length: MAX_PENDING_LOOKUPS + 1 }, (_, i) =>
+        verify(h, createBotKeyString(), {}, `10.0.${i >> 8}.${i & 255}`).then(result => {
+          settled.push(result);
+        })
+      );
+      // Every lookup is held, so only the request over the bound can answer.
+      await vi.waitFor(() => expect(settled).toHaveLength(1), { timeout: 4_000 });
+      expect(settled[0]).toMatchObject({ status: 503, reason: 'bot_key_lookup_unavailable' });
+      expect(started).toBe(MAX_PENDING_LOOKUPS);
+      held.release();
+      await Promise.all(requests);
+    }
+  );
+
   it(
     'answers unavailable when the lookup never settles by the deadline',
-    { timeout: BOT_KEY_LOOKUP_TIMEOUT_MS + 10_000 },
+    { timeout: PAT_LOOKUP_TIMEOUT_MS + 10_000 },
     async () => {
       const h = await instance({ lookup: () => new Promise<never>(() => undefined) });
       expect(await verify(h, createBotKeyString())).toMatchObject({

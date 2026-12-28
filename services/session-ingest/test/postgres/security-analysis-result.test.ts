@@ -14,7 +14,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { securityAnalysisResultApi } from '../../src/routes/security-analysis-result';
-import { serviceClaims, signToken, testSigner } from '../../src/sts-token.test-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 
 const readResult = vi.hoisted(() => vi.fn(async () => ({ kind: 'value', text: 'Fixture result' })));
 vi.mock('../../src/dos/SessionIngestDO', () => ({

@@ -1,0 +1,121 @@
+import type { ConfigurationJournalPage, JournalPage } from './api-types';
+import type { SmokeClient, SmokeResponse } from './client';
+import { assertSmoke, assertSmokeEqual } from './runner';
+
+export type JsonErrorBody = { error?: string };
+
+export async function expectEmptyDenied(promise: Promise<SmokeResponse<string>>): Promise<void> {
+  const response = await promise;
+  assertSmokeEqual(response.status, 404, 'expected empty 404 denial');
+  assertSmokeEqual(response.body, '', 'expected empty denial body');
+  const cacheControl = response.headers.get('cache-control') ?? '';
+  assertSmoke(
+    cacheControl.includes('private') && cacheControl.includes('no-store'),
+    'denial responses must be private, no-store'
+  );
+}
+
+export async function expectErrorCode<T extends JsonErrorBody>(
+  promise: Promise<SmokeResponse<T>>,
+  status: number,
+  code: string
+): Promise<void> {
+  const response = await promise;
+  assertSmokeEqual(response.status, status, 'expected error status');
+  assertSmokeEqual(response.body?.error, code, `expected error ${code}`);
+}
+
+export async function expectNotFoundWithoutContent(
+  promise: Promise<SmokeResponse<string>>,
+  forbiddenMarkers: string[]
+): Promise<void> {
+  const response = await promise;
+  assertSmokeEqual(response.status, 404, 'expected 404 not found');
+  const cacheControl = response.headers.get('cache-control') ?? '';
+  assertSmoke(cacheControl.includes('no-store'), 'not-found responses must not be cacheable');
+  for (const marker of forbiddenMarkers) {
+    assertSmoke(!response.body.includes(marker), 'not-found response leaked protected content');
+  }
+  assertSmoke(response.body.length <= 32, 'not-found response body is not minimal');
+}
+
+const DISPATCH_LIKE_KEY =
+  /(dispatch|worker|session|lease|runtime|repository|pullrequest|delivery)/i;
+
+export function findDispatchLikeKeys(value: unknown, path = ''): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => findDispatchLikeKeys(item, `${path}[${index}]`));
+  }
+  if (typeof value !== 'object' || value === null) return [];
+  const results: string[] = [];
+  for (const [key, entry] of Object.entries(value)) {
+    const entryPath = path ? `${path}.${key}` : key;
+    if (DISPATCH_LIKE_KEY.test(key)) results.push(entryPath);
+    results.push(...findDispatchLikeKeys(entry, entryPath));
+  }
+  return results;
+}
+
+export function assertNoDispatchFields(value: unknown, label: string): void {
+  const keys = findDispatchLikeKeys(value);
+  assertSmoke(
+    keys.length === 0,
+    `${label} exposes dispatch-like fields: ${keys.slice(0, 5).join(', ')}`
+  );
+}
+
+export async function readTaskJournal(
+  client: SmokeClient,
+  taskId: string,
+  pageSize = 100
+): Promise<{ entries: JournalPage['entries']; pages: number }> {
+  const entries: JournalPage['entries'] = [];
+  let cursor: string | null = null;
+  let pages = 0;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const response: SmokeResponse<JournalPage> = await client.request<JournalPage>(
+      `/api/kfactory/tasks/${taskId}/journal`,
+      {
+        query: { limit: pageSize, cursor },
+      }
+    );
+    pages += 1;
+    entries.push(...response.body.entries);
+    cursor = response.body.nextCursor;
+    if (!cursor) break;
+  }
+  return { entries, pages };
+}
+
+export async function readConfigurationJournal(
+  client: SmokeClient,
+  configurationId: string,
+  pageSize = 100
+): Promise<{ entries: ConfigurationJournalPage['entries']; pages: number }> {
+  const entries: ConfigurationJournalPage['entries'] = [];
+  let cursor: string | null = null;
+  let pages = 0;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const response: SmokeResponse<ConfigurationJournalPage> =
+      await client.request<ConfigurationJournalPage>(
+        `/api/kfactory/configurations/${configurationId}/journal`,
+        { query: { limit: pageSize, cursor } }
+      );
+    pages += 1;
+    entries.push(...response.body.entries);
+    cursor = response.body.nextCursor;
+    if (!cursor) break;
+  }
+  return { entries, pages };
+}
+
+export function countActions(
+  entries: Array<{ action: string }>,
+  predicate: (entry: { action: string }) => boolean = () => true
+): number {
+  return entries.filter(predicate).length;
+}
+
+export function hasField(value: unknown, field: string): boolean {
+  return typeof value === 'object' && value !== null && field in value;
+}

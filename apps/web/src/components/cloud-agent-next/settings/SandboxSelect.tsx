@@ -31,6 +31,7 @@ import {
 const NONE = 'none';
 
 type SandboxSelectProps = {
+  organizationId?: string;
   value: SelectableSandboxAllocation | null;
   choices: SandboxAllocationChoice[];
   unavailableReason: string | undefined;
@@ -47,6 +48,7 @@ type SandboxSelectProps = {
 };
 
 export function SandboxSelect({
+  organizationId,
   value,
   choices,
   unavailableReason,
@@ -60,7 +62,7 @@ export function SandboxSelect({
   onChange,
 }: SandboxSelectProps) {
   const noteId = useId();
-  const priceOf = useComputePrice();
+  const priceOf = useComputePrice(organizationId);
   const nonePrice = priceOf(noneDestination);
   const options = withSavedChoice(choices, value, unavailableReason);
   const selected = options.find(choice => choice.allocation === value);

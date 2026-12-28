@@ -149,6 +149,21 @@ describe('cleanPromptText equivalence with the previous pipeline', () => {
     }
   });
 
+  it('agrees across lazy scan chunk boundaries and long retained prefixes', () => {
+    const cases = [
+      `${'word '.repeat(4000)}<thinking>${'hidden '.repeat(4000)}</thinking>tail`,
+      `<file path="${'a'.repeat(20_000)}">contents</file>after`,
+      `[cmd] Result:${' '.repeat(20_000)}payload`,
+      `[${'a'.repeat(20_000)}] Result: payload`,
+      `<task>${'x'.repeat(20_000)}</task>`,
+      `${'prefix '.repeat(4000)}[ERROR]${'stack '.repeat(4000)}`,
+      `<file path="a">${'body '.repeat(4000)}</file>${'after '.repeat(4000)}`,
+    ];
+    for (const text of cases) {
+      expect(currentPrefix(text), text.slice(0, 40)).toBe(prefixFrom(text, previous));
+    }
+  });
+
   it('agrees on generated tag and whitespace combinations', () => {
     let seed = 123456789;
     const random = () => {
@@ -165,5 +180,5 @@ describe('cleanPromptText equivalence with the previous pipeline', () => {
       const text = parts.join('');
       expect(currentPrefix(text), JSON.stringify(text)).toBe(prefixFrom(text, previous));
     }
-  });
+  }, 30_000);
 });

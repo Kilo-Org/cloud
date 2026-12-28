@@ -4,10 +4,29 @@
   "name": "git-token-service",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-15",
-  "compatibility_flags": ["nodejs_compat", "enhanced_error_serialization"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enhanced_error_serialization",
+    "webcrypto_modern_algorithms",
+  ],
   "workers_dev": false,
   "preview_urls": false,
   "logpush": true,
+  "federated_credentials": [
+    {
+      "binding": "GITHUB_COMMIT_SIGNING_KMS",
+      "provider": "aws",
+      "role_arn": "arn:aws:iam::023203259720:role/git-signing-signer",
+      "region": "eu-central-1",
+    },
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-git-token-service@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "routes": [
     {
       "pattern": "git-token-service.kilosessions.ai",
@@ -33,11 +52,16 @@
     // Public Ed25519 keys only. The matching private key is the Web workload secret
     // GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY, delivered to Web by STS.
     "GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"kilo-web-gts-20261204\",\"x\":\"dVPEPvd9LF2ErDlvlOzcOll6icVmYXl-wAbTY47wYbs\"}]}",
-    // Production admits only STS service tokens; the switch governs non-production deployments.
-    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
+    // Kilo's own organization. Kept here so a deploy cannot drop the enrollment. Do not commit
+    // customer organization ids. Do not set the same name as a Worker secret: a var replaces
+    // the secret on deploy.
+    "GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://git-token-service.kilosessions.ai",
     "WORKER_ENV": "production",
+    "GITHUB_COMMIT_SIGNING_KMS_ACCOUNT_ID": "023203259720",
+    "GITHUB_COMMIT_SIGNING_KMS_REGION": "eu-central-1",
   },
   "observability": {
     "enabled": true,
@@ -45,6 +69,15 @@
     // (services/sts/test/repo/worker-configs.ts).
     "traces": { "enabled": false },
   },
+  // Commit signatures one account may request per minute across every sandbox: room for a long
+  // rebase, and a bound on the Cloud KMS calls that new sandboxes could otherwise multiply.
+  "ratelimits": [
+    {
+      "name": "COMMIT_SIGNING_RATE_LIMITER",
+      "namespace_id": "1041",
+      "simple": { "limit": 300, "period": 60 },
+    },
+  ],
   "kv_namespaces": [
     {
       "binding": "TOKEN_CACHE",
@@ -61,8 +94,9 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // git-token-service.yaml grants every credential below. Every runtime secret read goes through
-  // this binding.
+  // git-token-service.yaml grants every production credential the reader asks for. Every
+  // production runtime secret read goes through this binding; the legacy git assertion arm is
+  // non-production only and reads the dev Secrets Store binding below.
   "services": [
     {
       "binding": "STS",
@@ -95,11 +129,18 @@
         // A named environment does not inherit the production var; this public identifier only
         // needs to be defined so a local refresh does not fail closed.
         "BITBUCKET_CLIENT_ID": "local-bitbucket-client-id",
-        "GITHUB_APP_SLUG": "kiloconnect-development",
-        "GITHUB_APP_BOT_USER_ID": "242397087",
+        "GITHUB_APP_SLUG": "kilo-code-local-dev",
+        "GITHUB_APP_BOT_USER_ID": "367816113",
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
       },
+      "ratelimits": [
+        {
+          "name": "COMMIT_SIGNING_RATE_LIMITER",
+          "namespace_id": "1042",
+          "simple": { "limit": 300, "period": 60 },
+        },
+      ],
       "kv_namespaces": [
         {
           "binding": "TOKEN_CACHE",

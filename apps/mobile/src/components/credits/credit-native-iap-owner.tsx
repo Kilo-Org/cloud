@@ -432,11 +432,19 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
     [beginPurchase, toastPurchaseError]
   );
 
-  const invalidateAfterCompletion = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
-      queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
-    ]);
+  // The refresh is best-effort and cosmetic: dispatch both invalidations, but
+  // do not hold purchase completion on their refetch round trips.
+  const invalidateAfterCompletion = useCallback(() => {
+    void (async () => {
+      try {
+        await Promise.all([
+          queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
+          queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
+        ]);
+      } catch {
+        // Best-effort cosmetic refresh: completion must not fail on refetch errors.
+      }
+    })();
   }, [queryClient, trpc]);
 
   // Assigned below, once the purchase actions exist. The actions object holds

@@ -1,17 +1,44 @@
 import { Buffer } from 'node:buffer';
-import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
+import { isPublicJwk } from '@kilocode/sts-contracts';
 import {
+  googleEmailIsAuthoritative,
+  preferredProfileDisplayName,
+  UTS_APPLE_ISSUER,
+  UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+} from '@kilocode/uts-contracts';
+import {
+  type JWK,
   type JWTPayload,
   type JWTVerifyGetKey,
   SignJWT,
-  createRemoteJWKSet,
+  createLocalJWKSet,
   errors,
+  importJWK,
   importPKCS8,
   jwtVerify,
 } from 'jose';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import {
+  clampRetryAfterSeconds,
+  invalidateJwks,
+  isValidRsaPublicSigningKey,
+  JWKS_FORCE_REFRESH_COOLDOWN_MS,
+  loadProviderJwks,
+  normalizeJwksUrl,
+  peekJwks,
+  type JwkKey,
+  type JwksFetchOutcome,
+} from '../../jwks-cache';
+import { readBoundedText } from '../../request-body';
 import type { ClientCredentials, SsoConfig } from './config';
-import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
+import {
+  type DiscordSpec,
+  type GitHubSpec,
+  type OidcSpec,
+  type ProviderSpec,
+  provesReauthentication,
+} from './specs';
 import type { ProviderIdentity } from './store';
 
 /**
@@ -24,36 +51,45 @@ import type { ProviderIdentity } from './store';
  * * OpenID Connect: the ID token from the token endpoint is verified against the provider's key
  *   set (signature, `iss`, `aud` = client id, `exp`, `iat`, and `nonce` = the flow's nonce; a
  *   provider whose spec says `idTokenNonce: 'if_present'` may leave `nonce` out, never send another).
- *   `createRemoteJWKSet` keeps each key set in the isolate for 10 minutes (`cacheMaxAge`) and
- *   refetches it on an unknown `kid` at most once per 30 seconds (`cooldownDuration`), so an
- *   isolate fetches a provider's key set at most once per 10 minutes plus those refetches, and
- *   never more than once per callback.
+ *   The isolate keeps each valid key set for 10 minutes and refreshes it on an unknown `kid` at
+ *   most once per 30 seconds. Transient JWKS fetch failures use bounded exponential backoff that
+ *   respects a larger clamped `Retry-After`, and deterministic refusals are negative-cached for
+ *   the same cooldown, suppressing refetch storms until the window expires. Keys are validated
+ *   and imported before caching, and the token header and algorithm allowlist are checked before
+ *   an outbound key-set fetch.
  * * GitHub has no OpenID Connect: the access token reads `/user` and `/user/emails`, and only the
  *   primary address counts.
  * * Discord: the access token reads the user object.
  */
 
 const CALL_TIMEOUT_MS = 10_000;
-const KEY_SET_CACHE_MS = 10 * 60 * 1000;
-const KEY_SET_COOLDOWN_MS = 30 * 1000;
+/** A provider's token and identity answers are small documents, never held whole beyond this. */
+const PROVIDER_RESPONSE_MAX_BYTES = 64 * 1024;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
-const APPLE_AUDIENCE = 'https://appleid.apple.com';
+const APPLE_AUDIENCE = UTS_APPLE_ISSUER;
 /**
  * Every outbound call names UTS: a Workers `fetch` sends no `User-Agent`, and GitHub's REST API and
  * Anaconda's Cloudflare edge refuse a request without one (Anaconda answers 403 "Attention
  * Required" before its token endpoint sees the request).
  */
 const USER_AGENT = 'kilo-uts';
+/** How far a provider's clock may stand from the flow's start when `auth_time` is checked. */
+const AUTH_TIME_SKEW_SECONDS = 60;
 
 export type FlowValues = { state: string; challenge: string; nonce: string };
 
-/** The provider's authorization URL for one flow. */
+/**
+ * The provider's authorization URL for one flow. `reauthenticate` asks the provider to
+ * authenticate the user again; the ID token's `auth_time` then proves it (`providerIdentity`),
+ * because the user's browser carries this request and could drop the parameters.
+ */
 export function authorizationUrl(
   spec: ProviderSpec,
   clientId: string,
   redirectUri: string,
-  flow: FlowValues
+  flow: FlowValues,
+  reauthenticate = false
 ): URL {
   const url = new URL(spec.endpoints.authorization);
   const params = url.searchParams;
@@ -70,22 +106,39 @@ export function authorizationUrl(
     params.set('nonce', flow.nonce);
     if (spec.responseMode === 'form_post') params.set('response_mode', 'form_post');
     if (spec.resource !== null) params.set('resource', spec.resource);
+    if (reauthenticate) {
+      params.set('prompt', 'login');
+      params.set('max_age', '0');
+    }
   }
   return url;
 }
 
+/**
+ * WorkOS's authorization URL for one flow, with its PKCE challenge. `loginHint`, the address the
+ * person already typed, lets WorkOS and the organization's identity provider pre-fill it.
+ * `reauthenticate` sends `prompt=login`, which makes the organization's identity provider
+ * authenticate the user again (`ForceAuthn` for SAML). The WorkOS profile states no `auth_time`,
+ * so UTS relies on that request: an organization that requires SSO admits no other method to fall
+ * back to.
+ */
 export function workosAuthorizationUrl(
   sso: Extract<SsoConfig, { status: 'on' }>,
   redirectUri: string,
-  state: string,
-  connection: string
+  flow: Pick<FlowValues, 'state' | 'challenge'>,
+  connection: string,
+  { loginHint, reauthenticate = false }: { loginHint?: string; reauthenticate?: boolean } = {}
 ): URL {
   const url = new URL(sso.endpoints.authorization);
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', sso.clientId);
   url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('state', state);
+  url.searchParams.set('state', flow.state);
+  url.searchParams.set('code_challenge', flow.challenge);
+  url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('connection', connection);
+  if (loginHint !== undefined) url.searchParams.set('login_hint', loginHint);
+  if (reauthenticate) url.searchParams.set('prompt', 'login');
   return url;
 }
 
@@ -97,10 +150,11 @@ export function workosAuthorizationUrl(
  * provider refused the user's authorization; the user starts again (a 400 page). `refused`: the
  * provider's answer failed its checks, or our client authentication is wrong (an identity that
  * does not verify, a body that does not parse, a redirect, a 401), so the upstream is broken
- * rather than the sign-in (a 502 page).
+ * rather than the sign-in (a 502 page). `stale`: the flow needs a new authentication and the
+ * provider did not prove one, so the user picks a method that can (a 403 page).
  */
 export type ProviderFailure = {
-  kind: 'retryable' | 'denied' | 'refused';
+  kind: 'retryable' | 'denied' | 'refused' | 'stale';
   reason: string;
   /** Seconds a retryable answer asked for; absent lets the page use its own default of two. */
   retryAfterSeconds?: number;
@@ -148,9 +202,6 @@ function providerMessage(body: unknown): string | null {
 
 type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: string };
 
-/** The longest delay a sign-in page asks a browser to wait. */
-const MAX_RETRY_AFTER_SECONDS = 300;
-
 /** GitHub names no delay for its secondary throttling and asks for a minute's wait. */
 const SECONDARY_RATE_LIMIT_RETRY_SECONDS = 60;
 const SECONDARY_RATE_LIMIT = /secondary rate limit/i;
@@ -173,7 +224,7 @@ function resetDelay(response: Response): number | undefined {
 /** One delay clamped to the 1..300 seconds a sign-in page may ask for. */
 function clampedDelay(seconds: number | undefined): number | undefined {
   if (seconds === undefined || !Number.isFinite(seconds)) return undefined;
-  return Math.min(Math.max(Math.ceil(seconds), 1), MAX_RETRY_AFTER_SECONDS);
+  return clampRetryAfterSeconds(seconds);
 }
 
 /**
@@ -187,16 +238,36 @@ function clampedDelay(seconds: number | undefined): number | undefined {
 async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(url, {
-      ...init,
-      headers: { ...init.headers, 'User-Agent': USER_AGENT },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      url,
+      {
+        ...init,
+        headers: { ...init.headers, 'User-Agent': USER_AGENT },
+        redirect: 'manual',
+      },
+      CALL_TIMEOUT_MS
+    );
   } catch {
     throw new ProviderError('retryable', `${step}_unreachable`);
   }
-  const body: unknown = await response.json().catch(() => null);
+  let body: unknown;
+  try {
+    const text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+    // An oversized answer is an upstream failure the caller may retry, like a stalled body.
+    if (text === null) throw new ProviderError('retryable', `${step}_unreachable`);
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // A completed body that is not JSON classifies by its status alone.
+      body = null;
+    }
+  } catch (error) {
+    if (error instanceof ProviderError) throw error;
+    // A transport failure while the body streamed (abort, timeout, reset) is retryable,
+    // never a malformed answer.
+    throw new ProviderError('retryable', `${step}_unreachable`);
+  }
   const code = oauthErrorCode(body);
   const reason =
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
@@ -285,7 +356,7 @@ async function tokenRequest(
         body: JSON.stringify({
           ...fields,
           client_id: credentials.clientId,
-          client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
           client_assertion: assertion,
         }),
       },
@@ -336,19 +407,287 @@ export function normalizeEmail(value: string | null | undefined): string | null 
   return email.length <= 320 && EMAIL.test(email) ? email : null;
 }
 
-const keySets = new Map<string, JWTVerifyGetKey>();
+type IdTokenAlgorithm = OidcSpec['idTokenAlgorithms'][number];
 
-function keySet(jwksUri: string): JWTVerifyGetKey {
-  let keys = keySets.get(jwksUri);
-  if (keys === undefined) {
-    keys = createRemoteJWKSet(new URL(jwksUri), {
-      timeoutDuration: CALL_TIMEOUT_MS,
-      cacheMaxAge: KEY_SET_CACHE_MS,
-      cooldownDuration: KEY_SET_COOLDOWN_MS,
-    });
-    keySets.set(jwksUri, keys);
+type DerivedKeySet = {
+  generation: number;
+  fetchedAt: number;
+  keySet: JWTVerifyGetKey;
+};
+
+/**
+ * Imported/algorithm-filtered views derived from canonical raw keys, keyed by normalized URL and
+ * algorithm allowlist and bound to the canonical entry's generation/fetchedAt so refresh or
+ * invalidation discards them.
+ */
+const derivedKeySets = new Map<string, DerivedKeySet>();
+const DERIVED_KEY_SET_MAX_ENTRIES = 256;
+
+function derivedKeySetKey(jwksUri: string, algorithms: readonly IdTokenAlgorithm[]): string {
+  return `${normalizeJwksUrl(jwksUri)}\u0000${[...algorithms].sort().join(',')}`;
+}
+
+function cacheDerivedKeySet(
+  key: string,
+  generation: number,
+  fetchedAt: number,
+  keySet: JWTVerifyGetKey
+): void {
+  if (!derivedKeySets.has(key) && derivedKeySets.size >= DERIVED_KEY_SET_MAX_ENTRIES) {
+    const oldest = derivedKeySets.keys().next().value;
+    if (oldest !== undefined) derivedKeySets.delete(oldest);
   }
-  return keys;
+  derivedKeySets.set(key, { generation, fetchedAt, keySet });
+}
+
+const ProviderJwkSchema = z
+  .looseObject({
+    kty: z.string().min(1),
+    kid: z.string().min(1).optional(),
+    alg: z.string().min(1).optional(),
+    use: z.string().min(1).optional(),
+    key_ops: z.array(z.string()).optional(),
+    crv: z.string().min(1).optional(),
+    n: z.string().min(1).optional(),
+    e: z.string().min(1).optional(),
+    x: z.string().min(1).optional(),
+    y: z.string().min(1).optional(),
+  })
+  .refine(key => isPublicJwk(key), 'JWKS must not contain private or symmetric key material');
+
+function signingAlgorithmOf(
+  key: z.infer<typeof ProviderJwkSchema>,
+  allowed: readonly IdTokenAlgorithm[]
+): IdTokenAlgorithm | null {
+  if (key.use !== undefined && key.use !== 'sig') return null;
+  if (key.key_ops !== undefined && !key.key_ops.includes('verify')) return null;
+  if (key.alg !== undefined) return allowed.find(algorithm => algorithm === key.alg) ?? null;
+  if (key.kty === 'RSA' && allowed.includes('RS256')) return 'RS256';
+  if (key.kty === 'EC' && key.crv === 'P-256' && allowed.includes('ES256')) return 'ES256';
+  return null;
+}
+
+/**
+ * Validates and imports every usable signing key before the set is cached, so malformed key
+ * material is refused as an upstream configuration error instead of surfacing later as a
+ * retryable verification failure. Non-signing or unsupported keys are ignored.
+ */
+async function validateKeySet(
+  rawKeys: readonly unknown[],
+  allowed: readonly IdTokenAlgorithm[]
+): Promise<JWK[] | null> {
+  const keys: JWK[] = [];
+  const signingKids = new Set<string>();
+  for (const raw of rawKeys) {
+    const parsed = ProviderJwkSchema.safeParse(raw);
+    if (!parsed.success) return null;
+    const key = parsed.data;
+    const algorithm = signingAlgorithmOf(key, allowed);
+    if (algorithm === null) continue;
+    if (key.kty === 'RSA' && !isValidRsaPublicSigningKey(key)) return null;
+    if (key.kid !== undefined) {
+      if (signingKids.has(key.kid)) return null;
+      signingKids.add(key.kid);
+    }
+    const normalized = key.alg === undefined ? { ...key, alg: algorithm } : key;
+    try {
+      await importJWK(normalized as unknown as JWK, algorithm);
+    } catch {
+      return null;
+    }
+    keys.push(normalized as unknown as JWK);
+  }
+  return keys.length > 0 ? keys : null;
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The status already classified this answer; a failed cancel has nothing more to settle.
+  }
+}
+
+/**
+ * Fetches a provider's JWKS once. Network failures, timeouts, oversized bodies, aborted streams,
+ * malformed JSON, 429s, 5xxs and rate-limited 403s are retryable; redirects, other 4xx answers
+ * and documents without a keys array are refusals.
+ */
+async function fetchKeySet(jwksUri: string): Promise<JwksFetchOutcome> {
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetch,
+      jwksUri,
+      {
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+        redirect: 'manual',
+      },
+      CALL_TIMEOUT_MS
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      kind: 'retryable',
+      reason: isTimeoutError(error) ? 'jwks_timeout' : 'jwks_unreachable',
+    };
+  }
+
+  const status = response.status;
+  if (status >= 300 && status < 400) {
+    await cancelResponseBody(response);
+    return { ok: false, kind: 'refused', reason: `jwks_${status}` };
+  }
+
+  const retryHeader = response.headers.get('Retry-After');
+  const headerDelay = retryHeader === null ? undefined : retryAfterHeaderSeconds(retryHeader);
+  const remaining = response.headers.get('x-ratelimit-remaining');
+  const headerThrottled = remaining === '0' || headerDelay !== undefined;
+
+  if (status === 429 || status >= 500) {
+    const delay = clampedDelay(
+      status === 429
+        ? (headerDelay ?? resetDelay(response))
+        : (headerDelay ?? (remaining === '0' ? resetDelay(response) : undefined))
+    );
+    await cancelResponseBody(response);
+    return {
+      ok: false,
+      kind: 'retryable',
+      reason: `jwks_${status}`,
+      ...(delay === undefined ? {} : { retryAfterSeconds: delay }),
+    };
+  }
+
+  if (status === 403) {
+    if (headerThrottled) {
+      const delay = clampedDelay(
+        headerDelay ?? (remaining === '0' ? resetDelay(response) : undefined)
+      );
+      await cancelResponseBody(response);
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: 'jwks_403',
+        ...(delay === undefined ? {} : { retryAfterSeconds: delay }),
+      };
+    }
+    let bodyText: string | null;
+    try {
+      bodyText = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+    } catch (error) {
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: isTimeoutError(error) ? 'jwks_timeout' : 'jwks_unreachable',
+      };
+    }
+    if (bodyText === null) {
+      return { ok: false, kind: 'retryable', reason: 'jwks_unreachable' };
+    }
+    let body: unknown = null;
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      // The status and headers classify this answer; a non-JSON body is not a secondary limit.
+    }
+    if (SECONDARY_RATE_LIMIT.test(providerMessage(body) ?? '')) {
+      return {
+        ok: false,
+        kind: 'retryable',
+        reason: 'jwks_403',
+        retryAfterSeconds: clampedDelay(SECONDARY_RATE_LIMIT_RETRY_SECONDS),
+      };
+    }
+    return { ok: false, kind: 'refused', reason: 'jwks_403' };
+  }
+
+  if (status >= 400 || !response.ok) {
+    await cancelResponseBody(response);
+    return { ok: false, kind: 'refused', reason: `jwks_${status}` };
+  }
+
+  let text: string | null;
+  try {
+    text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+  } catch (error) {
+    return {
+      ok: false,
+      kind: 'retryable',
+      reason: isTimeoutError(error) ? 'jwks_timeout' : 'jwks_unreachable',
+    };
+  }
+  if (text === null) return { ok: false, kind: 'retryable', reason: 'jwks_unreachable' };
+
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // A truncated or malformed document is an upstream transfer failure, not a bad token.
+    return { ok: false, kind: 'retryable', reason: 'jwks_unreachable' };
+  }
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !Array.isArray((body as { keys?: unknown }).keys)
+  ) {
+    return { ok: false, kind: 'refused', reason: 'jwks_invalid' };
+  }
+  return { ok: true, keys: (body as { keys: unknown[] }).keys as unknown as JwkKey[] };
+}
+
+async function keySetFor(
+  jwksUri: string,
+  algorithms: readonly IdTokenAlgorithm[],
+  forceRefresh = false
+): Promise<JWTVerifyGetKey> {
+  const derivedKey = derivedKeySetKey(jwksUri, algorithms);
+  const result = await loadProviderJwks<JWTVerifyGetKey>(jwksUri, {
+    forceRefresh,
+    fetch: url => fetchKeySet(url),
+    validate: async (keys, cached) => {
+      if (cached !== null) {
+        const existing = derivedKeySets.get(derivedKey);
+        if (
+          existing !== undefined &&
+          existing.generation === cached.generation &&
+          existing.fetchedAt === cached.fetchedAt
+        ) {
+          return existing.keySet;
+        }
+      }
+      const validated = await validateKeySet(keys, algorithms);
+      if (validated === null) return null;
+      let keySet: JWTVerifyGetKey;
+      try {
+        keySet = createLocalJWKSet({ keys: validated });
+      } catch {
+        return null;
+      }
+      if (cached !== null) {
+        cacheDerivedKeySet(derivedKey, cached.generation, cached.fetchedAt, keySet);
+      }
+      return keySet;
+    },
+  });
+  if (!result.ok) {
+    throw result.kind === 'refused'
+      ? new ProviderError('refused', result.reason)
+      : new ProviderError('retryable', result.reason, result.retryAfterSeconds);
+  }
+  const existing = derivedKeySets.get(derivedKey);
+  if (
+    existing === undefined ||
+    existing.generation !== result.generation ||
+    existing.fetchedAt !== result.fetchedAt
+  ) {
+    cacheDerivedKeySet(derivedKey, result.generation, result.fetchedAt, result.view);
+  }
+  return result.view;
 }
 
 export const IdTokenClaimsSchema = z.looseObject({
@@ -365,31 +704,96 @@ export const IdTokenClaimsSchema = z.looseObject({
  * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
  * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
  */
-const ProfileNameSchema = z.string().min(1).max(256);
-const ProfilePictureSchema = z.string().min(1).max(2048);
+const ProfileNamePartSchema = z.string().trim().min(1);
+const ProfilePictureSchema = z.string().trim().min(1).max(2048);
+const ProviderSidSchema = z
+  .string()
+  .max(512)
+  .refine(value => value.trim().length > 0 && !value.includes('\u0000'));
+const RawAttributesSchema = z.record(z.string(), z.unknown());
+/** Read apart: a provider's malformed `auth_time` fails only a flow that needs it. */
+const AuthTimeSchema = z.number().nonnegative();
+
+/**
+ * The `name` claim, else the given and family names. Prefers a real name over
+ * an email local-part fallback and drops email-shaped or placeholder values so
+ * private addresses never enter display-name fields.
+ */
+function displayNameOf(payload: JWTPayload, email?: string | null): string | undefined {
+  const parts = [payload.given_name, payload.family_name].flatMap(
+    part => ProfileNamePartSchema.safeParse(part).data ?? []
+  );
+  const preferred = preferredProfileDisplayName(payload.name, parts.join(' '), email);
+  return preferred.length > 0 ? preferred : undefined;
+}
 
 export async function verifyIdToken(
   spec: OidcSpec,
   audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
+  const jwksUri = spec.endpoints.jwks;
+  const options = {
+    issuer: [...spec.endpoints.issuers],
+    audience: typeof audience === 'string' ? audience : [...audience],
+    algorithms: [...spec.idTokenAlgorithms],
+    requiredClaims:
+      spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
+    clockTolerance: 60,
+  };
+  // jose validates the compact JWS and its algorithm allowlist before invoking this resolver, so
+  // malformed tokens and disallowed algorithms are refused without an outbound JWKS fetch.
+  const resolveKey: JWTVerifyGetKey = async (protectedHeader, token) => {
+    const snapshot = peekJwks(jwksUri);
+    // Record whether the key set was already cached before this call: a key missing from a
+    // freshly fetched set is unknown to the provider, whereas a key missing from a cached set
+    // during the refresh cooldown may have rotated in after the last fetch.
+    const cachedBefore = snapshot.keys !== null && Date.now() < snapshot.expiresAt;
+    let keys = await keySetFor(jwksUri, spec.idTokenAlgorithms);
+    try {
+      return await keys(protectedHeader, token);
+    } catch (error) {
+      if (!(error instanceof errors.JWKSNoMatchingKey)) throw error;
+      const now = Date.now();
+      const current = peekJwks(jwksUri);
+      if (current.keys === null) throw error;
+      const elapsed = now - current.fetchedAt;
+      if (elapsed < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+        if (cachedBefore) {
+          const remaining = clampRetryAfterSeconds(
+            (JWKS_FORCE_REFRESH_COOLDOWN_MS - elapsed) / 1000
+          );
+          throw new ProviderError('retryable', 'jwks_refresh_cooldown', remaining);
+        }
+        throw error;
+      }
+      keys = await keySetFor(jwksUri, spec.idTokenAlgorithms, true);
+      return await keys(protectedHeader, token);
+    }
+  };
+  let payload: JWTPayload;
   try {
-    const { payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
-      issuer: [...spec.endpoints.issuers],
-      audience: typeof audience === 'string' ? audience : [...audience],
-      algorithms: [...spec.idTokenAlgorithms],
-      requiredClaims:
-        spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
-      clockTolerance: 60,
-    });
-    return payload;
+    ({ payload } = await jwtVerify(idToken, resolveKey, options));
   } catch (error) {
+    if (error instanceof ProviderError) throw error;
     if (error instanceof errors.JWKSTimeout) throw new ProviderError('retryable', 'jwks_timeout');
     if (error instanceof errors.JOSEError)
       throw new ProviderError('refused', `id_token_${error.code}`);
-    // createRemoteJWKSet rethrows a failed key-set fetch as it came.
-    throw new ProviderError('retryable', 'jwks_unreachable');
+    // A non-JOSE failure during verification is key material WebCrypto could not use (a
+    // TypeError or DOMException): refuse it and drop the cached set instead of reporting an outage.
+    invalidateJwks(jwksUri, 'jwks_invalid');
+    throw new ProviderError('refused', 'jwks_invalid');
   }
+  // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one
+  // of them. `jwtVerify` refuses a token that names none of the trusted audiences; this closes the
+  // other side, so a token carrying a trusted audience plus an extra one is refused too.
+  const allowed = new Set(typeof audience === 'string' ? [audience] : audience);
+  const named = payload.aud;
+  const audiences = typeof named === 'string' ? [named] : Array.isArray(named) ? named : [];
+  if (audiences.length === 0 || audiences.some(value => !allowed.has(value))) {
+    throw new ProviderError('refused', 'id_token_audience');
+  }
+  return payload;
 }
 
 /** Whether the ID token proves control of `email` (src/signin/providers/specs.ts). */
@@ -405,6 +809,24 @@ export function oidcEmailProven(
   return true;
 }
 
+/**
+ * OIDC Core 3.1.3.7: refuses an ID token whose `auth_time` is absent, precedes the flow that asked
+ * for a new authentication, or lies in the future, so UTS never states a new `auth_time` for an
+ * older upstream session. Answers when the user authenticated, never before the flow's start or
+ * after now, which the clock skew it admits would otherwise allow.
+ */
+function requireNewAuthentication(authTime: unknown, since: Date): Date {
+  const seconds = AuthTimeSchema.safeParse(authTime).data;
+  if (seconds === undefined) throw new ProviderError('stale', 'id_token_auth_time_missing');
+  if (
+    seconds < Math.floor(since.getTime() / 1000) - AUTH_TIME_SKEW_SECONDS ||
+    seconds > Math.ceil(Date.now() / 1000) + AUTH_TIME_SKEW_SECONDS
+  ) {
+    throw new ProviderError('stale', 'id_token_auth_time_stale');
+  }
+  return new Date(Math.max(since.getTime(), Math.min(seconds * 1000, Date.now())));
+}
+
 const OidcTokenSchema = z.looseObject({ id_token: z.string().min(1) });
 
 async function oidcIdentity(
@@ -413,7 +835,8 @@ async function oidcIdentity(
   code: string,
   redirectUri: string,
   verifier: string,
-  nonce: string
+  nonce: string,
+  reauthenticatedSince: Date | undefined
 ): Promise<ProviderIdentity> {
   const fields: Record<string, string> = {
     grant_type: 'authorization_code',
@@ -432,6 +855,10 @@ async function oidcIdentity(
   const nonceHolds =
     claims.nonce === undefined ? spec.idTokenNonce === 'if_present' : claims.nonce === nonce;
   if (!nonceHolds) throw new ProviderError('refused', 'id_token_nonce');
+  const authenticatedAt =
+    reauthenticatedSince === undefined
+      ? undefined
+      : requireNewAuthentication(payload.auth_time, reauthenticatedSince);
   const email = normalizeEmail(claims.email);
   // Google's hosted domain, only where Google proved the address: the claim is Google's alone.
   const hostedDomain =
@@ -439,11 +866,14 @@ async function oidcIdentity(
       ? claims.hd
       : undefined;
   // Read apart: an over-long picture never drops a valid name, and the reverse.
-  const displayName = ProfileNameSchema.safeParse(payload.name).data;
+  const displayName = displayNameOf(payload, email);
   const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
+  const sid = ProviderSidSchema.safeParse(payload.sid).data;
   return {
     subject: claims.sub,
     issuer: claims.iss,
+    ...(sid === undefined ? {} : { sid }),
+    ...(authenticatedAt === undefined ? {} : { authenticatedAt }),
     email,
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,
@@ -545,17 +975,37 @@ async function discordIdentity(
   };
 }
 
-/** The checked identity of a provider callback's code. */
+/**
+ * The checked identity of a provider callback's code. `reauthenticatedSince`, the start of a flow
+ * that needs a new authentication, refuses a provider that cannot prove one before its code is
+ * spent, and an ID token that proves an older one.
+ */
 export async function providerIdentity(
   spec: ProviderSpec,
   credentials: ClientCredentials,
-  callback: { code: string; redirectUri: string; verifier: string; nonce: string }
+  callback: {
+    code: string;
+    redirectUri: string;
+    verifier: string;
+    nonce: string;
+    reauthenticatedSince?: Date;
+  }
 ): Promise<IdentityResult> {
   try {
-    const { code, redirectUri, verifier, nonce } = callback;
+    const { code, redirectUri, verifier, nonce, reauthenticatedSince } = callback;
+    if (reauthenticatedSince !== undefined && !provesReauthentication(spec))
+      throw new ProviderError('stale', 'reauthentication_unsupported');
     const identity =
       spec.protocol === 'oidc'
-        ? await oidcIdentity(spec, credentials, code, redirectUri, verifier, nonce)
+        ? await oidcIdentity(
+            spec,
+            credentials,
+            code,
+            redirectUri,
+            verifier,
+            nonce,
+            reauthenticatedSince
+          )
         : spec.protocol === 'github'
           ? await githubIdentity(spec, credentials, code, redirectUri, verifier)
           : await discordIdentity(spec, credentials, code, redirectUri, verifier);
@@ -577,15 +1027,16 @@ const WorkosProfileSchema = z.looseObject({
 });
 
 /**
- * WorkOS SSO: the code buys the profile in one call, authenticated by the API key
- * (https://workos.com/docs/reference/sso/profile/get-profile-and-token). The profile's connection
- * is checked against the flow's by the identity store.
+ * WorkOS SSO: the code and the flow's PKCE verifier buy the profile in one call, authenticated by
+ * the API key (https://workos.com/docs/reference/sso/profile/get-profile-and-token). The profile's
+ * connection is checked against the flow's by the identity store.
  */
 export async function workosIdentity(
   endpoint: string,
   clientId: string,
   apiKey: string,
-  code: string
+  code: string,
+  verifier: string
 ): Promise<IdentityResult> {
   try {
     const body = new URLSearchParams({
@@ -593,6 +1044,7 @@ export async function workosIdentity(
       client_secret: apiKey,
       grant_type: 'authorization_code',
       code,
+      code_verifier: verifier,
     });
     const { profile } = parse(
       WorkosProfileSchema,
@@ -610,15 +1062,40 @@ export async function workosIdentity(
       ),
       'profile_response'
     );
+    const email = normalizeEmail(profile.email);
+    const rawAttributes = RawAttributesSchema.safeParse(profile.raw_attributes).data ?? {};
+    const displayName = displayNameOf(
+      {
+        name:
+          typeof rawAttributes.name === 'string'
+            ? rawAttributes.name
+            : typeof rawAttributes.displayName === 'string'
+              ? rawAttributes.displayName
+              : undefined,
+        given_name: ProfileNamePartSchema.safeParse(profile.first_name).data,
+        family_name: ProfileNamePartSchema.safeParse(profile.last_name).data,
+      },
+      email
+    );
+    const displayPicture = ProfilePictureSchema.safeParse(rawAttributes.picture).data;
     return {
       status: 'ok',
       identity: {
         subject: profile.id,
-        email: normalizeEmail(profile.email),
+        email,
         // An SSO sign-in never links by email (design 5.2); its domain is checked instead.
         emailProven: false,
         workosConnectionId: profile.connection_id,
         workosOrganizationId: profile.organization_id ?? null,
+        ...(displayName !== undefined || displayPicture !== undefined
+          ? {
+              profile: {
+                clientId,
+                ...(displayName === undefined ? {} : { name: displayName }),
+                ...(displayPicture === undefined ? {} : { imageUrl: displayPicture }),
+              },
+            }
+          : {}),
       },
     };
   } catch (error) {

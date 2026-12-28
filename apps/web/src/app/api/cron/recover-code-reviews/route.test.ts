@@ -43,6 +43,8 @@ const SUMMARY = {
   reviewsStarted: 1,
   reviewsRetried: 0,
   retriesExhausted: 0,
+  skippedRetryRefused: 0,
+  skippedRetrySpend: 0,
   skippedExisting: 2,
   skippedActiveReview: 0,
   unaddressableRepositories: 0,

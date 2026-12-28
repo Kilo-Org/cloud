@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ChatGptUsageLinkView } from '@/components/chatgpt/ChatGptUsageLinkView';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
-import { getOpenAiChatGptStoredConnectionFromPrimary } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { hasLiveOpenAiChatGptConnectionFromPrimary } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 
 /**
  * The usage-page link, which renders only for a live connection. It reads the
@@ -10,9 +10,9 @@ import { getOpenAiChatGptStoredConnectionFromPrimary } from '@kilocode/web-share
  */
 export async function ChatGptUsageLink({ kiloUserId }: { kiloUserId: string }) {
   // A payload the KMS service cannot open hides the link instead of failing the page.
-  // The enabled flag is read with the payload: a connection turned off without
-  // disconnecting still says `connected`, but requests no longer use the plan.
-  const stored = await getOpenAiChatGptStoredConnectionFromPrimary({
+  // A connection turned off without disconnecting still says `connected`, but
+  // requests no longer use the plan, so the live check requires an enabled row.
+  const live = await hasLiveOpenAiChatGptConnectionFromPrimary({
     kiloUserId,
     organizationId: null,
   }).catch((error: unknown) => {
@@ -21,9 +21,9 @@ export async function ChatGptUsageLink({ kiloUserId }: { kiloUserId: string }) {
       '[openai-chatgpt] usage link hidden: stored connection unreadable: %s',
       error.causeName
     );
-    return null;
+    return false;
   });
-  if (!stored?.isEnabled || stored.connection.status !== 'connected') return null;
+  if (!live) return null;
 
   return <ChatGptUsageLinkView />;
 }

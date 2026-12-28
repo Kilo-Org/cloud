@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { CustomPricingConfigSchema, type CustomPricingConfig } from '@kilocode/db/schema-types';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { deepStrict } from '@/lib/zod/deep-strict';
@@ -95,45 +95,34 @@ export function CustomPricingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Free and Expensive Models</CardTitle>
+          <CardTitle>Free and expensive models</CardTitle>
           <CardDescription>
-            Exact model IDs in <code>free_models</code> are treated as free, in addition to the
-            built-in free model ID rules such as a <code>:free</code> suffix. Kilo bills nothing for
-            them. Exact model IDs in <code>expensive_models</code> get a <code>($$$$)</code> marker
-            in their model list name unless they are free; their pricing is unchanged. Changes apply
-            within about a minute.
+            Choose which models are free to use and which show a high-cost warning{' '}
+            <code>($$$$)</code> in the catalog. The warning doesn’t change the price and never
+            appears on free models. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. Only the built-in free model ID rules apply, and no model is
-              marked expensive.
+              No additional free models or high-cost warnings configured.
             </p>
           )}
-          <div className="border-input overflow-hidden rounded-md border">
-            <Editor
-              height="320px"
-              defaultLanguage="json"
-              value={json}
-              onChange={(value: string | undefined) => {
-                setJson(value ?? '');
-                setValidationError(null);
-                setHasChanges(true);
-              }}
-              theme="vs-dark"
-              options={{
-                minimap: { enabled: false },
-                fontSize: 13,
-                lineNumbers: 'on',
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-                tabSize: 2,
-                formatOnPaste: true,
-                ariaLabel: 'Custom pricing configuration JSON',
-              }}
-            />
-          </div>
+          <p className="text-muted-foreground text-sm">
+            Enter exact model IDs in <code>free_models</code> to make additional models free or in{' '}
+            <code>expensive_models</code> to show the warning. Built-in rules such as the{' '}
+            <code>:free</code> suffix still apply.
+          </p>
+          <JsonConfigEditor
+            value={json}
+            onChange={value => {
+              setJson(value);
+              setValidationError(null);
+              setHasChanges(true);
+            }}
+            height="320px"
+            ariaLabel="Custom pricing configuration JSON"
+          />
 
           {validationError && (
             <pre

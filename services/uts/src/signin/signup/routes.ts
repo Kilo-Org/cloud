@@ -1,16 +1,23 @@
 import {
-  UTS_DEVICE_VERIFICATION_PATH,
   UTS_SIGNUP_PATH,
+  UTS_SIGNUP_JA4_DIGEST_RE,
+  UTS_SIGNUP_STEP_UP_PROVIDERS,
   UtsOAuthProviderSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { classifyFailure } from '../../oauth/errors';
 import { randomCredential, sha256 } from '../../token/credentials';
-import { continuedReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
+import {
+  continuedReturnPath,
+  hasSealedContinuation,
+  openReturnPath,
+  plainReturnPath,
+} from '../device/continuation';
 import { TURNSTILE_CREATE_ACTION, TURNSTILE_RESPONSE_FIELD } from '../email/turnstile';
 import {
   type SignInMethods,
+  completedReturnPath,
   cookieHeaderBinder,
   rateLimitedPage,
   readForm,
@@ -21,6 +28,7 @@ import { clientReturnOrigin } from '../form-action';
 import { anonymousWriteRetryAfter } from '../limits';
 import { requestNetwork } from '../network';
 import {
+  appSignInHref,
   messagePage,
   signUpCardPage,
   signUpStepUpPage,
@@ -29,6 +37,7 @@ import {
 } from '../pages';
 import type { CompleteSignUpResult, PendingSignUp } from '../providers/store';
 import { isSameOriginPost } from '../requests';
+import { replacedSession } from '../session';
 import { clearedSignUpCookie, signUpCookieName } from './cookie';
 
 /**
@@ -49,12 +58,29 @@ function siteKeyOf(methods: SignInMethods): string | null {
   return mail.status === 'on' ? mail.turnstile.siteKey : null;
 }
 
-function expiredPage(): Response {
+/**
+ * Whether this card must pass Turnstile before the create: every OAuth identity, and an email
+ * identity whose start ran no Turnstile of its own (a native start proves the device instead)
+ * unless mail is off entirely. Mail that is configured but currently unavailable or
+ * misconfigured still requires the check, so the card fails closed with a retryable 503 on
+ * both the render and the submission instead of skipping verification during an outage. Only
+ * the development recording port (mail `off`) has no check to run. The render and the
+ * submission read this one predicate, so a card that must verify always renders the widget
+ * and a verifier that disappears keeps the card retryable, never skips.
+ */
+function requiresVerification(pending: PendingSignUp, methods: SignInMethods): boolean {
+  if (pending.provider !== 'email') return true;
+  const devMailOff =
+    methods.settings.mail.status === 'off' && methods.config.environment === 'development';
+  return !pending.turnstilePassed && !devMailOff;
+}
+
+function expiredPage(nextHref: string | null = null): Response {
   return messagePage(
     'Create your Kilo account',
     'This sign-up expired. Start again from the app.',
     400,
-    null
+    nextHref
   );
 }
 
@@ -81,22 +107,16 @@ function safeReturnTo(raw: string, issuerOrigin: string): string | null {
   return url.origin === issuerOrigin ? raw : null;
 }
 
-/** True for a device-page return path that holds a code the email hash key must open. */
-function sealedContinuation(raw: string, issuerOrigin: string): boolean {
-  try {
-    const url = new URL(raw, issuerOrigin);
-    return url.pathname === UTS_DEVICE_VERIFICATION_PATH && url.searchParams.has('continuation');
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The expired card of a request that presented this pending id's binder cookie: the terminal
  * answer ends the cookie too. A request without the binder keeps whatever cookie it holds.
  */
-function expiredPageWithCleared(request: Request, id: string): Response {
-  const response = expiredPage();
+function expiredPageWithCleared(
+  request: Request,
+  id: string,
+  nextHref: string | null = null
+): Response {
+  const response = expiredPage(nextHref);
   if (cookieHeaderBinder(request.headers.get('Cookie') ?? '', signUpCookieName(id)) !== null) {
     response.headers.append('Set-Cookie', clearedSignUpCookie(id));
   }
@@ -115,7 +135,7 @@ export async function handleSignUpRequest(
       'Create your Kilo account',
       'This page takes GET or POST.',
       405,
-      null
+      appSignInHref(methods.config.environment)
     );
     response.headers.set('Allow', 'GET, POST');
     return response;
@@ -135,19 +155,36 @@ async function loadPending(
   return await methods.store(store => store.readSignUp(id, cookieHash));
 }
 
+/**
+ * Ends a pending row on a terminal create refusal, so a script that keeps the binder cannot
+ * replay it against Web and Bouncer. A failed consume only leaves the row to its expiry.
+ */
+async function consumePending(request: Request, id: string, methods: SignInMethods) {
+  const cookie = cookieHeaderBinder(request.headers.get('Cookie') ?? '', signUpCookieName(id));
+  if (cookie === null) return;
+  const cookieHash = await sha256(cookie);
+  await methods
+    .store(store => store.consumeSignUp(id, cookieHash))
+    .catch((error: unknown) =>
+      console.error(
+        JSON.stringify({ event: 'uts.signin.signup_consume_failed', error: String(error) })
+      )
+    );
+}
+
 function cardPage(
   pending: PendingSignUp,
   methods: SignInMethods,
   view: { notice: string | null; status?: number }
 ): Response {
-  if (pending.provider === 'workos') return expiredPage();
+  if (pending.provider === 'workos') return expiredPage(appSignInHref(methods.config.environment));
   const origin = new URL(methods.config.endpoints.issuer).origin;
   const returnTo = safeReturnTo(pending.returnTo, origin);
-  if (returnTo === null) return expiredPage();
-  const siteKey = pending.provider === 'email' ? null : siteKeyOf(methods);
-  // An OAuth card whose check cannot render has no usable submit. Keep the row and send the
-  // browser back to the same card instead of showing an enabled button with no widget.
-  if (pending.provider !== 'email' && siteKey === null) {
+  if (returnTo === null) return expiredPage(appSignInHref(methods.config.environment));
+  const siteKey = requiresVerification(pending, methods) ? siteKeyOf(methods) : null;
+  // A card whose check cannot render has no usable submit. Keep the row and send the browser
+  // back to the same card instead of showing an enabled button with no widget.
+  if (requiresVerification(pending, methods) && siteKey === null) {
     return unavailablePage(true, cardPath(pending));
   }
   return signUpCardPage({
@@ -164,18 +201,34 @@ function cardPage(
 
 async function readCard(request: Request, methods: SignInMethods): Promise<Response> {
   const id = ID_FORMAT.safeParse(new URL(request.url).searchParams.get('id'));
-  if (!id.success) return expiredPage();
+  if (!id.success) return expiredPage(appSignInHref(methods.config.environment));
+  // A request without the sign-up cookie reads no pending row and spends none of the shared
+  // card-read window legitimate reads need: it ends on the expired page before the charge.
+  if (cookieHeaderBinder(request.headers.get('Cookie') ?? '', signUpCookieName(id.data)) === null) {
+    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
+  }
+  // Every format-valid id and cookie reads the primary: the card's own window bounds them.
+  const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_card_read');
+  if (retryAfter !== null) return rateLimitedPage(retryAfter, null);
   let pending: PendingSignUp | null;
   try {
     pending = await loadPending(request, id.data, methods);
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signup_card') === 'retryable');
+    const retryable = classifyFailure(error, 'signup_card') === 'retryable';
+    return unavailablePage(
+      retryable,
+      retryable ? cardPath({ id: id.data }) : null,
+      null,
+      appSignInHref(methods.config.environment)
+    );
   }
-  if (pending === null) return expiredPageWithCleared(request, id.data);
+  // A read that matched no pending row ends nothing: clearing the binder cookie could kill
+  // an unrelated in-progress sign-up, and a stale binder expires by Max-Age on its own. Only
+  // a matched terminal outcome (the create POST below) ends the cookie.
+  if (pending === null) return expiredPage(appSignInHref(methods.config.environment));
   return cardPage(pending, methods, { notice: null });
 }
 
-const JA4 = /^[a-z0-9_]{1,128}$/;
 const CfSchema = z.looseObject({
   botManagement: z.looseObject({ ja4: z.string().optional() }).optional(),
 });
@@ -184,16 +237,21 @@ const CfSchema = z.looseObject({
 function ja4Of(request: Request): string | undefined {
   const cf = CfSchema.safeParse(request.cf).data;
   const value = cf?.botManagement?.ja4?.trim().toLowerCase();
-  return value !== undefined && JA4.test(value) ? value : undefined;
+  return value !== undefined && UTS_SIGNUP_JA4_DIGEST_RE.test(value) ? value : undefined;
 }
 
 async function createAccount(request: Request, methods: SignInMethods): Promise<Response> {
   if (!isSameOriginPost(request)) {
-    return messagePage('Create your Kilo account', 'This sign-up must come from Kilo.', 403, null);
+    return messagePage(
+      'Create your Kilo account',
+      'This sign-up must come from Kilo.',
+      403,
+      appSignInHref(methods.config.environment)
+    );
   }
   const form = await readForm(request);
   const id = ID_FORMAT.safeParse(form?.get('id'));
-  if (form === null || !id.success) return expiredPage();
+  if (form === null || !id.success) return expiredPage(appSignInHref(methods.config.environment));
 
   const network = requestNetwork(request);
   const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'signup_create');
@@ -204,10 +262,14 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     pending = await loadPending(request, id.data, methods);
   } catch (error) {
     const retryable = classifyFailure(error, 'signup_card') === 'retryable';
-    return unavailablePage(retryable, retryable ? cardPath({ id: id.data }) : null);
+    return unavailablePage(
+      retryable,
+      retryable ? cardPath({ id: id.data }) : appSignInHref(methods.config.environment)
+    );
   }
   // A row that is gone, expired or consumed answers plainly; no identity is echoed.
-  if (pending === null) return expiredPageWithCleared(request, id.data);
+  if (pending === null)
+    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
 
   const origin = new URL(methods.config.endpoints.issuer).origin;
   const storedReturnTo = safeReturnTo(pending.returnTo, origin);
@@ -216,7 +278,8 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     response.headers.append('Set-Cookie', cleared);
     return response;
   };
-  if (storedReturnTo === null) return withCleared(expiredPage());
+  if (storedReturnTo === null)
+    return withCleared(expiredPage(appSignInHref(methods.config.environment)));
   const back = plainReturnPath(storedReturnTo);
   const retry = cardPath(pending);
 
@@ -232,15 +295,14 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     );
   }
 
-  // An OAuth card always passes Turnstile here; an email card already passed it at the start (the
-  // Mailgun start), so only a start that ran without one (the development recording port) asks
-  // again, and then only where Turnstile is configured.
-  if (pending.provider !== 'email' || !pending.turnstilePassed) {
+  // A card that must verify passes Turnstile here; only an email start's own passed check,
+  // stored on the row, exempts it.
+  if (requiresVerification(pending, methods)) {
     const check = methods.turnstile ?? null;
     if (check === null) {
-      // An OAuth card whose check disappeared since its GET has no usable submit: keep the row
-      // and the binder, and send the browser back to the same card.
-      if (pending.provider !== 'email') return upstreamFailurePage(true, retry);
+      // The check this card rendered with is gone: keep the row and the binder, and send the
+      // browser back to the same card instead of silently skipping verification.
+      return upstreamFailurePage(true, retry);
     } else {
       const checked = await check(
         form.get(TURNSTILE_RESPONSE_FIELD),
@@ -271,7 +333,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
   // The create schema requires the connecting address; without one, never call Web.
   const clientIp = network.clientIp;
   if (clientIp === null) return upstreamFailurePage(true, retry);
-  const ja4 = ja4Of(request);
+  const ja4 = pending.vercelJa4 ?? ja4Of(request);
 
   let result;
   try {
@@ -289,6 +351,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     return upstreamFailurePage(true, retry);
   }
   if (result === null) {
+    await consumePending(request, pending.id, methods);
     return withCleared(
       messagePage(
         'Create your Kilo account',
@@ -311,21 +374,34 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         const parsed = UtsOAuthProviderSchema.safeParse(method);
         if (!parsed.success) return [];
         const provider = parsed.data;
-        if (provider !== 'google' && provider !== 'apple') return [];
+        if (!(UTS_SIGNUP_STEP_UP_PROVIDERS as readonly string[]).includes(provider)) return [];
         return methods.settings.providers[provider].status === 'on' ? [provider] : [];
       });
-      const destination = await stepUpDestination(methods, pending, origin);
+      const destination = await stepUpDestination(methods, pending);
       if (destination === null) return upstreamFailurePage(true, retry);
+      await consumePending(request, pending.id, methods);
       if (providers.length === 0) {
-        return withCleared(signUpStepUpUnavailablePage());
+        return withCleared(signUpStepUpUnavailablePage(appSignInHref(methods.config.environment)));
       }
       const response = withCleared(signUpStepUpPage({ providers, returnTo: destination.returnTo }));
       for (const cookie of destination.cookies) response.headers.append('Set-Cookie', cookie);
       return response;
     }
     case 'email_in_use':
+      await consumePending(request, pending.id, methods);
       return withCleared(existingAccountPage(back));
+    case 'method_in_use':
+      await consumePending(request, pending.id, methods);
+      return withCleared(
+        messagePage(
+          'Create your Kilo account',
+          'This sign-in method is or was linked to another Kilo account. Use another sign-in method.',
+          409,
+          back
+        )
+      );
     case 'sso_required':
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage(
           'Sign in to Kilo',
@@ -335,6 +411,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         )
       );
     case 'email_signup_disabled':
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage(
           'Create your Kilo account',
@@ -344,10 +421,12 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         )
       );
     case 'invalid_email':
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage('Create your Kilo account', 'Enter a valid email address.', 400, back)
       );
     default:
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage(
           'Create your Kilo account',
@@ -390,11 +469,10 @@ async function createOAuth(
  */
 async function stepUpDestination(
   methods: SignInMethods,
-  pending: PendingSignUp,
-  origin: string
+  pending: PendingSignUp
 ): Promise<{ returnTo: string; cookies: string[] } | null> {
   if (pending.provider !== 'email') return continuedReturnPath(pending.returnTo);
-  if (sealedContinuation(pending.returnTo, origin)) {
+  if (hasSealedContinuation(pending.returnTo)) {
     if (methods.emailHashKey === undefined) return null;
     return await openReturnPath(methods.emailHashKey, pending.returnTo);
   }
@@ -419,10 +497,9 @@ async function settle(
   withCleared: (response: Response) => Response
 ): Promise<Response> {
   if (pending.provider === 'workos') return withCleared(expiredPage());
-  const origin = new URL(methods.config.endpoints.issuer).origin;
   if (
     pending.provider === 'email' &&
-    sealedContinuation(pending.returnTo, origin) &&
+    hasSealedContinuation(pending.returnTo) &&
     methods.emailHashKey === undefined
   ) {
     // Keep the row: a retry after the key is restored still carries the device code.
@@ -443,6 +520,7 @@ async function settle(
         cookieHash: await sha256(cookie),
         expectedAccount: accountId,
         sessionTokenHash: await sha256(sessionToken),
+        ...(await replacedSession(request)),
         network: requestNetwork(request),
       })
     );
@@ -471,8 +549,12 @@ async function settledRedirect(
         ? await openReturnPath(methods.emailHashKey, stored)
         : continuedReturnPath(stored);
     const method = pending.provider === 'email' ? 'email' : pending.provider;
+    // The account exists and is signed in, so the create card's sign-in hint is spent: the
+    // redirect drops it. Every failure page above keeps its way back hinted.
     return withCleared(
-      signedInRedirect(sessionToken, destination.returnTo, method, [...destination.cookies])
+      signedInRedirect(sessionToken, completedReturnPath(destination.returnTo), method, [
+        ...destination.cookies,
+      ])
     );
   }
   const storedBack = safeReturnTo(pending.returnTo, origin);

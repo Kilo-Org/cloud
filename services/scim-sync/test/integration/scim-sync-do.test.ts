@@ -1,3 +1,4 @@
+import { STALE_ALARM_GRACE_MS } from '@kilocode/worker-utils';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,7 +18,9 @@ import {
   LAST_POLL_KEY,
   PAGE_LIMIT,
   PARKED_EVENT_RETENTION_MS,
+  SCIM_SYNC_WORKLOAD,
   SEED_CURSOR_KEY,
+  UNAVAILABLE_MAX_ATTEMPTS,
 } from '../../src/util/constants';
 import { logger } from '../../src/util/logger';
 import { testBundle } from '../../../sts/test/worker-bundle-fixture';
@@ -124,7 +127,7 @@ describe('cursor', () => {
     configured.STS = {
       async getBundle() {
         return {
-          ...testBundle('cloudflare-scim-sync', { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
+          ...testBundle(SCIM_SYNC_WORKLOAD, { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
           etag: `"${apiKey}"`,
         };
       },
@@ -395,6 +398,69 @@ describe('response classes', () => {
     expect((await target.getStatus()).parkedCount).toBe(1);
   });
 
+  it('parks user_provisioning_refused immediately without stalling another tenant’s revocation', async () => {
+    const target = stub('terminal-409-user-provisioning-refused');
+    harness({
+      pages: [
+        [
+          userEvent('evt_1', 'dsync.user.created', { state: 'active' }),
+          userEvent('evt_2', 'dsync.user.deleted', { directoryId: 'directory_02' }),
+        ],
+      ],
+      routes: [
+        {
+          method: 'PUT',
+          path: '/users/dir_usr_01',
+          replies: [
+            { status: 409, code: 'user_provisioning_refused', error: 'Provisioning refused' },
+            { status: 200, body: { id: 'user_1', created: false } },
+          ],
+        },
+      ],
+    });
+
+    const result = await runInDurableObject(target, instance => instance.poll());
+
+    expect(result.eventsParked).toBe(1);
+    expect(result.eventsApplied).toBe(1);
+    expect(result.heldFailure).toBeNull();
+    expect(result.cursor).toBe('evt_2');
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_1']);
+    expect(state.parkedClasses['evt_1']).toBe('terminal');
+    expect(state.failures).toBe(0);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+  });
+
+  it('holds user_provisioning_failed so provisioning failures from an older app release stay retryable', async () => {
+    const target = stub('retryable-409-user-provisioning-failed');
+    harness({
+      pages: [[userEvent('evt_1', 'dsync.user.created', { state: 'active' })]],
+      routes: [
+        {
+          method: 'PUT',
+          path: '/users/dir_usr_01',
+          replies: [
+            {
+              status: 409,
+              code: 'user_provisioning_failed',
+              error: 'Could not provision directory user: SIGNUP-UNAVAILABLE',
+            },
+          ],
+        },
+      ],
+    });
+
+    const held = await runInDurableObject(target, instance => instance.poll());
+
+    expect(held.eventsParked).toBe(0);
+    expect(held.eventsApplied).toBe(0);
+    expect(held.heldFailure).toMatchObject({ eventId: 'evt_1', attempts: 1, lastStatus: 409 });
+    const state = await readState(target);
+    expect(state.parked).toEqual([]);
+    expect(state.rows[CURSOR_KEY]).toBeUndefined();
+  });
+
   it('holds the cursor on a 400 and never parks it, so an app-first deploy recovers', async () => {
     const target = stub('retryable-400');
     // Deploy skew: this Worker sends a field the app's `z.strictObject` does
@@ -550,16 +616,189 @@ describe('response classes', () => {
     expect(state.parked).toEqual([]);
   });
 
-  it('never parks a 5xx, however many times it repeats', async () => {
-    const target = stub('server-error');
+  it('holds transient 5xx failures with exponential backoff and applies once the app recovers', async () => {
+    const target = stub('transient-server-error');
+    const clock = steppingClock(0);
     const routes: AppRoute[] = [
-      { method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 500 }] },
+      { method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 503 }] },
     ];
 
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const delaysMs: number[] = [];
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const before = Date.now();
+      harness({ pages: [[directoryEvent('evt_1')]], routes });
+      await runInDurableObject(target, async (instance, instanceState) => {
+        await instance.alarm();
+        const nextAlarmAt = await instanceState.storage.getAlarm();
+        expect(nextAlarmAt).not.toBeNull();
+        delaysMs.push(nextAlarmAt! - before);
+      });
+      const status = await target.getStatus();
+      expect(status.lastPoll?.heldFailure).toMatchObject({
+        eventId: 'evt_1',
+        attempts: attempt,
+        lastClass: 'unavailable',
+        lastStatus: 503,
+      });
+      expect(status.lastPoll?.eventsParked).toBe(0);
+      clock.advanceBy(delaysMs[delaysMs.length - 1]!);
+    }
+
+    // Exponential backoff grows across consecutive transient attempts without
+    // parking the event.
+    expect(delaysMs[1]).toBeGreaterThan(delaysMs[0]!);
+    expect(delaysMs[2]).toBeGreaterThan(delaysMs[1]!);
+    expect((await readState(target)).parked).toEqual([]);
+
+    // Once the app recovers, the held event applies and the cursor advances.
+    harness({ pages: [[directoryEvent('evt_1')]] });
+    const recovered = await runInDurableObject(target, instance => instance.poll());
+
+    expect(recovered.eventsApplied).toBe(1);
+    expect(recovered.eventsParked).toBe(0);
+    expect(recovered.heldFailure).toBeNull();
+    expect(recovered.cursor).toBe('evt_1');
+    const state = await readState(target);
+    expect(state.parked).toEqual([]);
+    expect(state.failures).toBe(0);
+    expect(state.rows[CURSOR_KEY]).toBe('evt_1');
+  });
+
+  it('parks a persistent 500 after UNAVAILABLE_MAX_ATTEMPTS consecutive attempts and advances the cursor', async () => {
+    const target = stub('persistent-server-error');
+    const poisonRoute: AppRoute = {
+      method: 'PUT',
+      path: '/users/dir_usr_01',
+      replies: [{ status: 500 }],
+    };
+    const poisonEvent = userEvent('evt_poison', 'dsync.user.created', {
+      directoryId: 'directory_01',
+    });
+    const otherTenantEvent = userEvent('evt_other_tenant', 'dsync.user.created', {
+      directoryId: 'directory_02',
+      userId: 'dir_usr_02',
+      email: 'grace@other.test',
+    });
+
+    for (let attempt = 1; attempt < UNAVAILABLE_MAX_ATTEMPTS; attempt += 1) {
+      harness({ pages: [[poisonEvent, otherTenantEvent]], routes: [poisonRoute] });
+      const result = await runInDurableObject(target, instance => instance.poll());
+      expect(result.heldFailure).toMatchObject({
+        eventId: 'evt_poison',
+        attempts: attempt,
+        lastClass: 'unavailable',
+        lastStatus: 500,
+      });
+      expect(result.eventsParked).toBe(0);
+      expect(result.eventsApplied).toBe(0);
+      expect((await readState(target)).rows[CURSOR_KEY]).toBeUndefined();
+    }
+
+    // On the final attempt the poison event parks, the cursor advances past it,
+    // and the other tenant's event behind it applies in the same poll.
+    harness({ pages: [[poisonEvent, otherTenantEvent]], routes: [poisonRoute] });
+    const parked = await runInDurableObject(target, instance => instance.poll());
+
+    expect(parked.heldFailure).toBeNull();
+    expect(parked.eventsParked).toBe(1);
+    expect(parked.eventsApplied).toBe(1);
+    expect(parked.cursor).toBe('evt_other_tenant');
+
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_poison']);
+    expect(state.parkedClasses['evt_poison']).toBe('unavailable');
+    expect(state.parkedReasons['evt_poison']).toContain(
+      `parked after ${UNAVAILABLE_MAX_ATTEMPTS} consecutive unavailable attempts`
+    );
+    expect(state.failures).toBe(0);
+    expect(state.rows[CURSOR_KEY]).toBe('evt_other_tenant');
+    expect((await target.getStatus()).parkedCount).toBe(1);
+  });
+
+  it('does not count prior conflict attempts toward the unavailable retry cap', async () => {
+    const target = stub('conflict-then-unavailable');
+    const conflictRoute: AppRoute = {
+      method: 'PUT',
+      path: '/organizations/directory_01',
+      replies: [{ status: 409, code: 'directory_not_found' }],
+    };
+    const unavailableRoute: AppRoute = {
+      method: 'PUT',
+      path: '/organizations/directory_01',
+      replies: [{ status: 503 }],
+    };
+
+    for (let attempt = 1; attempt < UNAVAILABLE_MAX_ATTEMPTS; attempt += 1) {
+      harness({ pages: [[directoryEvent('evt_1')]], routes: [conflictRoute] });
+      const result = await runInDurableObject(target, instance => instance.poll());
+      expect(result.heldFailure).toMatchObject({
+        eventId: 'evt_1',
+        attempts: attempt,
+        lastClass: 'conflict',
+      });
+      expect(result.eventsParked).toBe(0);
+    }
+
+    // A single transient 503 after repeated conflicts starts its own
+    // consecutive unavailable count instead of parking immediately.
+    harness({ pages: [[directoryEvent('evt_1')]], routes: [unavailableRoute] });
+    const afterBlip = await runInDurableObject(target, instance => instance.poll());
+
+    expect(afterBlip.eventsParked).toBe(0);
+    expect(afterBlip.heldFailure).toMatchObject({
+      eventId: 'evt_1',
+      attempts: 1,
+      lastClass: 'unavailable',
+      lastStatus: 503,
+    });
+    expect((await readState(target)).parked).toEqual([]);
+  });
+
+  it('holds the cursor without calling the app when the internal secret is missing, and never parks past UNAVAILABLE_MAX_ATTEMPTS', async () => {
+    const target = stub('internal-secret-missing');
+    const configured = env as unknown as Record<string, unknown>;
+    const originalSecret = configured.INTERNAL_API_SECRET;
+    const clock = steppingClock(0);
+    configured.INTERNAL_API_SECRET = undefined;
+    try {
+      for (let attempt = 1; attempt <= UNAVAILABLE_MAX_ATTEMPTS + 1; attempt += 1) {
+        const io = harness({ pages: [[directoryEvent('evt_1')]] });
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(io.calls).toEqual([]);
+        expect(result.heldFailure).toMatchObject({
+          eventId: 'evt_1',
+          attempts: attempt,
+          lastClass: 'unavailable',
+          lastStatus: null,
+        });
+        expect(result.eventsParked).toBe(0);
+        expect(result.eventsApplied).toBe(0);
+        clock.advanceBy(CONFLICT_RETRY_BUDGET_MS + 1_000);
+      }
+
+      const state = await readState(target);
+      expect(state.parked).toEqual([]);
+      expect(state.rows[CURSOR_KEY]).toBeUndefined();
+    } finally {
+      configured.INTERNAL_API_SECRET = originalSecret;
+    }
+  });
+
+  it('never parks a 401, because a wrong secret is not a bad event', async () => {
+    const target = stub('unauthorized');
+    const routes: AppRoute[] = [
+      { method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 401 }] },
+    ];
+
+    for (let attempt = 1; attempt <= UNAVAILABLE_MAX_ATTEMPTS + 1; attempt += 1) {
       harness({ pages: [[directoryEvent('evt_1')]], routes });
       const result = await runInDurableObject(target, instance => instance.poll());
-      expect(result.heldFailure).toMatchObject({ attempts: attempt, lastClass: 'unavailable' });
+      expect(result.heldFailure).toMatchObject({
+        attempts: attempt,
+        lastClass: 'unavailable',
+        lastStatus: 401,
+      });
       expect(result.eventsParked).toBe(0);
     }
 
@@ -568,89 +807,45 @@ describe('response classes', () => {
     expect(state.rows[CURSOR_KEY]).toBeUndefined();
   });
 
-  it('never parks a 401, because a wrong secret is not a bad event', async () => {
-    const target = stub('unauthorized');
-    harness({
-      pages: [[directoryEvent('evt_1')]],
-      routes: [{ method: 'PUT', path: '/organizations/directory_01', replies: [{ status: 401 }] }],
-    });
-
-    const result = await runInDurableObject(target, instance => instance.poll());
-
-    expect(result.heldFailure).toMatchObject({ lastClass: 'unavailable', lastStatus: 401 });
-    expect(result.eventsParked).toBe(0);
-  });
-
-  it('omits the Vercel bypass header when no bypass is configured', async () => {
-    const target = stub('no-bypass');
-    const io = harness({ pages: [[directoryEvent('evt_1')]] });
-
-    await runInDurableObject(target, instance => instance.poll());
-
-    // Production's origin is unprotected, and an empty bypass is a *rejected*
-    // bypass rather than no bypass, so the header must be absent entirely.
-    expect(io.calls).toHaveLength(1);
-    expect(io.calls[0]?.protectionBypass).toBeNull();
-  });
-
-  it('sends the Vercel bypass header when one is configured', async () => {
-    const target = stub('with-bypass');
-    const io = harness({ pages: [[directoryEvent('evt_1')]] });
-
-    // Staging's origin sits behind Deployment Protection: without this header
-    // Vercel's edge answers every call before the app runs, so no
-    // `x-internal-api-key` can authenticate. The binding is read per poll, so
-    // setting it on the test env is what the deployed secret does.
-    const configured = env as Env;
-    configured.SCIM_PROTECTION_BYPASS = 'bypass-token';
-    try {
-      await runInDurableObject(target, instance => instance.poll());
-
-      expect(io.calls).toHaveLength(1);
-      expect(io.calls[0]?.protectionBypass).toBe('bypass-token');
-      // The internal secret still travels with it; the bypass only gets past
-      // the edge, it does not authenticate.
-      expect(io.calls[0]?.apiKey).not.toBeNull();
-    } finally {
-      delete configured.SCIM_PROTECTION_BYPASS;
-    }
-  });
-
-  describe('WEB_INTERNAL_AUTH=sts', () => {
-    // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
-    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH' | 'STS'> & {
-      WEB_INTERNAL_AUTH?: string;
+  describe('STS credential', () => {
+    type StsEnv = Omit<Env, 'STS'> & {
+      STS_ISSUER?: string;
       STS?: Pick<NonNullable<Env['STS']>, 'getBundle'> & {
         mintTokens?(request: unknown): Promise<unknown>;
       };
     };
-    const minted: unknown[] = [];
-    const fakeSts = {
-      getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
-      async mintTokens(request: unknown) {
-        minted.push(request);
-        return {
-          status: 'ok',
-          tokens: [
-            {
-              status: 'issued',
-              audience: 'web',
-              scope: 'web:scim.sync',
-              token: 'sts-scim-token',
-              jti: 'jti-scim',
-              expiresAt: Math.floor(Date.now() / 1000) + 300,
-            },
-          ],
-        };
-      },
-    };
+    function stsFixture() {
+      const minted: unknown[] = [];
+      const fakeSts = {
+        getBundle: async () => testBundle(SCIM_SYNC_WORKLOAD, scimTestSecrets),
+        async mintTokens(request: unknown) {
+          minted.push(request);
+          return {
+            status: 'ok',
+            tokens: [
+              {
+                status: 'issued',
+                audience: 'web',
+                scope: 'web:scim.sync',
+                token: 'sts-scim-token',
+                jti: 'jti-scim',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              },
+            ],
+          };
+        },
+      };
+      return { fakeSts, minted };
+    }
 
-    it('sends a web:scim.sync STS token and never the internal secret', async () => {
+    it('sends a web:scim.sync STS token on the local stack and never the internal secret', async () => {
       const target = stub('sts-credential');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
-      const configured = env as StsEnv;
+      const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
-      configured.WEB_INTERNAL_AUTH = 'sts';
+      const originalIssuer = configured.STS_ISSUER;
+      const { fakeSts, minted } = stsFixture();
+      configured.STS_ISSUER = 'http://localhost:8825';
       configured.STS = fakeSts;
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -662,19 +857,19 @@ describe('response classes', () => {
         // Several calls of one event share the one held token.
         expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:scim.sync' }] }]);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.STS_ISSUER = originalIssuer;
         configured.STS = originalSts;
       }
     });
 
-    it('sends a web:scim.sync STS token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    it('sends a web:scim.sync STS token in production', async () => {
       const target = stub('sts-production-pin');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
-      const configured = env as StsEnv;
+      const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
       const originalEnvironment = configured.ENVIRONMENT;
+      const { fakeSts } = stsFixture();
       configured.ENVIRONMENT = 'production';
-      configured.WEB_INTERNAL_AUTH = 'legacy';
       configured.STS = fakeSts;
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -684,29 +879,41 @@ describe('response classes', () => {
         expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
         expect(io.calls.every(c => c.apiKey === null)).toBe(true);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
         configured.ENVIRONMENT = originalEnvironment;
         configured.STS = originalSts;
       }
     });
 
-    it('holds the cursor without calling the app when STS cannot mint', async () => {
+    it('holds the cursor without calling the app when production STS cannot mint, and never parks past UNAVAILABLE_MAX_ATTEMPTS', async () => {
       const target = stub('sts-no-binding');
-      const io = harness({ pages: [[directoryEvent('evt_1')]] });
-      const configured = env as StsEnv;
+      const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
+      const originalEnvironment = configured.ENVIRONMENT;
+      const { fakeSts } = stsFixture();
+      configured.ENVIRONMENT = 'production';
       configured.STS = { getBundle: fakeSts.getBundle };
-      configured.WEB_INTERNAL_AUTH = 'sts';
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const result = await runInDurableObject(target, instance => instance.poll());
+        for (let attempt = 1; attempt <= UNAVAILABLE_MAX_ATTEMPTS + 1; attempt += 1) {
+          const io = harness({ pages: [[directoryEvent('evt_1')]] });
+          const result = await runInDurableObject(target, instance => instance.poll());
 
-        expect(io.calls).toEqual([]);
-        expect(result.heldFailure).toMatchObject({ lastClass: 'unavailable', lastStatus: null });
-        expect(result.eventsParked).toBe(0);
-        expect(result.eventsApplied).toBe(0);
+          expect(io.calls).toEqual([]);
+          expect(result.heldFailure).toMatchObject({
+            eventId: 'evt_1',
+            attempts: attempt,
+            lastClass: 'unavailable',
+            lastStatus: null,
+          });
+          expect(result.eventsParked).toBe(0);
+          expect(result.eventsApplied).toBe(0);
+        }
+
+        const state = await readState(target);
+        expect(state.parked).toEqual([]);
+        expect(state.rows[CURSOR_KEY]).toBeUndefined();
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.ENVIRONMENT = originalEnvironment;
         configured.STS = originalSts;
       }
     });
@@ -773,7 +980,7 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual(['evt_1']);
   });
 
-  it('stops an event at its first failed call, so later calls do not run', async () => {
+  it('does not issue the membership add when a prerequisite upsert fails', async () => {
     const target = stub('partial-event');
     const io = harness({
       pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]],
@@ -788,7 +995,10 @@ describe('response classes', () => {
 
     const result = await runInDurableObject(target, instance => instance.poll());
 
-    expect(io.calls.map(c => c.path)).toEqual(['/api/internal/scim/sub-organizations/dir_grp_01']);
+    expect(io.calls.map(c => c.path).sort()).toEqual([
+      '/api/internal/scim/sub-organizations/dir_grp_01',
+      '/api/internal/scim/users/dir_usr_01',
+    ]);
     expect(result.heldFailure?.eventId).toBe('evt_1');
   });
 });
@@ -1132,6 +1342,22 @@ describe('scheduling', () => {
     const again = await target.ensureScheduled();
     expect(again.armed).toBe(false);
     expect(again.nextAlarmAt).toBe(armed.nextAlarmAt);
+  });
+
+  it('replaces a stale past alarm instead of treating it as armed', async () => {
+    const target = stub('schedule-stale');
+    const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+    const armed = await runInDurableObject(target, async (instance, state) => {
+      const spy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stale);
+      try {
+        return await instance.ensureScheduled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    expect(armed.armed).toBe(true);
+    expect(armed.nextAlarmAt).toBeGreaterThan(Date.now());
+    expect(await target.getStatus()).toMatchObject({ nextAlarmAt: armed.nextAlarmAt });
   });
 
   it('always reschedules, even when the poll fails', async () => {

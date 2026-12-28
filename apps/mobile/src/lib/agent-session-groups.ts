@@ -15,15 +15,184 @@ export type AgentSessionDateGroup<T extends SessionTimestamps> = {
   sessions: T[];
 };
 
+export type PreparedAgentSession<T extends SessionTimestamps> = {
+  session: T;
+  ms: number;
+};
+
+export type GroupPreparedAgentSessionsOptions = {
+  todayIndex: number;
+  inWindowCount: number;
+  inWindowDayIndices: number[];
+  timeZone?: string;
+  language?: string;
+};
+
 /** A weekday section covers the previous seven days at most. */
 const WEEKDAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-function getWeekdayName(date: Date, timeZone: string): string {
+function getWeekdayName(date: Date, timeZone: string, language: string): string {
   // The active language, not en-US: a day heading in the session list must
   // read in the language the rest of the list reads in. The zone is explicit
   // for the same reason the day index is: `Date`'s local getters keep the zone
   // the runtime started in, and a heading must name the day the device shows.
-  return dateTimeFormat(i18n.language, { weekday: 'long', timeZone }).format(date);
+  return dateTimeFormat(language, { weekday: 'long', timeZone }).format(date);
+}
+
+/**
+ * Parse each session's selected timestamp once and sort newest-first. This
+ * stage depends only on the rows and sort field, so it can be memoized across
+ * clock ticks and calendar changes. Unreadable timestamps sort after finite
+ * ones so they land deterministically at the end of the list.
+ */
+export function prepareAgentSessionsForDateGrouping<T extends SessionTimestamps>(
+  sessions: T[],
+  sortBy: AgentSessionSortBy
+): PreparedAgentSession<T>[] {
+  // Defensive: tolerate callers (e.g. older call sites) that pass an unknown
+  // string here, the same way parseAgentSessionSortBy would have.
+  const resolvedSort = parseAgentSessionSortBy(sortBy);
+  // Parse each selected timestamp once and pair it with its session, so the
+  // sort comparator below is a numeric subtraction and the bucketing loop
+  // reads the same value instead of parsing again. Hermes' string dates and
+  // the date-only branch of `parseTimestamp` make a parse the expensive part.
+  const prepared = sessions.map(session => ({
+    session,
+    ms: parseTimestamp(getAgentSessionTimestamp(session, resolvedSort)).getTime(),
+  }));
+  // eslint-disable-next-line unicorn/no-array-sort -- Hermes does not implement Array.prototype.toSorted; `prepared` is a local copy, so the caller's array is untouched
+  prepared.sort((a, b) => {
+    const aUnreadable = Number.isNaN(a.ms);
+    const bUnreadable = Number.isNaN(b.ms);
+    if (aUnreadable || bUnreadable) {
+      if (aUnreadable && bUnreadable) {
+        return 0;
+      }
+      return aUnreadable ? 1 : -1;
+    }
+    return b.ms - a.ms;
+  });
+  return prepared;
+}
+
+/**
+ * Count the prefix of `prepared` that falls within the 7-day weekday window
+ * (or is future-dated). `prepared` is sorted newest-first, so the qualifying
+ * rows form a prefix and a binary search answers in `O(log N)` without
+ * reading any session timestamp again.
+ */
+export function countAgentSessionsInWeekdayWindow<T extends SessionTimestamps>(
+  prepared: PreparedAgentSession<T>[],
+  nowMs: number
+): number {
+  const cutoff = nowMs - WEEKDAY_WINDOW_MS;
+  let low = 0;
+  let high = prepared.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const ms = prepared[mid]?.ms;
+    if (ms !== undefined && ms >= cutoff) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
+/**
+ * Resolve the local calendar day of each in-window row. Only rows inside the
+ * seven-day window need calendar formatting; rows older than the window land
+ * in Older without calling `Intl.DateTimeFormat`.
+ */
+export function computeInWindowDayIndices<T extends SessionTimestamps>(
+  prepared: PreparedAgentSession<T>[],
+  inWindowCount: number,
+  timeZone: string
+): number[] {
+  const count = Math.max(0, Math.min(inWindowCount, prepared.length));
+  const indices: number[] = [];
+  for (const entry of prepared) {
+    if (indices.length >= count) {
+      break;
+    }
+    indices.push(calendarDayIndex(new Date(entry.ms), timeZone));
+  }
+  return indices;
+}
+
+/**
+ * Bucket pre-parsed, pre-indexed sessions into the existing Today / Yesterday
+ * / weekday / Older sections. The input order is preserved within each bucket,
+ * so no section needs a second sort.
+ */
+export function groupPreparedAgentSessionsByDate<T extends SessionTimestamps>(
+  prepared: PreparedAgentSession<T>[],
+  options: GroupPreparedAgentSessionsOptions
+): AgentSessionDateGroup<T>[] {
+  if (prepared.length === 0) {
+    return [];
+  }
+  const timeZone = options.timeZone ?? deviceTimeZone();
+  const language = options.language ?? i18n.language;
+  const { todayIndex, inWindowCount, inWindowDayIndices } = options;
+  const todayLabel = i18n.t('chat.conversationList.today');
+  const yesterdayLabel = i18n.t('chat.conversationList.yesterday');
+  const olderLabel = i18n.t('chat.conversationList.older');
+
+  const buckets = new Map<string, T[]>();
+  const bucketOrder: string[] = [];
+  const weekdayLabels = new Map<number, string>();
+
+  function addToBucket(label: string, session: T) {
+    const existing = buckets.get(label);
+    if (existing) {
+      existing.push(session);
+    } else {
+      buckets.set(label, [session]);
+      bucketOrder.push(label);
+    }
+  }
+
+  function resolveBucketLabel(index: number, ms: number): string {
+    if (index >= inWindowCount) {
+      return olderLabel;
+    }
+
+    const dayIndex = inWindowDayIndices[index] ?? Number.NaN;
+    // A row dated after today, and a calendar the formatter could not read,
+    // both leave the two nameable sections alone: the elapsed window above
+    // decides, exactly as it did before the sections read the calendar. A
+    // future row keeps its own weekday heading, and a row with no readable
+    // date cannot be claimed as today's or yesterday's.
+    if (dayIndex === todayIndex) {
+      return todayLabel;
+    }
+    if (dayIndex === todayIndex - 1) {
+      return yesterdayLabel;
+    }
+    const date = new Date(ms);
+    if (Number.isNaN(dayIndex)) {
+      return getWeekdayName(date, timeZone, language);
+    }
+
+    const cached = weekdayLabels.get(dayIndex);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const formatted = getWeekdayName(date, timeZone, language);
+    weekdayLabels.set(dayIndex, formatted);
+    return formatted;
+  }
+
+  for (const [index, entry] of prepared.entries()) {
+    addToBucket(resolveBucketLabel(index, entry.ms), entry.session);
+  }
+
+  return bucketOrder.map(label => ({
+    label,
+    sessions: buckets.get(label) ?? [],
+  }));
 }
 
 /**
@@ -53,64 +222,15 @@ export function groupAgentSessionsByDate<T extends SessionTimestamps>(
 ): AgentSessionDateGroup<T>[] {
   const now = options.now ?? new Date();
   const timeZone = options.timeZone ?? deviceTimeZone();
-  // Defensive: tolerate callers (e.g. older call sites) that pass an unknown
-  // string here, the same way parseAgentSessionSortBy would have.
-  const resolvedSort = parseAgentSessionSortBy(sortBy);
-  // Parse each selected timestamp once and pair it with its session, so the
-  // sort comparator below is a numeric subtraction and the bucketing loop
-  // reads the same value instead of parsing again. Hermes' string dates and
-  // the date-only branch of `parseTimestamp` make a parse the expensive part.
-  const decorated = sessions.map(session => ({
-    session,
-    ms: parseTimestamp(getAgentSessionTimestamp(session, resolvedSort)).getTime(),
-  }));
-  // eslint-disable-next-line unicorn/no-array-sort -- Hermes does not implement Array.prototype.toSorted; `decorated` is a local copy, so the caller's array is untouched
-  decorated.sort((a, b) => b.ms - a.ms);
-
+  const prepared = prepareAgentSessionsForDateGrouping(sessions, sortBy);
   const nowMs = now.getTime();
-  const todayIndex = calendarDayIndex(now, timeZone);
-  const todayLabel = i18n.t('chat.conversationList.today');
-  const yesterdayLabel = i18n.t('chat.conversationList.yesterday');
-  const olderLabel = i18n.t('chat.conversationList.older');
-
-  const buckets = new Map<string, T[]>();
-  const bucketOrder: string[] = [];
-
-  function addToBucket(label: string, session: T) {
-    const existing = buckets.get(label);
-    if (existing) {
-      existing.push(session);
-    } else {
-      buckets.set(label, [session]);
-      bucketOrder.push(label);
-    }
-  }
-
-  for (const { session, ms } of decorated) {
-    const date = new Date(ms);
-    const dayIndex = calendarDayIndex(date, timeZone);
-
-    // A row dated after today, and a calendar the formatter could not read,
-    // both leave the two nameable sections alone: the elapsed window below
-    // decides, exactly as it did before the sections read the calendar. A
-    // future row keeps its own weekday heading, and a row with no readable
-    // date cannot be claimed as today's or yesterday's.
-    if (dayIndex === todayIndex) {
-      addToBucket(todayLabel, session);
-    } else if (dayIndex === todayIndex - 1) {
-      addToBucket(yesterdayLabel, session);
-    } else if (nowMs - ms <= WEEKDAY_WINDOW_MS) {
-      addToBucket(getWeekdayName(date, timeZone), session);
-    } else {
-      addToBucket(olderLabel, session);
-    }
-  }
-
-  // Every bucket is filled in `decorated` order, which is already newest-first
-  // by the selected timestamp, so no bucket needs a second sort.
-
-  return bucketOrder.map(label => ({
-    label,
-    sessions: buckets.get(label) ?? [],
-  }));
+  const inWindowCount = countAgentSessionsInWeekdayWindow(prepared, nowMs);
+  const inWindowDayIndices = computeInWindowDayIndices(prepared, inWindowCount, timeZone);
+  const todayIndex = inWindowCount > 0 ? calendarDayIndex(now, timeZone) : Number.NaN;
+  return groupPreparedAgentSessionsByDate(prepared, {
+    todayIndex,
+    inWindowCount,
+    inWindowDayIndices,
+    timeZone,
+  });
 }

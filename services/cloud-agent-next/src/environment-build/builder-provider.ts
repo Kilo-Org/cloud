@@ -8,10 +8,14 @@ import type { EnvironmentBuildTarget } from './target.js';
 import type { AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
 import type { AwsEnvironmentBuildServices } from './aws-build.js';
-import { vercelSnapshotBaseImage } from '../byoc/vercel-snapshot-compatibility.js';
+import type { ProviderBillingAdmission } from '../sandbox-control/provider.js';
+import type { SandboxId } from '../types.js';
+
+export type BuilderBillingGeneration =
+  | { kind: 'generation'; generation: string }
+  | { kind: 'unavailable' };
 export { builderAllocationSandboxName } from './builder-identity.js';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
-import { hashToSandboxId } from '../sandbox-id.js';
 import type { EnvironmentBuildRunner } from '../shared/environment-build-protocol.js';
 import type { SandboxBillingInput } from '../container-usage-context.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
@@ -26,54 +30,45 @@ import type { SandboxContainers } from '../sandbox-containers/SandboxContainers.
 import type { SnapshotCaptureResult } from '../sandbox-control/snapshots.js';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { builderInstance, builderRuntimeUnsupportedReason } from './target.js';
-import type { VercelBuildTarget } from './target.js';
-import {
-  captureVercelBuilder,
-  launchVercelBuilder,
-  openVercelBuilder,
-  stopVercelBuilder,
-} from './vercel-builder.js';
-import { ByocCredentialMissingError } from '../byoc/vercel-credential-resolver.js';
-import {
-  BuilderRetryableError,
-  BuilderStateInvalidError,
-  BuilderTargetMismatchError,
-} from './builder-errors.js';
+import { BuilderRetryableError } from './builder-errors.js';
 
 /**
- * Physical builder lifecycle over the native Containers primitives and the
- * Vercel BYOC sandbox API. The builder for an environment is named per build,
- * so two builds can never share a sandbox, and the environment-level native
- * container DO keeps its existing name.
+ * Physical builder lifecycle over the native Containers primitives and the AWS
+ * BYOC builder. The builder for an environment is named per build, so two
+ * builds can never share a sandbox, and the environment-level native container
+ * DO keeps its existing name.
  */
 
 export type NativeBuilderAllocation = {
   provider: 'cloudflare-containers';
   /** The container DO name and the billing sandbox key (`sbx-` placed key, isolated kind). */
-  sandboxId: string;
+  sandboxId: SandboxId;
   allocationId: string;
   instance: CloudflareContainersInstance;
 };
 
-export type VercelBuilderAllocation = {
+/** A build admitted on the retired Vercel BYOC compute. It starts and captures nothing. */
+export type RetiredVercelBuilderAllocation = {
   provider: 'vercel';
-  /** Deterministic Vercel sandbox name derived from the build id. */
-  sandboxId: string;
+  sandboxId: `ses-${string}`;
   allocationId: string;
-  owner: EnvironmentReference['owner'];
-  target: VercelBuildTarget;
 };
 
 export type BuilderAllocation =
   | NativeBuilderAllocation
-  | VercelBuilderAllocation
+  | RetiredVercelBuilderAllocation
   | AwsEc2BuilderAllocation;
 
 export type { BuilderLifecycleState } from './builder-state.js';
 import type { BuilderLifecycleState } from './builder-state.js';
+import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
 
 export type BuilderLaunch = {
   networkSecretHosts?: string[];
+  /** Present only for allowlist-mode builds; an empty list still restricts egress. */
+  egressAllowlist?: string[];
+  /** Clone URLs of every repository the build checks out; their hosts are allowed in allowlist mode. */
+  repositoryUrls?: string[];
   /** Delivered to the running builder by exec or write, never as image environment. */
   runner: EnvironmentBuildRunner;
   deadlineAt: number;
@@ -81,7 +76,7 @@ export type BuilderLaunch = {
 
 type BoundBuilderProvider = {
   /** Container billing admission and attribution; throws `ProviderCreationError` when refused. */
-  admitBilling(billing: SandboxBillingInput): Promise<void>;
+  admitBilling(billing: SandboxBillingInput): Promise<ProviderBillingAdmission | void>;
   launch(launch: BuilderLaunch, state: BuilderLifecycleState): Promise<void>;
   capture(captureId: string, state: BuilderLifecycleState): Promise<SnapshotCaptureResult>;
   stop(state: BuilderLifecycleState): Promise<'terminal' | 'retryable'>;
@@ -92,8 +87,13 @@ export type BuilderProvider = {
   bind(allocation: BuilderAllocation): BoundBuilderProvider;
   /** SHA-256 of the runtime release descriptor, or null when unavailable. */
   runtimeReleaseId(): Promise<string | null>;
+  /**
+   * The current admitted billing generation of a native builder. `unavailable`
+   * means the projection lookup failed; `undefined` means no generation applies
+   * or no context exists yet.
+   */
+  billingGeneration?(allocation: BuilderAllocation): Promise<BuilderBillingGeneration | undefined>;
   snapshotBase(input: BuilderSnapshotBaseInput): Promise<SnapshotBase>;
-  publishedSnapshotBase(target: EnvironmentBuildTarget, capturedBase: string): string;
   snapshotCleanup?: {
     manages(provider: PublishedSnapshot['provider']): boolean;
     release(
@@ -107,10 +107,7 @@ export type BuilderProvider = {
 export { builderInstance, builderRuntimeUnsupportedReason };
 export { BuilderRetryableError };
 
-/** The one builder container DO name for an environment. */
-export function builderSandboxId(environmentId: string): Promise<string> {
-  return hashToSandboxId(`environment-build:v1:${environmentId}`, 'sbx');
-}
+export { builderSandboxId } from './builder-identity.js';
 
 function providerRef(allocation: NativeBuilderAllocation): string {
   return encodeCloudflareProviderRef({
@@ -135,11 +132,9 @@ type BuilderRuntimeEnv = Pick<
   | 'RUNTIME_RELEASE_BUCKET'
 >;
 
-type BuilderProviderEnv = BuilderRuntimeEnv & Parameters<typeof openVercelBuilder>[0];
-
 export function createBuilderProvider(deps: {
   containers: DurableObjectNamespace<SandboxContainers>;
-  env: BuilderProviderEnv;
+  env: BuilderRuntimeEnv;
   /** The invocation's context, for a secret read's bundle revalidation. */
   ctx?: SecretsExecutionContext;
   now?: () => number;
@@ -147,6 +142,18 @@ export function createBuilderProvider(deps: {
   aws?: AwsEnvironmentBuildServices;
 }): BuilderProvider {
   const skip = async () => {};
+
+  function adapterFor(
+    allocation: Extract<BuilderAllocation, { provider: 'cloudflare-containers' }>
+  ) {
+    return createCloudflareContainersProviderAdapter({
+      logicalSandboxId: allocation.sandboxId,
+      allocationName: allocation.sandboxId,
+      instance: allocation.instance,
+      credentialTarget: 'environment-build',
+      getContainer: id => deps.containers.getByName(id),
+    });
+  }
 
   function bind(allocation: BuilderAllocation): BoundBuilderProvider {
     switch (allocation.provider) {
@@ -163,68 +170,21 @@ export function createBuilderProvider(deps: {
           renewLease: skip,
         };
       }
-      case 'vercel': {
-        const open = () => openVercelBuilder(deps.env, allocation, deps.fetch, deps.ctx);
+      case 'vercel':
+        // Vercel BYOC compute is retired: a build pinned to it fails to start and captures nothing.
         return {
           admitBilling: skip,
-          async launch(launch, state) {
-            const descriptor = deps.env.RUNTIME_RELEASE_DESCRIPTOR;
-            if (!descriptor) throw new ProviderCreationError('invalid_configuration');
-            const opened = await open();
-            await launchVercelBuilder({
-              allocation,
-              launch,
-              state,
-              client: opened.client,
-              command: await startup(allocation, launch, descriptor),
-              runtime: opened.runtime,
-              initialTimeoutMs: opened.initialTimeoutMs,
-              now: deps.now,
-            });
+          launch: async () => {
+            throw new ProviderCreationError('invalid_configuration');
           },
-          async capture(captureId, state) {
-            let opened;
-            try {
-              opened = await open();
-            } catch (error) {
-              if (
-                error instanceof ByocCredentialMissingError ||
-                error instanceof BuilderTargetMismatchError
-              ) {
-                return { status: 'failed', reason: 'snapshot_failed' };
-              }
-              throw error;
-            }
-            try {
-              return await captureVercelBuilder({
-                allocation,
-                captureId,
-                state,
-                client: opened.client,
-                runtime: opened.runtime,
-                now: deps.now,
-              });
-            } catch (error) {
-              if (error instanceof BuilderStateInvalidError) {
-                return { status: 'failed', reason: 'snapshot_failed' };
-              }
-              throw error;
-            }
-          },
-          stop: state => stopVercelBuilder({ allocation, state, open, now: deps.now }),
-          // The initial timeout already covers the build deadline.
+          capture: async () => ({ status: 'failed', reason: 'snapshot_failed' }),
+          stop: async () => 'terminal',
           renewLease: skip,
         };
-      }
       case 'cloudflare-containers': {
         const ref = providerRef(allocation);
         const stub = () => deps.containers.getByName(allocation.sandboxId);
-        const adapter = createCloudflareContainersProviderAdapter({
-          logicalSandboxId: allocation.sandboxId,
-          allocationName: allocation.sandboxId,
-          instance: allocation.instance,
-          getContainer: id => deps.containers.getByName(id),
-        });
+        const adapter = adapterFor(allocation);
         return {
           admitBilling: billing => adapter.ensureBillingAdmission(ref, billing),
           async launch(launch) {
@@ -232,17 +192,24 @@ export function createBuilderProvider(deps: {
             if (builderRuntimeUnsupportedReason(deps.env) !== null || !descriptor) {
               throw new ProviderCreationError('invalid_configuration');
             }
+            const egressAllowlist =
+              launch.egressAllowlist === undefined
+                ? undefined
+                : buildNativeEgressAllowlist({
+                    env: deps.env,
+                    allowlist: launch.egressAllowlist,
+                    networkSecretHosts: launch.networkSecretHosts,
+                    repositoryUrls: launch.repositoryUrls,
+                  });
             await stub().launchBuilder({
               allocationRef: ref,
               runner: launch.runner,
               instance: allocation.instance,
               deadlineAt: launch.deadlineAt,
               command: await startup(allocation, launch, descriptor),
-              ...(launch.networkSecretHosts?.length
-                ? { networkSecretHosts: launch.networkSecretHosts }
-                : {}),
+              ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
             });
-            await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs());
+            await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs(), 'environment-build');
           },
           capture: captureId => stub().captureSnapshot(ref, captureId),
           stop: () => adapter.stop(ref),
@@ -265,6 +232,18 @@ export function createBuilderProvider(deps: {
 
   return {
     bind,
+    async billingGeneration(allocation) {
+      if (allocation.provider !== 'cloudflare-containers') return undefined;
+      try {
+        const projection = await adapterFor(allocation).getBillingProjection?.();
+        const generation = projection?.admittedGeneration;
+        return generation === undefined || generation.length === 0
+          ? undefined
+          : { kind: 'generation', generation };
+      } catch {
+        return { kind: 'unavailable' };
+      }
+    },
     async runtimeReleaseId() {
       const descriptor = deps.env.RUNTIME_RELEASE_DESCRIPTOR;
       return !descriptor
@@ -281,8 +260,6 @@ export function createBuilderProvider(deps: {
           return null;
         }
       }),
-    publishedSnapshotBase: (target, capturedBase) =>
-      target.provider === 'vercel' ? vercelSnapshotBaseImage(target) : capturedBase,
     ...(deps.aws ? { snapshotCleanup: deps.aws.snapshotCleanup } : {}),
   };
 }
@@ -295,7 +272,7 @@ export function builderAllocation(input: {
   allocationId: string;
   owner: EnvironmentReference['owner'];
   actorUserId: string;
-  nativeSandboxId: string;
+  nativeSandboxId: SandboxId;
 }): BuilderAllocation {
   const { target, allocationId, owner } = input;
   if (target.provider === 'aws-ec2')
@@ -314,8 +291,6 @@ export function builderAllocation(input: {
       provider: 'vercel',
       sandboxId: builderAllocationSandboxName(input.buildId),
       allocationId,
-      owner,
-      target,
     };
   return {
     provider: 'cloudflare-containers',

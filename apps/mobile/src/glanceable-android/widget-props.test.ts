@@ -71,7 +71,7 @@ function dataFor(sessions: HomeWidgetSessionRow[], status?: GlanceableSnapshotSt
   });
 }
 function propsFor(data: HomeWidgetData) {
-  return buildAndroidWidgetProps(data.snapshot, {}, translate, String, String, clock, data);
+  return buildAndroidWidgetProps(data.snapshot, {}, translate, String, clock, data);
 }
 
 beforeEach(() => {
@@ -107,12 +107,15 @@ describe('shared Home presentation localization', () => {
       title: 'Permission title',
       footer: `Checked clock:${MIXED.snapshot.updatedAt}`,
     });
-    expect(props.homeCopy?.secondaryCounts).toEqual([
+    expect(props.homeCopy.secondaryCounts).toEqual([
       { kind: 'running', count: '1', label: 'Working', text: '1 Working' },
       { kind: 'scheduled', count: '1', label: 'Scheduled', text: '1 Scheduled' },
       { kind: 'idle', count: '1', label: 'Idle', text: '1 Idle' },
     ]);
-    expect(propsFor(dataFor([{ status: 'busy' }])).homeCopy?.secondaryCounts).toEqual([]);
+    expect(propsFor(dataFor([{ status: 'busy' }])).homeCopy.secondaryCounts).toEqual([]);
+    const invalid = dataFor([{ status: 'busy' }]);
+    invalid.snapshot.updatedAt = 'not-a-timestamp';
+    expect(propsFor(invalid).homeCopy.footer).toBeNull();
   });
 
   it('localizes numbers for the hero, supporting rows and accessibility together', () => {
@@ -121,19 +124,18 @@ describe('shared Home presentation localization', () => {
       {},
       translate,
       value => `digit:${value}`,
-      String,
       clock,
       MIXED
     );
-    expect(props.homeCopy?.primaryCount).toBe('digit:2');
-    expect(props.homeCopy?.secondaryCounts.every(line => line.count === 'digit:1')).toBe(true);
-    expect(props.homeCopy?.accessibilityLabel).toContain('digit:2 Needs input');
-    expect(props.homeCopy?.accessibilityLabel).toContain('Checked');
+    expect(props.homeCopy.primaryCount).toBe('digit:2');
+    expect(props.homeCopy.secondaryCounts.every(line => line.count === 'digit:1')).toBe(true);
+    expect(props.homeCopy.accessibilityLabel).toContain('digit:2 Needs input');
+    expect(props.homeCopy.accessibilityLabel).toContain('Checked');
   });
 
   it('retains counts, action visibility and the confirmed timestamp beyond activity expiry', () => {
     vi.setSystemTime(Date.parse(MIXED.snapshot.expiresAt) + 1);
-    const props = buildCurrentWidgetProps(MIXED.snapshot, translate, String, String, clock, MIXED);
+    const props = buildCurrentWidgetProps(MIXED.snapshot, translate, String, clock, MIXED);
     expect(props.home).toMatchObject({
       primaryCount: 2,
       stale: true,
@@ -141,8 +143,8 @@ describe('shared Home presentation localization', () => {
       canCreate: true,
       canApprove: true,
     });
-    expect(props.homeCopy?.footer).toBe(`Last known · clock:${MIXED.snapshot.updatedAt}`);
-    expect(props.homeCopy?.accessibilityLabel).toContain('Last known');
+    expect(props.homeCopy.footer).toBe(`Last known · clock:${MIXED.snapshot.updatedAt}`);
+    expect(props.homeCopy.accessibilityLabel).toContain('Last known');
     // Activity expiry still wins for the counts-only props used by notification lifetime.
     expect(props.statusLine).toBe('Status expired');
     expect(props.countLines).toEqual([]);
@@ -157,11 +159,10 @@ describe('shared Home presentation localization', () => {
       scheduled: 0,
       idle: 0,
     };
-    const props = buildCurrentWidgetProps(expired, translate, String, String, clock, MIXED);
+    const props = buildCurrentWidgetProps(expired, translate, String, clock, MIXED);
     expect(props.home?.primaryCount).toBe(2);
-    const noRetained = buildCurrentWidgetProps(expired, translate, String, String, clock);
-    expect(noRetained.home?.primaryCount).toBe(0);
-    expect(noRetained.home?.status).toBe('unavailable');
+    const noRetained = buildCurrentWidgetProps(expired, translate, String, clock);
+    expect(noRetained.home).toMatchObject({ primaryCount: 0, status: 'unavailable' });
   });
 
   it.each(['signed_out', 'privacy'] as const)(
@@ -171,7 +172,6 @@ describe('shared Home presentation localization', () => {
         { ...MIXED.snapshot, status },
         {},
         translate,
-        String,
         String,
         clock,
         MIXED
@@ -185,9 +185,9 @@ describe('shared Home presentation localization', () => {
         canCreate: false,
         canApprove: false,
       });
-      expect(props.homeCopy?.secondaryCounts).toEqual([]);
-      expect(props.homeCopy?.footer).toBeNull();
-      expect(props.homeCopy?.title).toBeNull();
+      expect(props.homeCopy.secondaryCounts).toEqual([]);
+      expect(props.homeCopy.footer).toBeNull();
+      expect(props.homeCopy.title).toBeNull();
       expect(JSON.stringify(props)).not.toContain('Permission title');
     }
   );
@@ -195,17 +195,8 @@ describe('shared Home presentation localization', () => {
   it.each([{ signedOut: true }, { orgInvalid: true }])(
     'honors a direct auth/scope blank flag %j',
     flags => {
-      const props = buildAndroidWidgetProps(
-        MIXED.snapshot,
-        flags,
-        translate,
-        String,
-        String,
-        clock,
-        MIXED
-      );
-      expect(props.home?.primaryCount).toBe(0);
-      expect(props.home?.primaryTitle).toBeNull();
+      const props = buildAndroidWidgetProps(MIXED.snapshot, flags, translate, String, clock, MIXED);
+      expect(props.home).toMatchObject({ primaryCount: 0, primaryTitle: null });
     }
   );
 
@@ -230,8 +221,7 @@ describe('shared Home presentation localization', () => {
     vi.setSystemTime(Date.parse(WAKE));
     const props = propsFor(data);
     expect(props.homeCopy).toMatchObject({ wake: 'Awaiting update', wakePassed: true });
-    expect(props.home?.primaryKind).toBe('scheduled');
-    expect(props.home?.primaryCount).toBe(1);
+    expect(props.home).toMatchObject({ primaryKind: 'scheduled', primaryCount: 1 });
   });
 
   it('names the clock time a wake was due once its retry window has closed', () => {
@@ -253,8 +243,7 @@ describe('shared Home presentation localization', () => {
     const props = propsFor(dataFor([{ status: 'scheduled' }]));
     expect(props.home?.primaryKind).toBe('scheduled');
     expect(props.homeCopy).toMatchObject({ wake: null, title: 'Agent' });
-    expect(props.home?.scheduledAt).toBeNull();
-    expect(props.home?.awaitingUpdate).toBe(false);
+    expect(props.home).toMatchObject({ scheduledAt: null, awaitingUpdate: false });
   });
 
   it('draws the generic agent label for a backend placeholder title and keeps a named one', () => {
@@ -265,15 +254,15 @@ describe('shared Home presentation localization', () => {
         { status: 'scheduled', title: placeholder, scheduledAt: WAKE },
       ])
     );
-    expect(unnamed.homeCopy?.title).toBe('Agent');
-    expect(unnamed.homeCopy?.waitingAgents.map(row => row.title)).toEqual(['Agent']);
-    expect(unnamed.homeCopy?.scheduledAgents.map(row => row.title)).toEqual(['Agent']);
-    expect(propsFor(MIXED).homeCopy?.title).toBe('Permission title');
+    expect(unnamed.homeCopy.title).toBe('Agent');
+    expect(unnamed.homeCopy.waitingAgents.map(row => row.title)).toEqual(['Agent']);
+    expect(unnamed.homeCopy.scheduledAgents.map(row => row.title)).toEqual(['Agent']);
+    expect(propsFor(MIXED).homeCopy.title).toBe('Permission title');
   });
 
   it('localizes missing titles generically and carries each waiting reason', () => {
     const data = dataFor([{ status: 'permission' }, { status: 'question' }, { status: 'retry' }]);
-    expect(propsFor(data).homeCopy?.waitingAgents).toEqual([
+    expect(propsFor(data).homeCopy.waitingAgents).toEqual([
       { title: 'Agent', reason: 'Permission required' },
       { title: 'Agent', reason: 'Answer needed' },
       { title: 'Agent', reason: 'Waiting to retry' },
@@ -287,33 +276,43 @@ describe('shared Home presentation localization', () => {
       title: 'Permission title',
     });
     setSurfaceExtras({ newestSessionTitle: 'not Home data', actionFeedback: 'couldNotApprove' });
-    expect(propsFor(MIXED).homeCopy?.accessibilityLabel).toContain('Could not approve');
-    expect(propsFor(dataFor([], 'privacy')).homeCopy?.actionLine).toBeNull();
+    expect(propsFor(MIXED).homeCopy.accessibilityLabel).toContain('Could not approve');
+    expect(propsFor(dataFor([], 'privacy')).homeCopy.actionLine).toBeNull();
   });
 
   it('joins both Android spoken labels with the catalog list joiner', () => {
     const ideographic = (key: string): string =>
       key === 'common.listJoiner' ? '、' : translate(key);
-    const props = buildAndroidWidgetProps(
-      MIXED.snapshot,
-      {},
-      ideographic,
-      String,
-      String,
-      clock,
-      MIXED
-    );
+    const props = buildAndroidWidgetProps(MIXED.snapshot, {}, ideographic, String, clock, MIXED);
     expect(props.accessibilityLabel).toContain('、');
     expect(props.accessibilityLabel).not.toContain(', ');
-    expect(props.homeCopy?.accessibilityLabel).toContain('、');
-    expect(props.homeCopy?.accessibilityLabel).not.toContain(', ');
+    expect(props.homeCopy.accessibilityLabel).toContain('、');
+    expect(props.homeCopy.accessibilityLabel).not.toContain(', ');
   });
 
-  it('does not attach private titles to the generic no-account fallback', () => {
-    const props = buildGenericWidgetProps(translate);
-    expect(props.statusLine).toBe('Sign in to see agents');
-    expect(props.countLines).toEqual([]);
-    expect(props.actions.approve).toBe(false);
-    expect(props.actions.newAgent).toBe(false);
+  it.each([
+    ['signed_out', 'Sign in to see agents'],
+    ['privacy', 'Open Kilo to see agents'],
+  ] as const)('locks the generic no-account %s fallback', (status, statusText) => {
+    const props = buildGenericWidgetProps(translate, status);
+    expect(props).toMatchObject({
+      statusLine: statusText,
+      countLines: [],
+      actions: { approve: false, newAgent: false },
+      home: { status, primaryCount: 0, primaryTitle: null, canCreate: false, canApprove: false },
+      homeCopy: {
+        statusKind: status,
+        status: statusText,
+        primaryCount: '0',
+        primaryLabel: null,
+        title: null,
+        footer: null,
+        actionLine: null,
+        secondaryCounts: [],
+        waitingAgents: [],
+        scheduledAgents: [],
+      },
+    });
+    expect(props.homeCopy.accessibilityLabel).toContain(statusText);
   });
 });

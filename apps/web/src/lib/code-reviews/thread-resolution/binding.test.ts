@@ -64,6 +64,8 @@ function integration(overrides: Partial<PlatformIntegration> = {}): PlatformInte
     platform: 'github',
     integration_status: 'active',
     auth_invalid_at: null,
+    suspended_at: null,
+    github_disconnected_at: null,
     platform_installation_id: 'inst-1',
     github_app_type: 'standard',
     ...overrides,
@@ -143,8 +145,87 @@ describe('buildThreadResolutionBinding', () => {
     expect(mockReadGitHubState).not.toHaveBeenCalled();
   });
 
-  it('skips a manual review', async () => {
-    await expect(buildThreadResolutionBinding(input({ isManualReview: true }))).resolves.toBeNull();
+  it('skips a manual review that does not publish to the provider', async () => {
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'kilo' },
+          }),
+        })
+      )
+    ).resolves.toBeNull();
+    expect(mockReadGitHubState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'manual_review' })
+    );
+  });
+
+  it('binds a manual review that publishes to the provider', async () => {
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'provider' },
+          }),
+        })
+      )
+    ).resolves.toEqual({
+      version: 1,
+      platform: 'github',
+      ownerType: 'user',
+      ownerId: 'user-1',
+      integrationId: integration().id,
+      providerRepositoryId: '123',
+      repoFullName: 'o/r',
+      prNumber: 1,
+      previousHeadSha: PREVIOUS,
+      pinnedHeadSha: PINNED,
+      candidates: [candidate],
+    });
+  });
+
+  it('skips a manual GitLab review while automatic GitLab resolution stays on', async () => {
+    const gitlabReview = {
+      platform: 'gitlab' as const,
+      provider_repository_id: '1:o/r',
+      platform_project_id: 77,
+      gitlab_instance_url: 'https://gitlab.example.com',
+    };
+    const gitlabIntegration = integration({ platform: 'gitlab' });
+    const gitlabToken = { accessToken: 'prat', instanceUrl: 'https://gitlab.example.com' };
+
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            ...gitlabReview,
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'provider' },
+          }),
+          integration: gitlabIntegration,
+          gitlab: gitlabToken,
+        })
+      )
+    ).resolves.toBeNull();
+    expect(mockReadGitLabState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'manual_platform_unsupported' })
+    );
+
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          review: review(gitlabReview),
+          integration: gitlabIntegration,
+          gitlab: gitlabToken,
+        })
+      )
+    ).resolves.toEqual(expect.objectContaining({ platform: 'gitlab', candidates: [candidate] }));
   });
 
   it('skips with a stable reason when the app identity is not verified', async () => {
@@ -216,6 +297,48 @@ describe('buildThreadResolutionBinding', () => {
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_binding_skipped',
       expect.objectContaining({ reason: 'integration_inactive' })
+    );
+  });
+
+  it.each([
+    ['suspended', { suspended_at: '2026-01-01T00:00:00Z' }],
+    ['disconnected', { github_disconnected_at: '2026-01-01T00:00:00Z' }],
+  ])('skips a %s integration before any provider call', async (_label, fields) => {
+    await expect(
+      buildThreadResolutionBinding(input({ integration: integration(fields) }))
+    ).resolves.toBeNull();
+    expect(mockReadGitHubState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'integration_inactive' })
+    );
+  });
+
+  it('binds an agent_only integration to the code_review purpose with its repository id', async () => {
+    await buildThreadResolutionBinding(
+      input({ integration: integration({ github_connection_role: 'agent_only' }) })
+    );
+
+    expect(mockReadGitHubState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrationId: integration().id,
+        purpose: 'code_review',
+        repositoryId: 123,
+      })
+    );
+  });
+
+  it('binds a workflow integration to the workflow purpose', async () => {
+    await buildThreadResolutionBinding(
+      input({ integration: integration({ github_connection_role: 'workflow' }) })
+    );
+
+    expect(mockReadGitHubState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrationId: integration().id,
+        purpose: 'workflow',
+        repositoryId: 123,
+      })
     );
   });
 

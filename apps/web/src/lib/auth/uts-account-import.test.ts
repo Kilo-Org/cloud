@@ -11,6 +11,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
 import { cleanupExpiredPendingAuthLinks } from './pending-link';
 import {
@@ -49,10 +50,7 @@ beforeEach(() => {
     VERCEL_ENV: 'development',
     VERCEL_TARGET_ENV: 'development',
     VERCEL: undefined,
-    UTS_BROWSER_SESSIONS: 'off',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
-    UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'on',
-    UTS_ACCOUNT_IMPORT_SCRUB: 'on',
   });
 });
 
@@ -156,6 +154,19 @@ it.each([
   }
 );
 
+it('stamps the Discord client that authenticated the callback', async () => {
+  const method = { provider: 'discord', provider_account_id: '9' } as const;
+  const account: Account = { provider: 'discord', providerAccountId: '9', type: 'oauth' };
+  const profile = { id: '9', email: mailbox, verified: true };
+  const unused = async () => undefined;
+  await expect(
+    observeUtsAuthMethod(method, account, profile, unused, receipt, '1576007028156006440')
+  ).resolves.toMatchObject({ issuer: 'https://discord.com', clientId: '1576007028156006440' });
+  await expect(
+    observeUtsAuthMethod(method, account, profile, unused, receipt)
+  ).resolves.toMatchObject({ clientId: 'local-discord-registration' });
+});
+
 it('does not attest a Google mailbox from another OIDC issuer', async () => {
   const account: Account = { provider: 'google', providerAccountId: '9', type: 'oauth' };
   const result = await observeUtsAuthMethod(
@@ -168,8 +179,8 @@ it('does not attest a Google mailbox from another OIDC issuer', async () => {
   expect(result).toEqual({ observedAt: expect.any(String) });
 });
 
-it('does not fetch provider proof or run accepted work when the flags are absent', async () => {
-  delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
+it('skips proof and accepted work in previews', async () => {
+  process.env.VERCEL_ENV = 'preview';
   const read = jest.fn(async () => [primary]);
   const observation = jest.fn(async () => undefined);
   await expect(
@@ -234,14 +245,19 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
     });
     expect(sibling?.uts_import_proof).toEqual(siblingProof);
   } finally {
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
 
-it('enqueues without reading OAuth proof only when the scrub gate is on', async () => {
-  delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
-  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
+it('enqueues only when Web account copy is enabled', async () => {
+  Object.assign(process.env, {
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+    UTS_ACCOUNT_IMPORT_LAZY: 'on',
+  });
   const user = await insertTestUser();
   const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
   const readQueue = () =>
@@ -249,17 +265,17 @@ it('enqueues without reading OAuth proof only when the scrub gate is on', async 
       where: eq(uts_account_import_outbox.user_id, user.id),
     });
   try {
-    delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-    await recordAcceptedUtsAccountImport(user.id, github, observation);
-    expect(await readQueue()).toBeUndefined();
-    process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
     await recordAcceptedUtsAccountImport(user.id, github, observation);
     expect(observation).not.toHaveBeenCalled();
+    expect(await readQueue()).toBeUndefined();
+    delete process.env.VERCEL;
+    process.env.VERCEL_ENV = 'development';
+    process.env.VERCEL_TARGET_ENV = 'development';
+    await recordAcceptedUtsAccountImport(user.id, github, observation);
+    expect(observation).toHaveBeenCalled();
     expect(await readQueue()).toMatchObject({ status: 'pending' });
   } finally {
-    await db
-      .delete(uts_account_import_outbox)
-      .where(eq(uts_account_import_outbox.user_id, user.id));
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
@@ -298,9 +314,7 @@ it('enqueues accepted sign-in independently and consumes a later observation aft
     ).toBeUndefined();
   } finally {
     await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, id));
-    await db
-      .delete(uts_account_import_outbox)
-      .where(eq(uts_account_import_outbox.user_id, user.id));
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
@@ -403,9 +417,7 @@ it('keeps proof and accepted settlement available when their joined transaction 
     expect(await getHandoff()).toBeUndefined();
   } finally {
     await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, id));
-    await db
-      .delete(uts_account_import_outbox)
-      .where(eq(uts_account_import_outbox.user_id, user.id));
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
@@ -498,7 +510,6 @@ it.each([false, true])(
         email: mailbox,
         avatar_url: '',
       });
-      delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
       delete process.env.UTS_ACCOUNT_IMPORT_LAZY;
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'unsupported_snapshot',
@@ -521,7 +532,7 @@ it.each([false, true])(
         await db.query.uts_account_import_outbox.findFirst({
           where: eq(uts_account_import_outbox.user_id, user.id),
         })
-      ).toMatchObject({ status: imported ? 'completed' : 'pending' });
+      ).toMatchObject({ status: 'pending' });
       if (!correction) throw Error('Missing exact correction obligation');
       if (imported) {
         await db
@@ -563,9 +574,7 @@ it.each([false, true])(
       await db
         .delete(uts_auth_import_handoffs)
         .where(eq(uts_auth_import_handoffs.user_id, user.id));
-      await db
-        .delete(uts_account_import_outbox)
-        .where(eq(uts_account_import_outbox.user_id, user.id));
+      await clearUtsCopyFixtures([user.id]);
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
@@ -673,9 +682,7 @@ it.each([1, 33])(
       });
     } finally {
       await db.delete(uts_auth_import_handoffs).where(inArray(uts_auth_import_handoffs.id, ids));
-      await db
-        .delete(uts_account_import_outbox)
-        .where(eq(uts_account_import_outbox.user_id, user.id));
+      await clearUtsCopyFixtures([user.id]);
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
@@ -786,7 +793,176 @@ it('rotates expired accepted receipts past a subsequently blocked owner without 
     expect(await readBlockedEvidence()).toHaveLength(0);
   } finally {
     await db.delete(uts_auth_import_handoffs).where(receipts);
+    await clearUtsCopyFixtures(owners);
     await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, owners));
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, owners));
+  }
+});
+
+it('prunes expired handoffs while retaining the newest receipt fence per method', async () => {
+  const user = await insertTestUser({ google_user_email: `${randomUUID()}@example.test` });
+  const method = () => ({ provider: 'github' as const, provider_account_id: randomUUID() });
+  const retainedMethod = method();
+  const supersededMethod = method();
+  const tieMethod = method();
+  const settledMethod = method();
+  const liveMethod = method();
+  const providers = [retainedMethod, supersededMethod, tieMethod, settledMethod, liveMethod];
+  const expired = new Date(Date.now() - 60_000).toISOString();
+  const older = new Date(Date.now() - 120_000).toISOString();
+  const newerExpired = new Date(Date.now() - 30_000).toISOString();
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const tieIds = [randomUUID(), randomUUID()].sort();
+  const tieLow = tieIds[0]!;
+  const tieHigh = tieIds[1]!;
+  const ids = {
+    observation: randomUUID(),
+    fenceNew: randomUUID(),
+    fenceOld: randomUUID(),
+    tieLow,
+    tieHigh,
+    settledNew: randomUUID(),
+    settledOld: randomUUID(),
+    liveOld: randomUUID(),
+    liveNew: randomUUID(),
+    unreceipted: randomUUID(),
+    nullBoth: randomUUID(),
+    nullMethod: randomUUID(),
+  };
+  const allIds = Object.values(ids);
+  try {
+    await db.insert(user_auth_provider).values(
+      providers.map(provider => ({
+        ...provider,
+        kilo_user_id: user.id,
+        email: user.google_user_email,
+        avatar_url: '',
+      }))
+    );
+    await db.insert(uts_auth_import_handoffs).values([
+      {
+        id: ids.observation,
+        user_id: user.id,
+        receipt_provider: retainedMethod.provider,
+        receipt_method: retainedMethod.provider_account_id,
+        receipt_at: older,
+        observation: { observedAt: older },
+        expires_at: expired,
+      },
+      {
+        id: ids.fenceNew,
+        user_id: user.id,
+        receipt_provider: supersededMethod.provider,
+        receipt_method: supersededMethod.provider_account_id,
+        receipt_at: newerExpired,
+        expires_at: expired,
+      },
+      {
+        id: ids.fenceOld,
+        user_id: user.id,
+        receipt_provider: supersededMethod.provider,
+        receipt_method: supersededMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.tieLow,
+        user_id: user.id,
+        receipt_provider: tieMethod.provider,
+        receipt_method: tieMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.tieHigh,
+        user_id: user.id,
+        receipt_provider: tieMethod.provider,
+        receipt_method: tieMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.settledNew,
+        user_id: null,
+        receipt_provider: settledMethod.provider,
+        receipt_method: settledMethod.provider_account_id,
+        receipt_at: newerExpired,
+        settlement: { marker: 'settled' },
+        expires_at: expired,
+      },
+      {
+        id: ids.settledOld,
+        user_id: user.id,
+        receipt_provider: settledMethod.provider,
+        receipt_method: settledMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.liveOld,
+        user_id: user.id,
+        receipt_provider: liveMethod.provider,
+        receipt_method: liveMethod.provider_account_id,
+        receipt_at: older,
+        observation: { observedAt: older },
+        expires_at: expired,
+      },
+      {
+        id: ids.liveNew,
+        user_id: user.id,
+        receipt_provider: liveMethod.provider,
+        receipt_method: liveMethod.provider_account_id,
+        receipt_at: future,
+        observation: { observedAt: future },
+        expires_at: future,
+      },
+      {
+        id: ids.unreceipted,
+        user_id: user.id,
+        expires_at: expired,
+      },
+      {
+        id: ids.nullBoth,
+        user_id: user.id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.nullMethod,
+        user_id: user.id,
+        receipt_provider: 'github',
+        receipt_at: older,
+        expires_at: expired,
+      },
+    ]);
+
+    await cleanupExpiredPendingAuthLinks();
+
+    const remaining = await db
+      .select({
+        id: uts_auth_import_handoffs.id,
+        observation: uts_auth_import_handoffs.observation,
+        settlement: uts_auth_import_handoffs.settlement,
+      })
+      .from(uts_auth_import_handoffs)
+      .where(inArray(uts_auth_import_handoffs.id, allIds));
+    const byId = new Map(remaining.map(row => [row.id, row]));
+
+    expect(byId.get(ids.observation)).toMatchObject({ observation: null });
+    expect(byId.get(ids.fenceNew)).toBeDefined();
+    expect(byId.has(ids.fenceOld)).toBe(false);
+    expect(byId.get(ids.tieHigh)).toBeDefined();
+    expect(byId.has(ids.tieLow)).toBe(false);
+    expect(byId.get(ids.settledNew)).toMatchObject({ settlement: { marker: 'settled' } });
+    expect(byId.has(ids.settledOld)).toBe(false);
+    expect(byId.get(ids.liveOld)).toMatchObject({ observation: null });
+    expect(byId.get(ids.liveNew)).toMatchObject({ observation: { observedAt: future } });
+    expect(byId.has(ids.unreceipted)).toBe(false);
+    expect(byId.has(ids.nullBoth)).toBe(true);
+    expect(byId.has(ids.nullMethod)).toBe(true);
+  } finally {
+    await db.delete(uts_auth_import_handoffs).where(inArray(uts_auth_import_handoffs.id, allIds));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });

@@ -16,7 +16,7 @@ const draftsMock = vi.hoisted(() => ({
   loadDraft: vi.fn(async (): Promise<unknown> => null),
   saveDraft: vi.fn(async (): Promise<void> => undefined),
   flushDraft: vi.fn(async (): Promise<void> => undefined),
-  clearDraft: vi.fn(async (): Promise<void> => undefined),
+  clearDraft: vi.fn(async (): Promise<boolean> => true),
   // Mirrors the real key builder so the casing test proves the normalization
   // this module adds, not the format the drafts module owns.
   prReviewDraftKey: (owner: string, repo: string, number: number) =>
@@ -130,7 +130,7 @@ beforeEach(() => {
   draftsMock.loadDraft.mockResolvedValue(null);
   draftsMock.saveDraft.mockResolvedValue(undefined);
   draftsMock.flushDraft.mockResolvedValue(undefined);
-  draftsMock.clearDraft.mockResolvedValue(undefined);
+  draftsMock.clearDraft.mockResolvedValue(true);
 });
 
 describe('PendingReviewProvider persistence', () => {
@@ -155,18 +155,28 @@ describe('PendingReviewProvider persistence', () => {
     });
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
 
-    // Hydration resolves: the stored items merge after the user's add.
+    // Hydration resolves: the stored items merge after the user's add and
+    // persist exactly once, with no clear write.
     await act(async () => {
       gate.resolve([ITEM_A, ITEM_B]);
     });
     await flushMicrotasks();
     expect(latest(renders).items.map(item => item.id)).toEqual(['c', 'a', 'b']);
+    expect(latest(renders).hydrated).toBe(true);
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [
+      ITEM_C,
+      ITEM_A,
+      ITEM_B,
+    ]);
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
 
     // A change after hydration persists the shrunken list.
     draftsMock.saveDraft.mockClear();
     act(() => {
       latest(renders).removeComment('c');
     });
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
     expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [
       ITEM_A,
       ITEM_B,
@@ -178,7 +188,40 @@ describe('PendingReviewProvider persistence', () => {
     await flushMicrotasks();
 
     expect(latest(renders).items).toEqual([]);
+    expect(latest(renders).hydrated).toBe(true);
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it('persists a pre-hydration add exactly once when no stored draft exists', async () => {
+    const gate = deferred<PendingReviewItem[] | null>();
+    draftsMock.loadDraft.mockReturnValue(gate.promise);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+
+    act(() => {
+      latest(renders).addComment(ITEM_A);
+    });
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+
+    await act(async () => {
+      gate.resolve(null);
+    });
+    await flushMicrotasks();
+    expect(latest(renders).items).toEqual([ITEM_A]);
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [ITEM_A]);
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it('settles an unedited hydration that rejects without writing', async () => {
+    draftsMock.loadDraft.mockRejectedValue(new Error('storage unavailable'));
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    expect(latest(renders).hydrated).toBe(true);
+    expect(latest(renders).items).toEqual([]);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
   });
 
   it('keeps the valid restored items and drops only the invalid ones', async () => {
@@ -196,6 +239,15 @@ describe('PendingReviewProvider persistence', () => {
     await flushMicrotasks();
 
     expect(latest(renders).items).toEqual([ITEM_A, ITEM_B]);
+    expect(latest(renders).hydrated).toBe(true);
+    // The filtered restore rewrites the cleaned list once so the malformed
+    // rows are never re-read (or re-reported) on the next mount.
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [
+      ITEM_A,
+      ITEM_B,
+    ]);
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
     expect(sentryMock.captureException).toHaveBeenCalledWith(expect.any(Error), {
       level: 'warning',
       tags: { 'error.subsystem': 'pending-review', 'error.operation': 'hydrate' },
@@ -210,10 +262,26 @@ describe('PendingReviewProvider persistence', () => {
     await flushMicrotasks();
 
     expect(latest(renders).items).toEqual([]);
+    expect(latest(renders).hydrated).toBe(true);
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    // An all-invalid draft is cleared so it is not re-read on every mount.
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
   });
 
-  it('clears the persisted entry on clear()', async () => {
+  it('clears a stored empty array on hydration', async () => {
+    draftsMock.loadDraft.mockResolvedValue([]);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    expect(latest(renders).items).toEqual([]);
+    expect(latest(renders).hydrated).toBe(true);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
+  });
+
+  it('clears the persisted entry exactly once on clear()', async () => {
     draftsMock.loadDraft.mockResolvedValue([ITEM_A, ITEM_B]);
     const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
     await flushMicrotasks();
@@ -223,7 +291,140 @@ describe('PendingReviewProvider persistence', () => {
       latest(renders).clear();
     });
     expect(latest(renders).items).toEqual([]);
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
     expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+  });
+
+  it('retries clearDraft on a later clear() after a failed removal', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    draftsMock.clearDraft.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(renders).clear();
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      latest(renders).clear();
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      latest(renders).clear();
+    });
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed clear from emptying the queue when clear() is called', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    draftsMock.clearDraft.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(renders).removeComment('a');
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      latest(renders).clear();
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not clear storage on repeated or already-empty clear() calls', async () => {
+    const empty = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(empty.renders).clear();
+      latest(empty.renders).clear();
+    });
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
+
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    const populated = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+    act(() => {
+      latest(populated.renders).clear();
+    });
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+    act(() => {
+      latest(populated.renders).clear();
+    });
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears once after a post-hydration save', async () => {
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+    act(() => {
+      latest(renders).addComment(ITEM_A);
+    });
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      latest(renders).clear();
+    });
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
+  });
+
+  it('ignores post-hydration no-op mutations without writing', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(renders).updateComment('missing', 'changed');
+      latest(renders).updateComment('a', ITEM_A.body);
+      latest(renders).removeComment('missing');
+      latest(renders).removeComments([]);
+      latest(renders).removeComments(['missing']);
+    });
+    expect(latest(renders).items).toEqual([ITEM_A]);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it('persists updateComment only when the body actually changes', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(renders).updateComment('a', 'updated body');
+    });
+    expect(latest(renders).items[0]?.body).toBe('updated body');
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [
+      { ...ITEM_A, body: 'updated body' },
+    ]);
+  });
+
+  it('clears once when removeComment empties the queue, then repeated clear is a no-op', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(renders).removeComment('a');
+    });
+    expect(latest(renders).items).toEqual([]);
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+
+    act(() => {
+      latest(renders).clear();
+    });
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
   });
 
   it('clear() before hydration resolves wins over a late hydration result', async () => {
@@ -238,6 +439,7 @@ describe('PendingReviewProvider persistence', () => {
       latest(renders).clear();
     });
     expect(latest(renders).items).toEqual([]);
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
     expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
 
     // The stale hydration resolves with the old comments: they stay cleared.
@@ -247,6 +449,7 @@ describe('PendingReviewProvider persistence', () => {
     await flushMicrotasks();
     expect(latest(renders).items).toEqual([]);
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
 
     // The cleared queue stays usable: a later user add persists even though
     // the invalidated load never applied.
@@ -320,10 +523,7 @@ describe('PendingReviewProvider persistence', () => {
     await flushMicrotasks();
     expect(latest(renders).items).toEqual([ITEM_A, ITEM_B]);
     expect(draftsMock.clearDraft).not.toHaveBeenCalled();
-    expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [
-      ITEM_A,
-      ITEM_B,
-    ]);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
   });
 
   it('removeComments before hydration resolves wins over a late hydration result', async () => {
@@ -338,6 +538,7 @@ describe('PendingReviewProvider persistence', () => {
       latest(renders).removeComments(['a']);
     });
     expect(latest(renders).items).toEqual([]);
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       gate.resolve([ITEM_A, ITEM_B]);
@@ -345,6 +546,31 @@ describe('PendingReviewProvider persistence', () => {
     await flushMicrotasks();
     expect(latest(renders).items).toEqual([]);
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('removeComments before hydration persists the remaining items', async () => {
+    const gate = deferred<PendingReviewItem[] | null>();
+    draftsMock.loadDraft.mockReturnValue(gate.promise);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+
+    act(() => {
+      latest(renders).addComment(ITEM_A);
+      latest(renders).addComment(ITEM_B);
+      latest(renders).removeComments(['a']);
+    });
+    expect(latest(renders).items).toEqual([ITEM_B]);
+    expect(latest(renders).hydrated).toBe(true);
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [ITEM_B]);
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
+
+    await act(async () => {
+      gate.resolve([ITEM_A, ITEM_C]);
+    });
+    await flushMicrotasks();
+    expect(latest(renders).items).toEqual([ITEM_B]);
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
   });
 
   it('runs memory-only with no hydrate or persist when the userId is unknown', async () => {
@@ -357,9 +583,24 @@ describe('PendingReviewProvider persistence', () => {
     expect(draftsMock.loadDraft).not.toHaveBeenCalled();
     act(() => {
       latest(renders).addComment(ITEM_A);
+      latest(renders).clear();
     });
-    expect(latest(renders).items).toEqual([ITEM_A]);
+    expect(latest(renders).items).toEqual([]);
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it('runs memory-only with no hydrate or persist when the draft key is absent', async () => {
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: undefined });
+    await flushMicrotasks();
+
+    expect(draftsMock.loadDraft).not.toHaveBeenCalled();
+    act(() => {
+      latest(renders).addComment(ITEM_A);
+      latest(renders).clear();
+    });
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
   });
 
   it('never applies a hydration result that resolves after unmount', async () => {

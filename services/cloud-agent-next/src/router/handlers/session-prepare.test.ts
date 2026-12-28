@@ -12,6 +12,8 @@ import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import type * as InternalServiceAuth from '../../internal-service-auth.js';
 
 import { t } from '../auth.js';
 import { PrepareSessionInput, StartSessionInput } from '../schemas.js';
@@ -43,6 +45,7 @@ function environmentLoad(
 const {
   mergeProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
+  getCloudAgentUserSettingsMock,
   loadEnvironmentForSessionMock,
   assertKiloModelAvailableMock,
   assertBitbucketRepositoryAccessMock,
@@ -54,9 +57,16 @@ const {
   parentMetadataMock,
   getSandboxSessionStubMock,
   requireCurrentSessionAccessMock,
+  verifyServiceTokenMock,
 } = vi.hoisted(() => ({
   mergeProfileConfigurationMock: vi.fn().mockResolvedValue({}),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
+  getCloudAgentUserSettingsMock: vi.fn().mockResolvedValue({
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+  }),
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
   parentSpawnContextMock: vi.fn().mockResolvedValue({
     token: 'trusted-parent-model-token',
@@ -103,6 +113,12 @@ const {
   }),
   getSandboxSessionStubMock: vi.fn(),
   requireCurrentSessionAccessMock: vi.fn().mockResolvedValue(undefined),
+  verifyServiceTokenMock: vi.fn(),
+}));
+
+vi.mock('../../internal-service-auth.js', async importActual => ({
+  ...(await importActual<typeof InternalServiceAuth>()),
+  verifyServiceToken: verifyServiceTokenMock,
 }));
 
 vi.mock('../../session-access.js', () => ({
@@ -115,6 +131,8 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
+    getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
+    getAutoGitSettings: async () => ({ autoCommit: true, autoBranch: true }),
     getWebSearchPreference: async () => 'default',
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
   };
@@ -229,6 +247,16 @@ function createContext(overrides?: {
   } as TRPCContext;
 }
 
+/** A call that carries a service token instead of the shared internal key. */
+function serviceContext(): TRPCContext {
+  const headers = new Headers({ [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'Bearer fixture' });
+  return { ...createContext(), request: { headers } as Request };
+}
+
+function admitService(workload: string): void {
+  verifyServiceTokenMock.mockResolvedValueOnce({ ok: true, workload });
+}
+
 const OPERATION_KEY = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
 const WORKSPACE_PARENT_ID = 'workspace_12345678-1234-4234-8234-123456789abc';
@@ -273,6 +301,12 @@ describe('prepareSession operation-ledger admission gate', () => {
     }));
     mergeProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertBitbucketRepositoryAccessMock.mockResolvedValue(undefined);
@@ -338,6 +372,47 @@ describe('prepareSession operation-ledger admission gate', () => {
     );
     expect(startNewSessionMock).not.toHaveBeenCalled();
     expect(registerNewSessionMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['code-review', 'security-auto-analysis'],
+    ['security-agent', 'cloudflare-webhook-agent-ingest'],
+    ['security-remediation', 'kilo-code-review-worker'],
+    ['webhook', 'security-auto-analysis'],
+    ['scheduled', 'kilo-code-review-worker'],
+    ['cloud-agent-web', 'security-auto-analysis'],
+    ['slack', 'cloudflare-webhook-agent-ingest'],
+  ])('refuses the %s origin from the %s service', async (createdOnPlatform, workload) => {
+    admitService(workload);
+
+    await expect(
+      router.createCaller(serviceContext()).prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        autoInitiate: true,
+        createdOnPlatform,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Session origin denied' });
+    expect(startNewSessionMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['scheduled', 'cloudflare-webhook-agent-ingest'],
+    ['slack', 'web'],
+  ])('bills the %s origin that the %s service may claim', async (createdOnPlatform, workload) => {
+    admitService(workload);
+
+    await router.createCaller(serviceContext()).prepareSession({
+      prompt: 'Test prompt',
+      mode: 'code',
+      model: 'claude-3',
+      githubRepo: 'acme/repo',
+      autoInitiate: true,
+      createdOnPlatform,
+    });
+    expect(startNewSessionMock.mock.calls[0]?.[2]).toEqual({ billingOrigin: createdOnPlatform });
   });
 
   it('removes the caller-controlled spawn opt-in from the prepare input', () => {
@@ -874,6 +949,43 @@ describe('prepareSession operation-ledger admission gate', () => {
     });
   });
 
+  it('checks session access before updating a session for an unbound legacy token', async () => {
+    const tryUpdate = vi.fn().mockResolvedValue({ success: true });
+    getSandboxSessionStubMock.mockReturnValue({ tryUpdate } as never);
+    const update = () =>
+      router.createCaller(createContext()).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      });
+
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    await expect(update()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(tryUpdate).not.toHaveBeenCalled();
+
+    await expect(update()).resolves.toEqual({ success: true });
+    expect(tryUpdate).toHaveBeenCalledWith({ callbackTarget: undefined });
+  });
+
+  it('checks the session tenant before updating a session for an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Credential is bound to another organization' })
+    );
+    const context = { ...createContext(), legacyTokenOrganizationId: organizationId };
+
+    await expect(
+      router.createCaller(context).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+        expectedOrganizationId: organizationId,
+      })
+    );
+    expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
+  });
+
   it('retains normal repository and model access checks for interactive parents', async () => {
     const input = {
       prompt: 'parent',
@@ -934,6 +1046,33 @@ describe('prepareSession operation-ledger admission gate', () => {
     );
   });
 
+  it('adapts the GitHub expected head commit into grouped repository identity', () => {
+    const githubExpectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const request = prepareInputToSessionCreateRequest(
+      PrepareSessionInput.parse({
+        prompt: 'Review the pull request',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        githubPullRequestNumber: 12,
+        githubExpectedHeadSha,
+        upstreamBranch: 'refs/pull/12/head',
+        reviewBaseBranch: 'release/2.x',
+        createdOnPlatform: 'code-review',
+      })
+    );
+
+    expect(request.repository).toEqual({
+      type: 'github',
+      repo: 'acme/repo',
+      githubAccessPurpose: 'workflow',
+      pullRequestNumber: 12,
+      expectedHeadSha: githubExpectedHeadSha,
+      branch: 'refs/pull/12/head',
+      reviewBaseBranch: 'release/2.x',
+    });
+  });
+
   it('adapts the GitLab merge request IID into grouped repository identity for a code review', () => {
     const request = prepareInputToSessionCreateRequest(
       PrepareSessionInput.parse({
@@ -943,7 +1082,8 @@ describe('prepareSession operation-ledger admission gate', () => {
         gitUrl: 'https://gitlab.example.com/acme/widgets.git',
         platform: 'gitlab',
         gitlabMergeRequestIid: 7,
-        upstreamBranch: 'main',
+        upstreamBranch: 'refs/merge-requests/7/head',
+        reviewBaseBranch: 'integration/next',
         createdOnPlatform: 'code-review',
       })
     );
@@ -952,8 +1092,32 @@ describe('prepareSession operation-ledger admission gate', () => {
       type: 'gitlab',
       url: 'https://gitlab.example.com/acme/widgets.git',
       mergeRequestIid: 7,
-      branch: 'main',
+      branch: 'refs/merge-requests/7/head',
+      reviewBaseBranch: 'integration/next',
     });
+  });
+
+  it.each([
+    { reviewBaseBranch: 'release/next', createdOnPlatform: 'cloud-agent-web' },
+    { reviewBaseBranch: 'release/next', upstreamBranch: 'feature' },
+    { reviewBaseBranch: 'release/next', upstreamBranch: 'refs/merge-requests/12/head' },
+    { reviewBaseBranch: 'refs/heads/main' },
+    { reviewBaseBranch: '--upload-pack=other' },
+    { reviewBaseBranch: 'bad..ref' },
+    { reviewBaseBranch: 'a'.repeat(256) },
+  ])('omits an inapplicable or unusable review base: %o', overrides => {
+    const request = prepareInputToSessionCreateRequest(
+      PrepareSessionInput.parse({
+        prompt: 'Review',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        upstreamBranch: 'refs/pull/12/head',
+        createdOnPlatform: 'code-review',
+        ...overrides,
+      })
+    );
+    expect(request.repository).not.toHaveProperty('reviewBaseBranch');
   });
 
   it.each([
@@ -1270,6 +1434,11 @@ describe('prepareSession operation-ledger admission gate', () => {
     const unresolved = prepareInputToSessionCreateRequest(PrepareSessionInput.parse(input));
     expect(registerNewSessionMock.mock.calls[0]?.[0]).toEqual({
       ...unresolved,
+      finalization: {
+        ...unresolved.finalization,
+        autoCommit: true,
+        autoBranch: true,
+      },
       profile: {
         ...unresolved.profile,
         resolved: {

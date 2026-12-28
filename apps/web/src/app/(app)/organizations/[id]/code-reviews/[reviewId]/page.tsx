@@ -1,5 +1,17 @@
+import { dehydrate, HydrationBoundary } from '@tanstack/react-query';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
+import { createReviewDetailQueryClient } from '@/lib/code-reviews/prefetch-review-detail';
 import { CodeReviewDetailClient } from '@/app/(app)/code-reviews/[reviewId]/CodeReviewDetailClient';
+
+async function OrgCodeReviewDetailContent({ reviewId }: { reviewId: string }) {
+  // Only prefetch after OrganizationByPageLayout authorizes the organization.
+  const queryClient = await createReviewDetailQueryClient(reviewId);
+  return (
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <CodeReviewDetailClient reviewId={reviewId} />
+    </HydrationBoundary>
+  );
+}
 
 export default async function OrgCodeReviewDetailPage({
   params,
@@ -11,7 +23,7 @@ export default async function OrgCodeReviewDetailPage({
   return (
     <OrganizationByPageLayout
       params={params}
-      render={() => <CodeReviewDetailClient reviewId={reviewId} />}
+      render={() => <OrgCodeReviewDetailContent reviewId={reviewId} />}
     />
   );
 }

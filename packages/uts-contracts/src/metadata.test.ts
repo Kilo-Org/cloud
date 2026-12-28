@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import { ProtectedResourceMetadataSchema } from './metadata';
+
+const RESOURCE = 'https://api.kilo.ai';
+
+const FULL_DOCUMENT = {
+  resource: RESOURCE,
+  authorization_servers: ['https://uts.kilo.ai'],
+  scopes_supported: ['kilo-api:code-reviews.dispatch'],
+  bearer_methods_supported: ['header'],
+  resource_name: 'Kilo API',
+  resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
+} as const;
+
+const OPTIONAL_MEMBERS = [
+  'authorization_servers',
+  'scopes_supported',
+  'bearer_methods_supported',
+  'resource_name',
+  'resource_documentation',
+] as const;
+
+describe('ProtectedResourceMetadataSchema (RFC 9728 section 2)', () => {
+  it('accepts a document with only the required resource member', () => {
+    const parsed = ProtectedResourceMetadataSchema.parse({ resource: RESOURCE });
+    expect(parsed).toEqual({ resource: RESOURCE });
+  });
+
+  it.each(OPTIONAL_MEMBERS)('accepts a document omitting the optional %s member', member => {
+    const document = Object.fromEntries(
+      Object.entries(FULL_DOCUMENT).filter(([key]) => key !== member)
+    );
+    expect(ProtectedResourceMetadataSchema.parse(document)).toEqual(document);
+  });
+
+  it('accepts every RFC 9728 member and preserves unknown members', () => {
+    const document = { ...FULL_DOCUMENT, future_member: { enabled: true } };
+    expect(ProtectedResourceMetadataSchema.parse(document)).toEqual(document);
+  });
+
+  it.each([
+    ['missing resource', {}],
+    ['empty document', { resource: undefined }],
+    ['non-URL resource', { resource: 'not a url' }],
+    ['empty resource', { resource: '' }],
+    ['empty authorization_servers', { resource: RESOURCE, authorization_servers: [] }],
+    ['invalid authorization_servers entry', { resource: RESOURCE, authorization_servers: ['x'] }],
+    ['non-string scope', { resource: RESOURCE, scopes_supported: [1] }],
+    ['unsupported bearer method', { resource: RESOURCE, bearer_methods_supported: ['body'] }],
+    ['empty resource_name', { resource: RESOURCE, resource_name: '' }],
+    ['invalid resource_documentation', { resource: RESOURCE, resource_documentation: 'docs' }],
+  ])('rejects %s', (_name, document) => {
+    expect(ProtectedResourceMetadataSchema.safeParse(document).success).toBe(false);
+  });
+});

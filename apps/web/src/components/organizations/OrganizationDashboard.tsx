@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 import { useQuery } from '@tanstack/react-query';
 import { OrganizationInfoCard } from './OrganizationInfoCard';
 import { OrganizationAdminMembers } from './OrganizationMembersCard';
@@ -10,7 +11,10 @@ import { SeatUsageCard } from './SeatUsageCard';
 import { KiloPassUsageCard } from './KiloPassUsageCard';
 import { SSOSignupCard } from './SSOSignupCard';
 import { LockableContainer } from './LockableContainer';
-import { OrganizationAdminContextProvider } from './OrganizationContextWrapper';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from './OrganizationContextWrapper';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
 import { OrganizationWelcomeHeader } from './OrganizationWelcomeHeader';
 import { NewOrganizationWelcomeHeader } from './NewOrganizationWelcomeHeader';
@@ -19,11 +23,14 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
+import type {
+  OrganizationRole,
+  OrganizationPlan,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
 import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
+import { OrganizationLocalSessionSyncCard } from '@/components/organizations/OrganizationLocalSessionSyncCard';
 import { OrganizationChildOrganizationsCard } from '@/components/organizations/OrganizationChildOrganizationsCard';
 import { OrganizationEmailPreferencesCard } from '@/components/organizations/OrganizationEmailPreferencesCard';
 import { OrgActiveKiloclawsCard } from '@/components/organizations/OrgActiveKiloclawsCard';
@@ -58,28 +65,41 @@ type Props = {
   organizationId: string;
   role: OrganizationRole;
   topupAmount: number;
-  isAutoTopUpEnabled: boolean;
+  topupTransactionId?: string;
   isGuardrailsEnabled: boolean;
+  showLocalSessionSync: boolean;
+  plan?: OrganizationPlan;
+  parentOrganizationId?: string | null;
 };
 
 export function OrganizationDashboard({
   organizationId,
   role,
   topupAmount,
-  isAutoTopUpEnabled,
+  topupTransactionId,
   isGuardrailsEnabled,
+  showLocalSessionSync,
+  plan,
+  parentOrganizationId,
 }: Props) {
-  const [showWelcomeMessage, setShowWelcomeMessage] = useState(false);
-  const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
-  const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
+  const [welcomeDismissals, setWelcomeDismissals] = useState<{
+    organizationId: string;
+    dismissedOrganizationIds: string[];
+  } | null>(null);
+  const [dismissedTopup, setDismissedTopup] = useState<{
+    organizationId: string;
+    topupKey: string;
+  } | null>(null);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const { assumedRole } = useRoleTesting();
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
-  // Use assumed role if available, otherwise use actual role
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
-  const isKiloAdmin = assumedRole === 'KILO ADMIN';
+  const effectivePlan = organizationData?.plan ?? plan;
+  const effectiveParentOrganizationId =
+    organizationData !== undefined ? organizationData.parent_organization_id : parentOrganizationId;
 
   const trpc = useTRPC();
+  // Server billing procedures require a real billing-role membership, so
+  // these panels stay role-gated even for Kilo staff with a member row.
   const canBilling = canManageOrganizationBilling(currentRole);
   const { data: activeKiloclaws, isError: activeKiloclawsError } = useQuery({
     ...trpc.organizations.kiloclaw.listActiveInstances.queryOptions({ organizationId }),
@@ -88,46 +108,67 @@ export function OrganizationDashboard({
 
   const hasActiveKiloclaws = activeKiloclaws?.some(i => !i.isSuspended) ?? false;
 
-  // Check localStorage on component mount to determine if welcome banners should be shown
+  // Load persisted welcome-header dismissals after mount so the client markup matches SSR.
   useEffect(() => {
-    const dismissedOrgs = getDismissedOrganizations();
-    const shouldShowBanner = !dismissedOrgs.includes(organizationId);
-    if (!organizationData) {
-      return;
-    }
+    setWelcomeDismissals({
+      organizationId,
+      dismissedOrganizationIds: getDismissedOrganizations(),
+    });
+  }, [organizationId]);
 
+  const hasLoadedWelcomeDismissals =
+    welcomeDismissals !== null && welcomeDismissals.organizationId === organizationId;
+  const isWelcomeDismissed =
+    hasLoadedWelcomeDismissals &&
+    welcomeDismissals !== null &&
+    welcomeDismissals.dismissedOrganizationIds.includes(organizationId);
+  const canShowWelcome =
+    Boolean(organizationData) && hasLoadedWelcomeDismissals && !isWelcomeDismissed;
+
+  let showWelcomeMessage = false;
+  let showNewOrgWelcome = false;
+  if (canShowWelcome && organizationData) {
     // Sales-demo orgs skip the welcome banner chrome entirely.
-    if (organizationData.settings.is_sales_demo) {
-      return;
-    }
-
-    if (shouldShowBanner) {
+    if (!isSalesDemoOrganizationSettings(organizationData.settings)) {
       if (currentRole === 'owner') {
         const orgCreationDate = new Date(organizationData.created_at).getTime();
         // if org was created more than 6 hours ago do not show the new org welcome
         const sixHoursAgo = Date.now() - 6 * 60 * 60 * 1000;
-        if (orgCreationDate < sixHoursAgo) {
-          return;
-        }
-        setShowNewOrgWelcome(true);
+        showNewOrgWelcome = !(orgCreationDate < sixHoursAgo);
       } else {
-        setShowWelcomeMessage(true);
+        showWelcomeMessage = true;
       }
     }
-  }, [organizationId, currentRole, organizationData]);
+  }
+
+  const topupKey = topupTransactionId ?? (topupAmount !== 0 ? String(topupAmount) : null);
+  const isTopupDismissed =
+    dismissedTopup?.organizationId === organizationId && dismissedTopup.topupKey === topupKey;
+  const showTopupSuccess = topupKey !== null && !isTopupDismissed;
 
   const handleDismissWelcome = () => {
     addDismissedOrganization(organizationId);
-    setShowWelcomeMessage(false);
+    setWelcomeDismissals(previous => {
+      const dismissedOrganizationIds =
+        previous?.organizationId === organizationId
+          ? previous.dismissedOrganizationIds
+          : getDismissedOrganizations();
+      return {
+        organizationId,
+        dismissedOrganizationIds: dismissedOrganizationIds.includes(organizationId)
+          ? dismissedOrganizationIds
+          : [...dismissedOrganizationIds, organizationId],
+      };
+    });
   };
 
-  const handleDismissNewOrgWelcome = () => {
-    addDismissedOrganization(organizationId);
-    setShowNewOrgWelcome(false);
+  const handleDismissTopup = () => {
+    if (topupKey === null) return;
+    setDismissedTopup({ organizationId, topupKey });
   };
 
   return (
-    <OrganizationAdminContextProvider role={role} isAutoTopUpEnabled={isAutoTopUpEnabled}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-6">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -139,7 +180,8 @@ export function OrganizationDashboard({
             organizationName={organizationData.name}
             organizationId={organizationId}
             amountUsd={topupAmount.toString()}
-            onDismiss={() => setShowTopupSuccess(false)}
+            topupTransactionId={topupTransactionId}
+            onDismiss={handleDismissTopup}
           />
         )}
         {showWelcomeMessage && organizationData && (
@@ -153,7 +195,7 @@ export function OrganizationDashboard({
             organizationId={organizationId}
             organizationName={organizationData.name}
             plan={organizationData.plan}
-            onDismiss={handleDismissNewOrgWelcome}
+            onDismiss={handleDismissWelcome}
           />
         )}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
@@ -161,32 +203,40 @@ export function OrganizationDashboard({
             <LockableContainer>
               <OrganizationInfoCard organizationId={organizationId} />
             </LockableContainer>
-            {canManageOrganizationBilling(currentRole) &&
-              organizationData?.parent_organization_id === null && (
-                <OrganizationChildOrganizationsCard organizationId={organizationId} />
-              )}
-            {organizationData && (
+            {canBilling && effectiveParentOrganizationId === null && (
+              <OrganizationChildOrganizationsCard organizationId={organizationId} />
+            )}
+            {effectivePlan !== undefined && (
               <>
-                {organizationData.plan === 'teams' ? (
+                {effectivePlan === 'teams' ? (
                   <LockableContainer>
                     <OrganizationDataCollectionCard organizationId={organizationId} />
                   </LockableContainer>
                 ) : (
                   <OrganizationProvidersAndModelsConfigurationCard
                     organizationId={organizationId}
-                    readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                    readonly={!canManageOrganization(currentRole)}
                   />
                 )}
               </>
             )}
-            {isGuardrailsEnabled && (canManageOrganization(currentRole) || isKiloAdmin) && (
+            {isGuardrailsEnabled && canManageOrganization(currentRole) && (
               <OrganizationGuardrailsCard organizationId={organizationId} />
             )}
             {organizationData && (
               <OrganizationBrowserControlCard
                 organizationId={organizationId}
-                readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                readonly={!canManageOrganization(currentRole)}
               />
+            )}
+            {organizationData && showLocalSessionSync && (
+              <LockableContainer>
+                <OrganizationLocalSessionSyncCard
+                  organizationId={organizationId}
+                  localSessionSync={organizationData.settings.localSessionSync}
+                  readonly={!canManageOrganization(currentRole)}
+                />
+              </LockableContainer>
             )}
           </div>
           <div className="space-y-8 lg:col-span-2">
@@ -194,10 +244,9 @@ export function OrganizationDashboard({
               <OrganizationAdminMembers organizationId={organizationId} />
             </LockableContainer>
             <SeatUsageCard organizationId={organizationId} />
-            {canManageOrganizationBilling(currentRole) &&
-              organizationData?.parent_organization_id === null && (
-                <KiloPassUsageCard organizationId={organizationId} />
-              )}
+            {canBilling && effectiveParentOrganizationId === null && (
+              <KiloPassUsageCard organizationId={organizationId} />
+            )}
             {canBilling && (activeKiloclawsError || hasActiveKiloclaws) && (
               <OrgActiveKiloclawsCard organizationId={organizationId} />
             )}
@@ -206,7 +255,7 @@ export function OrganizationDashboard({
                 <SSOSignupCard organization={organizationData} role={currentRole} />
               </LockableContainer>
             )}
-            {(canManageOrganization(currentRole) || isKiloAdmin) && (
+            {canManageOrganization(currentRole) && (
               <OrganizationEmailPreferencesCard organizationId={organizationId} />
             )}
             <SupportCard forOrganization />

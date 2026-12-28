@@ -10,7 +10,7 @@ import {
 import {
   createInternalServiceReceiver,
   type InternalReceiverEnv,
-  type InternalRouteContract,
+  type LegacyInternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { logger } from './util/logger';
 import { readKiloChatInternalApiSecret } from './secrets';
@@ -33,7 +33,7 @@ export const POST_AS_USER_PATH = '/internal/v1/post-message-as-user';
 const POST_AS_USER_ROUTE_LABEL = 'post_message_as_user';
 
 /** The receiver's route contract: one scope, the one workload, the legacy shared-secret header. */
-const POST_AS_USER_ROUTE: InternalRouteContract = {
+const POST_AS_USER_ROUTE: LegacyInternalRouteContract = {
   label: POST_AS_USER_ROUTE_LABEL,
   scope: POST_AS_USER_STS.scope,
   workloads: [POST_AS_USER_WORKLOAD],
@@ -42,7 +42,7 @@ const POST_AS_USER_ROUTE: InternalRouteContract = {
 
 export const POST_AS_USER_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${POST_AS_USER_PATH}`;
 
-// Staging shares production data and has no STS resource. The origin is never request-derived.
+// Only production has a deployed STS resource. The origin is never request-derived.
 const STS_RESOURCES: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://chat.kiloapps.io',
 };
@@ -50,46 +50,21 @@ const STS_RESOURCES: Readonly<Partial<Record<StsEnvironment, string>>> = {
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
 const LOCAL_ORIGIN = 'http://localhost:8808';
 
-/**
- * The Worker's own configuration the route reads. `STS_ENVIRONMENT` is set in `wrangler.jsonc`;
- * the selector stays unset in production, and the receiver's production pin then decides.
- */
-export type PostAsUserCredentialEnv = InternalReceiverEnv & {
-  INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT?: string;
-};
-
-/**
- * This route's acceptance of STS before a sender sets the switch, and its production pin: the
- * receiver maps every non-`disabled` selector to `sts-only` when the deployment names production.
- */
 const postAsUserReceiver = createInternalServiceReceiver({
   receiver: 'kilo-chat',
   audience: POST_AS_USER_STS.audience,
   resourcePath: POST_AS_USER_PATH,
   resourceOrigins: STS_RESOURCES,
   localOrigin: LOCAL_ORIGIN,
-  production: env => env.STS_ENVIRONMENT === 'production',
   routes: [POST_AS_USER_ROUTE],
 });
-
-/** The receiver's settings, from this route's own deployment configuration only. */
-function receiverEnv(env: Env & PostAsUserCredentialEnv): InternalReceiverEnv {
-  return {
-    INTERNAL_CREDENTIAL_ACCEPT: env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT,
-    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
-    STS_ISSUER: env.STS_ISSUER,
-    STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
-    WORKER_ENV: env.WORKER_ENV,
-  };
-}
 
 type InternalEnv = { Bindings: Env; Variables: AuthContext };
 type InternalContext = Context<InternalEnv>;
 
 /** The RFC 9728 document for the internal STS route, separate from the user resource. */
 export function postAsUserResourceMetadata(c: InternalContext): Response | Promise<Response> {
-  const env = c.env as Env & PostAsUserCredentialEnv;
-  return postAsUserReceiver.protectedResourceMetadata(receiverEnv(env)) ?? c.notFound();
+  return postAsUserReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
 }
 
 /**
@@ -128,25 +103,26 @@ async function legacyCheck(c: InternalContext): Promise<Response | null> {
 
 /**
  * The auth of the registered `POST /internal/v1/post-message-as-user` operation, attached to it
- * (routes/internal.ts), so it guards every request form the handler accepts. It follows
- * `INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT` through the shared receiver: under `legacy-only` (the
- * default) it is the shared-secret check under the route's fixed label, with no verifier and no
- * new header read. The body still names the user, and `postMessageAsUser` still checks the sandbox
- * is theirs.
+ * (routes/internal.ts), so it guards every request form the handler accepts. The shared secret
+ * only serves local requests; production always requires the scoped STS token.
  *
  * Create it at module scope: the receiver holds one STS verifier per environment, built on the
  * first STS request, so its key set serves every later request of the isolate.
  */
 export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
   return createMiddleware<InternalEnv>(async (c, next) => {
-    const env = c.env as Env & PostAsUserCredentialEnv;
-    const refusal = await postAsUserReceiver.admit(
-      c.req.raw,
-      receiverEnv(env),
-      POST_AS_USER_ROUTE,
-      () => legacyCheck(c),
-      { waitUntil: promise => c.executionCtx.waitUntil(promise) }
-    );
+    const receiverEnv: InternalReceiverEnv = c.env;
+    const legacyOnly =
+      receiverEnv.WORKER_ENV === 'development' && receiverEnv.STS_ENVIRONMENT === undefined;
+    const refusal =
+      legacyOnly ||
+      (receiverEnv.STS_ENVIRONMENT !== 'production' &&
+        c.env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true' &&
+        !c.req.raw.headers.has('authorization'))
+        ? await legacyCheck(c)
+        : await postAsUserReceiver.admitSts(c.req.raw, receiverEnv, POST_AS_USER_ROUTE, {
+            waitUntil: promise => c.executionCtx.waitUntil(promise),
+          });
     if (refusal !== null) return refusal;
     logger.setTags({ source: 'internal-api' });
     return next();

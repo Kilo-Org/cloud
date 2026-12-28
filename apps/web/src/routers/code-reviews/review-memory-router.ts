@@ -31,8 +31,14 @@ import {
 } from '@/lib/code-reviews/review-memory/change-request';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY,
+  REVIEW_MEMORY_PROPOSAL_LIMITS,
+} from '@kilocode/app-shared/code-review';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { REVIEW_MEMORY_PROPOSAL_STATUSES } from '@kilocode/db/schema-types';
 
@@ -50,6 +56,7 @@ async function ownerFromInput(
   input: { organizationId?: string },
   roles?: readonly OrganizationRole[]
 ): Promise<ReviewMemoryOwner> {
+  assertSignedOrganizationScope(ctx, input.organizationId);
   if (input.organizationId) {
     await ensureOrganizationAccess(ctx, input.organizationId, roles);
     return { type: 'org', id: input.organizationId };
@@ -149,9 +156,12 @@ export const reviewMemoryRouter = createTRPCRouter({
       OwnerInputSchema.extend({
         platform: z.enum(['github']),
         proposalId: z.uuid(),
-        title: z.string().min(1).max(140),
-        rationale: z.string().min(1).max(1_500),
-        proposedMarkdown: z.string().min(1).max(4_000),
+        title: z.string().min(1).max(REVIEW_MEMORY_PROPOSAL_LIMITS.titleChars),
+        rationale: z.string().min(1).max(REVIEW_MEMORY_PROPOSAL_LIMITS.rationaleChars),
+        proposedMarkdown: z
+          .string()
+          .min(1)
+          .max(REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars),
       })
     )
     .mutation(async ({ ctx, input }) => {

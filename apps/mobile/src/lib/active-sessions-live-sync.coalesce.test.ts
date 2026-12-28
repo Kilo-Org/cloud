@@ -1,6 +1,6 @@
 /* oxlint-disable max-lines -- one live-sync fixture owns the storm, backpressure and status-ordering cases */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, QueryClient } from '@tanstack/react-query';
 
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 import { getActiveSessionsQueryMetadata } from '@/lib/query-client';
@@ -9,6 +9,7 @@ import {
   acceptScope,
   ActiveSessionsLiveSync,
   type CachedActiveSessionsData,
+  deferred,
   flushQueryUpdates,
   makeCached,
   makeConnection,
@@ -341,5 +342,95 @@ describe('ActiveSessionsLiveSync — refresh storms', () => {
     });
     qc.__triggerFetchResolve({ sessions: [enriched] });
     await owner.getFetchCompletion();
+  });
+});
+
+describe('ActiveSessionsLiveSync — coalesced socket writes', () => {
+  it('coalesces a synchronous burst into one cancellation and one cache update', async () => {
+    const { qc, connection, owner } = makeOwner();
+    await acceptScope(qc, owner, { sessions: [enriched] });
+    const cancels = qc.cancelQueriesCalls;
+    const setQueryData = vi.spyOn(qc, 'setQueryData');
+    setQueryData.mockClear();
+
+    for (let index = 0; index < 25; index += 1) {
+      connection.__fireSystem(statusEvent(index));
+    }
+    await owner.getWriteQueue();
+    await flushQueryUpdates();
+
+    expect(qc.cancelQueriesCalls - cancels).toBe(1);
+    expect(setQueryData).toHaveBeenCalledTimes(1);
+    // Sequential composition in arrival order keeps the last event's result.
+    expect(qc.__getCached()?.sessions[0]?.statusUpdatedAt).toBe('2026-12-03T20:55:26.024Z');
+    expect(qc.__getCached()?.sessions[0]?.status).toBe('idle');
+  });
+
+  it('buffers writes arriving while cancellation is pending into the same update', async () => {
+    const { qc, connection, owner } = makeOwner();
+    await acceptScope(qc, owner, { sessions: [enriched] });
+    const gate = deferred<undefined>();
+    // Call the prototype directly so the gate does not recurse through the spy.
+    // eslint-disable-next-line typescript-eslint/unbound-method -- only `.call(qc, ...)` is used below
+    const cancel = QueryClient.prototype.cancelQueries;
+    let waiting = false;
+    const cancelSpy = vi.spyOn(qc, 'cancelQueries');
+    cancelSpy.mockImplementationOnce(async filters => {
+      await cancel.call(qc, filters);
+      waiting = true;
+      await gate.promise;
+    });
+    const cancels = cancelSpy.mock.calls.length;
+    const setQueryData = vi.spyOn(qc, 'setQueryData');
+    setQueryData.mockClear();
+
+    connection.__fireSystem(statusEvent(0));
+    await vi.waitFor(() => {
+      expect(waiting).toBe(true);
+    });
+    for (let index = 1; index < 12; index += 1) {
+      connection.__fireSystem(statusEvent(index));
+    }
+    expect(setQueryData).not.toHaveBeenCalled();
+
+    gate.resolve(undefined);
+    await owner.getWriteQueue();
+    await flushQueryUpdates();
+
+    expect(cancelSpy.mock.calls.length - cancels).toBe(1);
+    expect(setQueryData).toHaveBeenCalledTimes(1);
+    expect(qc.__getCached()?.sessions[0]?.statusUpdatedAt).toBe('2026-12-03T20:55:26.011Z');
+    expect(qc.__getCached()?.sessions[0]?.status).toBe('running');
+  });
+
+  it('buffers a burst behind an in-flight replacement fetch into one update', async () => {
+    const { qc, connection, owner } = makeOwner();
+    await acceptScope(qc, owner, { sessions: [enriched] });
+    owner.scheduleRefresh('foreground');
+    await owner.getFetchQueue();
+
+    // The first write cancels the read and starts the replacement fetch.
+    connection.__fireSystem(statusEvent(0));
+    await owner.getWriteQueue();
+    await owner.getFetchQueue();
+    const cancels = qc.cancelQueriesCalls;
+    const setQueryData = vi.spyOn(qc, 'setQueryData');
+    setQueryData.mockClear();
+
+    for (let index = 1; index < 11; index += 1) {
+      connection.__fireSystem(statusEvent(index));
+    }
+    await flushQueryUpdates();
+    expect(setQueryData).not.toHaveBeenCalled();
+
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    await owner.getWriteQueue();
+    await flushQueryUpdates();
+
+    expect(qc.cancelQueriesCalls - cancels).toBe(0);
+    expect(setQueryData).toHaveBeenCalledTimes(1);
+    expect(qc.__getCached()?.sessions[0]?.statusUpdatedAt).toBe('2026-12-03T20:55:26.010Z');
+    expect(qc.__getCached()?.sessions[0]?.status).toBe('idle');
   });
 });

@@ -1,6 +1,7 @@
 import {
   buildContentSecurityPolicy,
   getConfiguredConnectSrcOrigins,
+  getConfiguredContentSecurityPolicyHeader,
   getContentSecurityPolicyHeaderName,
   getContentSecurityPolicyMode,
 } from '@/lib/security-headers';
@@ -27,6 +28,8 @@ describe('security headers', () => {
     expect(policy).toContain('https://utt.impactcdn.com');
     expect(policy).toMatch(/script-src [^;]*https:\/\/challenges\.cloudflare\.com/);
     expect(policy).toMatch(/frame-src [^;]*https:\/\/challenges\.cloudflare\.com/);
+    expect(policy).toMatch(/script-src [^;]*https:\/\/e\.kilo\.ai/);
+    expect(policy).toMatch(/connect-src [^;]*https:\/\/e\.kilo\.ai/);
     expect(policy).toContain('https://widget.usepylon.com');
     expect(policy).toContain('https://assets.churnkey.co');
     expect(policy).toContain('https://api.churnkey.co');
@@ -83,11 +86,13 @@ describe('security headers', () => {
 
   it('derives configured connect-src origins from public URLs', () => {
     const env: Record<string, string | undefined> = {
+      NEXT_PUBLIC_SENTRY_DSN: 'https://publickey@o123.ingest.example.com/456',
       NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL: 'wss://next-agent.example.com/path',
       NEXT_PUBLIC_SESSION_INGEST_WS_URL: 'wss://ingest.example.com/path',
     };
 
     expect(getConfiguredConnectSrcOrigins(env)).toEqual([
+      'https://o123.ingest.example.com',
       'wss://next-agent.example.com',
       'wss://ingest.example.com',
     ]);
@@ -114,6 +119,53 @@ describe('security headers', () => {
       expect(getPolicyDirective(policy, 'connect-src')).not.toContain('preview-relay.example.com');
     }
   );
+
+  it('reflects changes to the deployment mode and each connect-src URL', () => {
+    const previousEnv = process.env;
+    const env: typeof previousEnv = {
+      ...previousEnv,
+      NODE_ENV: 'production',
+      CSP_MODE: 'report-only',
+      NEXT_PUBLIC_SENTRY_DSN: undefined,
+      NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL: undefined,
+      NEXT_PUBLIC_SESSION_INGEST_WS_URL: undefined,
+      NEXT_PUBLIC_SESSION_SYNC_URL: undefined,
+    };
+    process.env = env;
+    try {
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerName).toBe(
+        'Content-Security-Policy-Report-Only'
+      );
+      env.CSP_MODE = 'enforce';
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerName).toBe(
+        'Content-Security-Policy'
+      );
+
+      env.NEXT_PUBLIC_SENTRY_DSN = 'https://publickey@o123.ingest.example.test/456';
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerValue).toContain(
+        'https://o123.ingest.example.test'
+      );
+      env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL = 'wss://agent.example.test/path';
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerValue).toContain(
+        'wss://agent.example.test'
+      );
+      env.NEXT_PUBLIC_SESSION_INGEST_WS_URL = 'wss://ingest.example.test/path';
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerValue).toContain(
+        'wss://ingest.example.test'
+      );
+      Object.assign(env, { NODE_ENV: 'development' });
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerValue).toContain("'unsafe-eval'");
+      env.NEXT_PUBLIC_SESSION_SYNC_URL = 'https://sync.example.test/path';
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerValue).toContain(
+        'wss://sync.example.test'
+      );
+
+      env.CSP_MODE = 'off';
+      expect(getConfiguredContentSecurityPolicyHeader()).toBeNull();
+    } finally {
+      process.env = previousEnv;
+    }
+  });
 
   it('supports enforcement, report-only, and off modes', () => {
     expect(getContentSecurityPolicyMode({})).toBe('report-only');

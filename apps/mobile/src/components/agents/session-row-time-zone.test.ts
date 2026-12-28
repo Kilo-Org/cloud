@@ -13,6 +13,14 @@ import { sectionAwareTimeMeta } from './session-row-time-meta';
 const ROW = '2026-11-08T21:00:00.000Z';
 const NOW_MS = Date.parse('2026-11-10T09:00:00.000Z');
 
+function clockIn(iso: string, timeZone: string): string {
+  return new Intl.DateTimeFormat('en', {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone,
+  }).format(new Date(iso));
+}
+
 const SESSION: StoredSession = {
   session_id: 'old',
   title: 'old title',
@@ -64,5 +72,21 @@ describe('a section row names the day its own heading was grouped in', () => {
     expect(sectionAwareTimeMeta(ROW, 'Monday', { nowMs: NOW_MS, timeZone: 'UTC' }).spoken).toBe(
       '2 days ago'
     );
+  });
+
+  it('reads the clock in the given zone, so one instant shows two clocks', () => {
+    // Sunday 12:00 UTC is 13:00 in Berlin (UTC+1 in November), and the heading
+    // names yesterday in both zones, so each row reaches its clock. Only the
+    // section zone can say which clock the row under it must show.
+    const row = '2026-11-08T12:00:00.000Z';
+    const nowMs = Date.parse('2026-11-09T12:00:00.000Z');
+    const utc = sectionAwareTimeMeta(row, 'Yesterday', { nowMs, timeZone: 'UTC' });
+    const berlin = sectionAwareTimeMeta(row, 'Yesterday', { nowMs, timeZone: 'Europe/Berlin' });
+
+    expect(utc.clock).not.toBeNull();
+    expect(berlin.clock).not.toBeNull();
+    expect(utc.clock).toBe(clockIn(row, 'UTC'));
+    expect(berlin.clock).toBe(clockIn(row, 'Europe/Berlin'));
+    expect(utc.clock).not.toBe(berlin.clock);
   });
 });

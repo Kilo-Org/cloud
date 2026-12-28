@@ -21,6 +21,11 @@ export const EVENT_PRUNE_RETRY_MS = 60_000;
 export const EVENT_PRUNE_NEXT_AT_KEY = 'event_prune_next_at';
 /** Cached count of prunable rows, stored in the same KV transaction as the rows. */
 export const EVENT_PRUNABLE_COUNT_KEY = 'event_prunable_count';
+/**
+ * The highest mutation cursor a sweep has deleted. A feed cursor below it may have skipped
+ * deleted rows, so the event feed reports it as expired.
+ */
+export const EVENT_PRUNED_THROUGH_KEY = 'event_pruned_through';
 
 /** Whether a stored sweep deadline is due. */
 export function eventPruneDue(nextAt: number | null | undefined, now: number): boolean {

@@ -1,26 +1,24 @@
 import 'server-only';
 
-import { z } from 'zod';
-import { decodeJwt } from 'jose';
+import { resourceOriginOf, USER_DATA_EXPORT_UTS_ROUTES } from '@kilocode/uts-contracts';
 import {
-  KILO_WEB_CLIENT_ID,
-  UtsAccessTokenClaimsSchema,
-  resourceOriginOf,
-} from '@kilocode/uts-contracts';
-import { NEXTAUTH_URL, USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+  DownloadResponseSchema,
+  EXPORT_MESSAGE_OPERATION,
+  EXPORT_MESSAGE_SCHEMA_VERSION,
+  type DownloadRequest,
+  type ExportQueueMessage,
+} from '@kilocode/db/user-data-export-file';
+import { USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  browserSessionSetup,
-  decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   USER_DATA_EXPORT_DISPATCH_SCOPE,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { readDedicatedOrNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   EXPORT_DISPATCH_TARGET_HEADER,
@@ -30,6 +28,7 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
+  withinExportAssertionBounds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   STS_USER_DATA_EXPORT_DISPATCH,
@@ -42,12 +41,11 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const LOCAL_EXPORT_WORKER_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const DEPLOYED_EXPORT_WORKER_HOST = 'user-data-export.kilosessions.ai';
+const DEPLOYED_EXPORT_WORKER_ORIGIN = resourceOriginOf('production', USER_DATA_EXPORT_AUDIENCE);
 const REQUEST_TIMEOUT_MS = 10_000;
-const SENDER_AUTH = 'USER_DATA_EXPORT_SENDER_AUTH';
 const EXPORT_REQUEST_SCOPES = {
-  '/internal/exports/dispatch': STS_USER_DATA_EXPORT_DISPATCH,
-  '/internal/exports/download': STS_USER_DATA_EXPORT_DOWNLOAD,
+  [USER_DATA_EXPORT_UTS_ROUTES.dispatch.path]: STS_USER_DATA_EXPORT_DISPATCH,
+  [USER_DATA_EXPORT_UTS_ROUTES.download.path]: STS_USER_DATA_EXPORT_DOWNLOAD,
 };
 
 type DispatchWorkerResponse =
@@ -60,20 +58,19 @@ type DownloadWorkerResponse =
 
 type ExportBrowserSession = Pick<
   TRPCContext,
-  'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+  | 'headersList'
+  | 'scopedUtsBrowserSession'
+  | 'webSessionId'
+  | 'webSessionPepper'
+  | 'utsBrowserSession'
 >;
-
-const DownloadResponseSchema = z.object({
-  downloadUrl: z.string().url().startsWith('https://'),
-  expiresAt: z.string().datetime(),
-});
 
 function exportWorkerUrl(value: string | undefined): URL | null {
   if (!value) return null;
   try {
     const url = new URL(value);
     const isLocal = url.protocol === 'http:' && LOCAL_EXPORT_WORKER_HOSTS.has(url.hostname);
-    const isDeployed = url.protocol === 'https:' && url.hostname === DEPLOYED_EXPORT_WORKER_HOST;
+    const isDeployed = url.origin === DEPLOYED_EXPORT_WORKER_ORIGIN;
     return isLocal || isDeployed ? url : null;
   } catch {
     return null;
@@ -90,12 +87,12 @@ async function mintBrowserExportAssertion(
     session.scopedUtsBrowserSession !== true ||
     session.webSessionId === undefined ||
     session.webSessionPepper === undefined ||
-    !session.headersList ||
-    session.headersList.has('authorization')
+    session.utsBrowserSession === undefined ||
+    session.headersList?.has('authorization')
   ) {
     return null;
   }
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (
     setup === null ||
     worker.origin !== resourceOriginOf(setup.environment, USER_DATA_EXPORT_AUDIENCE) ||
@@ -104,59 +101,20 @@ async function mintBrowserExportAssertion(
   ) {
     return null;
   }
-  const selected = await readBrowserAuthority(
-    session.headersList.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    selected.authority.user_id !== userId
-  ) {
-    return null;
-  }
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  // The pepper as the primary holds it now, not as the tRPC context read it: a rotation between
-  // the request's own authentication and this mint must stop the mint rather than sign for a
-  // session the account has already retired.
+  // A pepper rotation after auth must stop the mint even if the UTS handle is still live.
   const currentPepper = await readWebSessionPepper(userId).catch(() => undefined);
-  if (
-    currentPepper === undefined ||
-    !credential ||
-    !isBrowserSessionBindingCurrent(credential.binding, currentPepper)
-  ) {
-    return null;
-  }
-  const mint = await setup.client.mintAccountToken(credential.handle, {
-    scope,
+  if (currentPepper !== session.webSessionPepper) return null;
+  const mint = await mintFromRequestSession({
+    session: session.utsBrowserSession,
+    userId,
+    webSessionId: session.webSessionId,
+    target: { scope },
+    setup,
   });
-  if (mint.kind !== 'ok') return null;
-  try {
-    // The pinned UTS transport authenticates the answer; check its binding before sending it.
-    const claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(mint.value)).data;
-    const now = Math.floor(Date.now() / 1000);
-    if (
-      claims?.iss !== setup.issuer ||
-      claims.env !== setup.environment ||
-      claims.client_id !== KILO_WEB_CLIENT_ID ||
-      claims.aud !== USER_DATA_EXPORT_AUDIENCE ||
-      claims.scope !== scope ||
-      claims.sub !== userId ||
-      claims.sid !== session.webSessionId ||
-      claims.org !== undefined ||
-      claims.act !== undefined ||
-      claims.req !== undefined ||
-      claims.bot_user !== undefined ||
-      claims.iat > now + 30 ||
-      claims.exp <= now ||
-      claims.exp - claims.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
-    ) {
-      return null;
-    }
-    return { token: mint.value, jti: claims.jti };
-  } catch {
-    return null;
-  }
+  if (mint.kind !== 'issued') return null;
+  const { iat, exp, jti } = mint.claims;
+  if (!withinExportAssertionBounds({ iat, exp })) return null;
+  return { token: mint.token, jti };
 }
 
 /** Signs the requested export generation for one specific UTS bearer. */
@@ -170,7 +128,7 @@ async function mintDispatchTarget(
       kiloUserId,
       utsJti,
       ...target,
-      secret: await readNextAuthSecret(),
+      secret: await readDedicatedOrNextAuthSecret('USER_DATA_EXPORT_DISPATCH_SECRET'),
     });
   } catch {
     return null;
@@ -187,29 +145,23 @@ async function postExportWorker(
 ): Promise<Response | null> {
   const configuredUrl = USER_DATA_EXPORT_WORKER_URL;
   const baseUrl = exportWorkerUrl(configuredUrl);
-  if (!baseUrl) return null;
+  if (!baseUrl || DEPLOYED_EXPORT_WORKER_ORIGIN === null) return null;
   const credential = await serviceSenderHeaders({
     sender: resolveServiceSenderAuth({
-      // Confirmed production resolves `sts` itself; staging keeps the shared-secret profile.
-      auth: process.env[SENDER_AUTH],
+      auth: 'sts',
       url: configuredUrl,
-      productionOrigin: `https://${DEPLOYED_EXPORT_WORKER_HOST}`,
+      productionOrigin: DEPLOYED_EXPORT_WORKER_ORIGIN,
       runtime: process.env,
     }),
     label: 'User Data Export',
-    variable: SENDER_AUTH,
+    variable: 'USER_DATA_EXPORT_WORKER_URL',
     request: EXPORT_REQUEST_SCOPES[path],
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-    legacyHeaders: async () => {
-      const secret = await readInternalApiSecret();
-      if (!secret) throw new Error('User Data Export key is not configured');
-      return { 'x-internal-api-key': secret };
-    },
   }).catch(() => null);
   if (credential === null) return null;
 
   const url = new URL(path, baseUrl);
-  const dispatch = path === '/internal/exports/dispatch';
+  const dispatch = path === USER_DATA_EXPORT_UTS_ROUTES.dispatch.path;
   // A scoped UTS browser session takes the UTS arm. The browser session alone selects it; once
   // selected, a refusal never falls back to the legacy service assertion.
   const useUts = browserSession !== undefined && browserSession.scopedUtsBrowserSession === true;
@@ -261,10 +213,16 @@ export async function dispatchUserDataExport(input: {
   kiloUserId: string;
   browserSession?: ExportBrowserSession;
 }): Promise<DispatchWorkerResponse> {
+  const message = {
+    version: EXPORT_MESSAGE_SCHEMA_VERSION,
+    operation: EXPORT_MESSAGE_OPERATION,
+    exportId: input.exportId,
+    generation: input.generation,
+  } satisfies ExportQueueMessage;
   const response = await postExportWorker(
-    '/internal/exports/dispatch',
+    USER_DATA_EXPORT_UTS_ROUTES.dispatch.path,
     input.kiloUserId,
-    { version: 1, operation: 'generate', exportId: input.exportId, generation: input.generation },
+    message,
     undefined,
     input.browserSession,
     { exportId: input.exportId, generation: input.generation }
@@ -282,10 +240,14 @@ export async function requestUserDataExportDownload(input: {
   kiloUserId: string;
   browserSession?: ExportBrowserSession;
 }): Promise<DownloadWorkerResponse> {
+  const request = {
+    version: EXPORT_MESSAGE_SCHEMA_VERSION,
+    exportId: input.exportId,
+  } satisfies DownloadRequest;
   const response = await postExportWorker(
-    '/internal/exports/download',
+    USER_DATA_EXPORT_UTS_ROUTES.download.path,
     input.kiloUserId,
-    { version: 1, exportId: input.exportId },
+    request,
     undefined,
     input.browserSession
   );

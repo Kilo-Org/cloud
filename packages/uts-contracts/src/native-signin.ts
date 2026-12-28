@@ -1,6 +1,16 @@
+import { EMAIL_VERIFICATION_CODE_PATTERN } from '@kilocode/app-shared/auth';
 import { z } from 'zod';
+import {
+  UTS_MAX_ATTESTATION_CHARS,
+  UtsEmailStartAttestationTypeSchema,
+  isKeylessAttestationType,
+} from './attestation';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES } from './oauth';
+import {
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
+} from './signin';
 import { UtsScopeSchema } from './token';
 
 /**
@@ -11,10 +21,11 @@ import { UtsScopeSchema } from './token';
  * settlement are the sign-in pages' own: the endpoints add no second account path and the grants,
  * revocations and audit rows are those of every other UTS grant.
  *
- * Two calls establish the challenge of a method that needs one (Apple, Google, passkey):
- * `POST /signin/native/challenge` stores it and answers it; `POST /signin/native/token` consumes it
- * once. The email code needs no challenge: `POST /signin/native/email/start` sends it, and the code
- * itself is the one-time secret.
+ * Two calls establish the challenge of a method that needs one (Apple, Google, passkey, and the
+ * email start's device proof): `POST /signin/native/challenge` stores it and answers it;
+ * `POST /signin/native/token` consumes it once for a platform identity, and
+ * `POST /signin/native/email/start` consumes it once before it verifies the device proof and sends
+ * the six-digit code. The code itself is the one-time secret of the email sign-in.
  */
 
 /** The native sign-in surface on the issuer origin. */
@@ -23,17 +34,23 @@ export const UTS_NATIVE_SIGNIN_TOKEN_PATH = '/signin/native/token';
 export const UTS_NATIVE_EMAIL_START_PATH = '/signin/native/email/start';
 
 /** An OpenID Connect challenge lives as long as the sign-in flow row the pages store. */
-export const UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS = 600;
+export const UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SECONDS;
 /** The passkey challenge lives as long as the sign-in pages' own passkey challenge. */
-export const UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
+export const UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS = UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS;
+/**
+ * The email start's attestation challenge: a single-use row the start consumes before it verifies
+ * the app's proof or sends mail, so it never outlives the start it was issued for.
+ */
+export const UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS = 300;
 /** An authorization code lives 60 seconds (`authorization_codes.expires_at`). */
 export const UTS_NATIVE_CODE_LIFETIME_SECONDS = 60;
 
 /**
  * The methods a challenge is issued for: the two OpenID Connect providers whose ID token the app
- * obtains from the platform, and the passkey's WebAuthn assertion. The email code needs none.
+ * obtains from the platform, the passkey's WebAuthn assertion, and the email start's device proof.
+ * Only the email code itself needs no challenge at settlement.
  */
-export const UTS_NATIVE_CHALLENGE_METHODS = ['apple', 'google', 'passkey'] as const;
+export const UTS_NATIVE_CHALLENGE_METHODS = ['apple', 'google', 'passkey', 'email'] as const;
 export const UtsNativeChallengeMethodSchema = z.enum(UTS_NATIVE_CHALLENGE_METHODS);
 
 /** A challenge id, a nonce or the challenge itself: 32 random bytes in base64url. */
@@ -65,16 +82,53 @@ export const UtsNativePasskeyChallengeSchema = z.strictObject({
   expires_in: z.number().int().positive(),
 });
 
+/**
+ * The email start's challenge: the app proves its device over it, then sends `challenge_id` and
+ * `challenge` back with the start. The pair is consumed once, before the proof is verified.
+ */
+export const UtsNativeEmailChallengeSchema = z.strictObject({
+  method: z.literal('email'),
+  challenge_id: RandomCredentialSchema,
+  challenge: RandomCredentialSchema,
+  expires_in: z.number().int().positive(),
+});
+
 export const UtsNativeChallengeResponseSchema = z.discriminatedUnion('method', [
   UtsNativeOidcChallengeSchema,
   UtsNativePasskeyChallengeSchema,
+  UtsNativeEmailChallengeSchema,
 ]);
 export type UtsNativeChallengeResponse = z.infer<typeof UtsNativeChallengeResponseSchema>;
 
-/** `POST /signin/native/email/start`: the sign-in email carries the six-digit code. */
+/**
+ * The device proof an email start carries in an attested environment: the App Attest key or
+ * assertion (with the key id Apple returned) or the Play Integrity token (with no key id), over
+ * the challenge the start names.
+ */
+export const UtsNativeEmailStartAttestationSchema = z
+  .strictObject({
+    type: UtsEmailStartAttestationTypeSchema,
+    proof: z.string().min(1).max(UTS_MAX_ATTESTATION_CHARS),
+    key_id: z.string().min(1).max(256).optional(),
+  })
+  .refine(
+    attestation =>
+      isKeylessAttestationType(attestation.type) === (attestation.key_id === undefined),
+    'a Play Integrity attestation names no key id, and an App Attest attestation names one'
+  );
+export type UtsNativeEmailStartAttestation = z.infer<typeof UtsNativeEmailStartAttestationSchema>;
+
+/**
+ * `POST /signin/native/email/start`: the sign-in email carries the six-digit code. The start names
+ * the single-use `email` challenge it consumed and, where the environment verifies devices, the
+ * proof bound to that challenge.
+ */
 export const UtsNativeEmailStartRequestSchema = z.strictObject({
   client_id: z.literal(KILO_MOBILE_CLIENT_ID),
   email: z.string().min(3).max(320),
+  challenge_id: RandomCredentialSchema,
+  challenge: RandomCredentialSchema,
+  attestation: UtsNativeEmailStartAttestationSchema.optional(),
 });
 
 export const UtsNativeEmailStartResponseSchema = z.strictObject({
@@ -117,7 +171,7 @@ const emailOtpToken = z.strictObject({
   ...nativeAuthorization,
   method: z.literal('email_otp'),
   email: z.string().min(3).max(320),
-  code: z.string().regex(/^\d{6}$/u),
+  code: z.string().regex(EMAIL_VERIFICATION_CODE_PATTERN),
 });
 
 const passkeyToken = z.strictObject({
@@ -151,10 +205,17 @@ export const UtsNativeTokenResponseSchema = z.strictObject({
  * `link_required` (no UTS account holds this identity: sign up or link on the web),
  * `sso_required` (the address's organization requires SSO: sign in through the organisation),
  * `email_unverified` (the identity's address is not proved), `account_blocked`,
- * `invalid_code` (retry the code, or request a new email), `codes_stopped`,
+ * `method_in_use` (the sign-in method belongs to another account: use another method),
+ * `attestation_required` (the device proof is missing or names a key UTS does not hold: attest a
+ * new key over a fresh challenge and retry), `invalid_code` (retry the code, or request a new
+ * email), `code_locked` (the code's entries are exhausted: request a new email), `codes_stopped`
+ * (codes are stopped for the address: use the emailed link or the browser sign-in),
+ * `recipient_not_allowed` (the address cannot receive a sign-in email), `delivery_failed` (the
+ * sign-in email could not be sent), `rate_limited` (retry with `Retry-After`),
  * `invalid_scope`/`invalid_target`/`invalid_request`/`invalid_client`/`invalid_grant` (the request
- * cannot succeed as sent), `method_unavailable` (the method is off in this environment), and
- * `temporarily_unavailable` (retry with `Retry-After`).
+ * cannot succeed as sent), `method_unavailable` (the method is off in this environment),
+ * `grant_limit` (the account hit its active grant cap), and `temporarily_unavailable` (retry with
+ * `Retry-After`).
  */
 export const UTS_NATIVE_SIGNIN_ERRORS = [
   'invalid_request',
@@ -162,16 +223,19 @@ export const UTS_NATIVE_SIGNIN_ERRORS = [
   'invalid_scope',
   'invalid_target',
   'invalid_grant',
+  'grant_limit',
   'link_required',
   'sso_required',
   'email_unverified',
   'account_blocked',
   'method_in_use',
   'invalid_code',
+  'code_locked',
   'codes_stopped',
   'recipient_not_allowed',
   'delivery_failed',
   'rate_limited',
+  'attestation_required',
   'method_unavailable',
   'temporarily_unavailable',
 ] as const;

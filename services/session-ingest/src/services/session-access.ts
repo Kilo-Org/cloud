@@ -2,9 +2,11 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
+import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import type { IngestBatch } from '../types/session-sync';
+import { dbFailureFields } from '../util/db-failure';
 import { readCommittedSessionRetirement } from './session-creation-fence';
 
 export type AccessibleKiloSession = {
@@ -56,8 +58,11 @@ export async function provePersonalDiffUpload(
   // directly so a transient database error propagates and the delivery retries.
   try {
     return await confirmPersonalDiffUpload(env, kiloUserId, kiloSessionId);
-  } catch {
-    console.warn({ event: 'personal_diff_provenance_lookup_failed' });
+  } catch (error) {
+    console.warn({
+      event: 'personal_diff_provenance_lookup_failed',
+      ...dbFailureFields('personal_diff_provenance_read', error),
+    });
     return undefined;
   }
 }
@@ -81,33 +86,24 @@ export async function confirmPersonalDiffUpload(
 
 export async function resolveAccessibleKiloSession(
   env: Env,
-  params: ResolveAccessibleKiloSessionParams
+  params: ResolveAccessibleKiloSessionParams,
+  executionContext?: HonoExecutionContext
 ): Promise<AccessibleKiloSession | null> {
   if (params.personalOnly) {
-    // An upload can move a session into an organization after a cached personal admission.
-    const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-    const [row] = await db
-      .select({
-        kiloSessionId: cli_sessions_v2.session_id,
-        organizationId: cli_sessions_v2.organization_id,
-        cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
-      })
-      .from(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.session_id, params.kiloSessionId),
-          eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
-          isNull(cli_sessions_v2.organization_id),
-          params.expectedCloudAgentSessionScopeId === undefined
-            ? undefined
-            : eq(
-                cli_sessions_v2.cloud_agent_session_scope_id,
-                params.expectedCloudAgentSessionScopeId
-              )
-        )
-      )
-      .limit(1);
-    return row ?? null;
+    // An upload can move a session into an organization after a cached personal admission, so
+    // this read never trusts the cache. The manifest is checked first: a rowless hosted chat is
+    // still a personal session, and the legacy row is only the transition fallback.
+    return queryAccessibleKiloSessionWithSessionScope(
+      getWorkerDb(env.HYPERDRIVE.connectionString),
+      {
+        kiloUserId: params.kiloUserId,
+        kiloSessionId: params.kiloSessionId,
+        expectedOrganizationId: null,
+        ...(params.expectedCloudAgentSessionScopeId === undefined
+          ? {}
+          : { expectedCloudAgentSessionScopeId: params.expectedCloudAgentSessionScopeId }),
+      }
+    );
   }
   if (params.expectedOrganizationId !== undefined) {
     return queryAccessibleKiloSessionWithSessionScope(
@@ -116,46 +112,71 @@ export async function resolveAccessibleKiloSession(
     );
   }
 
-  const cached = await getSessionAccessCacheDO(env, {
-    kiloUserId: params.kiloUserId,
-  })
-    .getAccess(params.kiloSessionId)
-    .catch(() => null);
-  if (
-    cached &&
-    (params.expectedCloudAgentSessionScopeId === undefined ||
-      cached.cloudAgentSessionScopeId === params.expectedCloudAgentSessionScopeId)
-  ) {
-    // SQL commits retirement before cleanup reaches the access cache or transcript.
-    if (await readCommittedSessionRetirement(env, params.kiloUserId, params.kiloSessionId)) {
+  const retirementSettled = readCommittedSessionRetirement(
+    env,
+    params.kiloUserId,
+    params.kiloSessionId
+  ).then(
+    retired => ({ ok: true as const, retired }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  try {
+    const cache = getSessionAccessCacheDO(env, {
+      kiloUserId: params.kiloUserId,
+    });
+    const lookup = await cache.getAccessWithEpoch(params.kiloSessionId).catch(() => null);
+    const cached = lookup?.access ?? null;
+    if (
+      cached &&
+      (params.expectedCloudAgentSessionScopeId === undefined ||
+        cached.cloudAgentSessionScopeId === params.expectedCloudAgentSessionScopeId)
+    ) {
+      // SQL commits retirement before cleanup reaches the access cache or transcript.
+      const retirement = await retirementSettled;
+      if (!retirement.ok) throw retirement.error;
+      if (retirement.retired) {
+        return null;
+      }
+      return {
+        kiloSessionId: cached.sessionId,
+        organizationId: cached.organizationId,
+        cloudAgentSessionScopeId: cached.cloudAgentSessionScopeId,
+      };
+    }
+
+    const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+    const session = await queryAccessibleKiloSessionWithSessionScope(db, params);
+    if (!session) {
       return null;
     }
-    return {
-      kiloSessionId: cached.sessionId,
-      organizationId: cached.organizationId,
-      cloudAgentSessionScopeId: cached.cloudAgentSessionScopeId,
+    const normalizedSession = {
+      ...session,
+      cloudAgentSessionScopeId: session.cloudAgentSessionScopeId ?? null,
     };
-  }
 
-  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-  const session = await queryAccessibleKiloSessionWithSessionScope(db, params);
-  if (!session) {
-    return null;
-  }
-  const normalizedSession = {
-    ...session,
-    cloudAgentSessionScopeId: session.cloudAgentSessionScopeId ?? null,
-  };
+    if (lookup !== null) {
+      const cacheWrite = Promise.resolve()
+        .then(() =>
+          cache.putValidated(
+            {
+              sessionId: normalizedSession.kiloSessionId,
+              organizationId: normalizedSession.organizationId,
+              cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
+            },
+            lookup.epoch
+          )
+        )
+        .catch(() => undefined);
+      if (executionContext) {
+        // A failed cache write does not invalidate the authoritative database result.
+        executionContext.waitUntil(cacheWrite);
+      } else {
+        await cacheWrite;
+      }
+    }
 
-  try {
-    await getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }).putValidated({
-      sessionId: normalizedSession.kiloSessionId,
-      organizationId: normalizedSession.organizationId,
-      cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
-    });
-  } catch {
-    // A failed cache write does not invalidate the authoritative database result.
+    return normalizedSession;
+  } finally {
+    await retirementSettled;
   }
-
-  return normalizedSession;
 }

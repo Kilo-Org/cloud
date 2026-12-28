@@ -27,7 +27,7 @@ export type CouncilSpecialistPreset = {
   lens: string;
 };
 
-export const COUNCIL_SPECIALIST_PRESETS: CouncilSpecialistPreset[] = [
+const COUNCIL_SPECIALIST_PRESET_DEFINITIONS = [
   {
     id: 'security',
     role: 'security',
@@ -52,6 +52,13 @@ export const COUNCIL_SPECIALIST_PRESETS: CouncilSpecialistPreset[] = [
     name: 'Correctness',
     lens: 'Logic errors, incorrect edge-case handling, race conditions, and broken invariants.',
   },
+] as const satisfies readonly CouncilSpecialistPreset[];
+
+export type CouncilSpecialistPresetId =
+  (typeof COUNCIL_SPECIALIST_PRESET_DEFINITIONS)[number]['id'];
+
+export const COUNCIL_SPECIALIST_PRESETS: CouncilSpecialistPreset[] = [
+  ...COUNCIL_SPECIALIST_PRESET_DEFINITIONS,
 ];
 
 /** Council must have at least this many specialists selected when enabled. */

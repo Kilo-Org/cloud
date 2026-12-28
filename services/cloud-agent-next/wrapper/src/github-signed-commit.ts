@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import { z } from 'zod';
 import { FULL_COMMIT_HASH, immutableGit } from './commit-objects.js';
+import {
+  hardenedWorkloadGitOptions,
+  type WorkloadIdentity,
+} from './control-plane/workload-identity.js';
 import { gitCredentialRecordPath } from './control/git-credentials.js';
+import { MAX_SIGNED_COMMIT_GRAPHQL_BYTES } from './github-signed-commit-limits.js';
 import { git, type ExecResult, type GitOptions } from './utils.js';
 
 /**
@@ -33,7 +38,7 @@ const GITHUB_NETWORK_TIMEOUT_MS = 60_000;
 export const MAX_SIGNED_COMMIT_FILES = 1_000;
 export const MAX_SIGNED_COMMIT_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_SIGNED_COMMIT_TOTAL_BYTES = 4 * 1024 * 1024;
-export const MAX_SIGNED_COMMIT_GRAPHQL_BYTES = 6 * 1024 * 1024;
+export { MAX_SIGNED_COMMIT_GRAPHQL_BYTES };
 const MAX_SIGNED_COMMIT_MESSAGE_BYTES = 64 * 1024;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 300;
@@ -66,9 +71,13 @@ export type GitHubRepository = { owner: string; repo: string };
 
 export type GitHubSignedCommitOptions = {
   workspacePath: string;
+  /** The resolved clone URL of the repository to publish to. Defaults to the configured origin remote. */
+  remoteUrl?: string;
   branch: string;
-  trackingUpstream: boolean;
+  /** The validated upstream remote-tracking ref, e.g. `origin/feature`; undefined means none. */
+  upstream: string | undefined;
   env?: NodeJS.ProcessEnv;
+  workload?: WorkloadIdentity;
   signal?: AbortSignal;
   log: (message: string) => void;
   fetchImpl?: typeof fetch;
@@ -263,6 +272,56 @@ async function resolveToken(
 
 type ApiResult = { status: number; body: unknown } | { error: string; unknown: boolean };
 
+/** 4xx is a definitive client rejection; 2xx and 5xx leave the remote outcome uncertain. */
+function isUncertainStatus(status: number): boolean {
+  return status < 400 || status >= 500;
+}
+
+function isSuccessStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  return new Error(typeof reason === 'string' && reason !== '' ? reason : 'request aborted');
+}
+
+/**
+ * Reads a response body without losing stream, timeout, or caller-abort errors.
+ * Cancelling the reader releases a stalled body as soon as either signal fires,
+ * and the abort listener is always detached before returning.
+ */
+async function readResponseText(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) throw abortError(signal);
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const cancel = (reason: unknown): Promise<void> => reader.cancel(reason).catch(() => {});
+  const onAbort = (): void => {
+    void cancel(signal.reason);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw abortError(signal);
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    if (signal.aborted) throw abortError(signal);
+    return text;
+  } catch (error) {
+    void cancel(error);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+}
+
 async function requestGitHub(input: {
   path: string;
   token: string;
@@ -291,13 +350,32 @@ async function requestGitHub(input: {
       body: JSON.stringify(input.body),
       signal,
     });
-    let body: unknown;
+    let text: string;
     try {
-      body = await response.json();
-    } catch {
-      body = undefined;
+      text = await readResponseText(response, signal);
+    } catch (error) {
+      // A received 4xx status is a definitive rejection even when its body cannot be read.
+      if (!isUncertainStatus(response.status)) return { status: response.status, body: undefined };
+      throw error;
     }
-    return { status: response.status, body };
+    if (text.trim() === '') {
+      if (isSuccessStatus(response.status))
+        return {
+          error: `GitHub API returned an empty response (HTTP ${response.status})`,
+          unknown: true,
+        };
+      return { status: response.status, body: undefined };
+    }
+    try {
+      return { status: response.status, body: JSON.parse(text) as unknown };
+    } catch {
+      if (isSuccessStatus(response.status))
+        return {
+          error: `GitHub API returned an invalid JSON response (HTTP ${response.status})`,
+          unknown: true,
+        };
+      return { status: response.status, body: undefined };
+    }
   } catch (error) {
     if (input.signal?.aborted === true) return { error: 'cancelled', unknown: true };
     if (controller.signal.aborted) return { error: 'GitHub API request timed out', unknown: true };
@@ -353,14 +431,161 @@ type CollectedChanges =
   | { kind: 'ok'; additions: FileAddition[]; deletions: FileDeletion[] }
   | { kind: 'unavailable'; reason: string };
 
+type BatchHeader = { oid: string; type: string; size: number };
+
+function parseBatchHeader(bytes: Uint8Array): BatchHeader | null {
+  const fields = Buffer.from(bytes).toString('utf8').split(' ');
+  if (fields.length !== 3) return null;
+  const [oid, type, rawSize] = fields;
+  if (!FULL_COMMIT_HASH.test(oid)) return null;
+  if (!/^\d+$/.test(rawSize)) return null;
+  const size = Number(rawSize);
+  if (!Number.isSafeInteger(size)) return null;
+  return { oid, type, size };
+}
+
+function uniqueValidShas(shas: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const sha of shas) {
+    if (!FULL_COMMIT_HASH.test(sha) || seen.has(sha)) continue;
+    seen.add(sha);
+    valid.push(sha);
+  }
+  return valid;
+}
+
+export type BatchedGitBlobReader = {
+  readSizes: (shas: readonly string[]) => Promise<Map<string, number | undefined>>;
+  readBlobs: (shas: readonly string[]) => Promise<Map<string, Buffer | undefined>>;
+};
+
+/**
+ * Reads blob sizes and raw blob contents with at most one `git cat-file
+ * --batch-check` and one `git cat-file --batch` subprocess, fed deduplicated
+ * full object IDs on stdin. Binary payloads are parsed from raw stdout bytes.
+ */
+export function createBatchedGitBlobReader(
+  local: (
+    args: string[],
+    extra?: Pick<GitOptions, 'maxOutputBytes' | 'stdin'>
+  ) => Promise<ExecResult>
+): BatchedGitBlobReader {
+  const knownSizes = new Map<string, number>();
+
+  const seedUndefined = <V>(
+    shas: readonly string[],
+    out: Map<string, V | undefined>
+  ): Map<string, V | undefined> => {
+    for (const sha of shas) out.set(sha, undefined);
+    return out;
+  };
+
+  return {
+    async readSizes(shas) {
+      const sizes = seedUndefined(shas, new Map<string, number | undefined>());
+      const valid = uniqueValidShas(shas);
+      if (valid.length === 0) return sizes;
+      const result = await local(
+        ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'],
+        {
+          stdin: `${valid.join('\n')}\n`,
+          maxOutputBytes: Math.max(1024, valid.length * 256 + 64),
+        }
+      );
+      const bytes = result.stdoutBytes;
+      if (
+        result.exitCode !== 0 ||
+        result.terminationReason !== undefined ||
+        result.stdoutTruncated === true ||
+        !bytes ||
+        bytes.length === 0 ||
+        bytes[bytes.length - 1] !== 0x0a
+      )
+        return sizes;
+      const lines = bytes.toString('utf8').split('\n');
+      lines.pop();
+      if (lines.length !== valid.length) return sizes;
+      const parsed: { sha: string; size: number | undefined }[] = [];
+      for (let index = 0; index < valid.length; index += 1) {
+        const header = parseBatchHeader(Buffer.from(lines[index], 'utf8'));
+        if (header === null || header.oid !== valid[index]) return sizes;
+        parsed.push({
+          sha: valid[index],
+          size: header.type === 'blob' ? header.size : undefined,
+        });
+      }
+      for (const entry of parsed) {
+        sizes.set(entry.sha, entry.size);
+        if (entry.size !== undefined) knownSizes.set(entry.sha, entry.size);
+      }
+      return sizes;
+    },
+
+    async readBlobs(shas) {
+      const blobs = seedUndefined(shas, new Map<string, Buffer | undefined>());
+      const valid = uniqueValidShas(shas);
+      if (valid.length === 0) return blobs;
+      let totalKnown = 0;
+      let allKnown = true;
+      for (const sha of valid) {
+        const size = knownSizes.get(sha);
+        if (size === undefined) {
+          allKnown = false;
+          break;
+        }
+        totalKnown += size;
+      }
+      const result = await local(['cat-file', '--batch'], {
+        stdin: `${valid.join('\n')}\n`,
+        maxOutputBytes:
+          (allKnown ? totalKnown : MAX_SIGNED_COMMIT_TOTAL_BYTES) + valid.length * 128 + 64,
+      });
+      const bytes = result.stdoutBytes;
+      if (
+        result.exitCode !== 0 ||
+        result.terminationReason !== undefined ||
+        result.stdoutTruncated === true ||
+        !bytes
+      )
+        return blobs;
+      const parsed = new Map<string, Buffer>();
+      let offset = 0;
+      for (const sha of valid) {
+        const newline: number = bytes.indexOf(0x0a, offset);
+        if (newline < 0) return blobs;
+        const header = parseBatchHeader(bytes.subarray(offset, newline));
+        if (header === null || header.oid !== sha || header.type !== 'blob') return blobs;
+        const cached = knownSizes.get(sha);
+        if (cached !== undefined && cached !== header.size) return blobs;
+        const contentStart: number = newline + 1;
+        const contentEnd = contentStart + header.size;
+        if (contentEnd >= bytes.length || bytes[contentEnd] !== 0x0a) return blobs;
+        parsed.set(sha, bytes.subarray(contentStart, contentEnd));
+        offset = contentEnd + 1;
+      }
+      if (offset !== bytes.length) return blobs;
+      for (const [sha, blob] of parsed) blobs.set(sha, blob);
+      return blobs;
+    },
+  };
+}
+
 export async function collectFileChanges(input: {
   changes: readonly FileChange[];
-  readSize: (sha: string) => Promise<number | undefined>;
-  readBlob: (sha: string, size: number) => Promise<Buffer | undefined>;
+  readSize?: (sha: string) => Promise<number | undefined>;
+  readBlob?: (sha: string, size: number) => Promise<Buffer | undefined>;
+  readSizes?: (shas: readonly string[]) => Promise<Map<string, number | undefined>>;
+  readBlobs?: (shas: readonly string[]) => Promise<Map<string, Buffer | undefined>>;
 }): Promise<CollectedChanges> {
-  const additions: FileAddition[] = [];
+  if (input.changes.length > MAX_SIGNED_COMMIT_FILES)
+    return {
+      kind: 'unavailable',
+      reason: 'the change set is too large for one signed commit request',
+    };
+
   const deletions: FileDeletion[] = [];
-  let totalBytes = 0;
+  const pending: FileChange[] = [];
   for (const change of input.changes) {
     if (change.status === 'D') {
       deletions.push({ path: change.path });
@@ -391,7 +616,31 @@ export async function collectFileChanges(input: {
         kind: 'unavailable',
         reason: 'a file mode change cannot be committed through the API',
       };
-    const size = await input.readSize(change.newSha);
+    pending.push(change);
+  }
+  if (pending.length === 0) return { kind: 'ok', additions: [], deletions };
+
+  const uniqueShas: string[] = [];
+  const seen = new Set<string>();
+  for (const change of pending) {
+    if (seen.has(change.newSha)) continue;
+    seen.add(change.newSha);
+    uniqueShas.push(change.newSha);
+  }
+
+  let sizes: Map<string, number | undefined>;
+  if (input.readSizes !== undefined) {
+    sizes = await input.readSizes(uniqueShas);
+  } else if (input.readSize !== undefined) {
+    sizes = new Map<string, number | undefined>();
+    for (const sha of uniqueShas) sizes.set(sha, await input.readSize(sha));
+  } else {
+    return { kind: 'unavailable', reason: 'a changed file could not be read' };
+  }
+
+  let totalBytes = 0;
+  for (const change of pending) {
+    const size = sizes.get(change.newSha);
     if (size === undefined || !Number.isSafeInteger(size) || size < 0)
       return { kind: 'unavailable', reason: 'a changed file could not be read' };
     if (size > MAX_SIGNED_COMMIT_FILE_BYTES)
@@ -405,16 +654,30 @@ export async function collectFileChanges(input: {
         kind: 'unavailable',
         reason: 'the change set is too large for one signed commit request',
       };
-    const blob = await input.readBlob(change.newSha, size);
-    if (blob === undefined || blob.length !== size)
+  }
+
+  let blobs: Map<string, Buffer | undefined>;
+  if (input.readBlobs !== undefined) {
+    blobs = await input.readBlobs(uniqueShas);
+  } else if (input.readBlob !== undefined) {
+    blobs = new Map<string, Buffer | undefined>();
+    for (const sha of uniqueShas) {
+      const size = sizes.get(sha);
+      if (size === undefined) continue;
+      blobs.set(sha, await input.readBlob(sha, size));
+    }
+  } else {
+    return { kind: 'unavailable', reason: 'a changed file could not be read' };
+  }
+
+  const additions: FileAddition[] = [];
+  for (const change of pending) {
+    const size = sizes.get(change.newSha);
+    const blob = blobs.get(change.newSha);
+    if (size === undefined || blob === undefined || blob.length !== size)
       return { kind: 'unavailable', reason: 'a changed file could not be read' };
     additions.push({ path: change.path, contents: blob.toString('base64') });
   }
-  if (additions.length + deletions.length > MAX_SIGNED_COMMIT_FILES)
-    return {
-      kind: 'unavailable',
-      reason: 'the change set is too large for one signed commit request',
-    };
   return { kind: 'ok', additions, deletions };
 }
 
@@ -460,20 +723,35 @@ function mutationError(
 export async function publishSignedCommit(
   options: GitHubSignedCommitOptions
 ): Promise<GitHubSignedCommitOutcome> {
-  const { workspacePath, branch, trackingUpstream, env, signal, log } = options;
+  const { workspacePath, branch, upstream, env, signal, log } = options;
+  const {
+    workload,
+    configArgs: gitConfigArgs,
+    spawn: workloadSpawn,
+    env: hardenedEnv,
+  } = hardenedWorkloadGitOptions(env, options.workload);
+  const trackingUpstream = upstream !== undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
   const run = (args: string[], timeoutMs: number): Promise<ExecResult> =>
     git(args, {
       cwd: workspacePath,
-      ...(env === undefined ? {} : { env, inheritEnv: false }),
+      configArgs: gitConfigArgs,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+      env: hardenedEnv,
+      inheritEnv: false,
       timeoutMs,
       signal,
     });
   const local = (
     args: string[],
-    extra: Pick<GitOptions, 'maxOutputBytes'> = {}
+    extra: Pick<GitOptions, 'maxOutputBytes' | 'stdin'> = {}
   ): Promise<ExecResult> =>
-    immutableGit(workspacePath, args, { timeoutMs: GITHUB_LOCAL_TIMEOUT_MS, signal, ...extra });
+    immutableGit(workspacePath, args, {
+      timeoutMs: GITHUB_LOCAL_TIMEOUT_MS,
+      signal,
+      ...(workload === undefined ? {} : { workload }),
+      ...extra,
+    });
   const localOid = async (ref: string): Promise<string | undefined> => {
     const result = await local(['rev-parse', '--verify', ref]);
     const value = result.exitCode === 0 ? result.stdout.trim() : '';
@@ -484,23 +762,21 @@ export async function publishSignedCommit(
   let kiloOrg = false;
 
   try {
-    const remoteUrl = await run(['remote', 'get-url', 'origin'], GITHUB_LOCAL_TIMEOUT_MS);
-    if (remoteUrl.exitCode !== 0 || remoteUrl.terminationReason !== undefined)
-      return { kind: 'not_required' };
-    const repository = parseGitHubRepository(remoteUrl.stdout);
+    let remoteUrl = options.remoteUrl;
+    if (remoteUrl === undefined) {
+      const origin = await run(['remote', 'get-url', 'origin'], GITHUB_LOCAL_TIMEOUT_MS);
+      if (origin.exitCode !== 0 || origin.terminationReason !== undefined)
+        return { kind: 'not_required' };
+      remoteUrl = origin.stdout.trim();
+    }
+    const repository = parseGitHubRepository(remoteUrl);
     // Signed commits are required only in Kilo-Org; every other repository keeps
     // the local commit and the Git push without touching the API.
     if (repository === null || repository.owner.toLowerCase() !== 'kilo-org')
       return { kind: 'not_required' };
     kiloOrg = true;
-    if (trackingUpstream) {
-      const upstream = await run(
-        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
-        GITHUB_LOCAL_TIMEOUT_MS
-      );
-      if (upstream.exitCode !== 0 || !upstream.stdout.trim().startsWith('origin/'))
-        return unavailable('the branch tracks a remote other than origin');
-    }
+    if (upstream !== undefined && !upstream.startsWith('origin/'))
+      return unavailable('the branch tracks a remote other than origin');
     const token = await resolveToken(repository, env);
     if (token === undefined)
       return unavailable('no GitHub credential is available for the repository');
@@ -511,7 +787,7 @@ export async function publishSignedCommit(
     if (parent === undefined) return unavailable('the commit has no parent to append to');
 
     const lsRemote = await run(
-      ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`],
+      ['ls-remote', '--heads', remoteUrl, `refs/heads/${branch}`],
       GITHUB_NETWORK_TIMEOUT_MS
     );
     if (lsRemote.exitCode !== 0 || lsRemote.terminationReason !== undefined)
@@ -548,7 +824,7 @@ export async function publishSignedCommit(
       baseCommit = remoteTip;
       if (remoteTip !== parent) {
         const fetched = await run(
-          ['fetch', '--no-tags', 'origin', branch],
+          ['fetch', '--no-tags', remoteUrl, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
           GITHUB_NETWORK_TIMEOUT_MS
         );
         if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined)
@@ -558,27 +834,22 @@ export async function publishSignedCommit(
           expectedHeadOid = fetchedTip;
           baseCommit = fetchedTip;
         }
-        if (baseCommit === localHead) {
-          const localSync = await syncLocal({
-            run,
-            log,
-            branch,
-            trackingUpstream,
-            commitOid: baseCommit,
-            localHead,
-          });
-          return { kind: 'committed', commitOid: baseCommit, commitMessage: '', localSync };
+        let alreadyPublished = baseCommit === localHead;
+        if (!alreadyPublished) {
+          const localTree = await treeOf(localHead);
+          const remoteTree = await treeOf(baseCommit);
+          alreadyPublished = localTree !== undefined && localTree === remoteTree;
         }
-        const localTree = await treeOf(localHead);
-        const remoteTree = await treeOf(baseCommit);
-        if (localTree !== undefined && localTree === remoteTree) {
+        if (alreadyPublished) {
           const localSync = await syncLocal({
             run,
             log,
+            remoteUrl,
             branch,
             trackingUpstream,
             commitOid: baseCommit,
             localHead,
+            skipFetch: true,
           });
           return { kind: 'committed', commitOid: baseCommit, commitMessage: '', localSync };
         }
@@ -599,18 +870,11 @@ export async function publishSignedCommit(
     const changes = parseRawTreeDiff(diff.stdoutBytes);
     if (changes === null) return unavailable('the changed paths could not be read');
 
+    const blobReader = createBatchedGitBlobReader(local);
     const collected = await collectFileChanges({
       changes,
-      readSize: async sha => {
-        const result = await local(['cat-file', '-s', sha]);
-        const size = Number(result.stdout.trim());
-        return result.exitCode === 0 && Number.isSafeInteger(size) ? size : undefined;
-      },
-      readBlob: async (sha, size) => {
-        const result = await local(['cat-file', 'blob', sha], { maxOutputBytes: size + 1 });
-        if (result.exitCode !== 0 || result.stdoutTruncated === true) return undefined;
-        return result.stdoutBytes;
-      },
+      readSizes: shas => blobReader.readSizes(shas),
+      readBlobs: shas => blobReader.readBlobs(shas),
     });
     if (collected.kind === 'unavailable') return unavailable(collected.reason);
 
@@ -677,7 +941,9 @@ export async function publishSignedCommit(
           return unavailable(
             'the local history is not on the remote, so the branch cannot be created through the API'
           );
-        return failed(`GitHub could not create the branch: ${detail || `HTTP ${created.status}`}`);
+        return failed(`GitHub could not create the branch: ${detail || `HTTP ${created.status}`}`, {
+          unknown: isUncertainStatus(created.status),
+        });
       }
     }
 
@@ -691,17 +957,32 @@ export async function publishSignedCommit(
     if ('error' in mutation) return failed(mutation.error, { unknown: mutation.unknown });
     const parsed = CommitMutationSchema.safeParse(mutation.body);
     if (!parsed.success)
-      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`);
+      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
+        unknown: isUncertainStatus(mutation.status),
+      });
     const failure = mutationError(parsed.data, mutation.status);
     const oid = parsed.data.data?.createCommitOnBranch?.commit.oid;
-    if (mutation.status < 200 || mutation.status >= 300 || oid === undefined)
+    if (mutation.status < 200 || mutation.status >= 300) {
+      const uncertain = isUncertainStatus(mutation.status);
+      return failed(failure.reason, {
+        unknown: uncertain,
+        remoteBranchChanged: !uncertain && failure.stale,
+      });
+    }
+    if ((parsed.data.errors ?? []).length > 0)
       return failed(failure.reason, { remoteBranchChanged: failure.stale });
-    if (!FULL_COMMIT_HASH.test(oid)) return failed('GitHub returned an invalid commit object');
+    if (oid === undefined)
+      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
+        unknown: true,
+      });
+    if (!FULL_COMMIT_HASH.test(oid))
+      return failed('GitHub returned an invalid commit object', { unknown: true });
 
     log(`auto-commit: GitHub created signed commit ${oid}`);
     const localSync = await syncLocal({
       run,
       log,
+      remoteUrl,
       branch,
       trackingUpstream,
       commitOid: oid,
@@ -738,18 +1019,27 @@ function parseRemoteHead(stdout: string, branch: string): string | undefined {
 async function syncLocal(input: {
   run: (args: string[], timeoutMs: number) => Promise<ExecResult>;
   log: (message: string) => void;
+  remoteUrl: string;
   branch: string;
   trackingUpstream: boolean;
   commitOid: string;
   localHead: string;
+  skipFetch?: boolean;
 }): Promise<'synced' | 'deferred'> {
-  const fetched = await input.run(
-    ['fetch', '--no-tags', 'origin', input.branch],
-    GITHUB_NETWORK_TIMEOUT_MS
-  );
-  if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined) {
-    input.log('auto-commit: the published signed commit was not fetched locally');
-    return 'deferred';
+  if (input.skipFetch !== true) {
+    const fetched = await input.run(
+      [
+        'fetch',
+        '--no-tags',
+        input.remoteUrl,
+        `+refs/heads/${input.branch}:refs/remotes/origin/${input.branch}`,
+      ],
+      GITHUB_NETWORK_TIMEOUT_MS
+    );
+    if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined) {
+      input.log('auto-commit: the published signed commit was not fetched locally');
+      return 'deferred';
+    }
   }
   const updated = await input.run(
     [

@@ -1,4 +1,4 @@
-import { type Duration, Effect, type Layer, type Scope, Stream } from 'effect';
+import { type Duration, Effect, Exit, type Layer, type Scope, Stream } from 'effect';
 import { createAssert } from 'typia';
 import type { Effort, ModelUsage } from '../../core/model.js';
 import { openSession } from '../../core/run.js';
@@ -80,9 +80,10 @@ interface SubagentOptions {
   readonly wait?: boolean;
   /**
    * Told what one subagent cost and where its transcript is, once it has
-   * answered. This is the only thing that crosses back: a caller adding up what
-   * a conversation spent needs the subagent's counts, and the parent session
-   * cannot see them.
+   * finished: after it answers, or when its session fails or is interrupted.
+   * `answered` says which, and `said` is empty when it is false. This is the
+   * only thing that crosses back: a caller adding up what a conversation spent
+   * needs the subagent's counts, and the parent session cannot see them.
    */
   readonly onFinished?: (report: SubagentReport) => Effect.Effect<void>;
 }
@@ -92,7 +93,13 @@ interface SubagentReport {
   /** The subagent's own session, which is where its turns are stored. */
   readonly sessionId: string;
   readonly usage: ModelUsage;
+  /** The final answer, or empty if the subagent failed or was interrupted. */
   readonly said: string;
+  /**
+   * Whether the subagent produced that final answer, as opposed to failing or
+   * being interrupted. Always present on a report from this tool.
+   */
+  readonly answered?: boolean;
 }
 
 /** Everything a subagent session needs, less the scope the tool opens itself. */
@@ -149,7 +156,7 @@ const asked = (call: ToolCall): Effect.Effect<Asked, ToolFailure> =>
 const answering = (
   options: SubagentOptions,
   task: string
-): Effect.Effect<SubagentReport, unknown, SubagentContext | Scope.Scope> =>
+): Effect.Effect<string, unknown, SubagentContext | Scope.Scope> =>
   Effect.gen(function* () {
     const session = yield* openSession({
       system: options.system,
@@ -158,26 +165,37 @@ const answering = (
       ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
       ...(options.effort === undefined ? {} : { effort: options.effort }),
     });
-    const said = yield* Stream.runFold(
-      session.ask(task),
-      () => '',
-      (held: string, event) => {
-        if (event.kind === 'delta') {
-          return held + event.text;
+    const finished = options.onFinished;
+    return yield* Effect.onExit(
+      Stream.runFold(
+        session.ask(task),
+        () => '',
+        (held: string, event) => {
+          if (event.kind === 'delta') {
+            return held + event.text;
+          }
+          /* What the subagent said on the way to a tool is not its answer. A model
+             narrates before it calls something — "let me look" — and handing that
+             up would put the noise a subagent exists to absorb back into the
+             parent's transcript. The answer is what it said after its last call. */
+          return event.kind === 'done' && event.stop === 'tools' ? '' : held;
         }
-        /* What the subagent said on the way to a tool is not its answer. A model
-         narrates before it calls something — "let me look" — and handing that
-         up would put the noise a subagent exists to absorb back into the
-         parent's transcript. The answer is what it said after its last call. */
-        return event.kind === 'done' && event.stop === 'tools' ? '' : held;
-      }
+      ),
+      exit =>
+        finished === undefined
+          ? Effect.void
+          : Effect.uninterruptible(
+              Effect.flatMap(session.usage, usage =>
+                finished({
+                  sessionId: session.id,
+                  usage,
+                  said: Exit.isSuccess(exit) ? exit.value : '',
+                  answered: Exit.isSuccess(exit),
+                })
+              )
+            )
     );
-    return { sessionId: session.id, usage: yield* session.usage, said };
   });
-
-/** Tells whoever is counting, and hands the model the answer. */
-const finish = (options: SubagentOptions, report: SubagentReport): Effect.Effect<string> =>
-  Effect.as(options.onFinished?.(report) ?? Effect.void, report.said);
 
 /**
  * The tool, given what the subagent is and the layers it runs under.
@@ -210,8 +228,7 @@ const subagentTool = <E>(
       Effect.scoped(Effect.provide(answering(options, task), layers)).pipe(
         Effect.mapError(cause =>
           cause instanceof ToolFailure ? cause : new ToolFailure({ cause })
-        ),
-        Effect.flatMap(report => finish(options, report))
+        )
       )
     ),
 });

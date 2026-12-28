@@ -48,22 +48,41 @@ describe('resolveGatewayAnthropicUserProfile', () => {
       userProfileId: 'uprof_user',
       subject: { kind: 'user', userId: 'user-1' },
       create: true,
+      needsRepair: false,
     });
   });
 
-  it("uses the organization's profile and parent for organization traffic", async () => {
+  it("uses the root organization's profile for organization traffic and flags a stale copy", async () => {
     const parent = await createOrganization(`Parent ${randomUUID()}`);
     const child = await createOrganization(`Child ${randomUUID()}`);
     await db
       .update(organizations)
-      .set({ parent_organization_id: parent.id, anthropic_user_profile_id: 'uprof_parent' })
+      .set({ anthropic_user_profile_id: 'uprof_root' })
+      .where(eq(organizations.id, parent.id));
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id, anthropic_user_profile_id: 'uprof_stale' })
       .where(eq(organizations.id, child.id));
     expect(
       await resolveGatewayAnthropicUserProfile({ model: CLAUDE, user, organizationId: child.id })
     ).toEqual({
-      userProfileId: 'uprof_parent',
+      userProfileId: 'uprof_root',
       subject: { kind: 'organization', organizationId: child.id, rootOrganizationId: parent.id },
       create: true,
+      needsRepair: true,
+    });
+
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: 'uprof_root' })
+      .where(eq(organizations.id, child.id));
+    expect(
+      await resolveGatewayAnthropicUserProfile({ model: CLAUDE, user, organizationId: child.id })
+    ).toEqual({
+      userProfileId: 'uprof_root',
+      subject: { kind: 'organization', organizationId: child.id, rootOrganizationId: parent.id },
+      create: true,
+      needsRepair: false,
     });
   });
 });

@@ -10,12 +10,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { useCloudAgentSettings } from '@/hooks/useCloudAgentSettings';
 import {
-  useProfiles,
-  useCombinedProfiles,
+  useProfileMetadata,
+  useCombinedProfileMetadata,
   useProfileMutations,
   useCombinedProfileMutations,
   type ProfileOwnerType,
-  type ProfileSummaryWithOwner,
+  type ProfileMetadataWithOwner,
 } from '@/hooks/useCloudAgentProfiles';
 import { ProfileDetailPane } from './ProfileDetailPane';
 import { TRPCClientError } from '@trpc/client';
@@ -51,11 +51,11 @@ export function ProfilesManager({
       : permissionsQuery.data?.canManage === false
         ? 'Only organization owners and admins can create organization profiles.'
         : 'Checking organization permissions...';
-  const combinedQuery = useCombinedProfiles({
+  const combinedQuery = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: !!organizationId,
   });
-  const regularQuery = useProfiles({
+  const regularQuery = useProfileMetadata({
     organizationId: undefined,
     enabled: !organizationId,
   });
@@ -82,6 +82,7 @@ export function ProfilesManager({
   const [newProfileDescription, setNewProfileDescription] = useState('');
   const [savingNew, setSavingNew] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const newProfileButtonPermissionId = useId();
 
   const firstProfileId = profiles[0]?.id ?? null;
   useEffect(() => {
@@ -90,7 +91,7 @@ export function ProfilesManager({
     }
   }, [firstProfileId, selectedId, isCreating]);
 
-  const handleDelete = async (profile: ProfileSummaryWithOwner) => {
+  const handleDelete = async (profile: ProfileMetadataWithOwner) => {
     setDeletingId(profile.id);
     try {
       await mutations.deleteProfile.mutateAsync({
@@ -140,7 +141,7 @@ export function ProfilesManager({
     }
   };
 
-  const isEffectiveDefault = (profile: ProfileSummaryWithOwner) =>
+  const isEffectiveDefault = (profile: ProfileMetadataWithOwner) =>
     organizationId ? profile.id === effectiveDefaultId : profile.isDefault;
 
   return (
@@ -182,13 +183,26 @@ export function ProfilesManager({
 
         {/* New profile button */}
         <div className="border-t p-2">
+          {isCreationBlocked && organizationPermissionMessage && (
+            <p
+              id={newProfileButtonPermissionId}
+              className="text-muted-foreground mb-1.5 px-2 text-xs"
+            >
+              {organizationPermissionMessage}
+            </p>
+          )}
           <button
+            type="button"
+            disabled={isCreationBlocked}
+            aria-describedby={isCreationBlocked ? newProfileButtonPermissionId : undefined}
             className={cn(
               'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors',
               'text-muted-foreground hover:bg-accent hover:text-foreground',
-              isCreating && 'bg-accent text-foreground'
+              isCreating && 'bg-accent text-foreground',
+              isCreationBlocked && 'cursor-not-allowed opacity-50 hover:bg-transparent'
             )}
             onClick={() => {
+              if (isCreationBlocked) return;
               setIsCreating(true);
               setSelectedId(null);
               setNewProfileName('');
@@ -254,7 +268,7 @@ export function ProfilesManager({
 // -------------------------------------------------------------------
 
 type ProfileListItemProps = {
-  profile: ProfileSummaryWithOwner;
+  profile: ProfileMetadataWithOwner;
   isSelected: boolean;
   isEffectiveDefault: boolean;
   onSelect: () => void;

@@ -31,6 +31,8 @@ import { SessionPreviewActionPanel } from './session-preview-action-panel';
 import { SessionPreviewHeaderMeta } from './session-preview-header';
 import {
   closeSessionPreviewStore,
+  getSessionPreviewOpenEpoch,
+  getSessionPreviewSnapshot,
   releaseSessionPreviewStore,
   type SessionPreviewTarget,
   useSessionPreview,
@@ -40,6 +42,11 @@ import {
   type SessionPreviewTranscriptState,
 } from './session-preview-transcript';
 import { SESSION_TITLE_MAX_LENGTH } from './session-detail-rename-state';
+import {
+  liveRowActivityKey,
+  liveRowActivityRefetch,
+  liveRowPollInterval,
+} from './session-preview-polling';
 import { sessionTranscriptQueryOptions } from './session-transcript-page';
 import {
   buildSessionActionMenuItems,
@@ -51,8 +58,6 @@ const OPEN_DURATION_MS = 180;
 const CLOSE_DURATION_MS = 160;
 /** Vertical travel on the header strip that dismisses the preview. */
 const DRAG_DISMISS_THRESHOLD = 120;
-/** The live transcript and the DB row poll on the same cadence. */
-const LIVE_POLL_INTERVAL_MS = 2500;
 /** Card and panel gutter from the safe-area edges. */
 const EDGE_INSET = 12;
 /** The card never grows past this share of the window, so the panel stays on screen. */
@@ -102,16 +107,38 @@ function SessionPreviewContent({
     staleTime: SESSION_TRANSCRIPT_STALE_TIME_MS,
     // A failed read shows its error state; it is never retried without bound.
     retry: false,
-    ...(live ? { refetchInterval: LIVE_POLL_INTERVAL_MS } : {}),
+    // Hidden previews stop fetching; the transcript is refetched when the
+    // polled row is first observed or reports new activity (or the user retries
+    // explicitly).
+    enabled: visible,
+    refetchInterval: false,
+    refetchIntervalInBackground: false,
   });
   // The DB row carries the status and cost a live preview keeps updating. A
-  // non-live target polls nothing.
+  // non-live, hidden, or finished target polls nothing.
   const liveRowQuery = useQuery({
     ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
-    enabled: live,
-    ...(live ? { refetchInterval: LIVE_POLL_INTERVAL_MS } : {}),
+    enabled: live && visible,
+    refetchInterval: query => liveRowPollInterval({ live, visible, row: query.state.data }),
+    refetchIntervalInBackground: false,
   });
   const liveRow = live ? liveRowQuery.data : undefined;
+  const activityKey = liveRowActivityKey(liveRow);
+  const lastActivityKeyRef = useRef<string | null>(null);
+  const { refetch: refetchTranscript } = transcriptQuery;
+
+  useEffect(() => {
+    const decision = liveRowActivityRefetch({
+      previousKey: lastActivityKeyRef.current,
+      nextKey: activityKey,
+      live,
+      visible,
+    });
+    lastActivityKeyRef.current = decision.nextKey;
+    if (decision.refetch) {
+      void refetchTranscript();
+    }
+  }, [activityKey, live, visible, refetchTranscript]);
 
   // The paged read returns the same `StoredMessage` rows the full snapshot did.
   const messages = transcriptQuery.data ?? EMPTY_MESSAGES;
@@ -136,6 +163,11 @@ function SessionPreviewContent({
   const [renameVisible, setRenameVisible] = useState(false);
   const renameVisibleRef = useRef(false);
   const closeCompletedRef = useRef(false);
+  // Only an explicit dismissal returns focus to the invoking row. Capture the
+  // callback with the open epoch at dismissal so a preview opened before the
+  // deferred task runs keeps focus instead of having it pulled back underneath
+  // it.
+  const restoreFocusRef = useRef<{ focus: () => void; epoch: number } | null>(null);
   const { confirmDelete, deleteDialog } = useSessionDeleteConfirm();
   // The delete confirm is a native `Modal`: it stays on screen after the
   // preview's exit animation, so the release waits for it the same way it
@@ -143,6 +175,26 @@ function SessionPreviewContent({
   // because the animation callback runs outside React.
   const deleteDialogOpenRef = useRef(false);
   deleteDialogOpenRef.current = deleteDialog !== null;
+
+  const releasePreview = useCallback(() => {
+    const restoreFocus = restoreFocusRef.current;
+    restoreFocusRef.current = null;
+    releaseSessionPreviewStore();
+    if (!restoreFocus) {
+      return;
+    }
+    // Defer one task so the overlay has unmounted and the root modal veil has
+    // lifted before focus returns to the row underneath it.
+    setTimeout(() => {
+      if (getSessionPreviewOpenEpoch() !== restoreFocus.epoch) {
+        return;
+      }
+      if (getSessionPreviewSnapshot().target !== null) {
+        return;
+      }
+      restoreFocus.focus();
+    }, 0);
+  }, []);
 
   const releaseAfterClose = useCallback(() => {
     closeCompletedRef.current = true;
@@ -152,8 +204,8 @@ function SessionPreviewContent({
       // instead.
       return;
     }
-    releaseSessionPreviewStore();
-  }, []);
+    releasePreview();
+  }, [releasePreview]);
 
   // The delete confirm can outlive the preview's exit animation; once it
   // closes, the deferred release runs.
@@ -162,17 +214,30 @@ function SessionPreviewContent({
       return;
     }
     if (closeCompletedRef.current && !renameVisibleRef.current) {
-      releaseSessionPreviewStore();
+      releasePreview();
     }
-  }, [deleteDialog]);
+  }, [deleteDialog, releasePreview]);
 
-  const closePreview = useCallback(closeSessionPreviewStore, []);
+  const closePreview = useCallback(() => {
+    // A menu action takes over from any dismissal already in flight (the menu
+    // rows stay pressable during the exit animation), so cancel a pending focus
+    // restore instead of pulling focus back after navigation.
+    restoreFocusRef.current = null;
+    closeSessionPreviewStore();
+  }, []);
+  const dismissPreview = useCallback(() => {
+    restoreFocusRef.current = target.restoreFocus
+      ? { focus: target.restoreFocus, epoch: getSessionPreviewOpenEpoch() }
+      : null;
+    closeSessionPreviewStore();
+  }, [target.restoreFocus]);
 
   // One prop drives both directions: `visible` starts true (open) and flips
   // false (close). The target stays mounted until the exit animation reports
   // back, which is what lets the card animate out before it is released.
   useEffect(() => {
     if (visible) {
+      restoreFocusRef.current = null;
       progress.value = withTiming(1, { duration: OPEN_DURATION_MS });
       return;
     }
@@ -216,13 +281,13 @@ function SessionPreviewContent({
       return undefined;
     }
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      closePreview();
+      dismissPreview();
       return true;
     });
     return () => {
       subscription.remove();
     };
-  }, [visible, closePreview]);
+  }, [visible, dismissPreview]);
 
   const handleRename = useCallback(() => {
     if (!target.onRename) {
@@ -245,9 +310,9 @@ function SessionPreviewContent({
     renameVisibleRef.current = false;
     setRenameVisible(false);
     if (closeCompletedRef.current) {
-      releaseSessionPreviewStore();
+      releasePreview();
     }
-  }, []);
+  }, [releasePreview]);
 
   const { onOpen, onCopySessionId, onViewPr, onRename, onExit, onDelete } = target;
   // One source for the panel's rows: the same builder the action sheet uses, so
@@ -278,7 +343,7 @@ function SessionPreviewContent({
     .onEnd(() => {
       if (Math.abs(dragY.value) > DRAG_DISMISS_THRESHOLD) {
         dragY.value = withTiming(0);
-        scheduleOnRN(closePreview);
+        scheduleOnRN(dismissPreview);
         return;
       }
       dragY.value = withTiming(0);
@@ -342,7 +407,7 @@ function SessionPreviewContent({
           className="flex-1"
           accessibilityRole="button"
           accessibilityLabel={t('common.close')}
-          onPress={closePreview}
+          onPress={dismissPreview}
         />
         <View
           accessibilityViewIsModal
@@ -379,7 +444,7 @@ function SessionPreviewContent({
               closePreview();
               item.run();
             }}
-            onCancel={closePreview}
+            onCancel={dismissPreview}
           />
         </View>
       </Animated.View>

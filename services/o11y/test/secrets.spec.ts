@@ -3,7 +3,11 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
-import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import {
+  WORKER_SECRET_CONTRACTS,
+  type BundleRequest,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryContainerAllocations } from '../src/alerting/container-allocations';
 import { sendAlertNotification, type SloAlertPayload } from '../src/alerting/notify';
@@ -14,11 +18,10 @@ import { readO11yAnalyticsToken, readO11ySecret, type O11ySecretName } from '../
 
 const ETAG = '"0123456789abcdef"';
 const CONTAINERS_TOKEN = 'O11Y_CF_CONTAINERS_API_TOKEN';
+const QUEUE_ID = 'b'.repeat(32);
 const SECRET_NAMES: readonly O11ySecretName[] = [
-  'CF_ANALYTICS_ENGINE_TOKEN',
-  'O11Y_SLACK_WEBHOOK_PAGE',
-  'O11Y_SLACK_WEBHOOK_TICKET',
-  'O11Y_CF_CONTAINERS_API_TOKEN',
+  ...WORKER_SECRET_CONTRACTS.o11y.baseSecrets,
+  ...WORKER_SECRET_CONTRACTS.o11y.productionSecrets,
 ];
 
 function storeSecret(value: string, reads: string[], name: string): SecretsStoreSecret {
@@ -73,7 +76,10 @@ describe('readO11ySecret', () => {
     });
     const { binding, requests } = stsBinding(bundle({ [CONTAINERS_TOKEN]: 'bundle-token' }));
 
-    const resolved = await readO11ySecret({ ...env, STS: binding }, CONTAINERS_TOKEN);
+    const resolved = await readO11ySecret(
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', ...env, STS: binding },
+      CONTAINERS_TOKEN
+    );
 
     expect(resolved).toBe('bundle-token');
     expect(reads).toEqual([]);
@@ -84,21 +90,33 @@ describe('readO11ySecret', () => {
     const { binding } = stsBinding(
       bundle({ CF_ANALYTICS_ENGINE_TOKEN: 'canonical', O11Y_CF_AE_API_TOKEN: 'local-only' })
     );
-    expect(await readO11yAnalyticsToken({ STS: binding })).toBe('canonical');
+    expect(
+      await readO11yAnalyticsToken({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: binding,
+      })
+    ).toBe('canonical');
   });
 
   it('keeps the existing isolated broker analytics grant in the local profile', async () => {
     const { binding } = stsBinding(bundle({ O11Y_CF_AE_API_TOKEN: 'local-only' }));
-    expect(await readO11yAnalyticsToken({ STS: binding, O11Y_ENVIRONMENT: 'local' })).toBe(
-      'local-only'
-    );
+    expect(
+      await readO11yAnalyticsToken({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: binding,
+        O11Y_ENVIRONMENT: 'local',
+      })
+    ).toBe('local-only');
   });
 
   it('reuses one bundle across reads and env objects in an isolate', async () => {
     const { binding, requests } = stsBinding(
       bundle({ [CONTAINERS_TOKEN]: 'bundle-token', CF_ANALYTICS_ENGINE_TOKEN: 'bundle-ae' })
     );
-    const env = { STS: binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: binding,
+    };
 
     expect(await readO11ySecret(env, CONTAINERS_TOKEN)).toBe('bundle-token');
     expect(await readO11ySecret(env, 'CF_ANALYTICS_ENGINE_TOKEN')).toBe('bundle-ae');
@@ -107,9 +125,10 @@ describe('readO11ySecret', () => {
 
   it('surfaces a non-retryable failure for a granted name the manager does not hold', async () => {
     const { binding } = stsBinding(bundle({}, [CONTAINERS_TOKEN]));
-    const error = await readO11ySecret({ STS: binding }, CONTAINERS_TOKEN).catch(
-      (err: unknown) => err
-    );
+    const error = await readO11ySecret(
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: binding },
+      CONTAINERS_TOKEN
+    ).catch((err: unknown) => err);
 
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'missing', retryable: false });
@@ -117,9 +136,12 @@ describe('readO11ySecret', () => {
 
   it('reports an empty bundle value with the secret name', async () => {
     const { binding } = stsBinding(bundle({ [CONTAINERS_TOKEN]: '' }));
-    await expect(readO11ySecret({ STS: binding }, CONTAINERS_TOKEN)).rejects.toThrow(
-      `${CONTAINERS_TOKEN} secret is not configured`
-    );
+    await expect(
+      readO11ySecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: binding },
+        CONTAINERS_TOKEN
+      )
+    ).rejects.toThrow(`${CONTAINERS_TOKEN} secret is not configured`);
   });
 });
 
@@ -143,6 +165,7 @@ describe('every o11y secret read site over the STS source', () => {
       )
     );
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...store,
       STS: binding,
       O11Y_CF_ACCOUNT_ID: 'account',
@@ -248,7 +271,10 @@ describe('every o11y secret read site over the STS source', () => {
       'container allocations',
       (env: Env, fetchFn: typeof fetch) => queryContainerAllocations(env, fetchFn),
     ],
-    ['queue backlog', (env: Env, fetchFn: typeof fetch) => queryQueueBacklog(env, fetchFn)],
+    [
+      'queue backlog',
+      (env: Env, fetchFn: typeof fetch) => queryQueueBacklog(env, fetchFn, QUEUE_ID),
+    ],
     [
       'queue lookup',
       (env: Env, fetchFn: typeof fetch) => resolveQueueId(env, fetchFn, 'kilo-alerts'),
@@ -271,7 +297,7 @@ describe('every o11y secret read site over the STS source', () => {
     [
       'queue backlog',
       (env: Env, fetchFn: typeof fetch, ctx: SecretsExecutionContext) =>
-        queryQueueBacklog(env, fetchFn, undefined, ctx),
+        queryQueueBacklog(env, fetchFn, QUEUE_ID, ctx),
     ],
     [
       'queue lookup',

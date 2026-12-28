@@ -10,6 +10,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main]
   events: [push]
 secrets: []

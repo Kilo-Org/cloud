@@ -48,7 +48,9 @@ export function MotionProvider({ children }: Readonly<{ children: ReactNode }>) 
 /** Read the shared policy, or the system setting before the provider mounts. */
 export function useMotionPolicy(): MotionPolicy {
   const policy = useProvidedMotionPolicy();
-  const systemReducedMotion = useReducedMotion();
+  // Providers are fixed ancestors, so a consumer never gains or loses one.
+  // oxlint-disable-next-line react/rules-of-hooks -- provider presence is fixed per consumer
+  const systemReducedMotion = policy === null ? useReducedMotion() : false;
   return policy ?? { scrollAnimated: !systemReducedMotion, reducedMotion: systemReducedMotion };
 }
 

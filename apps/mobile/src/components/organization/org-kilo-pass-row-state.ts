@@ -1,3 +1,13 @@
+import {
+  classifyKiloPassOrgProcessingCondition,
+  KILO_PASS_TIER_CONFIG,
+  type KiloPassOrgAgreementState,
+  type KiloPassOrgConditionKind,
+  type KiloPassOrgProcessingCondition,
+  type KiloPassOrgSummaryState,
+  type KiloPassTier,
+  type KiloPassTierValue,
+} from '@kilocode/app-shared/commerce';
 import { i18n } from '@/i18n';
 import { formatDate, formatNumber, formatPrefixedUsd } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
@@ -9,28 +19,18 @@ import { parseTimestamp } from '@/lib/utils';
  * tRPC/RN imports and testable in a node environment. The screen passes the
  * real tRPC result; structural typing keeps the two in lockstep.
  */
+/**
+ * Summary states the shared contract does not name. The row renders them as
+ * before so a payload carrying one does not fall through to "Not subscribed".
+ */
+type LegacyOrgKiloPassSummaryState = 'requires_action' | 'activating';
+
 export type OrgKiloPassSummary = {
-  state:
-    | 'unavailable'
-    | 'pending_payment'
-    | 'requires_action'
-    | 'activating'
-    | 'active'
-    | 'cancel_at_period_end'
-    | 'ended'
-    | 'blocked'
-    | 'failed';
-  commercialState: 'pending_payment' | 'active' | 'cancel_at_period_end' | 'ended' | null;
-  processingCondition:
-    | 'ready'
-    | 'manual'
-    | 'blocked'
-    | 'overallocated'
-    | 'failed'
-    | 'suspended_for_review'
-    | null;
+  state: KiloPassOrgSummaryState | LegacyOrgKiloPassSummaryState;
+  commercialState: KiloPassOrgAgreementState | null;
+  processingCondition: KiloPassOrgProcessingCondition | null;
   agreement: {
-    tier: 'tier_19' | 'tier_49' | 'tier_199';
+    tier: KiloPassTierValue;
     paidSeatCount: number;
     planVersion: number;
     paidThrough: string | null;
@@ -68,8 +68,6 @@ export type OrgKiloPassRowState = {
   loading: boolean;
 };
 
-const TIER_PRICES = { tier_19: 19, tier_49: 49, tier_199: 199 } as const;
-
 function paidSeatsLabel(count: number): string {
   return i18n.t('organization.kiloPass.paidSeat', {
     count,
@@ -78,10 +76,14 @@ function paidSeatsLabel(count: number): string {
 }
 
 function activeSubtitle(agreement: NonNullable<OrgKiloPassSummary['agreement']>): string {
-  const tierPrice = formatPrefixedUsd(TIER_PRICES[agreement.tier], i18n.language, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  });
+  const tierPrice = formatPrefixedUsd(
+    KILO_PASS_TIER_CONFIG[agreement.tier as KiloPassTier].monthlyPriceUsd,
+    i18n.language,
+    {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    }
+  );
   return `${tierPrice} · ${paidSeatsLabel(agreement.paidSeatCount)}`;
 }
 
@@ -126,22 +128,18 @@ function held(subtitle: string): OrgKiloPassRowState {
 function conditionRow(
   condition: OrgKiloPassSummary['processingCondition']
 ): OrgKiloPassRowState | null {
-  if (condition === 'suspended_for_review') {
-    return settled(i18n.t('organization.kiloPass.paymentNeedsAttention'), true);
+  const kind = classifyKiloPassOrgProcessingCondition(condition);
+  if (kind == null) {
+    return null;
   }
-  if (condition === 'manual') {
-    return settled(i18n.t('organization.kiloPass.processingNeedsReview'), true);
-  }
-  if (condition === 'blocked') {
-    return settled(i18n.t('organization.kiloPass.processingBlocked'), true);
-  }
-  if (condition === 'overallocated') {
-    return settled(i18n.t('organization.kiloPass.overallocated'), true);
-  }
-  if (condition === 'failed') {
-    return settled(i18n.t('organization.kiloPass.creditProcessingDelayed'), true);
-  }
-  return null;
+  const subtitles = {
+    payment_review: i18n.t('organization.kiloPass.paymentNeedsAttention'),
+    manual: i18n.t('organization.kiloPass.processingNeedsReview'),
+    blocked: i18n.t('organization.kiloPass.processingBlocked'),
+    overallocated: i18n.t('organization.kiloPass.overallocated'),
+    failed: i18n.t('organization.kiloPass.creditProcessingDelayed'),
+  } satisfies Record<KiloPassOrgConditionKind, string>;
+  return settled(subtitles[kind], true);
 }
 
 export function getOrgKiloPassRowState(params: {

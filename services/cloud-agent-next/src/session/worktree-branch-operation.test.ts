@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
 import { worktreeChangesContext } from '../sandbox-session/worktree-changes.js';
 import {
+  adoptWorktreeBaseTRPCCode,
   matchesExpectedWorktree,
   nextRepositoryBase,
   withRepositoryBase,
+  worktreeBranchOperationTRPCCode,
+  type AdoptWorktreeBaseErrorCode,
+  type WorktreeBranchOperationErrorCode,
 } from './worktree-branch-operation.js';
 
 const current = { baseBranch: 'feat/parent', baseSha: 'a'.repeat(40) };
@@ -85,6 +89,25 @@ describe('withRepositoryBase', () => {
     // Adoption is idempotent, and the un-adopted sibling keeps its old base.
     expect(withRepositoryBase(adopted, { baseBranch: 'main', baseSha: newSha })).toEqual(adopted);
     expect(s1.repository).toMatchObject({ baseBranch: 'feat/old' });
+  });
+});
+
+describe('worktree operation error code mapping', () => {
+  it.each<[WorktreeBranchOperationErrorCode, string]>([
+    ['not_a_worktree_session', 'BAD_REQUEST'],
+    ['sandbox_not_ready', 'SERVICE_UNAVAILABLE'],
+    ['operation_outcome_unknown', 'INTERNAL_SERVER_ERROR'],
+    ['operation_failed', 'INTERNAL_SERVER_ERROR'],
+    ['invalid_result', 'INTERNAL_SERVER_ERROR'],
+  ])('maps branch operation failure code %s to %s', (code, expected) => {
+    expect(worktreeBranchOperationTRPCCode(code)).toBe(expected);
+  });
+
+  it.each<[AdoptWorktreeBaseErrorCode, string]>([
+    ['worktree_mismatch', 'BAD_REQUEST'],
+    ['invalid_metadata', 'INTERNAL_SERVER_ERROR'],
+  ])('maps base adoption failure code %s to %s', (code, expected) => {
+    expect(adoptWorktreeBaseTRPCCode(code)).toBe(expected);
   });
 });
 

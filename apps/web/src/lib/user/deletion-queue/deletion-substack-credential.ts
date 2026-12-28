@@ -3,7 +3,6 @@ import { kilocode_users, user_deletion_provider_credentials } from '@kilocode/db
 import { UserDeletionProviderScope } from '@kilocode/db/schema-types';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { USER_DELETION_DEFAULT_SUBSTACK_PUBLICATION_URL } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   decryptDeletionCredential,
   DeletionCryptoError,
@@ -13,6 +12,7 @@ import {
   applyResponseCookies,
   isSubstackReauthRequired,
   reauthenticateSubstackSession,
+  resolvePublicationBaseUrl,
   type SubstackReauthFailure,
 } from '@/lib/user/deletion-queue/substack-session';
 import { normalizeTotpSecret } from '@/lib/user/deletion-queue/substack-totp';
@@ -88,10 +88,7 @@ export function serializeSubstackCredential(credential: ParsedSubstackCredential
 }
 
 export function getSubstackPublicationUrl(): string {
-  return (
-    getEnvVariable('SUBSTACK_PUBLICATION_URL').trim().replace(/\/$/, '') ||
-    USER_DELETION_DEFAULT_SUBSTACK_PUBLICATION_URL
-  );
+  return resolvePublicationBaseUrl(getEnvVariable('SUBSTACK_PUBLICATION_URL'));
 }
 
 export async function testSubstackCredentialMaterial(
@@ -320,7 +317,16 @@ async function runSubstackCredentialTest(credential: ParsedSubstackCredential): 
   cookie: string;
   cookieChanged: boolean;
 }> {
-  const publication = getSubstackPublicationUrl();
+  let publication: string;
+  try {
+    publication = getSubstackPublicationUrl();
+  } catch {
+    return {
+      result: { status: 'error', errorCode: 'substack_publication_invalid' },
+      cookie: credential.cookie,
+      cookieChanged: false,
+    };
+  }
   const profile = await testSubstackProfile(publication, credential);
   return {
     result: profile.result,

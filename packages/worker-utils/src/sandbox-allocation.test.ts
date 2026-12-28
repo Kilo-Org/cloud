@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
   CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE,
+  CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION,
   CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   allocationSupportsMultiRepository,
   getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
-  getSandboxAllocationResources,
   getSandboxAllocationRequest,
   getSandboxAllocation,
   sandboxAllocationInputSchema,
@@ -21,11 +21,24 @@ import {
   sandboxAllocationSchema,
   sandboxDestinationSchema,
   sandboxSelectionCapabilitiesSchema,
-  vercelSandboxResourcesSchema,
 } from './sandbox-allocation.js';
 
 describe('sandbox allocation contract', () => {
-  it.each(['isolated-standard', 'cloudflare-single', 'cloudflare-shared'] as const)(
+  it('provisions setup sessions on the standard-4 allocation', () => {
+    expect(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION).toBe('cloudflare-containers-standard-4');
+    expect(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION).instanceType).toBe(
+      'standard-4'
+    );
+    expect(SELECTABLE_SANDBOX_ALLOCATIONS).toContain(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION);
+    expect(isSelectableSandboxAllocation(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION)).toBe(true);
+  });
+  it.each([
+    'isolated-standard',
+    'cloudflare-single',
+    'cloudflare-shared',
+    'vercel-small',
+    'vercel-large',
+  ] as const)(
     'keeps retired %s out of the available allocations even for an enabled owner',
     allocation => {
       expect(isSandboxAllocationAvailable({ enabled: true, options: [] }, allocation)).toBe(false);
@@ -61,14 +74,12 @@ describe('sandbox allocation contract', () => {
       isSandboxAllocationAvailable(
         {
           enabled: true,
-          options: [{ allocation: getSandboxAllocationRequest('vercel-small'), ...reasons }],
+          options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g'), ...reasons }],
         },
-        'vercel-small'
+        'aws-ec2-4g'
       )
     ).toBe(expected);
-    expect(isSandboxAllocationAvailable({ enabled: true, options: [] }, 'vercel-small')).toBe(
-      false
-    );
+    expect(isSandboxAllocationAvailable({ enabled: true, options: [] }, 'aws-ec2-4g')).toBe(false);
   });
 
   it.each(sandboxAllocationSchema.options)(
@@ -81,7 +92,7 @@ describe('sandbox allocation contract', () => {
     }
   );
 
-  it('accepts only BYOC Vercel and maps its selected size to the runtime allocation', () => {
+  it('decodes a stored BYOC Vercel request but never selects it', () => {
     const request = { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' } as const;
     expect(sandboxAllocationRequestSchema.parse(request)).toEqual(
       getSandboxAllocationRequest('vercel-small')
@@ -93,7 +104,7 @@ describe('sandbox allocation contract', () => {
         provider: { id: 'vercel', account: 'kilo' },
       }).success
     ).toBe(false);
-    expect(selectableSandboxAllocationInputSchema.parse(request)).toEqual(request);
+    expect(selectableSandboxAllocationInputSchema.safeParse(request).success).toBe(false);
   });
 
   it.each([
@@ -122,11 +133,11 @@ describe('sandbox allocation contract', () => {
   it('reads legacy capabilities as structured choices without inventing a default', () => {
     const capabilities = sandboxSelectionCapabilitiesSchema.parse({
       enabled: true,
-      options: [{ allocation: 'vercel-small', available: true }],
+      options: [{ allocation: 'aws-ec2-4g', available: true }],
     });
     expect(capabilities).toEqual({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
     });
   });
 
@@ -142,30 +153,6 @@ describe('sandbox allocation contract', () => {
       });
       expect(capabilities.defaultDestination).toEqual(defaultDestination);
     }
-  });
-
-  it.each([
-    ['vercel-small', { vcpus: 2, memory: 4096 }],
-    ['vercel-large', { vcpus: 4, memory: 8192 }],
-    ['cloudflare-single', undefined],
-    ['cloudflare-shared', undefined],
-    ['cloudflare-containers-standard-3', undefined],
-    ['cloudflare-containers-standard-4', undefined],
-    ['isolated-standard', undefined],
-    [undefined, undefined],
-  ] as const)('maps %s to fixed provider resources', (preset, resources) => {
-    expect(getSandboxAllocationResources(preset)).toEqual(resources);
-    if (resources) expect(vercelSandboxResourcesSchema.parse(resources)).toEqual(resources);
-  });
-
-  it.each([
-    { vcpus: 2, memory: 8192 },
-    { vcpus: 4, memory: 4096 },
-    { vcpus: 1, memory: 2048 },
-    { vcpus: 2, memory: 4096, disk: 20 },
-    { vcpus: '2', memory: 4096 },
-  ])('rejects unsupported resource pairs %j', resources => {
-    expect(vercelSandboxResourcesSchema.safeParse(resources).success).toBe(false);
   });
 
   it.each([
@@ -261,19 +248,26 @@ describe('sandbox allocation contract', () => {
     expect(sandboxDestinationSchema.safeParse(allocation).success).toBe(false);
   });
 
-  it.each(['isolated-standard', 'cloudflare-single', 'cloudflare-shared'] as const)(
+  it.each([
+    'isolated-standard',
+    'cloudflare-single',
+    'cloudflare-shared',
+    'vercel-small',
+    'vercel-large',
+  ] as const)(
     'keeps retired %s decodable in persisted fields but out of the selectable set',
     allocation => {
       expect(sandboxAllocationSchema.safeParse(allocation).success).toBe(true);
       expect(isSelectableSandboxAllocation(allocation)).toBe(false);
       expect(SELECTABLE_SANDBOX_ALLOCATIONS).not.toContain(allocation);
       expect(selectableSandboxAllocationInputSchema.safeParse(allocation).success).toBe(false);
+      // An older Worker can still offer it: the option is dropped, the response still parses.
       expect(
-        sandboxSelectionCapabilitiesSchema.safeParse({
+        sandboxSelectionCapabilitiesSchema.parse({
           enabled: true,
-          options: [{ allocation }],
-        }).success
-      ).toBe(false);
+          options: [{ allocation }, { allocation: 'aws-ec2-4g' }],
+        }).options
+      ).toEqual([{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }]);
     }
   );
 
@@ -281,8 +275,6 @@ describe('sandbox allocation contract', () => {
     expect(SELECTABLE_SANDBOX_ALLOCATIONS).toEqual([
       'cloudflare-containers-standard-3',
       'cloudflare-containers-standard-4',
-      'vercel-small',
-      'vercel-large',
       'aws-ec2-4g',
       'aws-ec2-8g',
       'aws-ec2-8g-4vcpu',
@@ -290,9 +282,7 @@ describe('sandbox allocation contract', () => {
     ]);
     for (const allocation of SELECTABLE_SANDBOX_ALLOCATIONS) {
       expect(sandboxAllocationSchema.safeParse(allocation).success).toBe(true);
-      expect(getSandboxAllocationProvider(allocation)).toMatch(
-        /^(cloudflare-containers|vercel|aws-ec2)$/
-      );
+      expect(getSandboxAllocationProvider(allocation)).toMatch(/^(cloudflare-containers|aws-ec2)$/);
     }
   });
 
@@ -311,7 +301,7 @@ describe('sandbox allocation contract', () => {
     expect(
       sandboxSelectionCapabilitiesSchema.safeParse({
         enabled: false,
-        options: [{ allocation: 'vercel-small' }],
+        options: [{ allocation: 'aws-ec2-4g' }],
       }).success
     ).toBe(false);
   });

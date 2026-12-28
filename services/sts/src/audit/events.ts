@@ -2,6 +2,8 @@ import {
   AuditEventSchema,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
+  auditProducerStreamPrefix,
+  stsSource,
   type AuditEvent,
   type DbMigrationLeaseTarget,
   type SecretName,
@@ -10,14 +12,18 @@ import {
 } from '@kilocode/sts-contracts';
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { BuildAttribution } from '../env';
+import { formatSharedRefSource, UNKNOWN_SECRET_SOURCE, type SecretSource } from '../types';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
 import {
   denialOperation,
+  withDenialKind,
   type BundleDenial,
-  type Denial,
   type DbMigrationLeaseDenial,
+  type Denial,
+  type DenialByKind,
+  type DenialKind,
   type DeployTokenDenial,
   type GithubAppTokenDenial,
   type TokenDenial,
@@ -38,8 +44,35 @@ function runAttributes(run: GithubRun | null): Record<string, string> {
   };
 }
 
-export function stsSource(environment: StsEnvironment): string {
-  return `kilo:sts:${environment}`;
+export { stsSource };
+
+/** The audit event type of one delivered bundle, shared by producers and delete-gate queries. */
+export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
+
+/** The canonical `sts:<environment>:bundle:` prefix shared by bundle stream names and delete-gate queries. */
+export function bundleAuditStreamPrefix(environment: StsEnvironment): string {
+  return `${auditProducerStreamPrefix('sts', environment)}bundle:`;
+}
+
+/** The canonical audit stream name of one workload's bundle deliveries. */
+export function bundleAuditStream(environment: StsEnvironment, workload: string): string {
+  return `${bundleAuditStreamPrefix(environment)}${workload}`;
+}
+
+/** The audit `sources[i]` entry for one delivered secret's provenance. */
+export function bundleDeliveredSource(secret: {
+  source?: SecretSource;
+  sharedTarget?: SecretName;
+}): string {
+  return secret.sharedTarget === undefined
+    ? (secret.source ?? UNKNOWN_SECRET_SOURCE)
+    : formatSharedRefSource(secret.sharedTarget);
+}
+
+const validatedAuditEvents = new WeakSet<AuditEvent>();
+
+export function isValidatedAuditEvent(event: AuditEvent): boolean {
+  return validatedAuditEvents.has(event);
 }
 
 /** One CloudEvents 1.0 envelope around an OCSF payload; `time` overrides the append time. */
@@ -49,7 +82,7 @@ function stsEvent(
   data: AuditEvent['data'],
   time = new Date()
 ): AuditEvent {
-  return AuditEventSchema.parse({
+  const event = AuditEventSchema.parse({
     specversion: '1.0',
     id: crypto.randomUUID(),
     source: stsSource(environment),
@@ -58,24 +91,72 @@ function stsEvent(
     datacontenttype: 'application/json',
     data,
   });
+  validatedAuditEvents.add(event);
+  return event;
 }
 
-export function bundleDeliveredEvent(input: {
+/** One secret as a delivery audit row names it: name and version, never the value. */
+export type BundleDeliveredSecret = {
+  name: SecretName;
+  version: number;
+  source?: SecretSource;
+  sharedTarget?: SecretName;
+};
+
+/** The encoded `bundle.delivered` secret attributes, shared by the event and its key projection. */
+export type BundleDeliveredSecretAttributes = {
+  readonly secretCount: number;
+  readonly secrets: readonly string[];
+  readonly sources: readonly string[];
+};
+
+/** Pre-encodes delivered secrets once into the audit attributes `bundle.delivered` carries. */
+export function encodeBundleDeliveredSecretAttributes(
+  secrets: readonly BundleDeliveredSecret[]
+): BundleDeliveredSecretAttributes {
+  return Object.freeze({
+    secretCount: secrets.length,
+    secrets: Object.freeze(secrets.map(secret => `${secret.name}:${secret.version}`)),
+    sources: Object.freeze(secrets.map(bundleDeliveredSource)),
+  });
+}
+
+const bundleDeliveredSecretAttributesByEvent = new WeakMap<
+  AuditEvent,
+  BundleDeliveredSecretAttributes
+>();
+
+/** The encoded secret attributes a `bundle.delivered` event was built from, when produced here. */
+export function bundleDeliveredSecretAttributesOf(
+  event: AuditEvent
+): BundleDeliveredSecretAttributes | undefined {
+  return bundleDeliveredSecretAttributesByEvent.get(event);
+}
+
+export type BundleDeliveredEventInput = {
   environment: StsEnvironment;
   workload: WorkloadName;
   etag: string;
   stale: boolean;
-  secrets: {
-    name: SecretName;
-    version: number;
-    source?: 'own' | 'shared';
-    sharedTarget?: SecretName;
-  }[];
   missing: SecretName[];
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
-}): AuditEvent {
-  return stsEvent(input.environment, 'ai.kilo.sts.bundle.delivered', {
+} & (
+  | {
+      /** Attributes pre-encoded once by `encodeBundleDeliveredSecretAttributes`. */
+      encodedSecrets: BundleDeliveredSecretAttributes;
+    }
+  | {
+      secrets: readonly BundleDeliveredSecret[];
+    }
+);
+
+export function bundleDeliveredEvent(input: BundleDeliveredEventInput): AuditEvent {
+  const encodedSecrets =
+    'encodedSecrets' in input
+      ? input.encodedSecrets
+      : encodeBundleDeliveredSecretAttributes(input.secrets);
+  const event = stsEvent(input.environment, BUNDLE_DELIVERED_EVENT_TYPE, {
     classUid: OCSF_CLASS.apiActivity,
     activityId: OCSF_API_ACTIVITY.read,
     outcome: 'success',
@@ -85,17 +166,15 @@ export function bundleDeliveredEvent(input: {
       environment: input.environment,
       etag: input.etag,
       stale: input.stale,
-      secretCount: input.secrets.length,
-      secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
+      secretCount: encodedSecrets.secretCount,
+      secrets: [...encodedSecrets.secrets],
       missing: [...input.missing],
-      sources: input.secrets.map(secret =>
-        secret.sharedTarget === undefined
-          ? (secret.source ?? 'unknown')
-          : `ref:/shared/${secret.sharedTarget}`
-      ),
+      sources: [...encodedSecrets.sources],
       ...runAttributes(input.run),
     },
   });
+  bundleDeliveredSecretAttributesByEvent.set(event, encodedSecrets);
+  return event;
 }
 
 /** The denials STS merges per minute, by the row kind `DenialDO` writes. */
@@ -104,14 +183,6 @@ type DenialWindow = {
   count: number;
   windowStart: string;
   overflow: boolean;
-};
-
-type DenialKinds = {
-  bundle: BundleDenial;
-  token: TokenDenial;
-  deploy_token: DeployTokenDenial;
-  github_app_token: GithubAppTokenDenial;
-  db_migration_lease: DbMigrationLeaseDenial;
 };
 
 /** What one denied-event type adds beyond the attributes every denial row carries. */
@@ -180,7 +251,7 @@ const DENIED_KINDS = {
       return attributes;
     },
   },
-} satisfies { [K in keyof DenialKinds]: DeniedKind<DenialKinds[K]> };
+} satisfies { [K in DenialKind]: DeniedKind<DenialByKind[K]> };
 
 function denialClaims(denial: Denial): string[] {
   return Object.keys(denial.claims)
@@ -214,23 +285,18 @@ function deniedFor<D extends Denial>(
 
 /**
  * `count` identical denials in the minute starting at `windowStart` (design 4.3: STS refuses and
- * audits any other read). `overflow` marks the row that counts denials past the per-minute
+ * audits any other read). `overflow` counts unknown workloads and denials past the per-minute
  * distinct limit; it carries no claims. One table entry per denial kind supplies its event type,
  * activity, actor kind and extra attributes, so every refusal audits through one shape.
  */
 export function deniedEvent(window: DenialWindow, denial: Denial): AuditEvent {
-  switch (denial.kind) {
-    case 'token':
-      return deniedFor(DENIED_KINDS.token, window, denial);
-    case 'deploy_token':
-      return deniedFor(DENIED_KINDS.deploy_token, window, denial);
-    case 'github_app_token':
-      return deniedFor(DENIED_KINDS.github_app_token, window, denial);
-    case 'db_migration_lease':
-      return deniedFor(DENIED_KINDS.db_migration_lease, window, denial);
-    default:
-      return deniedFor(DENIED_KINDS.bundle, window, denial);
-  }
+  return withDenialKind<AuditEvent>(denial, {
+    bundle: value => deniedFor(DENIED_KINDS.bundle, window, value),
+    token: value => deniedFor(DENIED_KINDS.token, window, value),
+    deploy_token: value => deniedFor(DENIED_KINDS.deploy_token, window, value),
+    github_app_token: value => deniedFor(DENIED_KINDS.github_app_token, window, value),
+    db_migration_lease: value => deniedFor(DENIED_KINDS.db_migration_lease, window, value),
+  });
 }
 
 /**
@@ -462,8 +528,8 @@ export function tokenKeyRotatedEvent(input: {
 
 /**
  * A key left the ring in an emergency: it never signs again and leaves the key set. `cause` is
- * `listed` for a kid in `TOKEN_SIGNING_KIDS_REVOKED`, or `same_ring` for the `next` key of a shard
- * whose current key was listed (one storage leak exposes both). A dropped current or next key is
+ * `listed` for a kid in `TOKEN_SIGNING_KIDS_REVOKED`, or `same_ring` for a key whose lifetime
+ * overlaps a listed key's. A dropped current or next key is
  * replaced by a freshly generated one at once.
  */
 export function tokenKeyRevokedEvent(input: {
@@ -494,7 +560,7 @@ export type DeployTokenAuditCaller = GithubHttpCaller;
  * One Cloudflare deploy token STS handed to its caller (design 4.4: every mint audited): the
  * permission set and its groups, the token's id, name and expiry, and the job's run. Never the
  * token value or the minting credential. `intendedScripts` repeats the policy's list for review;
- * Cloudflare does not limit the token to them.
+ * `script` names the one Worker a per-Worker scoped mint pinned the token to.
  */
 export function deployTokenMintedEvent(input: {
   environment: StsEnvironment;
@@ -507,6 +573,7 @@ export function deployTokenMintedEvent(input: {
   permissionGroups: string[];
   zones: string[];
   intendedScripts: string[];
+  script?: string;
 }): AuditEvent {
   const { caller } = input;
   return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.minted', {
@@ -528,6 +595,7 @@ export function deployTokenMintedEvent(input: {
       permissionGroups: [...input.permissionGroups],
       zones: [...input.zones],
       intendedScripts: [...input.intendedScripts],
+      ...(input.script === undefined ? {} : { script: input.script }),
       ...runAttributes(caller.run),
     },
   });
@@ -548,6 +616,7 @@ export type DeployTokenDeleteCause =
   | 'late'
   | 'expiry_mismatch'
   | 'grant_mismatch'
+  | 'grant_withdrawn'
   | 'audit_failed';
 
 /**
@@ -675,13 +744,10 @@ export function deployTokenMintFailedEvent(input: {
  * deploy token can change any Worker of the account, so this may be a misused token, or a change
  * by someone else in that window. `unexpectedInCheck` is the number of such scripts in this check;
  * at most `DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK` rows are written per check.
- * `scriptEnvironment` labels a staging Worker (its name ends in `-staging`) of the shared account,
- * so a production deploy's review filters it out without any row being dropped.
  */
 export function deployTokenUnexpectedScriptEvent(input: {
   environment: StsEnvironment;
   script: string;
-  scriptEnvironment: 'staging' | 'production';
   modifiedAt: number;
   tokenIds: string[];
   workloads: string[];
@@ -699,7 +765,6 @@ export function deployTokenUnexpectedScriptEvent(input: {
       environment: input.environment,
       provider: 'cloudflare',
       script: input.script.slice(0, 256),
-      scriptEnvironment: input.scriptEnvironment,
       modifiedAt: new Date(input.modifiedAt).toISOString(),
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),
@@ -723,7 +788,9 @@ export function deployTokenUnexpectedRouteEvent(input: {
   zone: string;
   routeId: string;
   pattern: string;
-  script: string;
+  /** Null for a removed route or one disabled to run no Worker; `removed` tells them apart. */
+  script: string | null;
+  removed?: boolean;
   previousScript: string | null;
   firstListOfZone: boolean;
   tokenIds: string[];
@@ -744,11 +811,53 @@ export function deployTokenUnexpectedRouteEvent(input: {
       zone: input.zone.slice(0, 64),
       routeId: input.routeId.slice(0, 64),
       pattern: input.pattern.slice(0, 512),
-      script: input.script.slice(0, 256),
+      ...(input.script === null
+        ? { removed: input.removed === true }
+        : { script: input.script.slice(0, 256) }),
       ...(input.previousScript === null
         ? {}
         : { previousScript: input.previousScript.slice(0, 256) }),
       firstListOfZone: input.firstListOfZone,
+      tokenIds: input.tokenIds.slice(0, 256),
+      workloads: input.workloads.slice(0, 256),
+      runIds: input.runIds.slice(0, 256),
+      intendedScripts: input.intendedScripts.slice(0, 256),
+      unexpectedInCheck: input.unexpectedInCheck,
+    },
+  });
+}
+
+/**
+ * A Workers Custom Domain added, repointed or removed since the previous list, while no token
+ * live since then intended its Worker. A removed domain has no `service`, only `previousService`.
+ */
+export function deployTokenUnexpectedDomainEvent(input: {
+  environment: StsEnvironment;
+  hostname: string;
+  service: string | null;
+  previousService: string | null;
+  firstListOfDomains: boolean;
+  tokenIds: string[];
+  workloads: string[];
+  runIds: string[];
+  intendedScripts: string[];
+  unexpectedInCheck: number;
+}): AuditEvent {
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.unexpected_domain', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'unexpected_domain',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      hostname: input.hostname.slice(0, 256),
+      ...(input.service === null ? { removed: true } : { service: input.service.slice(0, 256) }),
+      ...(input.previousService === null
+        ? {}
+        : { previousService: input.previousService.slice(0, 256) }),
+      firstListOfDomains: input.firstListOfDomains,
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),
       runIds: input.runIds.slice(0, 256),
@@ -869,10 +978,25 @@ export function githubAppTokenMintFailedEvent(input: {
 export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
 /** Why STS drops a CI DB migration login. */
-export type DbMigrationLeaseDropCause = 'caller' | 'expired' | 'late' | 'audit_failed';
+export const DB_MIGRATION_LEASE_DROP_CAUSES = [
+  'caller',
+  'expired',
+  'late',
+  'audit_failed',
+  'grant_withdrawn',
+] as const;
+export type DbMigrationLeaseDropCause = (typeof DB_MIGRATION_LEASE_DROP_CAUSES)[number];
+
+/** Outcomes where Postgres confirmed the login is gone and only the audit row may remain. */
+export const DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS = ['dropped', 'gone'] as const;
 
 /** Outcome of dropping a CI DB migration login. */
-export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';
+export const DB_MIGRATION_LEASE_DROP_RESULTS = [
+  ...DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS,
+  'drop_failed',
+  'unconfirmed',
+] as const;
+export type DbMigrationLeaseDropResult = (typeof DB_MIGRATION_LEASE_DROP_RESULTS)[number];
 
 /**
  * One CI DB migration login STS handed to its caller: target, lease id, role name, lifetime and
@@ -989,5 +1113,127 @@ export function dbMigrationLeaseDroppedEvent(input: {
       result: input.result,
       ...runAttributes(caller.run),
     },
+  });
+}
+
+/** Every secret-CRUD action the tamper-evident stream names (Step 14 / IMP-18). */
+export const SECRET_CRUD_AUDIT_ACTIONS = [
+  'request_created',
+  'approved',
+  'rejected',
+  'slot_opened',
+  'production_write_claimed',
+  'production_delete_claimed',
+  'production_delete_claim_released',
+  'executed',
+  'failed',
+  'expired',
+  'dev_read',
+  'dev_export',
+  'dev_write',
+  'dev_delete',
+  'dev_write_attempted',
+  'dev_write_failed',
+  'dev_delete_attempted',
+  'dev_delete_failed',
+  'dev_list',
+  'metadata_listed',
+  'requests_listed',
+  'denied',
+] as const;
+export type SecretCrudAuditAction = (typeof SECRET_CRUD_AUDIT_ACTIONS)[number];
+
+/**
+ * One secret-CRUD audit record, as the Worker hands it to `SecretCrudDO` (which owns the
+ * durable stream) or as the object builds it for its own ledger transitions. Plain data
+ * only, and by construction no field can carry a secret value or a slot token: subjects,
+ * request ids, folder/key names, structured reason codes and outcomes alone.
+ */
+export type SecretCrudAuditRecord = {
+  action: SecretCrudAuditAction;
+  actorSub: string;
+  actorKind?: 'user' | 'system';
+  outcome: 'success' | 'failure' | 'denied';
+  /** The route/action a denied record refused, when `action` itself is `denied`. */
+  attemptedAction?: string;
+  requestId?: string;
+  operation?: string;
+  /** The Infisical environment the operation targets (`production` or `dev`). */
+  targetEnvironment?: string;
+  folder?: string;
+  key?: string;
+  /** The change request's structured reason code, when one exists. */
+  reasonCode?: string;
+  ticketRef?: string;
+  /** The closed refusal reason of a denied record. */
+  refusalReason?: string;
+  rejectedBySub?: string;
+  /** The request's lifecycle status after the transition, when one exists. */
+  status?: string;
+  /**
+   * Optional deduplication key for a Worker-side retry after an ambiguous RPC reply; the
+   * ledger records the key with the audit row but never surfaces it in the audit event.
+   */
+  idempotencyKey?: string;
+};
+
+function secretCrudActivity(record: SecretCrudAuditRecord): number {
+  if (
+    record.action === 'dev_read' ||
+    record.action === 'dev_export' ||
+    record.action === 'dev_list' ||
+    record.action === 'metadata_listed' ||
+    record.action === 'requests_listed'
+  ) {
+    return OCSF_API_ACTIVITY.read;
+  }
+  if (record.action.startsWith('dev_delete') || record.operation === 'delete') {
+    return OCSF_API_ACTIVITY.delete;
+  }
+  if (record.action === 'request_created' || record.operation === 'create') {
+    return OCSF_API_ACTIVITY.create;
+  }
+  if (record.action.startsWith('dev_write') || record.operation === 'update') {
+    return OCSF_API_ACTIVITY.update;
+  }
+  return OCSF_API_ACTIVITY.other;
+}
+
+/**
+ * One tamper-evident secret-CRUD event for the `sts:<environment>:secret-crud` stream
+ * (WORM R2 + `kilo-audit` via AUDIT_QUEUE): who did what to which named secret, under
+ * which structured reason, with which outcome. Human-subject attribution lives here on
+ * the STS side, so a compromised web BFF calling STS directly cannot act unaudited.
+ */
+export function secretCrudEvent(
+  environment: StsEnvironment,
+  record: SecretCrudAuditRecord
+): AuditEvent {
+  const attributes: AuditEvent['data']['attributes'] = {
+    environment,
+    action: record.action,
+    actorSub: record.actorSub.slice(0, 256),
+  };
+  const put = (name: string, value: string | undefined) => {
+    if (value !== undefined && value.length > 0) attributes[name] = value.slice(0, 512);
+  };
+  put('attemptedAction', record.attemptedAction);
+  put('requestId', record.requestId);
+  put('operation', record.operation);
+  put('targetEnvironment', record.targetEnvironment);
+  put('folder', record.folder);
+  put('key', record.key);
+  put('reasonCode', record.reasonCode);
+  put('ticketRef', record.ticketRef);
+  put('refusalReason', record.refusalReason);
+  put('rejectedBySub', record.rejectedBySub);
+  put('status', record.status);
+  return stsEvent(environment, `ai.kilo.sts.secret_crud.${record.action}`, {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: secretCrudActivity(record),
+    outcome: record.outcome,
+    ...(record.refusalReason === undefined ? {} : { outcomeDetail: record.refusalReason }),
+    actor: { kind: record.actorKind ?? 'user', id: record.actorSub.slice(0, 256) },
+    attributes,
   });
 }

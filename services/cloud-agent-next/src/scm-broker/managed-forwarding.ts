@@ -99,11 +99,14 @@ const PROVIDER_LABELS = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbuc
 async function redeem(
   provider: ResolvedScmCapability['provider'],
   tokenService: unknown,
-  params: RedemptionParams
+  params: RedemptionParams,
+  rpcAuth: string | undefined
 ): Promise<RedeemedScmHeaders | { unsupported: true } | { rejected: string }> {
   if (provider === 'github') {
     if (!supportsGitHubSessionCapabilityRedemption(tokenService)) return { unsupported: true };
-    const result = await tokenService.redeemGitHubSessionCapability(params);
+    const result = await (rpcAuth === undefined
+      ? tokenService.redeemGitHubSessionCapability(params)
+      : tokenService.redeemGitHubSessionCapability(params, rpcAuth));
     if (!result.success) return { rejected: result.reason };
     return {
       headers: { authorization: result.authorization ?? undefined },
@@ -113,12 +116,16 @@ async function redeem(
   }
   if (provider === 'gitlab') {
     if (!supportsGitLabSessionCapabilityRedemption(tokenService)) return { unsupported: true };
-    const result = await tokenService.redeemGitLabSessionCapability(params);
+    const result = await (rpcAuth === undefined
+      ? tokenService.redeemGitLabSessionCapability(params)
+      : tokenService.redeemGitLabSessionCapability(params, rpcAuth));
     if (!result.success) return { rejected: result.reason };
     return { headers: result.headers, removePrivateToken: true };
   }
   if (!supportsBitbucketSessionCapabilityRedemption(tokenService)) return { unsupported: true };
-  const result = await tokenService.redeemBitbucketSessionCapability(params);
+  const result = await (rpcAuth === undefined
+    ? tokenService.redeemBitbucketSessionCapability(params)
+    : tokenService.redeemBitbucketSessionCapability(params, rpcAuth));
   if (!result.success) return { rejected: result.reason };
   return { headers: result.headers, removePrivateToken: false };
 }
@@ -126,12 +133,14 @@ async function redeem(
 /**
  * Redeems an admitted capability into the credential headers for one request. The caller sends
  * the request; this function only logs the redemption stage that failed, never a credential.
+ * `rpcAuth` is the caller's `git-token-service:rpc.cloud-agent` STS token, absent when unminted.
  */
 export async function redeemScmCapabilityHeaders(
   target: { method: string; url: string; contentType?: string; body?: Uint8Array },
   tokenService: unknown,
   capability: ResolvedScmCapability,
-  outboundContainerId: string
+  outboundContainerId: string,
+  rpcAuth?: string
 ): Promise<RedeemedScmHeaders | undefined> {
   const label = PROVIDER_LABELS[capability.provider];
   const logFields = {
@@ -142,14 +151,19 @@ export async function redeemScmCapabilityHeaders(
   };
   let result: Awaited<ReturnType<typeof redeem>>;
   try {
-    result = await redeem(capability.provider, tokenService, {
-      capability: capability.capability,
-      outboundContainerId,
-      requestMethod: target.method,
-      requestUrl: target.url,
-      ...(target.contentType === undefined ? {} : { requestContentType: target.contentType }),
-      ...(target.body === undefined ? {} : { requestBody: target.body }),
-    });
+    result = await redeem(
+      capability.provider,
+      tokenService,
+      {
+        capability: capability.capability,
+        outboundContainerId,
+        requestMethod: target.method,
+        requestUrl: target.url,
+        ...(target.contentType === undefined ? {} : { requestContentType: target.contentType }),
+        ...(target.body === undefined ? {} : { requestBody: target.body }),
+      },
+      rpcAuth
+    );
   } catch (error) {
     logDiagnostic(
       'warn',
@@ -367,6 +381,9 @@ function isGitHubGraphqlPost(request: Request): boolean {
  */
 export type ScmForwardingOptions = {
   containerOutboundRequestBodyLimitBytes?: number;
+  requireReadOnlyGitHub?: true;
+  /** The caller's `git-token-service:rpc.cloud-agent` STS token for the redemption RPC. */
+  rpcAuth?: string;
 };
 
 /**
@@ -443,9 +460,17 @@ export async function forwardResolvedScmCapability(
     },
     tokenService,
     capability,
-    outboundContainerId
+    outboundContainerId,
+    options?.rpcAuth
   );
   if (!redeemed) return unavailable();
+  if (
+    options?.requireReadOnlyGitHub &&
+    (redeemed.github?.readOnly !== true ||
+      redeemed.github.source !== 'installation' ||
+      !redeemed.headers.authorization)
+  )
+    return unavailable();
   let response: Response;
   try {
     response =

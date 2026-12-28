@@ -43,7 +43,7 @@ import {
 } from '@/tests/helpers/sts-usage-record.helper';
 
 const INGEST_URL = 'https://ingest.synthetic.invalid/enkrypt-usage';
-const WRITER_ORIGIN = 'https://staging-app.kilo.ai';
+const WRITER_ORIGIN = 'http://localhost:3000';
 const ENKRYPT_WRITER_URL = `${WRITER_ORIGIN}${ENKRYPT_USAGE_WRITE_PATH}`;
 
 type QueueMessage = {
@@ -60,7 +60,7 @@ const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
     env: {
-      STS_ENVIRONMENT: 'staging';
+      STS_ENVIRONMENT: 'development';
       USAGE_INGEST_PUBLISH_SECRET: string;
       USAGE_INGEST_ENKRYPT_QUEUE: { send: (message: unknown) => Promise<void> };
     }
@@ -69,7 +69,12 @@ const { handleFetch } = jest.requireActual<{
 const { handleQueue } = jest.requireActual<{
   handleQueue: (
     batch: { queue: string; messages: QueueMessage[]; ackAll: jest.Mock; retryAll: jest.Mock },
-    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'staging'; STS: StsBinding }
+    env: {
+      USAGE_WRITER_URL: string;
+      STS_ENVIRONMENT: 'development';
+      STS: StsBinding;
+      STS_BROKER_CALLER_HMAC_KEY: string;
+    }
   ) => Promise<void>;
 }>('../../../../../services/usage-ingest/src/consume-usage');
 
@@ -77,7 +82,7 @@ const mockedIsUSRegion = jest.mocked(isUSRegion);
 const queued: unknown[] = [];
 const requestedUrls: string[] = [];
 
-const DEPLOYMENT_ENV = ['USAGE_RECORD_AUTH', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const DEPLOYMENT_ENV = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const savedDeploymentEnv = Object.fromEntries(
   DEPLOYMENT_ENV.map(name => [name, process.env[name]])
 );
@@ -86,7 +91,6 @@ let sts: UsageRecordSts;
 beforeAll(async () => {
   // No Vercel labels: the local deployment verifies the local issuer; production requires STS.
   for (const name of ['VERCEL_ENV', 'VERCEL_TARGET_ENV']) delete process.env[name];
-  process.env.USAGE_RECORD_AUTH = 'sts';
   sts = await usageRecordSts();
 });
 
@@ -105,7 +109,7 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
   requestedUrls.push(url);
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
       USAGE_INGEST_ENKRYPT_QUEUE: {
         send: async message => {
@@ -178,8 +182,9 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
         },
         {
           USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-          STS_ENVIRONMENT: 'staging',
+          STS_ENVIRONMENT: 'development',
           STS: sts.binding,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         }
       );
 

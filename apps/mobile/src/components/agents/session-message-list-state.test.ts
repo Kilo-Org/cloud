@@ -20,14 +20,14 @@ describe('selectSessionMessageListHeaderState', () => {
     ).toEqual({ kind: 'hidden' });
   });
 
-  it('returns loading while a page is in flight and there is no error yet', () => {
+  it('returns hidden while a page is in flight and there are no omitted items', () => {
     expect(
       selectSessionMessageListHeaderState({
         isLoadingOlderMessages: true,
         olderMessagesError: null,
         olderMessagesOmittedItemCount: 0,
       })
-    ).toEqual({ kind: 'loading' });
+    ).toEqual({ kind: 'hidden' });
   });
 
   it('returns retryable when the most recent older load failed retryably', () => {
@@ -80,17 +80,14 @@ describe('selectSessionMessageListHeaderState', () => {
     ).toEqual({ kind: 'omitted', count: 5 });
   });
 
-  it('hides omitted noise while a page is loading and the count is non-zero', () => {
-    // State layer still prioritizes loading over omitted. The render model
-    // maps loading+omitted>0 back to the omitted banner so it stays stable
-    // through the load (no skeleton, no hide/show flap).
+  it('keeps the omitted banner visible while a page is loading', () => {
     expect(
       selectSessionMessageListHeaderState({
         isLoadingOlderMessages: true,
         olderMessagesError: null,
         olderMessagesOmittedItemCount: 5,
       })
-    ).toEqual({ kind: 'loading' });
+    ).toEqual({ kind: 'omitted', count: 5 });
   });
 });
 

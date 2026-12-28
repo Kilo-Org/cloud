@@ -14,8 +14,6 @@ import {
   isValidCustomSecretKey,
   isCustomSecretEnvVar,
   isValidConfigPath,
-  MAX_CUSTOM_SECRETS,
-  MAX_CUSTOM_SECRET_VALUE_LENGTH,
 } from '../catalog.js';
 import { validateFieldValue } from '../validation.js';
 import type { SecretIconKey, SecretCatalogEntry } from '../types.js';
@@ -589,6 +587,9 @@ describe('Secret Catalog', () => {
       expect(isValidCustomSecretKey('REQUIRE_PROXY_TOKEN')).toBe(false);
       expect(isValidCustomSecretKey('TELEGRAM_DM_POLICY')).toBe(false);
       expect(isValidCustomSecretKey('DISCORD_DM_POLICY')).toBe(false);
+      expect(isValidCustomSecretKey('KILO_API_URL')).toBe(false);
+      expect(isValidCustomSecretKey('KILO_API_KEY')).toBe(false);
+      expect(isValidCustomSecretKey('KILOCODE_API_BASE_URL')).toBe(false);
     });
 
     it('rejects invalid shell identifiers', () => {
@@ -618,16 +619,6 @@ describe('Secret Catalog', () => {
 
     it('returns false for internal sensitive env vars', () => {
       expect(isCustomSecretEnvVar('KILOCLAW_GOG_CONFIG_TARBALL')).toBe(false);
-    });
-  });
-
-  describe('custom secret constants', () => {
-    it('MAX_CUSTOM_SECRETS is a reasonable limit', () => {
-      expect(MAX_CUSTOM_SECRETS).toBe(50);
-    });
-
-    it('MAX_CUSTOM_SECRET_VALUE_LENGTH covers JWTs and certificates', () => {
-      expect(MAX_CUSTOM_SECRET_VALUE_LENGTH).toBe(8192);
     });
   });
 

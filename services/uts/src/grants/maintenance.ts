@@ -1,9 +1,10 @@
 import { sql } from 'drizzle-orm';
-import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
+  backchannelLogoutTokens,
   dpopProofs,
+  pushedAuthorizationRequests,
   revocations,
   thirdPartyClients,
   thirdPartyConsents,
@@ -11,8 +12,11 @@ import {
   thirdPartyRefreshTokens,
   thirdPartyRotatedTokens,
 } from '../db/schema';
+import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
+import { recordThirdPartyFamilyRevocations } from './end';
+import { grantFeedCutoff } from './limits';
 
-const batch = 5000;
+const batch = ROW_MAINTENANCE_BATCH;
 
 export async function maintainThirdPartyClients(tx: UtsDb) {
   const result = await tx.execute(sql`
@@ -28,24 +32,21 @@ export async function maintainThirdPartyClients(tx: UtsDb) {
 }
 
 export async function maintainOAuthRows(tx: UtsDb) {
-  const { rows } = await tx.execute(sql`
-    WITH ended AS (
-      UPDATE ${thirdPartyGrantFamilies} AS family
-      SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
-      WHERE family.id IN (
-        SELECT live.id FROM ${thirdPartyClients} AS client
-        JOIN ${thirdPartyGrantFamilies} AS live ON live.client_id = client.client_id AND live.status = 'active'
-        WHERE client.status = 'blocked' LIMIT ${batch} FOR UPDATE OF live SKIP LOCKED
-      ) AND family.status = 'active'
-      RETURNING family.id
-    ), fed AS (
-      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      SELECT 'third_party_family', ended.id::text, now() + interval '20 minutes' FROM ended
-      ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING
-    ) SELECT count(*)::integer AS deleted FROM ended
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    UPDATE ${thirdPartyGrantFamilies} AS family
+    SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+    WHERE family.id IN (
+      SELECT live.id FROM ${thirdPartyClients} AS client
+      JOIN ${thirdPartyGrantFamilies} AS live ON live.client_id = client.client_id AND live.status = 'active'
+      WHERE client.status = 'blocked' LIMIT ${batch} FOR UPDATE OF live SKIP LOCKED
+    ) AND family.status = 'active'
+    RETURNING family.id
   `);
-  const blocked = z.object({ deleted: z.number().int() }).parse(rows[0]);
-  const result = [{ kind: 'blocked_client_families', deleted: blocked.deleted }];
+  await recordThirdPartyFamilyRevocations(
+    tx,
+    rows.map(row => row.id)
+  );
+  const result = [{ kind: 'blocked_client_families', deleted: rows.length }];
   const deletions = {
     authorization_codes: sql`DELETE FROM ${authorizationCodes} WHERE code_hash IN (
       SELECT stale.code_hash FROM ${authorizationCodes} AS stale
@@ -54,7 +55,7 @@ export async function maintainOAuthRows(tx: UtsDb) {
     third_party_refresh_tokens: sql`DELETE FROM ${thirdPartyRefreshTokens} WHERE family_id IN (
       SELECT ended.family_id FROM ${thirdPartyGrantFamilies} AS family
       JOIN ${thirdPartyRefreshTokens} AS ended ON ended.family_id = family.id
-      WHERE family.status = 'revoked' OR family.expires_at <= now() LIMIT ${batch}
+      WHERE family.status = 'revoked' OR family.expires_at <= ${grantFeedCutoff} LIMIT ${batch}
     )`,
     third_party_rotated_tokens: sql`DELETE FROM ${thirdPartyRotatedTokens} WHERE token_key IN (
       SELECT stale.token_key FROM ${thirdPartyRotatedTokens} AS stale WHERE stale.family_expires_at <= now()
@@ -65,6 +66,14 @@ export async function maintainOAuthRows(tx: UtsDb) {
     )`,
     dpop_proofs: sql`DELETE FROM ${dpopProofs} WHERE (jkt, jti) IN (
       SELECT stale.jkt, stale.jti FROM ${dpopProofs} AS stale WHERE stale.expires_at < now() LIMIT ${batch}
+    )`,
+    backchannel_logout_tokens: sql`DELETE FROM ${backchannelLogoutTokens} WHERE (issuer, client_id, jti) IN (
+      SELECT stale.issuer, stale.client_id, stale.jti FROM ${backchannelLogoutTokens} AS stale
+      WHERE stale.expires_at < now() LIMIT ${batch}
+    )`,
+    pushed_authorization_requests: sql`DELETE FROM ${pushedAuthorizationRequests} WHERE request_hash IN (
+      SELECT stale.request_hash FROM ${pushedAuthorizationRequests} AS stale
+      WHERE stale.expires_at < now() LIMIT ${batch}
     )`,
   };
   for (const [kind, statement] of Object.entries(deletions)) {

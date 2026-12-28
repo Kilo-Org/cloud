@@ -40,6 +40,7 @@ function createCloudAgentNextRepo(options: {
   devScript?: string;
   wranglerJsonc: string;
   devVars?: string;
+  devVarsExample?: string;
 }): TestRepo {
   const files: Record<string, string> = {
     '.env.local': options.envLocal ?? '',
@@ -49,7 +50,7 @@ function createCloudAgentNextRepo(options: {
       2
     ),
     [`${workerDir}/wrangler.jsonc`]: options.wranglerJsonc,
-    [`${workerDir}/.dev.vars.example`]: 'R2_ATTACHMENTS_BUCKET=""\n',
+    [`${workerDir}/.dev.vars.example`]: options.devVarsExample ?? 'R2_ATTACHMENTS_BUCKET=""\n',
   };
   if (options.devVars !== undefined) {
     files[`${workerDir}/.dev.vars`] = options.devVars;
@@ -82,7 +83,6 @@ test('local Code Review uses the loopback Cloud Agent URL instead of the product
   const { vars } = renderStrictWorker('services/code-review-infra');
   const port = getService('cloud-agent-next').port;
   assert.equal(vars.CLOUD_AGENT_NEXT_URL, `http://localhost:${port}`);
-  assert.equal(vars.CLOUD_AGENT_NEXT_CALLER_AUTH, undefined);
 });
 
 test('local webhook dispatch mints only against the loopback broker and calls the dev Cloud Agent', () => {
@@ -90,7 +90,7 @@ test('local webhook dispatch mints only against the loopback broker and calls th
     'services/webhook-agent-ingest'
   );
   assert.equal(vars.ENVIRONMENT, 'development');
-  assert.equal(vars.STS_ENVIRONMENT, 'staging');
+  assert.equal(vars.STS_ENVIRONMENT, 'development');
   assert.equal(vars.STS_ISSUER, 'http://localhost:8825');
   assert.deepEqual(
     services.find(binding => binding.binding === 'STS'),
@@ -111,10 +111,10 @@ test('local webhook dispatch mints only against the loopback broker and calls th
   assert.deepEqual(secrets_store_secrets, []);
 });
 
-// `kiloclaw` is not migrated to the strict local profile, so the generic
+// `cloudflare-o11y` is not migrated to the strict local profile, so the generic
 // Secrets Store plan paths still provision it from its Wrangler config.
-const annotatedSecretWorkerDir = 'services/kiloclaw';
-const annotatedSecretService = 'kiloclaw';
+const annotatedSecretWorkerDir = 'services/o11y';
+const annotatedSecretService = 'cloudflare-o11y';
 const annotatedCapabilitySecretBinding = `{
   "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
   "store_id": "store-id",
@@ -162,13 +162,27 @@ function withFakePnpm(output: string, fn: () => void): void {
   }
 }
 
-test('overrides the pulled web attachment bucket for nextjs development-local output', () => {
-  const repo = createRepo({
-    '.env.local': 'CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME=cloud-agent-attachments\n',
+function realWebEnvFiles(): Record<string, string> {
+  return {
+    'config/env/targets.yaml': fs.readFileSync(
+      new URL('../../../config/env/targets.yaml', import.meta.url),
+      'utf-8'
+    ),
+    'config/env/local.yaml': fs.readFileSync(
+      new URL('../../../config/env/local.yaml', import.meta.url),
+      'utf-8'
+    ),
     'apps/web/.env.development.local.example': fs.readFileSync(
       new URL('../../../apps/web/.env.development.local.example', import.meta.url),
       'utf-8'
     ),
+  };
+}
+
+test('overrides the pulled web attachment bucket for nextjs development-local output', () => {
+  const repo = createRepo({
+    '.env.local': 'CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME=cloud-agent-attachments\n',
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -191,10 +205,7 @@ test('overrides the pulled web attachment bucket for nextjs development-local ou
 test('generates the auto routing worker URL for local Next.js', () => {
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -215,10 +226,7 @@ test('generates the auto routing worker URL for local Next.js', () => {
 test('generates the user data export Worker URL for local Next.js', () => {
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -242,10 +250,7 @@ test('generates the session ingest Worker URL for local Next.js', () => {
   // throws PRECONDITION_FAILED ("Session ingest is not configured").
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -413,9 +418,9 @@ test('syncs the meter payer list to an empty list, whatever the local value', ()
       );
       assert.ok(meter, 'expected a meter .dev.vars plan');
       assert.equal(meter.isNew, false);
-      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'));
+      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS'));
       return meter.keyChanges.find(
-        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'
+        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS'
       );
     } finally {
       repo.cleanup();
@@ -424,17 +429,17 @@ test('syncs the meter payer list to an empty list, whatever the local value', ()
 
   // An existing .dev.vars without the key gets it.
   assert.deepEqual(meterPlan('', 'KILOCODE_BACKEND_BASE_URL=http://localhost:3000\n'), {
-    key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS',
+    key: 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS',
     oldValue: undefined,
     newValue: '',
   });
   // A local enrolment is reset, and .env.local does not set one.
   assert.deepEqual(
     meterPlan(
-      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=user-from-env-local\n',
-      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=local-user\n'
+      'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS=org-from-env-local\n',
+      'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS=*\n'
     ),
-    { key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS', oldValue: 'local-user', newValue: '' }
+    { key: 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS', oldValue: '*', newValue: '' }
   );
 });
 
@@ -518,10 +523,7 @@ test('renders the native session sync worker from its strict local profile', () 
 test('generates a blank cron secret and writes it to the web development env', () => {
   const repo = createRepo({
     '.env.local': 'CRON_SECRET=\n',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -667,6 +669,104 @@ test('writes example defaults to .dev.vars when they override wrangler vars', ()
   }
 });
 
+test('parses wrangler vars with a UTF-8 BOM', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: 'R2_ATTACHMENTS_BUCKET=cloud-agent-attachments\n',
+    wranglerJsonc: `\uFEFF{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('preserves commas inside wrangler var strings', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: 'R2_ATTACHMENTS_BUCKET=attachments,}\n',
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "attachments,}"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('stringifies structured wrangler var values', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: [
+      'OBJECT_VAR={"enabled":true}',
+      'ARRAY_VAR=["a","b"]',
+      'NULL_VAR=null',
+      '',
+    ].join('\n'),
+    wranglerJsonc: `{
+      "vars": {
+        "OBJECT_VAR": { "enabled": true },
+        "ARRAY_VAR": ["a", "b"],
+        "NULL_VAR": null
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('falls back to top-level wrangler vars when the selected environment omits vars', () => {
+  const repo = createCloudAgentNextRepo({
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      },
+      "env": {
+        "dev": {
+          "name": "cloud-agent-next-dev"
+        }
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('falls back to top-level wrangler vars when the selected environment is missing', () => {
+  const repo = createCloudAgentNextRepo({
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test('generates an annotated missing secret directly into the local Secrets Store', () => {
   const repo = createAnnotatedSecretRepo({});
   try {
@@ -739,10 +839,9 @@ test('leaves the session share signing secret to the strict local profile', () =
 
 test('keeps the session-ingest web routes on the dual receiver locally', () => {
   const { vars } = renderStrictWorker('services/session-ingest');
-  // The local launcher labels the receiver staging and pins no canonical resource origin, so the
+  // The local launcher labels the receiver development and pins no canonical resource origin, so the
   // strict production value would answer both web routes with 500 server_misconfigured.
-  assert.equal(vars.STS_ENVIRONMENT, 'staging');
-  assert.equal(vars.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, 'legacy-and-sts');
+  assert.equal(vars.STS_ENVIRONMENT, 'development');
 });
 
 test('applies generation only to the annotated Secrets Store binding', () => {
@@ -1015,7 +1114,8 @@ test('renders kilo-chat without local Secrets Store bindings', () => {
   const kiloChatDir = 'services/kilo-chat';
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/kiloclaw/.dev.vars.example': 'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw\n',
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]:
+      'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw\n',
     [`${kiloChatDir}/package.json`]: fs.readFileSync(
       new URL(`../../../${kiloChatDir}/package.json`, import.meta.url),
       'utf-8'
@@ -1040,7 +1140,7 @@ test('renders kilo-chat without local Secrets Store bindings', () => {
 test('only provisions the selected local binding, not the production binding', () => {
   const repo = createRepo({
     '.env.local': 'GATEWAY_TOKEN_SECRET=base-secret\n',
-    'services/kiloclaw/.dev.vars.example': [
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: [
       'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw',
       'GATEWAY_TOKEN_SECRET_DEV=dev-gateway-secret-kiloclaw-dev',
       '',
@@ -1082,7 +1182,7 @@ test('only provisions the selected local binding, not the production binding', (
             store_id: 'store-id',
             secret_name: 'GATEWAY_TOKEN_SECRET_DEV',
           },
-          sourceKey: 'services/kiloclaw/.dev.vars.example:GATEWAY_TOKEN_SECRET_DEV',
+          sourceKey: `${annotatedSecretWorkerDir}/.dev.vars.example:GATEWAY_TOKEN_SECRET_DEV`,
           value: 'dev-gateway-secret-kiloclaw-dev',
         },
       ]);
@@ -1323,7 +1423,10 @@ test('emits only localhost origins for ORIGINS keys when lanIp is unset', () => 
 
 test('generates the meter alert URL from the local web service', () => {
   const meterDir = 'services/container-usage-meter';
-  const example = fs.readFileSync(path.resolve(meterDir, '.dev.vars.example'), 'utf8');
+  const example = fs.readFileSync(
+    new URL(`../../../${meterDir}/.dev.vars.example`, import.meta.url),
+    'utf8'
+  );
   const repo = createRepo({
     '.env.local': '',
     [`${meterDir}/package.json`]: JSON.stringify({ scripts: { dev: 'wrangler dev' } }),

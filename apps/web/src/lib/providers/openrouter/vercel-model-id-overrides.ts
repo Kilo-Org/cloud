@@ -4,21 +4,19 @@ import {
 } from '@kilocode/db/schema-types';
 import { mapResolvedModelIdToVercelWithoutOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import { LEGACY_OPENROUTER_MODEL_ID_OVERRIDES } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   ModelsDevProviderSchema,
+  preferredCanonicalModelId,
   type ModelsDevCatalog,
 } from '@/lib/providers/direct-byok/models-dev';
 
 const MODELS_DEV_OPENROUTER_PROVIDER = 'openrouter';
 const MODELS_DEV_VERCEL_PROVIDER = 'vercel';
 
-function preferredModelId(current: string | undefined, candidate: string): string {
-  if (!current) return candidate;
-  if (candidate.length !== current.length) {
-    return candidate.length < current.length ? candidate : current;
-  }
-  return candidate < current ? candidate : current;
+function vendorPrefix(modelId: string): string | undefined {
+  const slashIndex = modelId.indexOf('/');
+  if (slashIndex <= 0) return undefined;
+  return modelId.slice(0, slashIndex);
 }
 
 function compareByOpenRouterModelId(a: VercelModelIdOverride, b: VercelModelIdOverride): number {
@@ -46,19 +44,21 @@ async function indexIdsByCanonicalId(
   }
 
   const keyedIds = await Promise.all(
-    Object.values(provider.data.models).flatMap(model =>
-      model.canonical_model_id && availableModelIds.has(model.id)
+    Object.values(provider.data.models).flatMap(model => {
+      const canonicalId = model.canonical_model_id;
+      return canonicalId && availableModelIds.has(model.id)
         ? [
-            canonicalIndexKey(model.canonical_model_id, model.id).then(key => ({
+            canonicalIndexKey(canonicalId, model.id).then(key => ({
               key,
               id: model.id,
+              canonicalId,
             })),
           ]
-        : []
-    )
+        : [];
+    })
   );
-  for (const { key, id } of keyedIds) {
-    index.set(key, preferredModelId(index.get(key), id));
+  for (const { key, id, canonicalId } of keyedIds) {
+    index.set(key, preferredCanonicalModelId(index.get(key), id, canonicalId));
   }
   return index;
 }
@@ -80,24 +80,17 @@ export async function buildVercelModelIdOverrides(params: {
     vercelModelIds
   );
 
-  const legacyOverrides = Object.entries(LEGACY_OPENROUTER_MODEL_ID_OVERRIDES).flatMap(
-    ([openrouter_model_id, vercel_model_id]) => {
-      if (openrouter_model_id === vercel_model_id) return [];
-      if (mapResolvedModelIdToVercelWithoutOverrides(openrouter_model_id) === vercel_model_id) {
-        return [];
-      }
-      return [{ openrouter_model_id, vercel_model_id }];
-    }
-  );
-  const legacyOpenRouterModelIds = new Set(Object.keys(LEGACY_OPENROUTER_MODEL_ID_OVERRIDES));
-
   const generatedOverrides: VercelModelIdOverride[] = [];
   for (const [indexKey, openrouterModelId] of openrouterByCanonicalId) {
     const vercelModelId = vercelByCanonicalId.get(indexKey);
     if (!vercelModelId) continue;
     if (openrouterModelId === vercelModelId) continue;
-    if (mapResolvedModelIdToVercelWithoutOverrides(openrouterModelId) === vercelModelId) continue;
-    if (legacyOpenRouterModelIds.has(openrouterModelId)) continue;
+    const builtinVercelModelId = mapResolvedModelIdToVercelWithoutOverrides(openrouterModelId);
+    if (builtinVercelModelId === vercelModelId) continue;
+    if (vercelModelIds.has(builtinVercelModelId)) continue;
+    const builtinPrefix = vendorPrefix(builtinVercelModelId);
+    const vercelPrefix = vendorPrefix(vercelModelId);
+    if (!builtinPrefix || !vercelPrefix || builtinPrefix !== vercelPrefix) continue;
     generatedOverrides.push({
       openrouter_model_id: openrouterModelId,
       vercel_model_id: vercelModelId,
@@ -105,16 +98,12 @@ export async function buildVercelModelIdOverrides(params: {
   }
   generatedOverrides.sort(compareByOpenRouterModelId);
 
-  const generatedCapacity = Math.max(
-    0,
-    VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT - legacyOverrides.length
-  );
-  if (generatedOverrides.length > generatedCapacity) {
+  if (generatedOverrides.length > VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT) {
     console.warn(
-      `[vercel-model-id-overrides] dropping ${generatedOverrides.length - generatedCapacity} overrides beyond the ${VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT} limit`
+      `[vercel-model-id-overrides] dropping ${generatedOverrides.length - VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT} overrides beyond the ${VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT} limit`
     );
-    generatedOverrides.length = generatedCapacity;
+    generatedOverrides.length = VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT;
   }
 
-  return [...legacyOverrides, ...generatedOverrides].sort(compareByOpenRouterModelId);
+  return generatedOverrides;
 }

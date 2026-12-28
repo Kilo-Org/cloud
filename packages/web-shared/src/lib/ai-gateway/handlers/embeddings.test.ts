@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
-import { NextRequest, NextResponse } from 'next/server';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { after, NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -9,6 +10,9 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
+import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import {
   createUserOpenRouterProvider,
   OPENROUTER,
@@ -22,9 +26,12 @@ import {
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import { getCachedVercelInferenceProviderIdsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getCachedVercelInferenceProviderIdsForModel,
+  getCachedVercelModelEndpointsForModelWithSource,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
-import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   emitApiMetricsForResponse,
   emitGatewayApiMetrics,
@@ -37,18 +44,35 @@ import {
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
-import { logMicrodollarUsageAndReportToBouncer } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import {
+  logMicrodollarUsageAndReportToBouncer,
+  prepareTokenData,
+  processTokenData,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import type * as LlmProxyHelpers from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type * as UsageAccounting from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import {
+  archivedUpstreamIdRecord,
+  runAfterCallbacks,
+  upstreamIdArchiveEnv,
+  USAGE_ID_PATTERN,
+} from '@kilocode/web-shared/tests/helpers/upstream-id-archive.helper';
 
-const actualLlmProxyHelpers = jest.requireActual<typeof LlmProxyHelpers>(
-  '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+const actualUsageAccounting = jest.requireActual<typeof UsageAccounting>(
+  '@kilocode/web-shared/lib/ai-gateway/usage-accounting'
 );
 
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
+  jest
+    .requireActual<{
+      createFakeR2ClientModule: () => FakeR2ClientModule;
+    }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
+    .createFakeR2ClientModule()
+);
 jest.mock('@sentry/nextjs', () => ({
   ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
   captureException: jest.fn(),
@@ -81,17 +105,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   getCachedVercelInferenceProviderIdsForModel: jest.fn(),
+  getCachedVercelModelEndpointsForModelWithSource: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting'),
   countAndStoreEmbeddingUsage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/processUsage'),
   logMicrodollarUsageAndReportToBouncer: jest.fn(),
+  prepareTokenData: jest.fn(),
   processTokenData: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
@@ -105,12 +131,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () =
   gatewayRateLimitKey: jest.fn(),
   isGatewayAccountRateLimited: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/ai-gateway/organization-features'
-  ),
-  getRuntimeOrganizationFeatures: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit'
@@ -118,12 +138,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
   isFreeModelRateLimited: jest.fn(),
 }));
 
+const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+  '@kilocode/web-shared/lib/r2/create-client'
+);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedResolveModelDecision = jest.mocked(resolveOrganizationMemberModelDecision);
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy', () => ({
+  withOpenRouterTrainingPolicy: jest.fn(),
+}));
 const mockedGetEmbeddingProvider = jest.mocked(getEmbeddingProvider);
 const mockedMapModelIdToVercel = jest.mocked(mapModelIdToVercel);
 const mockedGetVercelInferenceProviders = jest.mocked(getCachedVercelInferenceProviderIdsForModel);
+const mockedGetVercelModelEndpoints = jest.mocked(getCachedVercelModelEndpointsForModelWithSource);
 const mockedGetKiloEmbeddingModelCatalogFromDatabase = jest.mocked(
   getKiloEmbeddingModelCatalogFromDatabase
 );
@@ -134,6 +161,7 @@ const user = {
   id: 'user-123',
   google_user_email: 'test@example.com',
   microdollars_used: 0,
+  byok_kilo_credits_fallback: false,
 } as User;
 const allowedModelDecision = {
   policy: {
@@ -146,10 +174,10 @@ const allowedModelDecision = {
   decision: { allowed: true },
 } satisfies Awaited<ReturnType<typeof resolveOrganizationMemberModelDecision>>;
 
-function makeRequest(fields: Record<string, unknown> = {}) {
+function makeRequest(fields: Record<string, unknown> = {}, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost:3000/api/gateway/embeddings', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1' },
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1', ...headers },
     body: JSON.stringify({ model, input: 'hello world', ...fields }),
   });
 }
@@ -201,6 +229,9 @@ const fixedDimensionModels = [
 describe('POST /api/gateway/embeddings provider privacy', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     globalThis.fetch = mockedFetch;
     setUserAuth();
     mockedResolveModelDecision.mockResolvedValue(allowedModelDecision);
@@ -211,11 +242,11 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
     mockedMapModelIdToVercel.mockResolvedValue(model);
     mockedGetVercelInferenceProviders.mockResolvedValue(null);
-    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
+    mockedGetVercelModelEndpoints.mockResolvedValue({ endpoints: null, coldDefault: true });
     mockedGetKiloEmbeddingModelCatalogFromDatabase.mockResolvedValue(null);
     jest
       .mocked(countAndStoreEmbeddingUsage)
-      .mockImplementation(actualLlmProxyHelpers.countAndStoreEmbeddingUsage);
+      .mockImplementation(actualUsageAccounting.countAndStoreEmbeddingUsage);
     jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
     mockedFetch.mockResolvedValue(
       new Response(JSON.stringify({ object: 'list', data: [] }), {
@@ -516,11 +547,120 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
 
-      expect(response.status).toBe(401);
+      expect(response.status).toBe(422);
       await expect(response.json()).resolves.toMatchObject({
         error_type: ProxyErrorType.byok_error,
         message: expect.stringContaining('Provider message: Incorrect API key provided'),
       });
+    });
+  });
+
+  describe('the Kilo-credits fallback setting', () => {
+    const refusal: NonChatKiloCreditsFallbackRefused = {
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [{ route: 'byok-key', provider_id: 'openrouter', reason: 'unusable-credential' }],
+    };
+
+    function providerOptions() {
+      return mockedGetEmbeddingProvider.mock.calls[0]?.[3];
+    }
+
+    it.each([
+      {
+        label: 'the organization turned it on',
+        settings: { byok_kilo_credits_fallback: true },
+        expected: true,
+      },
+      {
+        label: 'the organization turned it off',
+        settings: { byok_kilo_credits_fallback: false },
+        expected: false,
+      },
+      {
+        label: 'the organization never changed it',
+        settings: { data_collection: 'allow' },
+        expected: false,
+      },
+    ] as const)('is read from the organization when $label', async ({ settings, expected }) => {
+      setUserAuth(settings);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      await handleEmbeddingsRequest(makeRequest());
+
+      expect(providerOptions()).toMatchObject({ kiloCreditsFallback: expected });
+    });
+
+    it.each([true, false])('is read from the user for a personal request: %s', async value => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { ...user, byok_kilo_credits_fallback: value },
+        authFailedResponse: null,
+        organizationId: undefined,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      await handleEmbeddingsRequest(makeRequest());
+
+      expect(providerOptions()).toMatchObject({ kiloCreditsFallback: value });
+    });
+
+    it('refuses an organization request readably when off, before any upstream call', async () => {
+      setUserAuth({});
+      mockedGetEmbeddingProvider.mockResolvedValue(refusal);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(400);
+      const body = await response.json();
+      expect(body).toMatchObject({ error_type: ProxyErrorType.byok_error });
+      expect(body.message).toContain(
+        'The BYOK key for openrouter could not authenticate with its provider.'
+      );
+      expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
+      expect(body.message).toContain('/organizations/org-123/byok');
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(countAndStoreEmbeddingUsage).not.toHaveBeenCalled();
+    });
+
+    it('refuses a personal request readably when off', async () => {
+      mockedGetEmbeddingProvider.mockResolvedValue(refusal);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(400);
+      const body = await response.json();
+      expect(body.message).toContain('Falling back to Kilo credits is off; you can turn it on');
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('answers an unreadable key as temporarily unavailable, naming the setting', async () => {
+      mockedGetEmbeddingProvider.mockResolvedValue({ kind: 'unreadable' });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      const body = await response.json();
+      expect(body).toMatchObject({ error_type: ProxyErrorType.temporarily_unavailable });
+      expect(body.message).toContain('Falling back to Kilo credits is off');
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('serves on Kilo’s route when the provider falls back', async () => {
+      setUserAuth({ byok_kilo_credits_fallback: true });
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        provider: OPENROUTER,
+        userByok: null,
+        isFree: false,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(200);
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -579,6 +719,52 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     expect(response).toBe(authFailedResponse);
     expect(response.status).toBe(403);
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('enforces a mixed-model restriction even when both caller and organization allow collection', async () => {
+    setUserAuth({ data_collection: 'allow' });
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementationOnce(async (_provider, _model, preferences) => ({
+        ...preferences,
+        data_collection: 'deny',
+      }));
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(
+      makeRequest({ provider: { data_collection: 'allow', zdr: true, sort: 'latency' } })
+    );
+    expect(response.status).toBe(200);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      model,
+      expect.objectContaining({ data_collection: 'allow' }),
+      { data_collection: 'allow', zdr: true }
+    );
+    expect(getUpstreamBody().provider).toEqual({
+      data_collection: 'deny',
+      zdr: true,
+      sort: 'latency',
+    });
+  });
+
+  it('gives the training policy the preferences of a personal request', async () => {
+    const provider: OpenRouterProviderConfig = { data_collection: 'deny', ignore: ['openai'] };
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockResolvedValueOnce({ ignore: ['openai', 'provisional'] });
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest({ provider }));
+    expect(response.status).toBe(200);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      model,
+      undefined,
+      provider
+    );
+    expect(getUpstreamBody().provider).toEqual({
+      data_collection: 'deny',
+      ignore: ['openai', 'provisional'],
+    });
   });
 
   it('forwards personal request privacy with other provider fields', async () => {
@@ -723,7 +909,11 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect.any(String),
       expect.anything(),
       expect.any(String),
-      { allowedProviders: eligibleProviderRoutes, openRouterDisabled: false }
+      {
+        allowedProviders: eligibleProviderRoutes,
+        openRouterDisabled: false,
+        kiloCreditsFallback: false,
+      }
     );
   });
 
@@ -761,7 +951,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     expect(response.status).toBe(200);
     expect(getUpstreamBody().provider).toEqual({
-      only: ['openai', 'azure'],
+      only: ['openai'],
       ignore: ['azure'],
       order: ['openai', 'azure'],
       data_collection: 'deny',
@@ -783,6 +973,44 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     await expect(response.json()).resolves.toMatchObject({
       error_type: ProxyErrorType.model_not_allowed,
     });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses an oversized body before proxying it', async () => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(
+      makeRequest({}, { 'content-length': String(1024 * 1024 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an object', { text: 'hello' }],
+    ['a number', 7],
+    ['too many items', Array.from({ length: 2049 }, () => 'a')],
+  ])('refuses %s as the input before proxying it', async (_name, input) => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest({ input }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { param: 'input' } });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['null', '7', '"text"', '[]'])('refuses the non-object JSON body %s', async body => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(
+      new NextRequest('http://localhost:3000/api/gateway/embeddings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1' },
+        body,
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error_type: ProxyErrorType.invalid_request });
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
@@ -862,20 +1090,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       isFree: false,
     };
 
-    function enableGatewaySettings() {
-      jest
-        .mocked(getRuntimeOrganizationFeatures)
-        .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-123'] });
-    }
-
-    it('rejects an OpenRouter-routed request when the organization disabled OpenRouter', async () => {
+    it('rejects a request when the enterprise organization disables OpenRouter without a feature flag', async () => {
       setUserAuth({ disable_openrouter: true });
-      enableGatewaySettings();
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({
         error:
           'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -884,19 +1105,8 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(mockedFetch).not.toHaveBeenCalled();
     });
 
-    it('ignores a disabled gateway while the organization feature is off', async () => {
-      setUserAuth({ disable_openrouter: true });
-
-      const { handleEmbeddingsRequest } = await import('./embeddings');
-      const response = await handleEmbeddingsRequest(makeRequest());
-
-      expect(response.status).toBe(200);
-      expect(mockedFetch).toHaveBeenCalledTimes(1);
-    });
-
     it('ignores the settings of an organization that is not on the enterprise plan', async () => {
       setUserAuth({ disable_openrouter: true, data_region: 'eu' }, 'teams');
-      enableGatewaySettings();
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
@@ -905,6 +1115,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(mockedGetEmbeddingProvider).toHaveBeenCalledWith(model, expect.anything(), 'org-123', {
         allowedProviders: undefined,
         openRouterDisabled: false,
+        kiloCreditsFallback: false,
       });
       expect(getUpstreamBody().providerOptions).toBeUndefined();
       expect(
@@ -919,7 +1130,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       'tells the provider that OpenRouter is disabled when $label',
       async ({ settings }) => {
         setUserAuth(settings);
-        enableGatewaySettings();
 
         const { handleEmbeddingsRequest } = await import('./embeddings');
         await handleEmbeddingsRequest(makeRequest());
@@ -928,19 +1138,18 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
           model,
           expect.anything(),
           'org-123',
-          { allowedProviders: undefined, openRouterDisabled: true }
+          { allowedProviders: undefined, openRouterDisabled: true, kiloCreditsFallback: false }
         );
       }
     );
 
     it('rejects an OpenRouter-routed request when an inference region is set', async () => {
       setUserAuth({ data_region: 'eu' });
-      enableGatewaySettings();
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({
         error: expect.stringContaining('region'),
         error_type: ProxyErrorType.provider_not_allowed,
@@ -948,9 +1157,73 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(mockedFetch).not.toHaveBeenCalled();
     });
 
+    it('rejects an embedding model with no endpoint in the inference region', async () => {
+      setUserAuth({ data_region: 'eu' });
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        provider: VERCEL_AI_GATEWAY,
+        userByok: null,
+        isFree: false,
+      });
+      mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
+      mockedGetVercelModelEndpoints.mockResolvedValue({
+        endpoints: [
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['us'] as const),
+          },
+        ],
+        coldDefault: false,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error:
+          'Your organization requires inference in the European Union region, which this request cannot use.',
+        error_type: ProxyErrorType.provider_not_allowed,
+      });
+      expect(mockedGetVercelModelEndpoints).toHaveBeenCalledWith(
+        'openai/vercel-embedding-model',
+        'embedding'
+      );
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('serves an embedding model with an endpoint in the inference region', async () => {
+      setUserAuth({ data_region: 'eu' });
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        provider: VERCEL_AI_GATEWAY,
+        userByok: null,
+        isFree: false,
+      });
+      mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
+      mockedGetVercelModelEndpoints.mockResolvedValue({
+        endpoints: [
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['eu'] as const),
+          },
+        ],
+        coldDefault: false,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(200);
+      expect(getUpstreamBody().providerOptions).toEqual({
+        gateway: { inferenceRegion: { scope: 'zone', geoRegion: 'eu' } },
+      });
+    });
+
     it('serves Kilo’s Vercel route with the mapped model, pinned to the inference region', async () => {
       setUserAuth({ data_region: 'eu' });
-      enableGatewaySettings();
       mockedGetEmbeddingProvider.mockResolvedValue({
         provider: VERCEL_AI_GATEWAY,
         userByok: null,
@@ -977,7 +1250,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     it('serves Kilo’s Vercel route when only OpenRouter is disabled, without a region', async () => {
       setUserAuth({ disable_openrouter: true });
-      enableGatewaySettings();
       mockedGetEmbeddingProvider.mockResolvedValue({
         provider: VERCEL_AI_GATEWAY,
         userByok: null,
@@ -996,7 +1268,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     it('translates the organization provider allow-list for Kilo’s Vercel route', async () => {
       setUserAuth({ data_region: 'eu', data_collection: 'deny', provider_allow_list: ['openai'] });
-      enableGatewaySettings();
       mockedResolveModelDecision.mockResolvedValue({
         ...allowedModelDecision,
         decision: { allowed: true, eligibleProviderRoutes: new Set(['openai']) },
@@ -1022,7 +1293,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     it('serves provider-key BYOK requests when OpenRouter is disabled, without a region', async () => {
       setUserAuth({ disable_openrouter: true, data_region: 'eu' });
-      enableGatewaySettings();
       mockedGetEmbeddingProvider.mockResolvedValue(vercelByok);
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
@@ -1043,7 +1313,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     it('accepts the owner’s OpenRouter key when OpenRouter is disabled', async () => {
       setUserAuth({ disable_openrouter: true });
-      enableGatewaySettings();
       mockedGetEmbeddingProvider.mockResolvedValue({
         provider: createUserOpenRouterProvider('sk-owner-openrouter'),
         userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'sk-owner-openrouter' }],
@@ -1066,7 +1335,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     it('accepts the owner’s OpenRouter key under an inference region, unpinned', async () => {
       setUserAuth({ data_region: 'eu' });
-      enableGatewaySettings();
       mockedGetEmbeddingProvider.mockResolvedValue({
         provider: createUserOpenRouterProvider('sk-owner-openrouter'),
         userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'sk-owner-openrouter' }],
@@ -1085,7 +1353,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     it('sends the owner’s Vercel AI Gateway key without byok or a region', async () => {
       setUserAuth({ disable_openrouter: true, data_region: 'eu', data_collection: 'deny' });
-      enableGatewaySettings();
       mockedGetEmbeddingProvider.mockResolvedValue({
         provider: createUserVercelAiGatewayProvider('vck-owner'),
         userByok: [{ providerId: 'vercel-ai-gateway', decryptedAPIKey: 'vck-owner' }],
@@ -1141,7 +1408,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
       beforeEach(() => {
         setUserAuth({ disable_openrouter: true });
-        enableGatewaySettings();
         mockedGetVercelInferenceProviders.mockResolvedValue(['azure', 'openai']);
       });
 
@@ -1169,10 +1435,10 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         const { handleEmbeddingsRequest } = await import('./embeddings');
         const response = await handleEmbeddingsRequest(makeRequest({ provider: { only, ignore } }));
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
-            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: azure, openai.',
           error_type: ProxyErrorType.provider_not_allowed,
         });
         expect(mockedFetch).not.toHaveBeenCalled();
@@ -1195,6 +1461,80 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         });
       });
     });
+  });
+
+  describe('caller fallback model fields', () => {
+    it.each([
+      { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },
+      {
+        label: 'Kilo’s Vercel AI Gateway',
+        route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
+      },
+    ])('strips models and fallbacks on the $label route', async ({ route }) => {
+      mockedGetEmbeddingProvider.mockResolvedValue(route);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(
+        makeRequest({
+          models: ['openai/text-embedding-3-large'],
+          fallbacks: ['anthropic/claude-3'],
+          encoding_format: 'float',
+        })
+      );
+
+      expect(response.status).toBe(200);
+      const upstreamBody = getUpstreamBody();
+      expect(upstreamBody).toMatchObject({
+        model,
+        input: 'hello world',
+        encoding_format: 'float',
+      });
+      expect(upstreamBody).not.toHaveProperty('models');
+      expect(upstreamBody).not.toHaveProperty('fallbacks');
+    });
+  });
+
+  describe('embedding request extensions', () => {
+    it.each([
+      {
+        label: 'OpenRouter',
+        route: { provider: OPENROUTER, userByok: null, isFree: false },
+        hasGatewayOptions: false,
+      },
+      {
+        label: 'Kilo’s Vercel AI Gateway',
+        route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
+        hasGatewayOptions: true,
+      },
+    ])(
+      'forwards session_id, trace and new request fields on $label',
+      async ({ route, hasGatewayOptions }) => {
+        mockedGetEmbeddingProvider.mockResolvedValue(route);
+
+        const { handleEmbeddingsRequest } = await import('./embeddings');
+        const fields = {
+          session_id: 'session-1',
+          trace: { trace_id: 'trace-1', metadata: { tags: ['search'] } },
+          future_field: { enabled: false },
+          encoding_format: 'float',
+          dimensions: 512,
+          input_type: 'search_query',
+        };
+        const response = await handleEmbeddingsRequest(
+          makeRequest({ ...fields, usage: { include: false } })
+        );
+
+        expect(response.status).toBe(200);
+        const upstreamBody = getUpstreamBody();
+        expect(upstreamBody).toEqual({
+          model,
+          input: 'hello world',
+          ...fields,
+          safety_identifier: expect.any(String),
+          ...(hasGatewayOptions ? { providerOptions: { gateway: expect.any(Object) } } : {}),
+        });
+      }
+    );
   });
 
   describe('client providerOptions', () => {
@@ -1222,11 +1562,67 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
   });
 
   describe('ledger and response cost', () => {
+    it('delivers and bills an embedding whose usage follows 32 MiB of data', async () => {
+      const size = 32 * 1024 * 1024;
+      const body = JSON.stringify({
+        object: 'list',
+        data: [{ object: 'embedding', index: 0, embedding: 'A'.repeat(size) }],
+        model: 'upstream/model',
+        usage: { prompt_tokens: 12, cost: 0.000004, is_byok: false },
+      });
+      mockedFetch.mockResolvedValue(
+        new Response(body, {
+          headers: { 'content-type': 'application/json', 'content-length': String(body.length) },
+        })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      expect(response.status).toBe(200);
+      const reported = await response.json();
+      expect(reported.data[0].embedding.length).toBe(size);
+      expect(reported.usage.cost).toBe(0.000004);
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      const [billed] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0] ?? [];
+      expect(billed).toMatchObject({ inputTokens: 12, cost_mUsd: 4, hasError: false });
+    }, 20_000);
+
     const vercelByok = {
       provider: VERCEL_AI_GATEWAY,
       userByok: [{ providerId: 'openai' as const, decryptedAPIKey: 'test-byok-key' }],
       isFree: false,
     };
+
+    it('bills a paid embedding without inline cost through generation accounting', async () => {
+      mockedFetch.mockResolvedValue(
+        Response.json({
+          object: 'list',
+          data: [],
+          model: 'upstream/model',
+          usage: { prompt_tokens: 12 },
+        })
+      );
+      jest.mocked(prepareTokenData).mockImplementationOnce(async stats => ({
+        ...stats!,
+        cost_mUsd: 25_000,
+        market_cost: 25_000,
+      }));
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const reported = (await response.json()) as { usage: { cost: number } };
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+
+      expect(prepareTokenData).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokens: 12, cost_mUsd: 0, hasError: false }),
+        expect.anything(),
+        expect.anything()
+      );
+      expect(processTokenData).not.toHaveBeenCalled();
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+      const [billed] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0] ?? [];
+      expect(reported.usage.cost).toBe(0.025);
+      expect(billed?.cost_mUsd).toBe(25_000);
+    });
 
     it.each([
       {
@@ -1285,6 +1681,238 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(reported.usage.cost).toBe(testCase.cost);
       expect(billed?.cost_mUsd).toBe(Math.round(testCase.cost * 1_000_000));
     });
+  });
+
+  describe('response id', () => {
+    const upstreamBody = {
+      id: 'gen-embedding-upstream',
+      object: 'list',
+      data: [{ object: 'embedding', index: 0, embedding: [0.5, -0.25] }],
+      model: 'openai/text-embedding-3-small-20240125',
+      usage: { prompt_tokens: 12, total_tokens: 12, cost: 0.000004, is_byok: false },
+    };
+
+    beforeEach(() => {
+      jest.replaceProperty(process, 'env', { ...process.env, ...upstreamIdArchiveEnv() });
+      fakeR2.objects.clear();
+      jest.spyOn(fakeR2, 'send');
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    async function runEmbeddings(body: unknown = upstreamBody) {
+      mockedFetch.mockResolvedValue(Response.json(body));
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const json = await response.json();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+      return { response, json };
+    }
+
+    function recordedUsageId() {
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+      return jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0]?.[1].usageId;
+    }
+
+    it('answers with the usage id the ledger row records and archives the upstream id', async () => {
+      const { json } = await runEmbeddings();
+
+      const usageId = recordedUsageId();
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(json).toEqual({ ...upstreamBody, id: usageId, model, usage: expect.anything() });
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        kilo: { upstream_id: upstreamBody.id },
+      });
+    });
+
+    it('archives the x-vercel-id of the request next to the upstream id', async () => {
+      mockedFetch.mockResolvedValue(Response.json(upstreamBody));
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(
+        makeRequest({}, { 'x-vercel-id': 'fra1::sfo1::embeddings-request-id' })
+      );
+      await response.json();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')?.kilo).toEqual({
+        upstream_id: upstreamBody.id,
+        vercel_request_id: 'fra1::sfo1::embeddings-request-id',
+      });
+    });
+
+    it('archives the header id of a body that has none', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+      mockedFetch.mockResolvedValue(
+        Response.json(bodyWithoutId, { headers: { 'x-generation-id': 'gen-from-header' } })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const json = await response.json();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(json).not.toHaveProperty('id');
+      expect(response.headers.has('x-generation-id')).toBe(false);
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-from-header' },
+      });
+    });
+
+    it('archives the header id of a body that is not JSON', async () => {
+      mockedFetch.mockResolvedValue(
+        new Response('<html>not json</html>', {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-generation-id': 'gen-from-header' },
+        })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const text = await response.text();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(text).toBe('<html>not json</html>');
+      expect(response.headers.has('x-generation-id')).toBe(false);
+      // An unpriceable body is billed through the generation lookup, keyed by the same usage id.
+      expect(processTokenData).toHaveBeenCalledTimes(1);
+      const usageId = jest.mocked(processTokenData).mock.calls[0]?.[1].usageId;
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-from-header' },
+      });
+    });
+
+    it('archives the id accounting read when the response carries none the rewrite can see', async () => {
+      jest.mocked(countAndStoreEmbeddingUsage).mockImplementation((...args) => ({
+        ...actualUsageAccounting.countAndStoreEmbeddingUsage(...args),
+        statsPromise: Promise.resolve({
+          messageId: 'gen-from-accounting',
+        } as MicrodollarUsageStats),
+      }));
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+      const { json } = await runEmbeddings(bodyWithoutId);
+
+      expect(json).not.toHaveProperty('id');
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-from-accounting' },
+      });
+    });
+
+    it('answers normally when the archive upload fails', async () => {
+      jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
+
+      const { response, json } = await runEmbeddings();
+
+      expect(response.status).toBe(200);
+      expect(json.id).toBe(recordedUsageId());
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.objects.size).toBe(0);
+    });
+
+    it('gives a body without an id none and archives nothing', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+
+      const { json } = await runEmbeddings(bodyWithoutId);
+
+      expect(json).not.toHaveProperty('id');
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+
+    it('answers an upstream error with the usage id and archives its id', async () => {
+      mockedFetch.mockResolvedValue(
+        Response.json({ id: 'gen-failed', error: { message: 'bad input' } }, { status: 422 })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      const usageId = recordedUsageId();
+      expect(response.status).toBe(422);
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      await expect(response.json()).resolves.toEqual({
+        id: usageId,
+        error: { message: 'bad input' },
+      });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-failed' },
+      });
+    });
+
+    it('answers a readable context-length error with the usage id too', async () => {
+      mockedFetch.mockResolvedValue(
+        Response.json(
+          {
+            id: 'gen-overflow',
+            error: { message: "This endpoint's maximum context length is 8192 tokens." },
+          },
+          { status: 400 }
+        )
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      const usageId = recordedUsageId();
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        id: usageId,
+        error_type: ProxyErrorType.context_length_exceeded,
+      });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-overflow' },
+      });
+    });
+
+    it('passes a non-JSON upstream error through unchanged', async () => {
+      mockedFetch.mockResolvedValue(
+        new Response('upstream exploded', {
+          status: 502,
+          headers: { 'content-type': 'text/plain' },
+        })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(response.status).toBe(502);
+      await expect(response.text()).resolves.toBe('upstream exploded');
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+  });
+
+  it('starts organization model-policy resolution before the balance read completes', async () => {
+    setUserAuth({ data_collection: 'allow' });
+    let balanceReadCompleted = false;
+    let decisionStartedBeforeBalanceRead = false;
+    mockedGetBalanceAndOrgSettings.mockImplementation(async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      balanceReadCompleted = true;
+      return { balance: 1000, settings: { data_collection: 'allow' }, plan: 'enterprise' };
+    });
+    mockedResolveModelDecision.mockImplementation(async () => {
+      decisionStartedBeforeBalanceRead = !balanceReadCompleted;
+      return allowedModelDecision;
+    });
+    jest.mocked(decide).mockResolvedValue(null);
+
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(decisionStartedBeforeBalanceRead).toBe(true);
+    expect(mockedResolveModelDecision).toHaveBeenCalledTimes(1);
   });
 
   describe('bouncer wiring', () => {

@@ -2,6 +2,7 @@
 
 // Web Jest compiles JSX with the classic runtime, which needs React in scope.
 import React, { useEffect, useMemo, useState } from 'react';
+import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   CustomRouterSummary,
   PaidBenchmarkCaseStatus,
@@ -106,9 +107,7 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
     trpc.customRouterBenchmarks.start.mutationOptions({
       onSuccess: result => {
         const copy = startFailureCopy(result);
-        const joinedLiveRequest =
-          result.status === 'already_in_progress' ||
-          (result.status === 'started' && result.alreadyInProgress === true);
+        const joinedLiveRequest = result.status === 'started' && result.alreadyInProgress === true;
         if (joinedLiveRequest) {
           // Another tab, or a quote taken before this request existed: show the request that
           // is already staging instead of failing. Nothing new was created or charged. The
@@ -323,7 +322,7 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
               <>
                 {startNoticeFor !== null &&
                 startNoticeFor.requestId === activeProgress.id &&
-                (activeProgress.status === 'preparing' || activeProgress.status === 'active') ? (
+                isPaidBenchmarkActiveRequestStatus(activeProgress.status) ? (
                   // Neutral, not an error: the pool's own request is simply already in flight.
                   <Alert variant="notice">
                     <AlertTitle>{startNoticeFor.copy.title}</AlertTitle>

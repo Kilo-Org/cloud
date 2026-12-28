@@ -1,3 +1,4 @@
+import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platforms';
 import { File, UploadType } from 'expo-file-system';
 import { z } from 'zod';
 
@@ -18,6 +19,7 @@ import { gatewayOrigin } from '@/lib/auth/uts-api';
 export const TRANSCRIPTION_REQUEST_TIMEOUT_MS = 30_000;
 
 const GATEWAY_TRANSCRIPTIONS_PATH = '/api/v1/audio/transcriptions';
+const FEATURE_VALUE: FeatureValue = 'mobile-voice-input';
 
 /** Wire contract for the transcription response. Untrusted upstream at the entry boundary. */
 const TranscriptionResponseSchema = z.object({ text: z.string() });
@@ -61,7 +63,7 @@ const AUTH_STATUSES = new Set([401, 403]);
  */
 type TranscriptionUploadHeaders = {
   Authorization: string;
-  'X-KILOCODE-FEATURE': string;
+  [FEATURE_HEADER]: string;
   'X-KiloCode-OrganizationId'?: string;
 };
 
@@ -86,7 +88,7 @@ export async function transcribeRecording({
 }: TranscribeRecordingInput): Promise<TranscribeRecordingResult> {
   const headers: TranscriptionUploadHeaders = {
     Authorization: `Bearer ${authToken}`,
-    'X-KILOCODE-FEATURE': 'mobile-voice-input',
+    [FEATURE_HEADER]: FEATURE_VALUE,
   };
   if (organizationId && organizationId !== '') {
     headers['X-KiloCode-OrganizationId'] = organizationId;

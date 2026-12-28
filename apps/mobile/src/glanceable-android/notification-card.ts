@@ -1,13 +1,17 @@
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type TOptions } from 'i18next';
 
+import {
+  getActionNotice,
+  isActionApproving,
+  pruneActionNotice,
+} from '@/lib/glanceable/action-notice';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import { getSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { glanceableTranslate } from '@/lib/glanceable/translate';
 import { getWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
 
-import { getActionNotice, isActionApproving, pruneActionNotice } from './action-notice';
 import { formatGlanceableClock } from './count-format';
 import { buildNotificationActions, type LiveUpdateCard } from './live-update';
 import {
@@ -47,6 +51,7 @@ export function cardFor(snapshot: GlanceableAgentsSnapshot, terminalText?: strin
         )
       : terminalNotificationContent(terminalText);
   const actions = buildNotificationActions(getWaitingAsk(), translate);
+  const offersApprove = terminalText === undefined && !action.approving;
   return {
     title: content.title,
     text: content.text,
@@ -58,7 +63,9 @@ export function cardFor(snapshot: GlanceableAgentsSnapshot, terminalText?: strin
     // A terminal card has nothing to answer, even if a background delivery left
     // an ask recorded, and an answer in flight cannot be sent twice. Open
     // remains the route back; Approve disappears.
-    approveLabel: terminalText === undefined && !action.approving ? actions.approveLabel : null,
+    approveLabel: offersApprove ? actions.approveLabel : null,
+    approveSessionId: offersApprove ? actions.approveSessionId : null,
+    approvePermissionId: offersApprove ? actions.approvePermissionId : null,
     newAgentLabel: content.offersNewAgent ? translate('glanceable.newAgent') : null,
     newAgentUrl: LAUNCHER_NEW_AGENT_URL,
   };

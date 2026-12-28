@@ -44,6 +44,16 @@ case "$*" in
   *api.vercel.com/login/oauth/token*) prefix="$dir/exchange" ;;
   *) prefix="$dir/oidc" ;;
 esac
+count_file="$prefix.count"
+n=1
+if [[ -f $count_file ]]; then n=$(( $(cat "$count_file") + 1 )); fi
+printf '%s' "$n" >"$count_file"
+if [[ -f "$prefix.$n.exit" ]]; then exit "$(cat "$prefix.$n.exit")"; fi
+if [[ -f "$prefix.$n.status" ]]; then
+  [[ -z $output ]] || cp "$prefix.$n.body" "$output"
+  printf '%s' "$(cat "$prefix.$n.status")"
+  exit 0
+fi
 if [[ -f $prefix.exit ]]; then exit "$(cat "$prefix.exit")"; fi
 [[ -z $output ]] || cp "$prefix.body" "$output"
 printf '%s' "$(cat "$prefix.status")"
@@ -56,16 +66,32 @@ function run({ oidc, exchange, inputs = {}, trace = false } = {}) {
     spawnSync('mkdir', ['-p', stubs]);
     writeFileSync(join(stubs, 'curl'), STUB_CURL);
     chmodSync(join(stubs, 'curl'), 0o755);
-    const answer = (prefix, value = {}) => {
-      writeFileSync(`${prefix}.status`, String(value.status ?? 200));
-      writeFileSync(`${prefix}.body`, value.raw ?? JSON.stringify(value.body ?? {}));
-      if (value.exit !== undefined) writeFileSync(`${prefix}.exit`, String(value.exit));
+    const writeStep = (base, value = {}) => {
+      writeFileSync(`${base}.status`, String(value.status ?? 200));
+      writeFileSync(`${base}.body`, value.raw ?? JSON.stringify(value.body ?? {}));
+      if (value.exit !== undefined) writeFileSync(`${base}.exit`, String(value.exit));
     };
-    answer(join(dir, 'oidc'), { body: { value: OIDC_TOKEN }, ...oidc });
-    answer(join(dir, 'exchange'), {
-      body: { access_token: ACCESS_TOKEN, token_type: 'Bearer' },
-      ...exchange,
-    });
+    const answer = (prefix, value = {}) => {
+      if (Array.isArray(value)) {
+        value.forEach((step, idx) => writeStep(`${prefix}.${idx + 1}`, step));
+        writeStep(prefix, value[value.length - 1] ?? {});
+      } else {
+        writeStep(prefix, value);
+      }
+    };
+    answer(
+      join(dir, 'oidc'),
+      Array.isArray(oidc) ? oidc : { body: { value: OIDC_TOKEN }, ...oidc }
+    );
+    answer(
+      join(dir, 'exchange'),
+      Array.isArray(exchange)
+        ? exchange
+        : {
+            body: { access_token: ACCESS_TOKEN, token_type: 'Bearer' },
+            ...exchange,
+          }
+    );
     const output = join(dir, 'github-output');
     writeFileSync(output, '');
     const condition = join(dir, 'github-env');
@@ -84,6 +110,8 @@ function run({ oidc, exchange, inputs = {}, trace = false } = {}) {
         INPUT_POLICY_ID: POLICY_ID,
         INPUT_TEAM_ID: 'team_ItxRShuUkJaEd9GmXMEEgunb',
         INPUT_AUDIENCE: 'https://github.com/Kilo-Org',
+        VERCEL_OIDC_TOKEN_TEST: '1',
+        VERCEL_OIDC_TOKEN_TEST_RETRY_DELAY: '0',
         ...inputs,
       },
     });
@@ -281,5 +309,32 @@ test('fails closed when the GitHub OIDC request cannot reach GitHub', () => {
   assert.notEqual(result.status, 0);
   assert.match(result.stdout, /GitHub OIDC token request failed \(curl exit 7\)/);
   assert.equal(result.output, '');
+  assert.equal(result.argv.trim().split('\n').length, 3);
+  assertNoLeak(result);
+});
+
+test('retries transient HTTP 500 on Vercel token exchange and succeeds', () => {
+  const result = run({
+    exchange: [
+      { status: 500, body: { error: 'internal', echo: MARKER } },
+      { status: 200, body: { access_token: ACCESS_TOKEN, token_type: 'Bearer' } },
+    ],
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.stdout, `::add-mask::${ACCESS_TOKEN}\n`);
+  assert.equal(result.argv.trim().split('\n').length, 3);
+  assert.match(
+    result.stderr,
+    /Vercel token exchange returned HTTP 500 \(attempt 1 of 3\); retrying/
+  );
+  assertNoLeak(result, [OIDC_TOKEN, MARKER]);
+});
+
+test('fails fast on deterministic 401 from Vercel token exchange without retrying', () => {
+  const result = run({
+    exchange: { status: 401, body: { error: 'invalid_grant', echo: MARKER } },
+  });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.argv.trim().split('\n').length, 2);
   assertNoLeak(result);
 });

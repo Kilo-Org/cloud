@@ -2,13 +2,19 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException, setTags } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { streamIndexedChunks, type ChunkMetadata } from '@/lib/managed-index-chunking';
+import { BoundedJsonTooLargeError, readBoundedFormData } from '@/lib/auth/bounded-json';
+import {
+  MAX_UPLOAD_SIZE_BYTES,
+  streamIndexedChunks,
+  type ChunkMetadata,
+} from '@/lib/managed-index-chunking';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import type { ChunkWithMetadata } from '@/lib/code-indexing/types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -23,9 +29,12 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
-import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
+import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 
 const BATCH_SIZE = 4;
+/** One indexable file plus its metadata fields and multipart framing. */
+const MAX_UPSERT_BODY_BYTES = MAX_UPLOAD_SIZE_BYTES + 64 * 1024;
+const UPSERT_BODY_DEADLINE_MS = 60_000;
 
 const FormDataSchema = z.object({
   file: z.instanceof(File, { message: 'file must be a File object' }),
@@ -42,6 +51,13 @@ const FormDataSchema = z.object({
 
 type ErrorResponse = { error: string; message?: string };
 type SuccessResponse = { success: true; chunksProcessed: number };
+
+function fileTooLargeResponse(): NextResponse<ErrorResponse> {
+  return NextResponse.json(
+    { error: 'File too large', message: 'File size exceeds maximum allowed size of 1MB' },
+    { status: 413 }
+  );
+}
 
 /**
  * PUT /api/code-indexing/upsert-by-file
@@ -75,17 +91,24 @@ export async function PUT(
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
   }
-  const ctx = organizationRestAccessContext(auth, {
-    headers: request.headers,
-    method: request.method,
-  });
+  const ctx = codeIndexingSsoContext(
+    organizationRestAccessContext(auth, {
+      headers: request.headers,
+      method: request.method,
+    })
+  );
 
   try {
     let formData: FormData | undefined;
     try {
-      formData = await request.formData();
+      formData = await readBoundedFormData(request, MAX_UPSERT_BODY_BYTES, {
+        deadlineMs: UPSERT_BODY_DEADLINE_MS,
+      });
     } catch (e) {
-      console.warn('Unabled to parse form data', e);
+      if (!(e instanceof BoundedJsonTooLargeError)) throw e;
+      return fileTooLargeResponse();
+    }
+    if (formData === undefined) {
       return NextResponse.json(
         { error: 'Invalid form data', message: 'Unable to parse form data' },
         { status: 400 }
@@ -116,6 +139,9 @@ export async function PUT(
     }
 
     const { file, projectId, filePath, fileHash, gitBranch, isBaseBranch } = validationResult.data;
+    // The file size bounds the chunk count, and it is checked before the existing chunks of this
+    // file are deleted: a refused upload leaves the index as it was.
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) return fileTooLargeResponse();
     if (
       auth.userBearerFamily === 'uts' &&
       (validationResult.data.organizationId || '').toLowerCase() !==
@@ -156,10 +182,11 @@ export async function PUT(
         isBaseBranch,
       };
 
-      // Create tracker for AI attribution stats (fetches attributions before streaming)
+      // Create tracker for AI attribution stats. It starts fetching attributions immediately so
+      // that fetch overlaps with chunk streaming, and is awaited in getStats() after streaming.
       // On base branch: don't filter by branch so we match AI lines from any branch (merged code)
       // On feature branch: filter by this specific branch only
-      const aiAttributionTracker = await createFlexibleAIAttributionTracker({
+      const aiAttributionTracker = createFlexibleAIAttributionTracker({
         organization_id: organizationId,
         project_id: projectId,
         file_path: filePath,
@@ -208,7 +235,7 @@ export async function PUT(
         // No explicit cleanup needed as the generator's finally block handles reader.releaseLock()
       }
 
-      const { totalLines, totalAiLines } = aiAttributionTracker.getStats();
+      const { totalLines, totalAiLines } = await aiAttributionTracker.getStats();
 
       // we upsert because there could be a race between multiple uploads of the same file
       await db
@@ -241,12 +268,10 @@ export async function PUT(
         });
 
       trackCodeIndexingUpsert({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId,
-        filePath,
-        gitBranch,
+        hasGitBranch: Boolean(gitBranch),
         isBaseBranch,
         chunksProcessed,
         fileSizeBytes: file.size,
@@ -259,12 +284,10 @@ export async function PUT(
       });
     } catch (error) {
       trackCodeIndexingUpsert({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId,
-        filePath,
-        gitBranch,
+        hasGitBranch: Boolean(gitBranch),
         isBaseBranch,
         chunksProcessed,
         fileSizeBytes: file.size,
@@ -283,6 +306,14 @@ export async function PUT(
     // enabled for, also before any index write. It is not an internal error.
     if (isCodeIndexingEntitlementDenial(error)) {
       return NextResponse.json({ error: error.message, message: error.message }, { status: 403 });
+    }
+    // Other client refusals (such as a mismatched organization scope) keep their
+    // status and message instead of being reported as an internal error.
+    if (error instanceof TRPCError) {
+      const status = getHTTPStatusCodeFromError(error);
+      if (status < 500 || error.code === 'SERVICE_UNAVAILABLE') {
+        return NextResponse.json({ error: error.message, message: error.message }, { status });
+      }
     }
     const message = 'An error occurred while processing the file';
     console.error('[code-indexing-upsert-by-file]', message);

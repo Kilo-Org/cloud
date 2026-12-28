@@ -3,7 +3,6 @@ import { RUNTIME_BASE_ABI } from '../../../src/sandbox-control/runtime-release.j
 export const FAKE_DOWNLOADED_RUNTIME_ENV = {
   RUNTIME_STARTUP_MODE: 'downloaded',
   NATIVE_RUNTIME_IMAGE: 'runtime-free',
-  RUNTIME_INTERACTIVE_ORG_IDS: undefined,
   RUNTIME_RELEASE_DESCRIPTOR: JSON.stringify({
     format: 1,
     bootstrap: 1,

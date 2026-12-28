@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { CLOUDFLARE_IPV4_RANGES } from '../../../../packages/web-shared/src/lib/cloudflare-ip.ts';
+import {
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+  GITHUB_EGRESS_REQUEST_EVENT,
+} from '../../../../packages/github-egress-client/src/events.ts';
 
 const template = JSON.parse(readFileSync(new URL('template.egress.json', import.meta.url), 'utf8'));
 // journald-events.fixture.json holds hand-written synthetic records. They follow the documented
@@ -13,6 +20,24 @@ const resources = template.Resources;
 const ofType = type => Object.entries(resources).filter(([, resource]) => resource.Type === type);
 const ref = name => ({ Ref: name });
 const getAtt = (name, attribute) => ({ 'Fn::GetAtt': [name, attribute] });
+
+test('a CI rollout changes only the resources that the stack policy opens', () => {
+  const policy = JSON.parse(readFileSync(new URL('stack-policy.json', import.meta.url), 'utf8'));
+  const open = policy.Statement.filter(statement => statement.Effect === 'Allow')
+    .flatMap(statement => statement.Resource)
+    .map(resource => resource.replace('LogicalResourceId/', ''));
+  const locked = Object.keys(resources)
+    .filter(name => !open.includes(name))
+    .sort()
+    .map(name => [name, resources[name]]);
+  // CI may not update the other resources. Rollouts began to roll back when literals here became
+  // parameters with the same values, and that blocked all Worker deploys. If this hash changes, an
+  // administrator must update the live stack with the new template before the change merges.
+  assert.equal(
+    createHash('sha256').update(JSON.stringify(locked)).digest('hex'),
+    '7b2bf2b21c0bc728b723b46d60b9961a3398338f2d562c6a041074bf3ff90119'
+  );
+});
 
 test('the stack is fixed to us-east-1 and spreads two zones over public and private subnets', () => {
   assert.deepEqual(template.Rules.Region.Assertions[0].Assert, {
@@ -136,7 +161,7 @@ test('one Auto Scaling group runs in each private subnet and both roll on an AMI
     ['EgressGroupA', 'EgressGroupB']
   );
   const subnets = [];
-  for (const [name, { Properties, UpdatePolicy }] of groups) {
+  for (const [name, { Properties, CreationPolicy, UpdatePolicy }] of groups) {
     assert.equal(Properties.MinSize, '1', name);
     assert.equal(Properties.MaxSize, '2', name);
     assert.equal(Properties.DesiredCapacity, '1', name);
@@ -149,15 +174,38 @@ test('one Auto Scaling group runs in each private subnet and both roll on an AMI
     });
     assert.equal(Properties.VPCZoneIdentifier.length, 1, name);
     subnets.push(Properties.VPCZoneIdentifier[0]);
-    // An AmiId change must replace the running instance, not only the template.
+    assert.deepEqual(CreationPolicy, {
+      ResourceSignal: {
+        Count: 1,
+        Timeout: 'PT5M',
+      },
+    });
+    // Rolling updates wait for cfn-signal from the new instance before terminating the old one.
     assert.deepEqual(UpdatePolicy, {
       AutoScalingRollingUpdate: {
         MinInstancesInService: 1,
         MaxBatchSize: 1,
         PauseTime: 'PT5M',
+        WaitOnResourceSignals: true,
       },
     });
   }
+  // Fresh stacks must create each AZ's full outbound path (public IGW route + NAT subnet
+  // association + private NAT route + private subnet association) before instances boot and call
+  // cfn-signal, and EgressGroupB rolls only after EgressGroupA proves healthy.
+  assert.deepEqual(resources.EgressGroupA.DependsOn, [
+    'PublicRoute',
+    'PublicSubnetARouteAssociation',
+    'PrivateRouteA',
+    'PrivateSubnetARouteAssociation',
+  ]);
+  assert.deepEqual(resources.EgressGroupB.DependsOn, [
+    'EgressGroupA',
+    'PublicRoute',
+    'PublicSubnetBRouteAssociation',
+    'PrivateRouteB',
+    'PrivateSubnetBRouteAssociation',
+  ]);
   assert.deepEqual(subnets, [ref('PrivateSubnetA'), ref('PrivateSubnetB')]);
   assert.deepEqual(
     subnets.map(subnet => resources[subnet.Ref].Properties.AvailabilityZone),
@@ -206,6 +254,22 @@ test('the launch template takes the approved AMI, has no public address and requ
   assert.match(userData, /GITHUB_EGRESS_PUBLIC_URL=\$\{PublicUrl\}/);
   assert.match(userData, /GITHUB_EGRESS_PORT=8080/);
   assert.match(userData, /systemctl enable --now github-egress\.service/);
+  assert.match(userData, /169\.254\.169\.254\/latest\/api\/token/);
+  assert.match(userData, /placement\/availability-zone/);
+  assert.match(userData, /127\.0\.0\.1:8080\/healthz/);
+  assert.match(
+    userData,
+    /\/opt\/aws\/bin\/cfn-signal -e "\$rc" --stack "\$\{AWS::StackName\}" --resource "\$resource" --region "\$\{AWS::Region\}"/
+  );
+  // Every Fn::Sub placeholder in UserData must be a known parameter or pseudo-parameter.
+  const subPlaceholders = [...userData.matchAll(/\$\{([^}]+)\}/g)].map(match => match[1]);
+  assert.deepEqual([...new Set(subPlaceholders)].sort(), [
+    'AWS::Region',
+    'AWS::StackName',
+    'AvailabilityZoneA',
+    'AvailabilityZoneB',
+    'PublicUrl',
+  ]);
   assert.doesNotMatch(userData, /s3:\/\/|aws s3|ssm:/);
 });
 
@@ -242,15 +306,25 @@ test('no SSH, and the load balancer is the only ingress source for the instances
     assert.notEqual(rule.ToPort, 22, name);
   }
 
-  assert.deepEqual(inlineIngress('AlbSecurityGroup'), [
-    {
-      Description: 'Public HTTPS only.',
+  // Keep GroupDescription stable: changing it replaces AlbSecurityGroup in CloudFormation.
+  assert.equal(
+    resources.AlbSecurityGroup.Properties.GroupDescription,
+    'Public HTTPS load balancer for the GitHub egress.'
+  );
+  assert.deepEqual(
+    inlineIngress('AlbSecurityGroup'),
+    CLOUDFLARE_IPV4_RANGES.map(cidr => ({
+      Description: 'Cloudflare proxied HTTPS',
       IpProtocol: 'tcp',
       FromPort: 443,
       ToPort: 443,
-      CidrIp: '0.0.0.0/0',
-    },
-  ]);
+      CidrIp: cidr,
+    }))
+  );
+  for (const { name, rule } of allIngress) {
+    assert.notEqual(rule.CidrIp, '0.0.0.0/0', name);
+    assert.notEqual(rule.CidrIpv6, '::/0', name);
+  }
 
   // The instance holds no inline ingress, so it does not reference the load balancer group.
   assert.equal(resources.InstanceSecurityGroup.Properties.SecurityGroupIngress, undefined);
@@ -351,12 +425,14 @@ test('the denial filter selects a collector denial and not a normal request', ()
     return record;
   };
   const serviceLine = record => JSON.parse(record.body.MESSAGE);
-  assert.equal(serviceLine(collected('denied')).event, 'github_egress_denied');
-  assert.equal(serviceLine(collected('request')).event, 'github_egress_request');
+  assert.equal(serviceLine(collected('denied')).event, GITHUB_EGRESS_DENIED_EVENT);
+  assert.equal(serviceLine(collected('request')).event, GITHUB_EGRESS_REQUEST_EVENT);
+  assert.equal(template.Metadata.KiloEventPrefix, GITHUB_EGRESS_EVENT_PREFIX);
+  assert.ok(GITHUB_EGRESS_DENIED_EVENT.startsWith(GITHUB_EGRESS_EVENT_PREFIX));
 
   // The template uses a JSON field equality with an asterisk wildcard on each side. The helper
   // below is a local simulation of that JSON filter, not the CloudWatch evaluator.
-  assert.equal(filter.FilterPattern, '{ $.body.MESSAGE = "*github_egress_denied*" }');
+  assert.equal(filter.FilterPattern, `{ $.body.MESSAGE = "*${GITHUB_EGRESS_DENIED_EVENT}*" }`);
   const matches = (pattern, record) => {
     const parsed = /^\{ \$\.([\w.]+) = "(.*)" \}$/.exec(pattern);
     assert.ok(parsed, `the test supports the documented JSON filter shape: ${pattern}`);

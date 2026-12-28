@@ -47,7 +47,7 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 vi.mock('@/lib/haptics', () => ({ notificationHaptic: () => undefined }));
-vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
+vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://example.test' }));
 vi.mock('expo-haptics', () => ({ NotificationFeedbackType: { Success: 'success' } }));
 vi.mock('expo-clipboard', () => ({
   setStringAsync: (text: string) => {
@@ -255,8 +255,49 @@ describe('SessionShareSection offline distribution', () => {
 
     // The presses that arrived while the read was in flight never earned a
     // native effect: the one they raced copied the URL.
-    expect(state.clipboardWrites).toEqual(['http://localhost:3000/s/tok_1']);
+    expect(state.clipboardWrites).toEqual(['https://example.test/s/tok_1']);
     expect(state.shares).toEqual([]);
     expect(state.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables the created link actions while the post-create invalidation read is in flight', async () => {
+    const renderer = await mount();
+    await waitFor(() => nodes(renderer, 'session-share-create').length === 1);
+    // The initial read has settled and its observer is active before the create
+    // invalidates it, so the invalidation below must start a second read.
+    await settle();
+    expect(state.get).toHaveBeenCalledTimes(1);
+
+    const invalidationRead = deferred<ShareRow>();
+    state.get.mockReset();
+    state.get.mockImplementation(() => invalidationRead.promise);
+    state.share.mockImplementation(() =>
+      Promise.resolve({ share_token: 'tok_1', public_id: 'share_1' })
+    );
+
+    press(renderer, 'session-share-create');
+    await waitFor(() => nodes(renderer, 'session-share-url').length === 1);
+    // The deferred post-create read is running while the created link renders.
+    // It stays unresolved until after the action assertions below.
+    await waitFor(() => state.get.mock.calls.length === 1);
+    expect(state.get).toHaveBeenCalledTimes(1);
+
+    expect(only(renderer, 'session-share-copy').props.disabled).toBe(false);
+    expect(only(renderer, 'session-share-sheet').props.disabled).toBe(false);
+    expect(only(renderer, 'session-share-url').props.disabled).toBe(false);
+    expect(only(renderer, 'session-share-revoke').props.disabled).toBe(false);
+    expect(nodes(renderer, 'session-share-url')).toHaveLength(1);
+
+    // Pressing Copy cancels the still-pending invalidation read and starts a
+    // fresh one, which answers with the created link so distribution proceeds.
+    state.get.mockImplementation(() => Promise.resolve({ public_id: 'share_1' }));
+    const readsBefore = state.get.mock.calls.length;
+    expect(readsBefore).toBe(1);
+    await pressAndSettle(renderer, 'session-share-copy');
+    await waitFor(() => state.clipboardWrites.length === 1);
+
+    expect(state.get.mock.calls.length - readsBefore).toBe(1);
+    expect(state.clipboardWrites).toEqual(['https://example.test/s/tok_1']);
+    expect(only(renderer, 'session-share-copy').props.disabled).toBe(false);
   });
 });

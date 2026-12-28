@@ -1,7 +1,14 @@
 import { describe, expect, test } from '@jest/globals';
+import {
+  ByokUnservableReasonSchema,
+  RouteFailoverAttemptSchema,
+  RoutingDecisionByokCandidateSchema,
+  RoutingDecisionResultSchema,
+  RoutingDecisionStepSchema,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision-schemas';
 import { parseRoutingDetails, requestNotSentReason } from './routing-details';
 
-const productionRecord = `{"schema_version":1,"usage_id":"00000000-0000-4000-8000-000000000001","created_at":"2026-11-04T13:32:13.604Z","requested_model":"anthropic/claude-haiku-4.5","api_kind":"chat_completions","owner_type":"organization","steps":[{"step":"custom-llm","outcome":"skipped","reason":"no-match"},{"step":"direct-byok-model","outcome":"skipped","reason":"no-match"},{"step":"byok-key","outcome":"skipped","reason":"no-candidates"},{"step":"kilo","outcome":"selected","gateway":"vercel","bounded_spending":false,"organization_disabled_vercel_ai_gateway":false,"kilo_ignored_providers":[]}],"byok_candidates":[],"result":{"kind":"provider","route":"kilo","provider_type":"vercel","byok_provider_ids":[],"payer":"kilo","is_free":false},"vercel":{"metadata":{"anthropic":{"usage":{"input_tokens":9}},"gateway":{"routing":{"originalModelId":"anthropic/claude-haiku-4.5","resolvedProvider":"bedrock","fallbacksAvailable":["vertexAnthropic"],"planningReasoning":"BYOK credentials available for: bedrock, vertexAnthropic. System credentials planned for: bedrock, vertexAnthropic. Total execution order: bedrock(BYOK) → vertexAnthropic(BYOK) → bedrock(system) → vertexAnthropic(system)","canonicalSlug":"anthropic/claude-haiku-4.5","finalProvider":"bedrock","modelAttemptCount":1,"modelAttempts":[{"canonicalSlug":"anthropic/claude-haiku-4.5","success":true,"providerAttemptCount":1,"providerAttempts":[{"provider":"bedrock","credentialType":"byok","success":true,"startTime":1793799527929,"endTime":1793799528567,"providerRequestId":"04e8455b","statusCode":200,"inferenceEndpoint":{"slug":"eu-central-1","scope":"specific","geoRegion":"eu","providerRegion":"eu-central-1"}}]}],"totalProviderAttemptCount":1,"affinity":{"outcome":"skipped_below_min_prefix"},"clientSessionId":"secret-session","clientSessionIdSource":"fingerprint"},"cost":"0","marketCost":"0.0000979","generationId":"gen_01M6KCH7EPQKNJCFMF37V2P1KN"}}},"enkrypt":{"settings":{"status":"ready","scan_tool_results":true,"detectors":[{"detector":"injection_attack","action":"block"},{"detector":"pii","action":"log","pii_entities":["secrets"]}]},"verdict":"block","unavailable_reason":null,"added_latency_ms":191,"scans":[{"scan":"blocking","part":"conversation","detectors_enabled":["injection_attack"],"detectors_blocking":["injection_attack"],"verdict_cache":"miss","total_characters":148,"total_segments":1,"cached_characters":0,"cached_segments":0,"omitted_attachments":0,"scanned_characters":148,"decision":"blocked","error":null,"detectors_fired":["injection_attack"],"attempts":1,"credits_cost":2,"latency_ms":197,"verdict_cache_write":"skipped","chunks":1}]}}`;
+const productionRecord = `{"schema_version":1,"usage_id":"00000000-0000-4000-8000-000000000001","created_at":"2026-11-04T13:32:13.604Z","requested_model":"anthropic/claude-haiku-4.5","api_kind":"chat_completions","owner_type":"organization","steps":[{"step":"custom-llm","outcome":"skipped","reason":"no-match"},{"step":"direct-byok-model","outcome":"skipped","reason":"no-match"},{"step":"byok-key","outcome":"skipped","reason":"no-candidates"},{"step":"kilo","outcome":"selected","gateway":"vercel","bounded_spending":false,"organization_disabled_vercel_ai_gateway":false,"kilo_ignored_providers":[]}],"byok_candidates":[],"result":{"kind":"provider","route":"kilo","provider_type":"vercel","byok_provider_ids":[],"payer":"kilo","is_free":false},"vercel":{"metadata":{"anthropic":{"usage":{"input_tokens":9}},"gateway":{"routing":{"originalModelId":"anthropic/claude-haiku-4.5","resolvedProvider":"bedrock","fallbacksAvailable":["vertexAnthropic"],"planningReasoning":"BYOK credentials available for: bedrock, vertexAnthropic. System credentials planned for: bedrock, vertexAnthropic. Total execution order: bedrock(BYOK) → vertexAnthropic(BYOK) → bedrock(system) → vertexAnthropic(system)","canonicalSlug":"anthropic/claude-haiku-4.5","finalProvider":"bedrock","modelAttemptCount":1,"modelAttempts":[{"canonicalSlug":"anthropic/claude-haiku-4.5","success":true,"providerAttemptCount":1,"providerAttempts":[{"provider":"bedrock","credentialType":"byok","success":true,"startTime":1793799527929,"endTime":1793799528567,"providerRequestId":"04e8455b","statusCode":200,"inferenceEndpoint":{"slug":"eu-central-1","scope":"specific","geoRegion":"eu","providerRegion":"eu-central-1"}}]}],"totalProviderAttemptCount":1,"affinity":{"outcome":"skipped_below_min_prefix"},"clientSessionId":"secret-session","clientSessionIdSource":"fingerprint"},"cost":"0","marketCost":"0.0000979","generationId":"gen_01M6KCH7EPQKNJCFMF37V2P1KN"}}},"enkrypt":{"settings":{"status":"ready","scan_tool_results":true,"detectors":[{"detector":"injection_attack","action":"block"},{"detector":"pii","action":"log","pii_groups":["api_key","credentials"]}]},"verdict":"block","unavailable_reason":null,"added_latency_ms":191,"scans":[{"scan":"blocking","part":"conversation","detectors_enabled":["injection_attack"],"detectors_blocking":["injection_attack"],"verdict_cache":"miss","total_characters":148,"total_segments":1,"cached_characters":0,"cached_segments":0,"omitted_attachments":0,"scanned_characters":148,"decision":"blocked","error":null,"detectors_fired":["injection_attack"],"attempts":1,"credits_cost":2,"latency_ms":197,"verdict_cache_write":"skipped","chunks":1}]}}`;
 
 const expectedSteps = [
   { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
@@ -30,7 +37,7 @@ const expectedEnkrypt = {
     status: 'ready',
     detectors: [
       { detector: 'injection_attack', action: 'block' },
-      { detector: 'pii', action: 'log', pii_entities: ['secrets'] },
+      { detector: 'pii', action: 'log', pii_groups: ['api_key', 'credentials'] },
     ],
   },
   verdict: 'block',
@@ -62,6 +69,17 @@ const expectedEnkrypt = {
 };
 
 describe('parseRoutingDetails', () => {
+  test('discards arbitrary provider text in the final error code without losing the route', () => {
+    const details = parseRoutingDetails(
+      JSON.stringify({
+        upstream_error_code: 'Provider message with request content',
+        result: expectedResult,
+      })
+    );
+    expect(details?.upstream_error_code).toBeUndefined();
+    expect(details?.result).toEqual(expectedResult);
+  });
+
   test('summarizes a production record', () => {
     expect(parseRoutingDetails(productionRecord)).toEqual({
       requested_model: 'anthropic/claude-haiku-4.5',
@@ -406,7 +424,7 @@ describe('parseRoutingDetails', () => {
     expect(malformed?.enkrypt).toEqual(expectedEnkrypt);
   });
 
-  test('returns the BYOK failover attempts in order', () => {
+  test('returns the route failover attempts in order', () => {
     const attempts = [
       {
         provider_type: 'vercel',
@@ -432,7 +450,7 @@ describe('parseRoutingDetails', () => {
     ).toEqual(attempts);
   });
 
-  test('drops malformed BYOK failover attempts and unreadable optional fields', () => {
+  test('drops malformed route failover attempts and unreadable optional fields', () => {
     const body = JSON.stringify({
       steps: [],
       byok_candidates: [],
@@ -466,7 +484,7 @@ describe('parseRoutingDetails', () => {
     { name: 'missing', value: undefined },
     { name: 'null', value: null },
     { name: 'not an array', value: { outcome: 'served' } },
-  ])('returns no BYOK failover attempts when the field is $name', ({ value }) => {
+  ])('returns no route failover attempts when the field is $name', ({ value }) => {
     const record = JSON.parse(productionRecord) as Record<string, unknown>;
 
     expect(
@@ -578,5 +596,271 @@ describe('parseRoutingDetails for a partner', () => {
 
     expect(parseRoutingDetails(record(steps))?.steps).toEqual(steps);
     expect(parseRoutingDetails(record(steps))?.result).toMatchObject({ provider_type: 'partner' });
+  });
+});
+
+describe('parseRoutingDetails for the Kilo credits fallback', () => {
+  const fallbackRecord = (fields: Record<string, unknown>) =>
+    JSON.stringify({
+      schema_version: 1,
+      usage_id: '00000000-0000-4000-8000-000000000001',
+      created_at: '2026-11-04T13:32:13.604Z',
+      requested_model: 'openai/gpt-5.2',
+      api_kind: 'responses',
+      owner_type: 'organization',
+      steps: [],
+      byok_candidates: [],
+      result: { kind: 'provider', route: 'kilo' },
+      ...fields,
+    });
+
+  test('reads an older record without the setting, reasons, or attempt flag', () => {
+    const parsed = parseRoutingDetails(
+      fallbackRecord({
+        steps: [{ step: 'kilo', outcome: 'selected', gateway: 'vercel' }],
+        byok_failover_attempts: [
+          { provider_type: 'vercel', byok_provider_ids: ['openai'], outcome: 'served' },
+        ],
+      })
+    );
+
+    expect(parsed?.byok_kilo_credits_fallback).toBeUndefined();
+    expect(parsed?.steps[0]).not.toHaveProperty('reasons');
+    expect(parsed?.byok_failover_attempts[0]?.kilo_credits_fallback).toBeUndefined();
+  });
+
+  test('keeps the setting as applied', () => {
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: true }))
+        ?.byok_kilo_credits_fallback
+    ).toBe(true);
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: false }))
+        ?.byok_kilo_credits_fallback
+    ).toBe(false);
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: 'yes' }))
+        ?.byok_kilo_credits_fallback
+    ).toBeUndefined();
+  });
+
+  test.each(['setting', 'auto-model'])('keeps the %s source of the setting', source => {
+    expect(
+      parseRoutingDetails(
+        fallbackRecord({
+          byok_kilo_credits_fallback: true,
+          byok_kilo_credits_fallback_source: source,
+        })
+      )?.byok_kilo_credits_fallback_source
+    ).toBe(source);
+  });
+
+  test('reads a record without the source, or with an unreadable one, as having none', () => {
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: true }))
+        ?.byok_kilo_credits_fallback_source
+    ).toBeUndefined();
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback_source: 7 }))
+        ?.byok_kilo_credits_fallback_source
+    ).toBeUndefined();
+  });
+
+  test.each(['fell-back', 'refused'])('keeps the reasons of a %s step', outcome => {
+    const reasons = [
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' },
+      { route: 'chatgpt', reason: 'refresh-failed' },
+      { route: 'claude-billing', reason: 'unavailable' },
+    ];
+    const step = { step: 'kilo-credits-fallback', outcome, reasons };
+
+    expect(parseRoutingDetails(fallbackRecord({ steps: [step] }))?.steps).toEqual([step]);
+  });
+
+  test('reads an unsupported ChatGPT API kind on the routing step and fallback reason', () => {
+    const steps = [
+      { step: 'chatgpt', outcome: 'skipped', reason: 'unsupported-api-kind' },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [{ route: 'chatgpt', reason: 'unsupported-api-kind' }],
+      },
+    ];
+
+    expect(
+      parseRoutingDetails(fallbackRecord({ api_kind: 'chat_completions', steps }))
+    ).toMatchObject({ api_kind: 'chat_completions', steps });
+  });
+
+  test('drops malformed reasons and keeps the valid ones', () => {
+    const parsed = parseRoutingDetails(
+      fallbackRecord({
+        steps: [
+          {
+            step: 'kilo-credits-fallback',
+            outcome: 'fell-back',
+            reasons: [null, 'disabled', { route: 'chatgpt' }, { route: 'chatgpt', reason: 'x' }],
+          },
+          { step: 'kilo-credits-fallback', outcome: 'refused', reasons: 'disabled' },
+        ],
+      })
+    );
+
+    expect(parsed?.steps).toEqual([
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [{ route: 'chatgpt', reason: 'x' }],
+      },
+      { step: 'kilo-credits-fallback', outcome: 'refused', reasons: [] },
+    ]);
+  });
+
+  test('keeps the result kind of a refused request', () => {
+    expect(
+      parseRoutingDetails(
+        fallbackRecord({ result: { kind: 'byok-kilo-credits-fallback-refused' } })
+      )?.result
+    ).toEqual({ kind: 'byok-kilo-credits-fallback-refused' });
+  });
+
+  test('keeps the flag of an attempt that ran on Kilo credits and drops an unreadable one', () => {
+    const parsed = parseRoutingDetails(
+      fallbackRecord({
+        byok_failover_attempts: [
+          { provider_type: 'vercel', byok_provider_ids: ['openai'], outcome: 'failed-over' },
+          {
+            provider_type: 'openrouter',
+            byok_provider_ids: [],
+            outcome: 'served',
+            kilo_credits_fallback: true,
+          },
+          {
+            provider_type: 'openrouter',
+            byok_provider_ids: [],
+            outcome: 'failed',
+            kilo_credits_fallback: 'yes',
+          },
+        ],
+      })
+    );
+
+    expect(parsed?.byok_failover_attempts.map(attempt => attempt.kilo_credits_fallback)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ]);
+  });
+});
+
+type SchemaDef = {
+  type: string;
+  shape?: Record<string, unknown>;
+  options?: readonly Schema[];
+  innerType?: Schema;
+  element?: Schema;
+  values?: readonly unknown[];
+  entries?: Record<string, unknown>;
+};
+type Schema = { def: SchemaDef };
+
+function variants(schema: Schema): Schema[] {
+  return schema.def.type === 'union' ? (schema.def.options ?? []).flatMap(variants) : [schema];
+}
+
+function sample(schema: Schema): unknown {
+  const def = schema.def;
+  if (def.type === 'object') {
+    return Object.fromEntries(
+      Object.entries(def.shape ?? {}).map(([key, field]) => [key, sample(field as Schema)])
+    );
+  }
+  if (def.type === 'array') return [sample(def.element!)];
+  if (def.type === 'nullable') return null;
+  if (def.type === 'optional') return sample(def.innerType!);
+  if (def.type === 'union') return sample(def.options![0]!);
+  if (def.type === 'literal') return def.values?.[0];
+  if (def.type === 'enum') return Object.values(def.entries ?? {})[0];
+  if (def.type === 'number' || def.type === 'int') return 1;
+  if (def.type === 'boolean') return true;
+  return 'legacy-value';
+}
+
+describe('parseRoutingDetails canonical drift', () => {
+  const asSchema = (schema: unknown) => schema as Schema;
+
+  test.each(
+    variants(asSchema(RoutingDecisionStepSchema)).map((variant, i) => [i, sample(variant)] as const)
+  )('preserves every field of canonical routing step variant %i', (_index, step) => {
+    const parsed = parseRoutingDetails(JSON.stringify({ steps: [step], byok_candidates: [] }));
+    expect(parsed?.steps).toEqual([step]);
+  });
+
+  test.each(
+    variants(asSchema(ByokUnservableReasonSchema)).map(
+      (variant, i) => [i, sample(variant)] as const
+    )
+  )('preserves every field of canonical fallback reason variant %i', (_index, reason) => {
+    const step = { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons: [reason] };
+    const parsed = parseRoutingDetails(JSON.stringify({ steps: [step], byok_candidates: [] }));
+    expect(parsed?.steps).toEqual([step]);
+  });
+
+  test('preserves every canonical BYOK candidate field', () => {
+    const candidate = sample(asSchema(RoutingDecisionByokCandidateSchema));
+    const parsed = parseRoutingDetails(JSON.stringify({ byok_candidates: [candidate] }));
+    expect(parsed?.byok_candidates).toEqual([candidate]);
+  });
+
+  test.each(
+    variants(asSchema(RoutingDecisionResultSchema)).map(
+      (variant, i) => [i, sample(variant)] as const
+    )
+  )('preserves every field of canonical routing result variant %i', (_index, result) => {
+    const parsed = parseRoutingDetails(JSON.stringify({ result }));
+    expect(parsed?.result).toEqual(result);
+  });
+
+  test('preserves every canonical failover attempt field', () => {
+    const attempt = sample(asSchema(RouteFailoverAttemptSchema));
+    const parsed = parseRoutingDetails(JSON.stringify({ byok_failover_attempts: [attempt] }));
+    expect(parsed?.byok_failover_attempts).toEqual([attempt]);
+  });
+
+  test('preserves null on canonical nullable fields across nested union variants', () => {
+    const steps = [
+      {
+        step: 'direct-byok-model',
+        outcome: 'rejected',
+        provider_id: 'anthropic',
+        reason: 'catalog-only',
+        catalog_model_id: null,
+      },
+    ];
+    const byokCandidates = [
+      {
+        route: 'direct-byok',
+        provider_id: 'anthropic',
+        priority: null,
+        default_rank: 1,
+        route_order: 1,
+        outcome: 'selected',
+      },
+    ];
+    const result = {
+      kind: 'provider',
+      route: null,
+      provider_type: 'vercel',
+      byok_provider_ids: [],
+      payer: null,
+      is_free: false,
+    };
+    const parsed = parseRoutingDetails(
+      JSON.stringify({ steps, byok_candidates: byokCandidates, result })
+    );
+
+    expect(parsed?.steps).toEqual(steps);
+    expect(parsed?.byok_candidates).toEqual(byokCandidates);
+    expect(parsed?.result).toEqual(result);
   });
 });

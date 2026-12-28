@@ -1,41 +1,62 @@
 import { eq, sql } from 'drizzle-orm';
 import {
-  BOUNCER_WATCH_BOT,
+  ensurableInternalBotAccount,
   type EnsurableInternalBot,
   InternalBotAccountInputSchema,
   type InternalBotAccountResponse,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
 } from '@kilocode/uts-contracts';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import { admitServiceCaller, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, orgMemberships } from '../db/schema';
-import { lockAccount, lockMembership, lockSubject } from '../subjects/authority-locks';
+import { accounts } from '../db/schema';
+import { lockSubject } from '../subjects/authority-locks';
+import { windowRetryAfter } from '../windows';
 import { botAccountRevoked } from './revocation';
+
+/**
+ * Bounded caller/account quotas for provisioning, charged after the service-token check and
+ * before any primary database work: one workload (or one bot name) cannot flood the identity
+ * store with ensure transactions faster than this per isolate.
+ */
+const BOT_PROVISION_LIMIT_PER_MINUTE = 120;
+const botProvisionWindows = new Map<string, { startedAt: number; count: number }>();
+
+/** Seconds until the workload+bot may provision again, or null when it may proceed now. */
+export function chargeBotProvisionQuota(
+  workload: string,
+  bot: string,
+  now = Date.now()
+): number | null {
+  return windowRetryAfter(
+    botProvisionWindows,
+    BOT_PROVISION_LIMIT_PER_MINUTE,
+    `${workload}:${bot}`,
+    now
+  );
+}
 
 type InternalBotEnsure = (bot: EnsurableInternalBot) => Promise<InternalBotAccountResponse | null>;
 
-async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
+/** A provision request names one bot: nothing needs more than this. */
+const MAX_BODY_BYTES = 4 * 1024;
+
+async function admitWebBotProvision(
+  request: Request,
+  verify: ServiceTokenVerifier
+): Promise<Response | null> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await verify(
-    request.headers.get('Authorization'),
-    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    verify,
+    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+    workload => workload === 'web'
   );
-  if (check.status === 'unavailable') {
-    return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-      'Retry-After': String(check.retryAfterSeconds),
-    });
-  }
-  if (check.status === 'missing' || check.status === 'invalid') {
-    return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
-  }
-  if (check.status !== 'verified' || check.workload !== 'web') {
-    return jsonResponse({ error: 'access_denied' }, 403);
-  }
-  return null;
+  return caller instanceof Response ? caller : null;
 }
 
 export async function handleInternalBotAccount(
@@ -45,8 +66,14 @@ export async function handleInternalBotAccount(
 ): Promise<Response> {
   const refusal = await admitWebBotProvision(request, verify);
   if (refusal !== null) return refusal;
-  const input = InternalBotAccountInputSchema.safeParse(await request.json().catch(() => null));
+  const input = InternalBotAccountInputSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
   if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
+  const wait = chargeBotProvisionQuota('web', input.data.bot);
+  if (wait !== null) {
+    return jsonResponse({ error: 'too_many_requests' }, 429, { 'Retry-After': String(wait) });
+  }
   try {
     if (ensure !== null) {
       const result = await ensure(input.data.bot);
@@ -68,14 +95,15 @@ export function ensureInternalBotAccount(
   environment: string,
   bot: EnsurableInternalBot
 ): Promise<InternalBotAccountResponse | null> {
-  const orgId = BOUNCER_WATCH_BOT.organizationId;
-  const accountId = `bot-internal-${bot}`;
-  const primaryEmail = `${bot}-internal-bot@kilocode.internal`;
+  const {
+    userId: accountId,
+    email: primaryEmail,
+    organizationId: orgId,
+  } = ensurableInternalBotAccount(bot);
   return withIdentityStore(connectionString, context, store =>
     store.transaction(async tx => {
       const { ensured, accountCreated, membershipCreated } = await provisionBot(
         tx,
-        orgId,
         accountId,
         primaryEmail
       );
@@ -89,14 +117,14 @@ export function ensureInternalBotAccount(
         outcome: ensured ? 'success' : 'denied',
         accountId,
         actor: { kind: 'workload', id: 'web' },
-        attributes: { bot, org: orgId, orgRole: 'member', accountCreated, membershipCreated },
+        attributes: { bot, org: orgId, accountCreated, membershipCreated },
       });
       return ensured ? { outcome: 'ensured', accountCreated, membershipCreated } : null;
     })
   );
 }
 
-async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primaryEmail: string) {
+async function provisionBot(tx: UtsDb, accountId: string, primaryEmail: string) {
   await lockSubject(tx, accountId);
   const {
     rows: [state],
@@ -108,28 +136,16 @@ async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primary
     rows: [created],
   } = await tx.execute(sql`
     insert into ${accounts} (id, primary_email) values (${accountId}, ${primaryEmail})
-    on conflict (id) do nothing returning id
+    on conflict do nothing returning id
   `);
   const accountCreated = created !== undefined;
-  await lockAccount(tx, accountId, 'update');
   const [account] = await tx
     .select({ status: accounts.status, email: accounts.primaryEmail })
     .from(accounts)
-    .where(eq(accounts.id, accountId));
+    .where(eq(accounts.id, accountId))
+    .for('update');
   if (account?.status !== 'active' || account.email !== primaryEmail) {
     return { ensured: false, accountCreated, membershipCreated: false };
   }
-  const [membership] = await lockMembership(tx, orgId, accountId, 'update');
-  if (membership !== undefined) {
-    return {
-      ensured: membership.status === 'active' && membership.role === 'member',
-      accountCreated,
-      membershipCreated: false,
-    };
-  }
-  await tx.execute(sql`
-    insert into ${orgMemberships} (org_id, account_id, role, event_version)
-    values (${orgId}, ${accountId}, 'member', 0)
-  `);
-  return { ensured: true, accountCreated, membershipCreated: true };
+  return { ensured: true, accountCreated, membershipCreated: false };
 }

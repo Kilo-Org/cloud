@@ -875,6 +875,24 @@ describe('sendCreditsTopUpEmail payload', () => {
     );
   });
 
+  test('derives the service-fee row label from SERVICE_FEE_DESCRIPTION', async () => {
+    jest.doMock('@kilocode/web-shared/lib/service-fees/constants', () => ({
+      ...jest.requireActual('@kilocode/web-shared/lib/service-fees/constants'),
+      SERVICE_FEE_DESCRIPTION: 'Service fee (9%)',
+    }));
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { buildCreditsTopUpServiceFeeSection: buildSection } =
+          await import('@kilocode/web-shared/lib/email');
+        expect(buildSection({ serviceFeeCents: 100, grossPaidCents: 2100 }).html).toContain(
+          'Service fee (9%):'
+        );
+      });
+    } finally {
+      jest.dontMock('@kilocode/web-shared/lib/service-fees/constants');
+    }
+  });
+
   test('auto variant overrides the subject and swaps the heading copy', async () => {
     await sendCreditsTopUpEmail({
       to: 'recipient@example.com',

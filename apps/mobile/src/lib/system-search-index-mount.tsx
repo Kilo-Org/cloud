@@ -9,8 +9,9 @@ import {
   setSessionCatalogLockBestEffort,
   setSessionCatalogVisibleBestEffort,
 } from '@/lib/app-actions/session-catalog';
-import { isCatalogPublishAllowed, setAppLockStatus } from '@/lib/app-lock-state';
+import { isAppUnlocked } from '@/lib/app-lock-state';
 import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
+import { whenDeviceClearsSettled } from '@/lib/auth/device-clear-gate';
 import { queryClient } from '@/lib/query-client';
 import {
   collectSystemSearchDocuments,
@@ -30,6 +31,17 @@ async function collectIndexUpdates(): Promise<SystemSearchCollection> {
   return collection;
 }
 
+/**
+ * The mount's ledger dep. The previous account's clear can outlast the boundary
+ * that started it, and it wipes the ledger with the index, so the read waits for
+ * it. The sync re-reads its account fence after this and before each write.
+ */
+async function readIndexedFingerprints(): Promise<Record<string, string>> {
+  await whenDeviceClearsSettled();
+  const fingerprints = await indexedSystemSearchFingerprints();
+  return fingerprints;
+}
+
 /** The mount's apply dep: the plan's `remove` is the bridge's `removeIds`. */
 async function applyIndexUpdate(update: SystemSearchIndexUpdate): Promise<void> {
   await applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
@@ -45,7 +57,7 @@ async function applyIndexUpdate(update: SystemSearchIndexUpdate): Promise<void> 
  * so the device keeps the titles a saved shortcut resolves against.
  */
 function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<boolean> {
-  if (!isCatalogPublishAllowed()) {
+  if (!isAppUnlocked()) {
     return Promise.resolve(false);
   }
   return replaceNativeSessionCatalog(sessions);
@@ -74,7 +86,7 @@ export function SystemSearchIndexMount(): null {
     const sync = new SystemSearchIndexSync({
       queryClient,
       collect: collectIndexUpdates,
-      fingerprints: indexedSystemSearchFingerprints,
+      fingerprints: readIndexedFingerprints,
       apply: applyIndexUpdate,
       applySessions: applySessionCatalog,
       report: error => {
@@ -109,7 +121,6 @@ export function SystemSearchIndexMount(): null {
   // run that would have carried the titles happened while the lock stood, so
   // nothing else would re-publish them until an unrelated cache write.
   useEffect(() => {
-    setAppLockStatus(status);
     setSessionCatalogVisibleBestEffort(status === 'unlocked');
     if (status === 'unlocked') {
       void syncRef.current?.syncNow();

@@ -4,6 +4,12 @@ import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
+  OrganizationSsoRequiredError,
+  signedOrganizationScopeMismatchResponse,
+} from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
@@ -39,14 +45,19 @@ export async function GET(request: NextRequest) {
   let organizationId: string | undefined;
 
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+    });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const { user } = auth;
 
     const capabilities = [...DEFAULT_GOOGLE_CAPABILITIES];
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationIdParam);
+    if (scopeMismatch) return scopeMismatch;
     if (organizationIdParam) {
       const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
       if (!parsedOrgId.success) {
@@ -54,6 +65,18 @@ export async function GET(request: NextRequest) {
       }
       organizationId = parsedOrgId.data;
       await ensureMemberOrganizationAccess(user, organizationId);
+      try {
+        await assertOAuthOrganizationSso(
+          buildInteractiveOrganizationSsoContext(auth),
+          organizationId
+        );
+      } catch (error) {
+        if (error instanceof OrganizationSsoRequiredError) {
+          const redirectPath = buildConnectErrorPath(organizationId, 'unauthorized');
+          return NextResponse.redirect(new URL(redirectPath, APP_URL));
+        }
+        throw error;
+      }
       await requireOrganizationKiloClawComputeEntitlement(organizationId);
     } else {
       await requireKiloClawAccess(user.id);

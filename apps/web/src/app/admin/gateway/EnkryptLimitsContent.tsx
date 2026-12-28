@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -34,7 +34,7 @@ const FIELDS: readonly {
     min: ENKRYPT_LIMIT_BOUNDS.calls_per_minute.min,
     max: ENKRYPT_LIMIT_BOUNDS.calls_per_minute.max,
     description:
-      'A coarse limit shared by all gateway instances per minute. Calls over it are not made and fail open, like an Enkrypt failure.',
+      'This approximate limit applies across the gateway. Once it’s reached, requests continue without an Enkrypt scan until the next minute.',
   },
   {
     key: 'timeoutSeconds',
@@ -42,8 +42,7 @@ const FIELDS: readonly {
     unit: 'seconds',
     min: ENKRYPT_LIMIT_BOUNDS.timeout_ms.min / 1000,
     max: ENKRYPT_LIMIT_BOUNDS.timeout_ms.max / 1000,
-    description:
-      "The deadline shared by one guardrail's Enkrypt calls in a request. It caps how long a blocking scan can delay the request.",
+    description: 'How long one guardrail can delay a request, including all its Enkrypt calls.',
   },
   {
     key: 'maxScanCharacters',
@@ -52,7 +51,7 @@ const FIELDS: readonly {
     min: ENKRYPT_LIMIT_BOUNDS.max_scan_characters.min,
     max: ENKRYPT_LIMIT_BOUNDS.max_scan_characters.max,
     description:
-      'The most text one Enkrypt call scans. Longer request text is split across calls; longer responses are withheld.',
+      'The gateway splits longer requests across scans. It rejects a request if a single name or label is too long to split.',
   },
 ];
 
@@ -99,21 +98,19 @@ export function EnkryptLimitsContent() {
     trpc.admin.gatewayConfig.getEnkryptLimits.queryOptions()
   );
 
-  const [values, setValues] = useState<FormValues | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<FormValues | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
-  useEffect(() => {
-    if (data) {
-      setValues(toFormValues(data));
-      setHasChanges(false);
-      setFieldErrors({});
-    }
-  }, [data]);
+  const savedValues = data ? toFormValues(data) : null;
+  const values = draft ?? savedValues;
+  const hasChanges = draft !== null;
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.setEnkryptLimits.mutationOptions({
-      onSuccess: () => {
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(trpc.admin.gatewayConfig.getEnkryptLimits.queryKey(), savedConfig);
+        setDraft(null);
+        setFieldErrors({});
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getEnkryptLimits.queryKey(),
         });
@@ -125,11 +122,11 @@ export function EnkryptLimitsContent() {
     })
   );
 
-  if (isLoading || (data && !values)) {
+  if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  if (!values) {
+  if (!values || !savedValues || !data) {
     return (
       <div className="flex flex-col items-start gap-2 py-8 text-sm" role="alert">
         <p className="text-destructive">
@@ -143,10 +140,10 @@ export function EnkryptLimitsContent() {
   }
 
   function update(key: FieldKey, value: string) {
-    if (!values) return;
-    setValues({ ...values, [key]: value });
+    if (!values || !savedValues) return;
+    const next = { ...values, [key]: value };
+    setDraft(FIELDS.every(field => next[field.key] === savedValues[field.key]) ? null : next);
     setFieldErrors(errors => ({ ...errors, [key]: undefined }));
-    setHasChanges(true);
   }
 
   function handleSave() {
@@ -170,8 +167,8 @@ export function EnkryptLimitsContent() {
       <CardHeader>
         <CardTitle>Enkrypt limits</CardTitle>
         <CardDescription>
-          Limits on the gateway&apos;s calls to Enkrypt for input and output guardrails. Changes
-          reach the gateway within about a minute.
+          Limit how often the gateway calls Enkrypt to scan requests, how long it waits, and how
+          much text it scans per call. Changes take effect within about a minute.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
@@ -197,6 +194,7 @@ export function EnkryptLimitsContent() {
                   }
                   aria-invalid={fieldError ? true : undefined}
                   value={values[field.key]}
+                  disabled={mutation.isPending}
                   onChange={e => update(field.key, e.target.value)}
                   className="w-full max-w-48"
                 />

@@ -11,7 +11,7 @@ const { getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => ({
 }));
 vi.mock('expo-secure-store', () => ({ getItemAsync, setItemAsync, deleteItemAsync }));
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 const SERVER = { id: 'demo', url: 'https://demo.example/mcp' };
 const TOKENS = { access_token: 'access', token_type: 'Bearer' };
@@ -105,6 +105,26 @@ describe('writing a remote MCP server OAuth state', () => {
 
     expect(await store.readRemoteMcpOAuth(SERVER.id, SERVER.url)).toBeUndefined();
     expect(setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('drops a write once sign-out starts before the auth epoch changes', async () => {
+    const answer = heldDiskRead(null);
+    const { store, epoch } = await fresh();
+    const write = store.writeRemoteMcpOAuth(
+      { ...SERVER, epoch: epoch.currentAuthEpoch() },
+      { tokens: TOKENS }
+    );
+    const signOut = await import('@/lib/auth/sign-out-state');
+    signOut.setSignOutActive(true);
+    try {
+      answer();
+      await write;
+
+      expect(await store.readRemoteMcpOAuth(SERVER.id, SERVER.url)).toBeUndefined();
+      expect(setItemAsync).not.toHaveBeenCalled();
+    } finally {
+      signOut.setSignOutActive(false);
+    }
   });
 
   it('drops a write made for the account before a sign-out', async () => {

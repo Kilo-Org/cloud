@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -20,11 +20,17 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type BriefingPreferences } from '@/lib/agent-briefing';
+import { BRIEFING_PREFERENCES_GENERATION_KEY } from '@/lib/agent-briefing-preferences-key';
 import {
   type BriefingSafeguardField,
   parseBriefingSafeguardInput,
+  safeguardsEqual,
 } from '@/lib/agent-briefing-state';
 import { formatNumber } from '@/lib/format';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
@@ -40,6 +46,12 @@ const SAFEGUARD_INPUT_FORMAT: Intl.NumberFormatOptions = {
   maximumFractionDigits: 6,
   useGrouping: false,
 };
+
+/** Commit typed limits to the estimate query after this pause. */
+const ESTIMATE_DEBOUNCE_MS = 300;
+
+/** Reuse a recent preview quote instead of re-reading on every revisit. */
+const ESTIMATE_STALE_TIME_MS = 15_000;
 
 export function BriefingContextSettings({
   preference,
@@ -69,6 +81,16 @@ export function BriefingContextSettings({
     maxDurationSeconds: preference.maxDurationSeconds,
     maxSpendMicrodollars: preference.maxSpendMicrodollars,
   });
+  const [quotedLimits, setQuotedLimits] = useState(limits);
+  useEffect(() => {
+    if (limits === quotedLimits) {
+      return undefined;
+    }
+    const timer = setTimeout(setQuotedLimits, ESTIMATE_DEBOUNCE_MS, limits);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [limits, quotedLimits]);
   const [problems, setProblems] = useState<readonly BriefingSafeguardField[]>([]);
   const valid = problems.length === 0;
   const contextName =
@@ -77,15 +99,16 @@ export function BriefingContextSettings({
     ...trpc.agentBriefing.estimateSummary.queryOptions({
       organizationId,
       model,
-      maxDurationSeconds: limits.maxDurationSeconds,
-      maxSpendMicrodollars: limits.maxSpendMicrodollars,
+      maxDurationSeconds: quotedLimits.maxDurationSeconds,
+      maxSpendMicrodollars: quotedLimits.maxSpendMicrodollars,
     }),
-    enabled: !offline && valid,
-    staleTime: 0,
-    // The key carries the model and both limits, so a keystroke starts a new
-    // read. Keeping the previous quote on screen lets the line and the primary
-    // action stay on the last settled estimate while that read runs: without
-    // it, typing blanked the line into the skeleton and disabled the action.
+    enabled: !offline && valid && limits === quotedLimits,
+    staleTime: ESTIMATE_STALE_TIME_MS,
+    // The key carries the model and both limits, committed after the typing
+    // pause above. Keeping the previous quote on screen lets the line and the
+    // primary action stay on the last settled estimate while the commit is
+    // pending or the new read runs: without it, a keystroke blanked the line
+    // into the skeleton and disabled the action.
     placeholderData: keepPreviousData,
   });
   // One phase per state of the quote line, so no flag pair can render two lines
@@ -104,6 +127,7 @@ export function BriefingContextSettings({
     trpc.agentBriefing.updateContextPreferences.mutationOptions({
       onMutate: async input => {
         await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+        const generation = nextMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY);
         const previous = client.getQueriesData<BriefingPreferences>({
           queryKey: trpc.agentBriefing.preferences.pathKey(),
         });
@@ -128,14 +152,19 @@ export function BriefingContextSettings({
                 }
               : data
         );
-        return { previous };
+        return { previous, generation };
       },
       onSuccess: () => {
         announcingToast.success(t('agentBriefing.saved'));
       },
       onError: (_error, _input, context) => {
-        for (const [key, value] of context?.previous ?? []) {
-          client.setQueryData(key, value);
+        if (
+          context &&
+          isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
+        ) {
+          for (const [key, value] of context.previous) {
+            client.setQueryData(key, value);
+          }
         }
         toast.error(t('common.couldNotSaveSetting'));
       },
@@ -147,14 +176,32 @@ export function BriefingContextSettings({
   const updateLimits = () => {
     const next = parseBriefingSafeguardInput(duration.current, spend.current, locale);
     if (next.kind === 'valid') {
-      setLimits(next.limits);
+      setLimits(previous => (safeguardsEqual(previous, next.limits) ? previous : next.limits));
     }
     setProblems(next.kind === 'valid' ? [] : next.fields);
   };
   const startEnable = (): void => {
     enableFlow.start({
       valid,
-      refetch: () => estimate.refetch(),
+      refetch: async () => {
+        if (limits !== quotedLimits) {
+          try {
+            const data = await client.fetchQuery({
+              ...trpc.agentBriefing.estimateSummary.queryOptions({
+                organizationId,
+                model,
+                maxDurationSeconds: limits.maxDurationSeconds,
+                maxSpendMicrodollars: limits.maxSpendMicrodollars,
+              }),
+              staleTime: 0,
+            });
+            return { data };
+          } catch {
+            return { data: undefined };
+          }
+        }
+        return estimate.refetch();
+      },
       contextName,
       confirm: estimateToken => {
         update.mutate({

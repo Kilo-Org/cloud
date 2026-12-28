@@ -6,6 +6,7 @@ import {
   isGitLabRestSubject,
   sameImportRegistration,
 } from '@kilocode/uts-contracts';
+import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/constants';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 
@@ -59,8 +60,6 @@ export const PROVIDER_CONTINUITY_REFUSALS = [
   'gitlab_subject_parity_unproven',
   'subject_mismatch',
   'proof_required_before_registration',
-  'workos_authority_unavailable',
-  'workos_authority_mismatch',
 ] as const;
 
 export type ProviderContinuityRefusal = (typeof PROVIDER_CONTINUITY_REFUSALS)[number];
@@ -124,19 +123,11 @@ export type ContinuityRegistration = {
   teamId?: string | null;
 };
 
-/** The app organization's synced SSO tie; WorkOS continuity needs all three. */
-export type WorkosAuthority = {
-  appOrganizationId: string;
-  workosOrganizationId: string;
-  workosConnectionId: string;
-};
-
 export type ContinuityContext = {
   approvedProviders: ReadonlySet<ContinuityProvider>;
   registrations: Partial<Record<ContinuityProvider, ContinuityRegistration>>;
   uts?: AccountImportContinuity;
   sourceEnvironment: UtsEnvironment | null;
-  workosAuthority?: WorkosAuthority;
 };
 
 export type ContinuityDecision =
@@ -210,7 +201,7 @@ function utsPair(
   context: ContinuityContext
 ): UtsPair {
   if (context.uts === undefined) return { status: 'unread' };
-  const result = context.uts[provider === 'claude' ? 'anthropic' : provider];
+  const result = context.uts[utsProviderIdForWebProvider(provider)];
   if (result?.status === 'unavailable')
     return { status: 'refused', reason: 'uts_registration_unavailable' };
   if (result?.status === 'invalid')
@@ -250,12 +241,11 @@ function importedIdentity(
   subject: string,
   row: ContinuityMethodRow,
   verifiedEmail: string | null,
-  workosConnectionId: string | null,
   linkedAt: number,
   continuity: ImportContinuityAttestation | undefined
 ): ImportedIdentity {
   return {
-    provider: provider === 'claude' ? 'anthropic' : provider,
+    provider: utsProviderIdForWebProvider(provider),
     provider_subject: subject,
     // Web stores and removes credentials by the exact row key. When normalization changed
     // the exported subject, keep that exact key so UTS stamps its provenance and matches
@@ -264,7 +254,7 @@ function importedIdentity(
       ? {}
       : { legacy_provider_subject: row.providerAccountId }),
     verified_email: verifiedEmail,
-    workos_connection_id: workosConnectionId,
+    workos_connection_id: null,
     linked_at: new Date(linkedAt).toISOString(),
     ...(continuity === undefined ? {} : { continuity }),
   };
@@ -272,13 +262,13 @@ function importedIdentity(
 
 /** A row without a proof, admitted only when UTS attests Web's registration as the proof. */
 function registrationIdentity(
-  provider: ContinuityProvider,
+  provider: Exclude<ContinuityProvider, 'workos'>,
   row: ContinuityMethodRow,
   registration: ContinuityRegistration,
   context: ContinuityContext
 ): ContinuityDecision {
-  // WorkOS needs the callback's connection, and GitLab's REST key needs its own parity proof.
-  if (provider === 'workos' || provider === 'gitlab') return refuse('proof_missing');
+  // GitLab's REST key needs its own parity proof.
+  if (provider === 'gitlab') return refuse('proof_missing');
   if (context.sourceEnvironment !== 'production') return refuse('proof_environment_mismatch');
   const linkedAt = Date.parse(row.createdAt);
   if (!Number.isFinite(linkedAt)) return refuse('proof_missing');
@@ -306,8 +296,9 @@ function registrationIdentity(
     provider,
     subject,
     row,
-    row.observed ? null : verifiedProviderEmail({ provider, email: row.email }),
-    null,
+    row.observed
+      ? null
+      : verifiedProviderEmail({ provider, email: row.email, hosted_domain: null }),
     linkedAt,
     uts.status === 'attested' ? uts.pair : undefined
   );
@@ -327,6 +318,8 @@ export function resolveContinuityIdentity(
   const provider = row.provider;
 
   if (!context.approvedProviders.has(provider)) return refuse('provider_not_approved');
+  // WorkOS continuity is not supported here; the snapshot handles its SSO-authority mirroring.
+  if (provider === 'workos') return refuse('registration_unavailable');
 
   const registration = context.registrations[provider];
   if (!registration) return refuse('registration_unavailable');
@@ -352,7 +345,7 @@ export function resolveContinuityIdentity(
     return refuse('proof_mismatch');
   }
 
-  if (provider !== 'workos' && (!registration.issuer || proof.issuer !== registration.issuer)) {
+  if (!registration.issuer || proof.issuer !== registration.issuer) {
     return refuse('registration_mismatch');
   }
   if (proof.clientId !== registration.clientId) return refuse('registration_mismatch');
@@ -379,42 +372,15 @@ export function resolveContinuityIdentity(
     return refuse('subject_mismatch');
   }
 
-  if (provider === 'workos') {
-    const authority = context.workosAuthority;
-    if (!authority || proof.workosConnectionId === null || proof.workosOrganizationId === null) {
-      return refuse('workos_authority_unavailable');
-    }
-    if (
-      proof.workosConnectionId !== authority.workosConnectionId ||
-      proof.workosOrganizationId !== authority.workosOrganizationId
-    ) {
-      return refuse('workos_authority_mismatch');
-    }
-  } else if (proof.workosConnectionId !== null || proof.workosOrganizationId !== null) {
+  if (proof.workosConnectionId !== null || proof.workosOrganizationId !== null) {
     return refuse('proof_mismatch');
   }
 
-  // WorkOS proves the SSO tie and GitLab REST proves the portable ID. Neither proves a mailbox.
+  // GitLab REST proves the portable ID, not a mailbox.
   const mailbox =
-    provider === 'workos' || provider === 'gitlab'
-      ? { ok: true as const, email: null }
-      : verifiedMailbox(proof, row);
+    provider === 'gitlab' ? { ok: true as const, email: null } : verifiedMailbox(proof, row);
   if (!mailbox.ok) return refuse('proof_mailbox_mismatch');
 
-  if (provider === 'workos') {
-    return {
-      status: 'importable',
-      identity: importedIdentity(
-        provider,
-        subject,
-        row,
-        mailbox.email,
-        proof.workosConnectionId,
-        linkedAt,
-        undefined
-      ),
-    };
-  }
   const uts = utsPair(provider, registration, context);
   if (uts.status === 'refused') return refuse(uts.reason);
   if (uts.status === 'unattested') {
@@ -428,7 +394,6 @@ export function resolveContinuityIdentity(
     subject,
     row,
     mailbox.email,
-    null,
     linkedAt,
     uts.status === 'attested' ? uts.pair : undefined
   );

@@ -1,22 +1,35 @@
 import {
+  createStsSourceReadMarker,
+  createWorkerBrokerProof,
+  mapSecretReadFailure,
+  readLegacyBinding,
   SecretUnavailableError,
+  secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
-  type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
 import type * as WorkerdModule from 'cloudflare:workers';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import { resError } from '@kilocode/worker-utils';
 import { logger } from './util/logger';
-import { getSecretValue } from './util/secret';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'cloudflare-webhook-agent-ingest',
+  env => env.ENVIRONMENT
+);
 
 /**
- * The three names the reader knows. `INTERNAL_API_SECRET` serves only the `development` legacy
- * control API from its own Secrets Store binding: production authenticates that API with a scoped
- * STS token (#13809), so the policy grants the other two. Each name is its Secrets Store binding
- * and its manager and STS bundle name. STS resolves a name from
- * `/workloads/cloudflare-webhook-agent-ingest` first, then `/shared` (design 4.2).
+ * Every secret this Worker reads, by its STS lookup name mapped to the binding `development` reads.
+ * `INTERNAL_API_SECRET` serves only the `development` legacy control API from its own Secrets
+ * Store binding: production authenticates that API with a scoped STS token (#13809), so the policy
+ * grants the other two. STS resolves a name from `/workloads/cloudflare-webhook-agent-ingest`
+ * first, then `/shared` (design 4.2).
  */
-export type WebhookSecretName = 'INTERNAL_API_SECRET' | 'CALLBACK_TOKEN_SECRET' | 'NEXTAUTH_SECRET';
+const BINDINGS = WORKER_SECRET_CONTRACTS['cloudflare-webhook-agent-ingest'].bindings;
+
+export type WebhookSecretName = keyof typeof BINDINGS;
 
 /** Where a secret is read: the STS bundle, or the Worker's own bindings. */
 export type WebhookSecretsSource = 'secrets-store' | 'sts';
@@ -27,7 +40,7 @@ export type WebhookSecretsSource = 'secrets-store' | 'sts';
  * local-only `env.dev`) reads its own bindings, `.dev.vars` strings included. Any other value, an
  * absent one included, reads neither and refuses.
  */
-export type WebhookSecretsSelection = {
+export type WebhookSecretsSelection = StsBrokerEnv & {
   ENVIRONMENT?: string;
   STS?: BundleBinding;
 };
@@ -35,16 +48,6 @@ export type WebhookSecretsSelection = {
 /** The selection plus the binding that `development` reads for `N`. */
 export type WebhookSecretsEnv<N extends WebhookSecretName> = WebhookSecretsSelection &
   Partial<Record<N, SecretsStoreSecret | string>>;
-
-/** The development profile's binding for `name`; a missing binding refuses the read. */
-function requireBindingValue<N extends WebhookSecretName>(
-  bindings: Partial<Record<N, SecretsStoreSecret | string>>,
-  name: N
-): SecretsStoreSecret | string {
-  const value = bindings[name];
-  if (value === undefined) throw new Error(`${name} is not configured`);
-  return value;
-}
 
 /** Why no value was read. Every value is fixed here; none comes from an error. */
 export type SecretRefusal =
@@ -55,13 +58,6 @@ export type SecretRefusal =
   | 'denied'
   | 'unavailable'
   | 'read_failed';
-
-const CLIENT_REASONS: Record<SecretUnavailableReason, SecretRefusal> = {
-  missing: 'missing',
-  not_granted: 'not_granted',
-  denied: 'denied',
-  unavailable: 'unavailable',
-};
 
 /**
  * The workerd built-in, loaded once on the first `sts` read and shared by concurrent reads. A
@@ -76,22 +72,23 @@ let workerdModule: Promise<typeof WorkerdModule> | undefined;
 export function secretsSource(
   env: Pick<WebhookSecretsSelection, 'ENVIRONMENT'>
 ): WebhookSecretsSource | undefined {
-  if (env.ENVIRONMENT === 'production') return 'sts';
-  if (env.ENVIRONMENT === 'development') return 'secrets-store';
-  return undefined;
+  return sharedSecretsSource({ ENVIRONMENT: env.ENVIRONMENT });
 }
 
 type StsReadResult = { ok: true; value: string } | { ok: false; reason: SecretRefusal };
 
 const UNSUPPORTED_ENVIRONMENT: StsReadResult = { ok: false, reason: 'unsupported_environment' };
 
-let stsReadLogged = false;
+/**
+ * Production callback credentials share one `/shared` row with `web` and the Code Review Worker.
+ * The canonical row is preferred; the legacy name is read only as a rollout fallback.
+ */
+const CANONICAL_STS_NAMES: Partial<Record<WebhookSecretName, string>> =
+  WORKER_SECRET_CONTRACTS['cloudflare-webhook-agent-ingest'].canonicalStsNames;
 
-function logStsReadOnce(value: string): void {
-  if (stsReadLogged || value === '') return;
-  stsReadLogged = true;
-  logger.info('Webhook secret source read succeeded', { source: 'sts' });
-}
+const stsReadMarker = createStsSourceReadMarker(() =>
+  logger.info('Webhook secret source read succeeded', { source: 'sts' })
+);
 
 /**
  * Reads one name from the STS bundle and returns it as delivered, empty included, so each caller
@@ -99,7 +96,7 @@ function logStsReadOnce(value: string): void {
  * returns only a fixed reason, so no error name, message or cause reaches a log or a response.
  */
 async function readStsSecret(
-  env: Pick<WebhookSecretsSelection, 'STS'>,
+  env: WebhookSecretsSelection,
   name: WebhookSecretName
 ): Promise<StsReadResult> {
   const binding = env.STS;
@@ -114,13 +111,23 @@ async function readStsSecret(
       throw error;
     });
     const { waitUntil } = await workerdModule;
-    return { ok: true, value: await workerSecretsFor(binding).get(name, { waitUntil }) };
+    const secrets = workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) });
+    const canonical = CANONICAL_STS_NAMES[name];
+    if (canonical === undefined) {
+      return { ok: true, value: await secrets.get(name, { waitUntil }) };
+    }
+    const { values, missing } = await secrets.getMany([canonical, name], { waitUntil });
+    const canonicalValue = values[canonical];
+    if (canonicalValue !== undefined) return { ok: true, value: canonicalValue };
+    const legacyValue = values[name];
+    if (legacyValue !== undefined) return { ok: true, value: legacyValue };
+    const canonicalMissing = missing.has(canonical);
+    throw new SecretUnavailableError(
+      canonicalMissing || missing.has(name) ? 'missing' : 'not_granted',
+      { secretName: canonicalMissing ? canonical : name }
+    );
   } catch (error) {
-    const reason =
-      error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)
-        ? CLIENT_REASONS[error.reason]
-        : 'read_failed';
-    return { ok: false, reason };
+    return { ok: false, reason: mapSecretReadFailure(error) };
   }
 }
 
@@ -149,10 +156,10 @@ export async function readSecret<N extends WebhookSecretName>(
 ): Promise<string> {
   const source = secretsSource(env);
   const bindings: Partial<Record<N, SecretsStoreSecret | string>> = env;
-  if (source === 'secrets-store') return getSecretValue(requireBindingValue(bindings, name));
+  if (source === 'secrets-store') return readLegacyBinding(bindings, name);
   const read = source === 'sts' ? await readStsSecret(env, name) : UNSUPPORTED_ENVIRONMENT;
   if (read.ok) {
-    logStsReadOnce(read.value);
+    stsReadMarker.record(read.value);
     return read.value;
   }
   logger.error('Webhook secret unavailable', { secret: name, reason: read.reason });
@@ -186,13 +193,13 @@ export async function expectedSecret<N extends WebhookSecretName>(
     return {
       status: 'read',
       source,
-      secret: await getSecretValue(requireBindingValue(bindings, name)),
+      secret: await readLegacyBinding(bindings, name),
     };
   }
   if (source === undefined) return { status: 'refused', reason: 'unsupported_environment' };
   if (!presented) return { status: 'keyless', source };
   const read = await readStsSecret(env, name);
-  if (read.ok) logStsReadOnce(read.value);
+  if (read.ok) stsReadMarker.record(read.value);
   return read.ok
     ? { status: 'read', source, secret: read.value }
     : { status: 'refused', reason: read.reason };

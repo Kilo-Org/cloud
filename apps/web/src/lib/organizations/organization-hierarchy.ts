@@ -5,10 +5,7 @@ import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organ
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
-
-export const childOrganizationSettings = {
-  suppress_trial_messaging: true,
-};
+import { defaultOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 
 export async function lockCurrentOrganizationHierarchy(
   tx: DrizzleTransaction,
@@ -177,6 +174,7 @@ export async function createChildOrganization(
       .select({
         plan: organizations.plan,
         anthropic_user_profile_id: organizations.anthropic_user_profile_id,
+        parent_organization_id: organizations.parent_organization_id,
       })
       .from(organizations)
       .where(and(eq(organizations.id, parentOrganizationId), isNull(organizations.deleted_at)))
@@ -190,6 +188,13 @@ export async function createChildOrganization(
       });
     }
 
+    if (parentOrganization.parent_organization_id) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Cannot add child organizations to an organization that is already a child',
+      });
+    }
+
     const [createdOrganization] = await tx
       .insert(organizations)
       .values({
@@ -199,16 +204,11 @@ export async function createChildOrganization(
         free_trial_end_at: null,
         parent_organization_id: parentOrganizationId,
         anthropic_user_profile_id: parentOrganization.anthropic_user_profile_id,
-        settings: {
-          enable_usage_limits: false,
-          code_indexing_enabled: true,
-          ...childOrganizationSettings,
-        },
+        settings: defaultOrganizationSettings(),
         ...(typeof parent === 'string' ? undefined : parent.directoryBinding),
       })
       .returning();
 
-    await validateParentOrganizationChange(createdOrganization.id, parentOrganizationId, tx);
     return createdOrganization;
   });
 

@@ -122,6 +122,12 @@ export type CodeReviewFieldMergePatch = CodeReviewConfigPatch &
     manuallyAddedRepositories: ManuallyAddedRepositoryInput[];
     council: CodeReviewCouncilConfigInput | null;
     councilEnabledRepositoryIds: (number | string)[];
+    /**
+     * Organization only: the Cloud Agent compute allocation this platform's
+     * reviews run on. `null` means the dedicated Kilo review container. The
+     * canonical key list lives in `CodeReviewAgentConfigSchema`.
+     */
+    sandboxAllocation: string | null;
   }>;
 
 // Snapshot of a stored Code Reviewer config in camelCase, suitable as the

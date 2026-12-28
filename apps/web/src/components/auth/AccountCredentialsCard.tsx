@@ -4,12 +4,26 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
-import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  SANDBOX_V1_SCOPES,
+  SANDBOX_V1_SCOPE_VALUES,
+  UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+} from '@kilocode/uts-contracts';
+import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify/pat-format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,14 +35,39 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
+  CREDENTIAL_SCOPE_OPTIONS,
   CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
   CredentialErrorSchema,
   CredentialListSchema,
   CredentialSecretSchema,
+  isControlCharacterNameError,
   type CredentialRow,
+  type CredentialScope,
+  type SandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+
+const SANDBOX_SCOPE_SET = new Set<string>(SANDBOX_V1_SCOPE_VALUES);
+
+/**
+ * The user-facing name of a token scope, used for checkboxes and per-row scope badges.
+ */
+function scopeLabel(scope: string): string {
+  switch (scope) {
+    case KILO_GATEWAY_INFERENCE_SCOPE:
+      return 'Inference';
+    case SANDBOX_V1_SCOPES.read:
+      return 'Sandboxes: read-only';
+    case SANDBOX_V1_SCOPES.use:
+      return 'Sandboxes: full workflow';
+    case SANDBOX_V1_SCOPES.config:
+      return 'Sandboxes: environments and profiles';
+    default:
+      return scope;
+  }
+}
 
 type Load =
   | { status: 'loading' }
@@ -38,66 +77,144 @@ type Load =
 
 type ChangeState =
   | { status: 'idle' | 'pending' | 'reauth' }
+  | {
+      status: 'sso_required';
+      action: 'create' | 'revoke' | 'keep';
+      orgId: string;
+      orgName: string;
+    }
   | { status: 'failed'; message: string };
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const DAY_MS = 86_400_000;
 const EXPIRY_SOON_DAYS = 14;
-const EXPIRY_PRESETS = [30, 90, 180, 365] as const;
+const EXPIRY_PRESETS = [
+  30,
+  UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  180,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+] as const;
 
-async function credentialRefusal(response: Response) {
-  if (response.status !== 401) return undefined;
+/** The refusal code of a 401/403 from a UTS session-bound account route, if it names one. */
+export async function readCredentialRefusal(response: Response): Promise<string | undefined> {
+  if (response.status !== 401 && response.status !== 403) return undefined;
   return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
 }
 
 /**
- * Where a card sign-in goes: reauth keeps its independent start route, while a fresh setup goes
- * through the server-bound selector so only an assigned browser is launched.
+ * The lifetime of a card bound to the UTS session that rendered it. `retire` ends it: it aborts
+ * every request of the card, drops its cached list, runs the card's own `reset`, and marks it
+ * retired, so it never acts for a session that a peer tab signed out or that a back-forward cache
+ * restored. `reset` must be stable (a `useCallback`), or the listeners would re-subscribe and
+ * abort the card's requests on every render.
+ */
+export function useUtsCardLifecycle(queryKey: readonly unknown[], reset: () => void) {
+  const queryClient = useQueryClient();
+  const [retired, setRetired] = useState(false);
+  const lifetime = useRef<AbortController | null>(null);
+  const retire = useCallback(() => {
+    lifetime.current?.abort();
+    queryClient.removeQueries({ queryKey, exact: true });
+    reset();
+    setRetired(true);
+  }, [queryClient, queryKey, reset]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    const peerSignOut = (event: StorageEvent) => {
+      if (isPeerSignOutNotice(event.key, event.newValue)) retire();
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) retire();
+    };
+    window.addEventListener('storage', peerSignOut);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      controller.abort();
+      window.removeEventListener('storage', peerSignOut);
+      window.removeEventListener('pageshow', restore);
+    };
+  }, [retire]);
+
+  return { retired, retire, lifetime };
+}
+
+/**
+ * Where a card sign-in goes: the UTS start, returning to `pathname`. A reauth names the session
+ * reference it must re-authenticate.
  */
 export function credentialSignInPath(
   reauth: boolean,
   sessionRef: string | null,
   pathname: string,
-  freshSetupPath = '/api/auth/uts/start'
+  sso = false
 ): string {
-  const params = new URLSearchParams({ callbackPath: pathname });
-  if (reauth && sessionRef !== null) {
-    params.set('reauth', sessionRef);
-    return `/api/auth/uts/start?${params}`;
-  }
-  return `${freshSetupPath}?${params}`;
+  return utsStartHref({
+    callbackPath: pathname,
+    ...(sso ? { sso: true } : {}),
+    ...(reauth && sessionRef !== null ? { reauth: sessionRef } : {}),
+  });
 }
+
+const INITIAL_KEYS_STALE_TIME_MS = 15_000;
+const invalidatedInitialKeys = new WeakSet<readonly CredentialRow[]>();
 
 export function AccountCredentialsCard({
   orgId,
   sessionRef,
   canSignIn,
-  utsSetupAllowed = true,
-  freshSetupPath = '/api/auth/uts/start',
+  sandboxAccess,
+  initialKeys,
+  initialKeysFetchedAt,
 }: {
   orgId?: string;
   sessionRef: string | null;
   canSignIn: boolean;
-  /** False when the cohort has not selected this browser for a fresh UTS setup. */
-  utsSetupAllowed?: boolean;
-  /** The fresh setup link: the original direct start while no cohort stage is on. */
-  freshSetupPath?: string;
+  sandboxAccess?: SandboxCredentialAccess;
+  initialKeys?: CredentialRow[];
+  initialKeysFetchedAt?: number;
 }) {
   const organization = orgId !== undefined;
+  const memberOrganizations = sandboxAccess?.organizations ?? [];
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
   const credential = organization ? 'bot key' : 'token';
-  const queryClient = useQueryClient();
-  const [retired, setRetired] = useState(false);
   const [changeState, setChangeState] = useState<ChangeState>({ status: 'idle' });
   const [secret, setSecret] = useState<string>();
   const [copied, setCopied] = useState(false);
   const [revoke, setRevoke] = useState<CredentialRow>();
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
-  const [days, setDays] = useState('90');
+  const [days, setDays] = useState(String(UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS));
   const [name, setName] = useState('');
-  const lifetime = useRef<AbortController | null>(null);
+  const [selectedScopes, setSelectedScopes] = useState<CredentialScope[]>([
+    KILO_GATEWAY_INFERENCE_SCOPE,
+  ]);
+  const [tokenAccount, setTokenAccount] = useState<string>('personal');
+  const selectedOrg =
+    tokenAccount === 'personal'
+      ? undefined
+      : memberOrganizations.find(org => org.id === tokenAccount);
+  const selectedContextSandboxEnabled =
+    !organization &&
+    !!sandboxAccess &&
+    (tokenAccount === 'personal'
+      ? sandboxAccess.personal
+      : selectedOrg !== undefined && selectedOrg.sandboxEnabled !== false);
+  const anySandboxAccess =
+    !organization &&
+    !!sandboxAccess &&
+    (sandboxAccess.personal || memberOrganizations.some(org => org.sandboxEnabled !== false));
+  const effectiveScopes = selectedScopes.filter(
+    s => !SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled
+  );
+  const accountValid = tokenAccount === 'personal' || selectedOrg !== undefined;
+  const showAccountPicker = !organization && (memberOrganizations.length > 0 || !accountValid);
+  const hasUnavailableSandboxSelection =
+    !organization &&
+    !selectedContextSandboxEnabled &&
+    selectedScopes.some(scope => SANDBOX_SCOPE_SET.has(scope));
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
   const restoreDoneFocus = useRef(false);
@@ -119,22 +236,24 @@ export function AccountCredentialsCard({
     () => ['uts-account-credentials', endpoint, sessionRef, fieldId],
     [endpoint, sessionRef, fieldId]
   );
-  const retire = useCallback(() => {
-    lifetime.current?.abort();
-    queryClient.removeQueries({ queryKey, exact: true });
+  const reset = useCallback(() => {
     restoreCreateFocus.current = false;
     restoreDoneFocus.current = false;
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
     setChangeState({ status: 'idle' });
-    setRetired(true);
-  }, [queryClient, queryKey]);
+  }, []);
+  const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
+  const seedUsable = initialKeys !== undefined && !invalidatedInitialKeys.has(initialKeys);
   const keys = useQuery({
     queryKey,
     enabled: !retired && sessionRef !== null,
     gcTime: 0,
     retry: false,
+    initialData: seedUsable ? { status: 'ready' as const, keys: initialKeys } : undefined,
+    initialDataUpdatedAt: seedUsable ? (initialKeysFetchedAt ?? Date.now()) : undefined,
+    staleTime: seedUsable ? INITIAL_KEYS_STALE_TIME_MS : 0,
     queryFn: async ({
       signal,
     }): Promise<{ status: 'stale' } | Extract<Load, { status: 'ready' }>> => {
@@ -144,7 +263,7 @@ export function AccountCredentialsCard({
         cache: 'no-store',
         signal,
       });
-      if ((await credentialRefusal(response)) === 'uts_session_stale') {
+      if ((await readCredentialRefusal(response)) === 'uts_session_stale') {
         signal.throwIfAborted();
         retire();
         return { status: 'stale' };
@@ -174,24 +293,6 @@ export function AccountCredentialsCard({
     createAvailable && (createOpen ?? (load.status === 'ready' && load.keys.length === 0));
 
   useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    const peerSignOut = (event: StorageEvent) => {
-      if (isPeerSignOutNotice(event.key, event.newValue)) retire();
-    };
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) retire();
-    };
-    window.addEventListener('storage', peerSignOut);
-    window.addEventListener('pageshow', restore);
-    return () => {
-      controller.abort();
-      window.removeEventListener('storage', peerSignOut);
-      window.removeEventListener('pageshow', restore);
-    };
-  }, [retire]);
-
-  useEffect(() => {
     if (!restoreDoneFocus.current) return undefined;
     const target = headerCreate.current ?? refreshButton.current;
     if (pending || target === null || target.disabled) {
@@ -218,7 +319,13 @@ export function AccountCredentialsCard({
 
   async function changeKey(
     change:
-      | { action: 'create'; name: string; days: number | undefined }
+      | {
+          action: 'create';
+          name: string;
+          days: number | undefined;
+          scopes: readonly CredentialScope[];
+          org?: string;
+        }
       | { action: 'revoke' | 'keep'; id: string }
   ) {
     const signal = lifetime.current?.signal;
@@ -231,14 +338,28 @@ export function AccountCredentialsCard({
     try {
       let body: string | undefined;
       if (change.action === 'create') {
-        const result = CreateCredentialSchema.safeParse({
-          name: change.name,
-          ...(change.days === undefined ? {} : { expires_in_days: change.days }),
-        });
+        const scopes = organization ? [KILO_GATEWAY_INFERENCE_SCOPE] : [...change.scopes];
+        const payload =
+          !organization && scopes.length > 1
+            ? {
+                name: change.name,
+                ...(change.days === undefined ? {} : { expires_in_days: change.days }),
+                scopes,
+                ...(change.org === undefined ? {} : { org: change.org }),
+              }
+            : {
+                name: change.name,
+                ...(change.days === undefined ? {} : { expires_in_days: change.days }),
+                scope: scopes[0] ?? KILO_GATEWAY_INFERENCE_SCOPE,
+                ...(change.org === undefined ? {} : { org: change.org }),
+              };
+        const result = CreateCredentialSchema.safeParse(payload);
         if (!result.success) {
           setChangeState({
             status: 'failed',
-            message: 'Enter a name and an expiry between 1 and 365 days.',
+            message: isControlCharacterNameError(result.error)
+              ? 'Remove control characters from the token name.'
+              : `Enter a name, select at least one scope, and pick an expiry between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`,
           });
           return;
         }
@@ -254,7 +375,7 @@ export function AccountCredentialsCard({
         cache: 'no-store',
         signal,
       });
-      const refusal = await credentialRefusal(response);
+      const refusal = await readCredentialRefusal(response);
       signal.throwIfAborted();
       if (refusal === 'uts_session_stale') {
         retire();
@@ -264,14 +385,31 @@ export function AccountCredentialsCard({
         setChangeState({ status: 'reauth' });
         return;
       }
-      if (!response.ok) {
+      if (refusal === 'org_sso_required') {
+        const refusedOrgId = organization
+          ? orgId
+          : change.action === 'create'
+            ? (change.org ?? '')
+            : load.status === 'ready'
+              ? (load.keys.find(item => item.id === change.id)?.org ?? '')
+              : '';
+        const refusedOrgName =
+          memberOrganizations.find(org => org.id === refusedOrgId)?.name ?? 'this organization';
         setChangeState({
-          status: 'failed',
-          message:
-            response.status === 403
-              ? 'You don’t have permission to manage these keys.'
-              : `Couldn’t ${change.action} the ${credential}. Check the list before trying again.`,
+          status: 'sso_required',
+          action: change.action,
+          orgId: refusedOrgId,
+          orgName: refusedOrgName,
         });
+        return;
+      }
+      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
+      let failedMessage: string | null = null;
+      if (!response.ok) {
+        failedMessage =
+          response.status === 403
+            ? 'You don’t have permission to manage these keys.'
+            : `Couldn’t ${change.action} the ${credential}. Check the list before trying again.`;
       } else if (change.action === 'create') {
         const created = CredentialSecretSchema.parse(await response.json());
         signal.throwIfAborted();
@@ -279,34 +417,73 @@ export function AccountCredentialsCard({
         setSecret(created.token);
       }
       await keys.refetch();
+      if (failedMessage !== null && !signal.aborted) {
+        setChangeState({ status: 'failed', message: failedMessage });
+      }
     } catch {
-      if (!signal.aborted)
-        setChangeState({
-          status: 'failed',
-          message: 'Couldn’t confirm the change. Check the list before trying again.',
-        });
+      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
+      if (!signal.aborted) {
+        await keys.refetch().catch(() => undefined);
+        if (!signal.aborted) {
+          setChangeState({
+            status: 'failed',
+            message: 'Couldn’t confirm the change. Check the list before trying again.',
+          });
+        }
+      }
     } finally {
       busy.current = false;
       setChangeState(current => (current.status === 'pending' ? { status: 'idle' } : current));
     }
   }
 
+  function toggleScope(scopeOption: CredentialScope) {
+    setSelectedScopes(current =>
+      current.includes(scopeOption)
+        ? current.filter(item => item !== scopeOption)
+        : [...current, scopeOption]
+    );
+  }
+
+  function handleAccountChange(nextAccount: string) {
+    setTokenAccount(nextAccount);
+    setChangeState(current => (current.status === 'sso_required' ? { status: 'idle' } : current));
+    const nextOrg =
+      nextAccount === 'personal'
+        ? undefined
+        : memberOrganizations.find(org => org.id === nextAccount);
+    const nextSandboxEnabled =
+      !!sandboxAccess &&
+      (nextAccount === 'personal'
+        ? sandboxAccess.personal
+        : nextOrg !== undefined && nextOrg.sandboxEnabled !== false);
+    if (!nextSandboxEnabled) {
+      setSelectedScopes(current => {
+        const kept = current.filter(s => !SANDBOX_SCOPE_SET.has(s));
+        return kept.length > 0 ? kept : [KILO_GATEWAY_INFERENCE_SCOPE];
+      });
+    }
+  }
+
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!organization && (effectiveScopes.length === 0 || !accountValid)) return;
     void changeKey({
       action: 'create',
       name,
       days: days === '' ? undefined : Number(days),
+      scopes: organization ? [KILO_GATEWAY_INFERENCE_SCOPE] : effectiveScopes,
+      ...(!organization && tokenAccount !== 'personal' ? { org: tokenAccount } : {}),
     });
   }
 
-  function startSignIn(reauth: boolean) {
+  function startSignIn(reauth: boolean, sso = false) {
     restoreDoneFocus.current = false;
-    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, freshSetupPath));
+    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, sso));
   }
 
   return (
-    <Card>
+    <Card id={organization ? undefined : 'personal-access-tokens'}>
       <CardHeader className="sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1.5">
           <CardTitle className="flex items-center gap-2">
@@ -316,7 +493,7 @@ export function AccountCredentialsCard({
           <CardDescription>
             {organization
               ? 'Use bot keys for inference billed to this organization.'
-              : 'Use personal access tokens for inference billed to your personal account.'}
+              : 'Personal Access Tokens are the recommended API keys. Each token has its own expiration and can be revoked individually without signing out or revoking other tokens. Use them for inference or enabled sandbox access.'}
           </CardDescription>
         </div>
         {createAvailable && load.status === 'ready' && (
@@ -331,6 +508,13 @@ export function AccountCredentialsCard({
             disabled={pending}
             onClick={() => {
               restoreDoneFocus.current = false;
+              if (!showCreate) {
+                setSelectedScopes([KILO_GATEWAY_INFERENCE_SCOPE]);
+                setTokenAccount('personal');
+              }
+              setChangeState(current =>
+                current.status === 'sso_required' ? { status: 'idle' } : current
+              );
               setCreateOpen(!showCreate);
             }}
           >
@@ -340,6 +524,11 @@ export function AccountCredentialsCard({
         )}
       </CardHeader>
       <CardContent className="space-y-4">
+        {!organization && sandboxAccess?.organizationsUnavailable && (
+          <p role="status" className="text-muted-foreground text-sm">
+            Organization sandbox access is unavailable. Reload the page to try again.
+          </p>
+        )}
         {load.status === 'loading' && <p role="status">Loading keys…</p>}
         {load.status === 'failed' && <p role="alert">{load.message}</p>}
         {load.status === 'stale' && (
@@ -353,22 +542,39 @@ export function AccountCredentialsCard({
           </div>
         )}
         {(load.status === 'sign_in' ||
-          (load.status === 'ready' && changeState.status === 'reauth')) && (
+          (load.status === 'ready' &&
+            (changeState.status === 'reauth' ||
+              (changeState.status === 'sso_required' &&
+                (organization
+                  ? changeState.orgId === orgId
+                  : changeState.action !== 'create' ||
+                    (selectedOrg !== undefined && changeState.orgId === selectedOrg.id)))))) && (
           <div className="space-y-2">
             <p role="status">
-              {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed)
-                ? changeState.status === 'reauth'
-                  ? 'Sign in again before continuing.'
-                  : 'Sign in with Kilo to manage these keys.'
+              {canSignIn
+                ? changeState.status === 'sso_required'
+                  ? `Sign in with SSO for ${changeState.orgName} to manage keys for this organization.`
+                  : changeState.status === 'reauth'
+                    ? 'Sign in again before continuing.'
+                    : 'Sign in with Kilo to manage these keys.'
                 : 'A new sign-in is unavailable. Your current session has not ended.'}
             </p>
-            {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed) && (
+            {canSignIn && (
               <Button
                 className="min-h-11"
                 variant="outline"
-                onClick={() => startSignIn(changeState.status === 'reauth')}
+                onClick={() =>
+                  startSignIn(
+                    changeState.status === 'reauth' || changeState.status === 'sso_required',
+                    changeState.status === 'sso_required'
+                  )
+                }
               >
-                {changeState.status === 'reauth' ? 'Sign in again' : 'Sign in with Kilo'}
+                {changeState.status === 'sso_required'
+                  ? 'Sign in with SSO'
+                  : changeState.status === 'reauth'
+                    ? 'Sign in again'
+                    : 'Sign in with Kilo'}
               </Button>
             )}
           </div>
@@ -490,7 +696,7 @@ export function AccountCredentialsCard({
                           aria-pressed={Number(days) === preset}
                           onClick={() => setDays(String(preset))}
                         >
-                          {preset === 365 ? '1y' : `${preset}d`}
+                          {preset === UTS_CREDENTIAL_MAX_LIFETIME_DAYS ? '1y' : `${preset}d`}
                         </Button>
                       ))}
                       <Input
@@ -498,18 +704,104 @@ export function AccountCredentialsCard({
                         name="days"
                         type="number"
                         min={1}
-                        max={365}
+                        max={UTS_CREDENTIAL_MAX_LIFETIME_DAYS}
                         value={days}
                         onChange={event => setDays(event.target.value)}
                         className="h-11 w-20 min-h-11 px-2 text-center"
                       />
                     </div>
                     <p className="text-muted-foreground text-xs">
-                      Scope: <code className="font-mono">{KILO_GATEWAY_INFERENCE_SCOPE}</code> · Max
-                      365 days
+                      {organization ? (
+                        <>
+                          Scope: <code className="font-mono">{KILO_GATEWAY_INFERENCE_SCOPE}</code> ·
+                          Max {UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days
+                        </>
+                      ) : (
+                        <>
+                          {effectiveScopes.length}{' '}
+                          {effectiveScopes.length === 1 ? 'scope' : 'scopes'} selected · Max{' '}
+                          {UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
+                {showAccountPicker && (
+                  <div className="space-y-1.5">
+                    <Label id={`${fieldId}-account-label`}>
+                      Context (personal or organization)
+                    </Label>
+                    <Select
+                      disabled={pending}
+                      value={accountValid ? tokenAccount : ''}
+                      onValueChange={handleAccountChange}
+                    >
+                      <SelectTrigger
+                        aria-labelledby={`${fieldId}-account-label`}
+                        className="min-h-11 w-full"
+                      >
+                        <SelectValue placeholder="Select an account or organization" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="personal">Personal account</SelectItem>
+                        {memberOrganizations.map(org => (
+                          <SelectItem key={org.id} value={org.id}>
+                            {org.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-muted-foreground text-xs">
+                      {accountValid
+                        ? 'Personal tokens act only on your personal account. Organization tokens act only on the selected organization.'
+                        : 'Your selected organization is no longer available. Select an account or organization to continue.'}
+                    </p>
+                  </div>
+                )}
+                {!organization &&
+                  (anySandboxAccess || showAccountPicker || hasUnavailableSandboxSelection) && (
+                    <fieldset className="space-y-2">
+                      <legend className="text-sm font-medium">Scopes</legend>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {CREDENTIAL_SCOPE_OPTIONS.map(option => {
+                          const isSandbox = SANDBOX_SCOPE_SET.has(option);
+                          const disabled = pending || (isSandbox && !selectedContextSandboxEnabled);
+                          const checked = effectiveScopes.includes(option);
+                          return (
+                            <label
+                              key={option}
+                              className={`border-border bg-card flex items-start gap-2.5 rounded-md border p-2.5 text-sm ${
+                                disabled ? 'opacity-50' : 'cursor-pointer'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                name="scopes"
+                                value={option}
+                                checked={checked}
+                                disabled={disabled}
+                                onChange={() => toggleScope(option)}
+                                className="mt-0.5 size-4"
+                              />
+                              <span className="min-w-0">
+                                <span className="block font-medium">{scopeLabel(option)}</span>
+                                <code className="text-muted-foreground block truncate font-mono text-xs">
+                                  {option}
+                                </code>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p className="text-muted-foreground text-xs">
+                        {hasUnavailableSandboxSelection
+                          ? 'Sandbox access is unavailable for the selected context.'
+                          : selectedContextSandboxEnabled
+                            ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
+                            : 'Sandbox scopes are disabled for the selected context.'}
+                      </p>
+                    </fieldset>
+                  )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"
@@ -518,13 +810,22 @@ export function AccountCredentialsCard({
                     disabled={pending}
                     onClick={() => {
                       restoreDoneFocus.current = false;
+                      setChangeState(current =>
+                        current.status === 'sso_required' ? { status: 'idle' } : current
+                      );
                       setCreateOpen(false);
                       headerCreate.current?.focus();
                     }}
                   >
                     Cancel
                   </Button>
-                  <Button className="min-h-11" type="submit" disabled={pending}>
+                  <Button
+                    className="min-h-11"
+                    type="submit"
+                    disabled={
+                      pending || (!organization && (effectiveScopes.length === 0 || !accountValid))
+                    }
+                  >
                     Create {credential}
                   </Button>
                 </div>
@@ -563,15 +864,18 @@ export function AccountCredentialsCard({
                             {key.name}
                           </span>
                           <span className="border-border bg-card text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-xs">
-                            {organization ? 'kilo_bot_' : 'kilo_pat_'}…{key.last_four}
+                            {organization ? BOT_KEY_PREFIX : PAT_PREFIX}…{key.last_four}
                           </span>
-                          <Badge
-                            variant="secondary"
-                            className="border-border bg-card text-muted-foreground font-normal"
-                            title={key.scope}
-                          >
-                            {key.scope === KILO_GATEWAY_INFERENCE_SCOPE ? 'Inference' : key.scope}
-                          </Badge>
+                          {(key.scopes ?? [key.scope]).map(rowScope => (
+                            <Badge
+                              key={rowScope}
+                              variant="secondary"
+                              className="border-border bg-card text-muted-foreground font-normal"
+                              title={rowScope}
+                            >
+                              {scopeLabel(rowScope)}
+                            </Badge>
+                          ))}
                           {(expiresAt <= now || daysLeft <= EXPIRY_SOON_DAYS) && (
                             <Badge variant={expiresAt <= now ? 'destructive' : 'warning'}>
                               <AlertTriangle aria-hidden />
@@ -612,6 +916,16 @@ export function AccountCredentialsCard({
                           </span>
                           {key.stops_at && (
                             <span>Stops {DATE.format(new Date(key.stops_at))} unless kept</span>
+                          )}
+                          {!organization && (
+                            <span>
+                              {key.org
+                                ? `Organization: ${
+                                    memberOrganizations.find(org => org.id === key.org)?.name ??
+                                    key.org
+                                  }`
+                                : 'Personal account'}
+                            </span>
                           )}
                         </div>
                       </div>

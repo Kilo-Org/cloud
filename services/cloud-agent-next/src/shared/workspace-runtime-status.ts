@@ -1,7 +1,8 @@
+import type { BillingActor, BillingSubject } from '@kilocode/container-usage';
 import type { SandboxStatusSnapshot } from './sandbox-status.js';
 
-export type WorkspaceBillingPayer = { type: 'user' | 'org'; id: string };
-export type WorkspaceBillingActor = { type: 'user' | 'bot'; id: string };
+export type WorkspaceBillingPayer = BillingSubject;
+export type WorkspaceBillingActor = BillingActor;
 
 /**
  * Read-only billing state of a workspace's compute allocation. It is produced

@@ -2,7 +2,7 @@
   "name": "kilo-extension",
   "description": "Side-panel AI chat agent. Use open-weight or frontier models.",
   "private": true,
-  "version": "1.0.6",
+  "version": "1.0.7",
   "type": "module",
   "scripts": {
     "dev": "wxt --port 3001",
@@ -20,7 +20,7 @@
     "e2e:local": "node scripts/run-e2e-local.mjs",
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox --mv3",
-    "typecheck": "([ \"${KILO_TYPECHECK_TRPC_BUILT:-}\" = \"1\" ] || pnpm --filter @kilocode/trpc build) && tsc --noEmit",
+    "typecheck": "([ \"${KILO_TYPECHECK_TRPC_BUILT:-}\" = \"1\" ] || pnpm --filter @kilocode/trpc build) && tsgo --noEmit",
     "compile": "pnpm run typecheck",
     "lint": "pnpm -w exec oxlint --type-aware --type-check --import-plugin --react-plugin --react-perf-plugin --jsx-a11y-plugin --promise-plugin --vitest-plugin --deny-warnings --config apps/extension/.oxlintrc.json apps/extension",
     "format": "pnpm -w exec oxfmt apps/extension",
@@ -34,6 +34,7 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/roboto-mono": "^5.3.0",
+    "@kilocode/app-shared": "workspace:*",
     "@kilocode/cloud-agent-sdk": "workspace:*",
     "@kilocode/trpc": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
@@ -61,9 +62,10 @@
     "@types/react-dom": "19.2.3",
     "@types/selenium-webdriver": "^4.35.6",
     "@types/ws": "^8.18.1",
+    "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "@vitest/coverage-v8": "catalog:vitest5",
     "@wxt-dev/module-react": "1.2.2",
-    "geckodriver": "^6.1.0",
     "jsdom": "29.1.1",
     "selenium-webdriver": "^4.45.0",
     "tailwindcss": "4.3.1",
@@ -71,7 +73,7 @@
     "vite": "8.1.7",
     "vitest": "catalog:vitest5",
     "web-ext": "10.4.0",
-    "ws": "8.21.0",
+    "ws": "8.23.2",
     "wxt": "0.20.26"
   }
 }

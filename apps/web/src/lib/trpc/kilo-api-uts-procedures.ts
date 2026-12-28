@@ -1,14 +1,21 @@
 import type { AnyTRPCProcedure, TRPCError } from '@trpc/server';
+import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
-  mcpInvokeProcedureV1,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
+  isGuardedMcpTarget,
+  isMcpDelegatedReadPath,
+  isMcpPostQuery,
+  mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
   utsScopeEntry,
+  type McpInvokeTenant,
 } from '@kilocode/uts-contracts';
+import { PRIVILEGED_GUARD_TIER } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import type { TRPCMeta } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
@@ -23,16 +30,38 @@ import {
   type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { isDenylistedPath } from './mcp-catalog-policy';
 import { utsSignedOrganizationId } from './uts-signed-organization';
+
+type RouterProcedure = AnyTRPCProcedure & {
+  _def: { inputs: readonly unknown[]; middlewares: readonly object[] };
+};
 
 // At runtime tRPC flattens procedures by dotted path, but its type describes the nested record.
 const procedures = rootRouter._def.procedures as typeof rootRouter._def.procedures &
-  Readonly<Partial<Record<string, AnyTRPCProcedure>>>;
+  Readonly<Partial<Record<string, RouterProcedure>>>;
 
 function procedureMeta(path: string): TRPCMeta | undefined {
   return Object.hasOwn(procedures, path)
     ? (procedures[path]?._def.meta as TRPCMeta | undefined)
     : undefined;
+}
+
+const mcpTenants = new Map<string, McpInvokeTenant>();
+
+function mcpTenant(path: string, inputs: readonly unknown[]): McpInvokeTenant {
+  const cached = mcpTenants.get(path);
+  if (cached !== undefined) return cached;
+  const tenant = mcpInvokeTenantForTarget(
+    path,
+    inputs.map(input =>
+      input instanceof z.ZodType
+        ? z.toJSONSchema(input, { io: 'input', unrepresentable: 'any' })
+        : null
+    )
+  );
+  mcpTenants.set(path, tenant);
+  return tenant;
 }
 
 /** The primary scope of each procedure that opts in to the UTS bearer transport. */
@@ -45,12 +74,19 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Partial<Record<string, Kilo
   );
 
 /**
- * The organization pending-interactions read is admitted only by its dedicated, switch-gated
- * policy (`org-pending-interactions-policy.ts`). This table never admits it, so with the switch
- * off the request stays on the path it took before the procedure declared a scope.
+ * The organization pending-interactions read declares a scope, so the router-derived
+ * `KILO_API_UTS_PROCEDURE_SCOPES` table lists it, but `kiloApiUtsProcedurePolicy` skips this path
+ * during that lookup. Only the dedicated policy in `org-pending-interactions-policy.ts` admits
+ * the two organization pending-interactions token scopes, and it has no feature switch of its
+ * own. The MCP issuer switch gates those MCP scopes at issuance, while the mobile scope is issued
+ * unconditionally and only its liveness route is gated, so a gated mobile request is admitted and
+ * then fails closed with 503 instead of taking the legacy path it took before the procedure
+ * declared a scope. The procedure is also a published, non-guarded MCP target, so `invokePolicy`
+ * separately admits a target-bound `kilo-api:mcp.call` token for it, which a
+ * `kilo-mcp:catalog.invoke` caller can forward; the pending-interactions switches do not gate that
+ * call scope.
  */
-export const ORG_PENDING_INTERACTIONS_PROCEDURE =
-  'organizations.cloudAgentNext.getPendingInteractions';
+export { ORG_PENDING_INTERACTIONS_PROCEDURE };
 
 /**
  * The target-bound MCP call policy of one exact non-batched call whose presented token names the
@@ -66,29 +102,40 @@ function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPoli
     return undefined;
   }
   const call = info.calls[0];
-  if (call === undefined || !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, call.path))
-    return undefined;
-  const procedure = mcpInvokeProcedureV1(call.path);
   if (
-    procedure === undefined ||
-    info.type !== procedure.kind ||
-    info.method !== (procedure.kind === 'query' ? 'GET' : 'POST')
+    call?.getRawInput === undefined ||
+    isGuardedMcpTarget(call.path) ||
+    isDenylistedPath(call.path) ||
+    procedureMeta(call.path)?.mcpExcluded === true ||
+    !Object.hasOwn(procedures, call.path)
   ) {
     return undefined;
   }
-  const { tenant } = procedure;
+  const { path, getRawInput } = call;
+  const definition = procedures[path]?._def;
+  if (
+    definition === undefined ||
+    definition.middlewares.some(middleware => PRIVILEGED_GUARD_TIER in middleware)
+  ) {
+    return undefined;
+  }
+  const { type } = definition;
+  // The fetch adapter accepts POST queries. MCP uses that transport only for these two paths.
+  const methodMatches =
+    type === 'query'
+      ? info.method === 'GET' || (info.method === 'POST' && isMcpPostQuery(path))
+      : info.method === 'POST';
+  if ((type !== 'query' && type !== 'mutation') || info.type !== type || !methodMatches) {
+    return undefined;
+  }
   return {
     scope: KILO_API_MCP_CALL_SCOPE,
-    target: call.path,
+    target: path,
     requiresSession: true,
     acceptsOrganization: async signedOrg => {
-      if (tenant === 'global' || tenant === 'personal') {
-        return mcpInvokeTenantMatches(tenant, signedOrg, undefined);
-      }
-      return (
-        call.getRawInput !== undefined &&
-        mcpInvokeTenantMatches(tenant, signedOrg, await call.getRawInput())
-      );
+      const tenant: McpInvokeTenant =
+        signedOrg === null ? { kind: 'personal' } : mcpTenant(path, definition.inputs);
+      return mcpInvokeTenantMatches(signedOrg, await getRawInput(), tenant);
     },
   };
 }
@@ -110,7 +157,7 @@ function kiloApiUtsProcedureIsTargetBound(info: ControlPlaneRequestInfo | undefi
  * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). Only a query takes the delegated MCP read scope,
  * and only with a live session. A delegated MCP read token on a request with no listed procedure
  * is verified and then refused with 403 (`presentedScope` is its unverified scope). One exact
- * non-batched call that the MCP invoke registry names may take the target-bound MCP call scope.
+ * non-batched non-guarded catalog call can take the target-bound MCP call scope.
  */
 export function kiloApiUtsProcedurePolicy(
   info: ControlPlaneRequestInfo | undefined,
@@ -130,6 +177,16 @@ export function kiloApiUtsProcedurePolicy(
     if (next !== undefined) {
       const alternate = procedureMeta(path)?.utsAlternate;
       if (alternate !== undefined && alternate === presentedScope) next = alternate;
+    }
+    if (isMcpDelegatedReadPath(path)) {
+      if (
+        info?.type === 'query' &&
+        (next === undefined || presentedScope === KILO_API_MCP_READ_SCOPE)
+      ) {
+        next = KILO_API_MCP_READ_SCOPE;
+      } else if (info?.type !== 'query' && presentedScope === KILO_API_MCP_READ_SCOPE) {
+        next = undefined;
+      }
     }
     if (next === KILO_API_MCP_READ_SCOPE && info?.type !== 'query') next = undefined;
     if (next === undefined) {
@@ -157,10 +214,19 @@ export function kiloApiUtsProcedurePolicy(
   // The CLI keeps organizations.write only so its stored grants refresh: the Web procedures that
   // declare it are mobile and web organization management, which the CLI never calls through a
   // Web tRPC route. Its guardrail report is the REST route's own scope.
-  const allowedClients =
+  let allowedClients =
     scope === KILO_API_UTS_SCOPES.organizationsWrite
       ? entry.allowedClients.filter(client => client !== KILO_CLI_CLIENT_ID)
       : entry.allowedClients;
+  // A procedure can narrow its scope's clients (`utsClients`): every call in the request
+  // must admit the token's client, so a mixed batch takes the intersection and a client
+  // any one procedure refuses is refused for the whole request, before any handler runs.
+  for (const { path } of info?.calls ?? []) {
+    const clients = procedureMeta(path)?.utsClients;
+    if (clients !== undefined) {
+      allowedClients = allowedClients.filter(client => clients.includes(client));
+    }
+  }
   return {
     scope,
     allowedClients,
@@ -178,9 +244,10 @@ export async function kiloApiUtsRequestPolicy(
   authorization: string | null
 ) {
   const token = extractBearerToken(authorization);
+  const presentedScope = token === null ? null : presentedUtsScope(token);
   return kiloApiUtsProcedurePolicy(
     info,
-    token === null ? null : presentedUtsScope(token),
+    presentedScope,
     token !== null && kiloApiUtsProcedureIsTargetBound(info)
       ? await utsSignedOrganizationId(authorization)
       : undefined

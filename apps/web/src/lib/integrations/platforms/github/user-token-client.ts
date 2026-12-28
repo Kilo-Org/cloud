@@ -1,67 +1,31 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
-import { mintGitForgeToken } from '../git-forge-grants';
-import { GITHUB_USER_TOKEN_SCOPE, boundGitHubForgeGrant } from './forge-grant';
+import {
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '../git-forge-grants';
+import { GITHUB_USER_TOKEN_SCOPE } from '@kilocode/uts-contracts';
+import { resolveGitHubForgeGrant } from './forge-grant';
 
-export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('fetch') }).strict(),
-  z
-    .object({
-      op: z.literal('rotate'),
-      staleAuthorizationId: z.string().min(1),
-      staleCredentialVersion: z.number().int().nonnegative(),
-    })
-    .strict(),
-  z
-    .object({
-      op: z.literal('reportRejected'),
-      authorizationId: z.string().min(1),
-      credentialVersion: z.number().int().nonnegative(),
-    })
-    .strict(),
-]);
-export type GitHubUserAccessTokenOp = z.infer<typeof GitHubUserAccessTokenOpSchema>;
+import {
+  GitHubUserAccessTokenOpSchema,
+  GitHubUserAccessTokenResponseSchema,
+  type GitHubUserAccessTokenConnected,
+  type GitHubUserAccessTokenOp,
+  type GitHubUserAccessTokenResponse,
+} from '@kilocode/worker-utils/github-authorization';
 
-const GitHubUserAccessTokenConnectedSchema = z
-  .object({
-    connected: z.literal(true),
-    token: z.string().min(1),
-    expiresAtEpochMs: z.number().int().positive().nullable(),
-    credentialSource: z.enum(['github_app', 'provided_token']).optional(),
-    refreshSupported: z.boolean().optional(),
-    githubLogin: z.string().min(1),
-    authorizationId: z.string().min(1),
-    credentialVersion: z.number().int().nonnegative(),
-  })
-  .strict()
-  .refine(value => {
-    if (value.credentialSource === undefined && value.refreshSupported === undefined) {
-      return value.expiresAtEpochMs !== null;
-    }
-    return value.credentialSource === 'provided_token'
-      ? value.refreshSupported === false
-      : value.credentialSource === 'github_app' &&
-          value.refreshSupported === true &&
-          value.expiresAtEpochMs !== null;
-  });
-
-const GitHubUserAccessTokenDisconnectedSchema = z
-  .object({
-    connected: z.literal(false),
-    reason: z.enum(['not_connected', 'revoked']),
-  })
-  .strict();
-
-export const GitHubUserAccessTokenResponseSchema = z.union([
-  GitHubUserAccessTokenConnectedSchema,
-  GitHubUserAccessTokenDisconnectedSchema,
-]);
-export type GitHubUserAccessTokenResponse = z.infer<typeof GitHubUserAccessTokenResponseSchema>;
-
-export type GitHubUserAccessTokenConnected = z.infer<typeof GitHubUserAccessTokenConnectedSchema>;
+export { GitHubUserAccessTokenOpSchema, GitHubUserAccessTokenResponseSchema };
+export type {
+  GitHubUserAccessTokenConnected,
+  GitHubUserAccessTokenOp,
+  GitHubUserAccessTokenResponse,
+};
 
 const GitHubTokenRefusalSchema = z.object({ error: z.string() }).loose();
 
@@ -107,20 +71,38 @@ async function callTokenService(
   const path = '/internal/github-user-authorizations/token';
   const requestBody = JSON.stringify(body);
   // The user assertion is a token minted from the user's `git-forge` grant; every refusal is the
-  // answer, never a retry on a legacy credential.
-  const grantId = await boundGitHubForgeGrant(userId).catch(() => undefined);
-  if (grantId === undefined) return { status: 'temporarily_unavailable' };
-  if (grantId === null) return { status: 'disconnected', reason: 'not_connected' };
-  const mint = await mintGitForgeToken({
-    grantId,
-    scope: GITHUB_USER_TOKEN_SCOPE,
-    userId,
-    org: null,
-    destination: GIT_TOKEN_SERVICE_API_URL,
-  });
-  if (mint.kind === 'refused') return { status: 'disconnected', reason: 'revoked' };
-  if (mint.kind !== 'ok') return { status: 'temporarily_unavailable' };
-  const utsBearer: string = mint.token;
+  // answer, never a retry on a legacy credential. The one exception is a connection that never
+  // enrolled: it keeps the Web STS caller token plus the Ed25519 web user assertion.
+  const resolution = await resolveGitHubForgeGrant(userId).catch(() => undefined);
+  if (resolution === undefined) return { status: 'temporarily_unavailable' };
+  if (resolution.kind === 'not_connected')
+    return { status: 'disconnected', reason: 'not_connected' };
+  // A binding that names another environment is final: this deployment cannot mint it and must
+  // never downgrade the connection to the legacy assertion.
+  if (resolution.kind === 'refused') return { status: 'disconnected', reason: 'not_connected' };
+  let utsBearer: string | undefined;
+  let unenrolledFallback = false;
+  if (resolution.kind === 'bound') {
+    const mint = await mintGitForgeToken({
+      grantId: resolution.grantId,
+      scope: GITHUB_USER_TOKEN_SCOPE,
+      userId,
+      org: null,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (mint.kind === 'refused') return { status: 'disconnected', reason: 'revoked' };
+    if (mint.kind !== 'ok') return { status: 'temporarily_unavailable' };
+    utsBearer = mint.token;
+  } else {
+    if (!isUnenrolledGitForgeFallbackEnabled()) {
+      return { status: 'disconnected', reason: 'not_connected' };
+    }
+    logUnenrolledGitForgeFallback({
+      platform: 'github',
+      resourceId: resolution.authorizationId,
+    });
+    unenrolledFallback = true;
+  }
   let response: Response;
   try {
     const { headers, redirect } = await gitTokenServiceAuth(
@@ -128,19 +110,23 @@ async function callTokenService(
       userId,
       undefined,
       requestBody,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...headers,
-      },
-      body: requestBody,
-      ...(redirect === undefined ? {} : { redirect }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    response = await fetch(
+      `${GIT_TOKEN_SERVICE_API_URL}${unenrolledFallback ? toUnenrolledGitTokenPath(path) : path}`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        body: requestBody,
+        ...(redirect === undefined ? {} : { redirect }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }
+    );
   } catch {
     return { status: 'temporarily_unavailable' };
   }

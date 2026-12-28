@@ -10,17 +10,20 @@ import { zstdCompressSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { fixtureRuntime } from './fixtures.js';
 import { renderRuntimeBootstrap } from '../../src/sandbox-control/runtime-bootstrap.js';
+import {
+  GIT_CREDENTIAL_HELPER,
+  GIT_SIGNING_HELPER,
+} from '../../src/shared/runtime-distribution.js';
 import { sha256, writeTarEntries, type PackagedRuntime } from '../../scripts/publish-runtime.js';
 
 const serviceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const image = process.env.RUNTIME_INSTALLER_TEST_IMAGE ?? 'ca-runtime-installer-process:local';
 const credential = 'local-test-wrapper-credential';
-const allocationId = 'local-test-allocation';
 let temporary: string;
 let port: number;
 let grant: string;
 let objects = new Map<string, Uint8Array>();
-let reports: Array<{ allocationId: string; code: string; authenticated: boolean }> = [];
+let reports: Array<Record<string, unknown>> = [];
 let requests: string[] = [];
 let responseMode: 'normal' | 'unauthorized' | 'missing' | 'corrupt' | 'stall' = 'normal';
 let heldHash: string | undefined;
@@ -144,24 +147,37 @@ function select(runtime: PackagedRuntime) {
   objects.set(runtime.control.sha256, runtime.control.bytes);
 }
 
-function command(runtime: PackagedRuntime, deadlineAt = Date.now() + 30_000) {
+function command(
+  runtime: PackagedRuntime,
+  deadlineAt = Date.now() + 30_000,
+  runAllocationId = randomUUID()
+) {
   const origin = `http://host.docker.internal:${port}`;
   return renderRuntimeBootstrap({
     descriptor: JSON.stringify(runtime.descriptor),
     artifactBaseUrl: `${origin}/objects/`,
     reportUrl: `${origin}/startup-failed`,
-    allocationId,
+    allocationId: runAllocationId,
     grant,
     deadlineAt,
   });
 }
 
 function run(
-  root: string,
+  root: string | null,
   runtime: PackagedRuntime,
-  options: { deadlineAt?: number; poison?: boolean; env?: Record<string, string> } = {}
+  options: {
+    deadlineAt?: number;
+    poison?: boolean;
+    env?: Record<string, string>;
+    credential?: string;
+    readOnlyCli?: boolean;
+    /** Start a container that stays idle; the caller execs into it. */
+    background?: boolean;
+  } = {}
 ) {
   const name = `ca-runtime-installer-${randomUUID()}`;
+  const allocationId = randomUUID();
   names.add(name);
   const args = [
     'run',
@@ -171,14 +187,24 @@ function run(
     '--platform',
     'linux/amd64',
     ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
-    '--mount',
-    `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
-    '--mount',
-    `type=bind,src=${path.join(root, 'workspace')},dst=/workspace/app`,
-    '--mount',
-    `type=bind,src=${path.join(root, 'home')},dst=/root`,
+    ...(root === null
+      ? []
+      : [
+          '--mount',
+          `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
+          '--mount',
+          `type=bind,src=${path.join(root, 'workspace')},dst=/workspace/app`,
+          '--mount',
+          `type=bind,src=${path.join(root, 'home')},dst=/root`,
+        ]),
+    ...(root !== null && options.readOnlyCli === true
+      ? [
+          '--mount',
+          `type=bind,src=${path.join(root, 'readonly-cli')},dst=/opt/kilo-cloud/cli,readonly`,
+        ]
+      : []),
     '--env',
-    `SANDBOX_CONTROL_CREDENTIAL=${credential}`,
+    `SANDBOX_CONTROL_CREDENTIAL=${options.credential ?? credential}`,
     '--env',
     'SANDBOX_CONTROL_URL=ws://unused.local',
     '--env',
@@ -203,7 +229,9 @@ function run(
     '--entrypoint',
     '/bin/sh',
     image,
-    ...command(runtime, options.deadlineAt).argv.slice(1),
+    ...(options.background === true
+      ? ['-c', 'sleep 600']
+      : command(runtime, options.deadlineAt, allocationId).argv.slice(1)),
   ];
   const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
@@ -227,7 +255,7 @@ function run(
       });
     }
   );
-  return { name, completed };
+  return { name, allocationId, completed };
 }
 
 async function succeeds(
@@ -241,6 +269,20 @@ async function succeeds(
   return JSON.parse(await fs.readFile(path.join(root, 'workspace/observed.json'), 'utf8'));
 }
 
+/** A report with the identity fields the route checked, for deep comparison. */
+function reportIdentity(report: Record<string, unknown>) {
+  return {
+    allocationId: report.allocationId,
+    code: report.code,
+    authenticated: report.authenticated,
+  };
+}
+
+/** Reports that belong to one bootstrap run. */
+function reportsFor(runAllocationId: string): Array<Record<string, unknown>> {
+  return reports.filter(report => report.allocationId === runAllocationId);
+}
+
 async function fails(
   root: string,
   runtime: PackagedRuntime,
@@ -249,9 +291,14 @@ async function fails(
   options: { deadlineAt?: number } = {}
 ) {
   select(runtime);
-  const result = await run(root, runtime, options).completed;
+  const invocation = run(root, runtime, options);
+  const result = await invocation.completed;
   assert.equal(result.code, exit, result.stderr);
-  assert.deepEqual(reports, [{ allocationId, code: expected, authenticated: true }]);
+  // Reports carry the run's own allocation id, so a late report from another
+  // container cannot satisfy or break this assertion.
+  assert.deepEqual(reportsFor(invocation.allocationId).map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: expected, authenticated: true },
+  ]);
   await assert.rejects(fs.access(path.join(root, 'workspace/starts-B')));
 }
 
@@ -473,6 +520,125 @@ async function waitHeld() {
   assert.equal(held, true, 'installer reached the held payload');
 }
 
+async function waitRunning(name: string) {
+  const end = Date.now() + 10_000;
+  while (Date.now() < end) {
+    const state = spawnSync('docker', ['inspect', '-f', '{{.State.Running}}', name], {
+      encoding: 'utf8',
+    });
+    if (state.stdout?.trim() === 'true') return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('container did not reach the running state');
+}
+
+void test('fresh runtime image isolates workspace, tenant and replacement state', async () => {
+  await setup();
+  const runtime = await fixtureRuntime('A', 'fresh', { holdSupervisor: true });
+  select(runtime);
+  const start = async (identity: string, marker?: string) => {
+    const container = run(null, runtime, {
+      credential: `fixture-${identity}`,
+      ...(marker === undefined ? {} : { env: { ALLOCATION_MARKER: marker } }),
+    });
+    const probe = 'test -s /workspace/app/observed.json';
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
+      if (spawnSync('docker', ['exec', container.name, '/bin/sh', '-c', probe]).status === 0)
+        return container;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('fresh runtime bootstrap did not reach the supervisor');
+  };
+  const exec = (container: string, script: string) => {
+    const result = spawnSync('docker', ['exec', container, '/usr/local/bin/node', '-e', script], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const owner = await start('tenant-a/workspace-a', 'owner-only');
+  exec(
+    owner.name,
+    `
+    const fs = require('node:fs');
+    for (const path of ['/workspace/app/private-marker', '/root/private-marker', '/root/credential-marker']) {
+      fs.writeFileSync(path, 'synthetic-owner-only');
+    }
+    fs.symlinkSync('/usr/bin/sleep', '/tmp/fresh-owner-process-marker');
+    const child = require('node:child_process').spawn('/tmp/fresh-owner-process-marker', ['59'], {
+      detached: true, stdio: 'ignore'
+    });
+    child.unref();
+    console.log(JSON.stringify(true));
+  `
+  );
+  const inspect = (name: string, identity: string) =>
+    exec(
+      name,
+      `
+      const fs = require('node:fs');
+      const found = fs.readdirSync('/proc').filter(name => /^\\d+$/.test(name)).some(pid => {
+        try { return fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\\0').includes('/tmp/fresh-owner-process-marker'); }
+        catch { return false; }
+      });
+      console.log(JSON.stringify({
+        workspace: fs.existsSync('/workspace/app/private-marker'),
+        home: fs.existsSync('/root/private-marker'),
+        credentialFile: fs.existsSync('/root/credential-marker'),
+        credentialBound: process.env.SANDBOX_CONTROL_CREDENTIAL === ${JSON.stringify(`fixture-${identity}`)},
+        environment: process.env.ALLOCATION_MARKER === 'owner-only',
+        process: found,
+      }));
+    `
+    );
+  assert.deepEqual(inspect(owner.name, 'tenant-a/workspace-a'), {
+    workspace: true,
+    home: true,
+    credentialFile: true,
+    credentialBound: true,
+    environment: true,
+    process: true,
+  });
+  const empty = {
+    workspace: false,
+    home: false,
+    credentialFile: false,
+    credentialBound: true,
+    environment: false,
+    process: false,
+  };
+  for (const identity of ['tenant-a/workspace-b', 'tenant-b/workspace-a']) {
+    const other = await start(identity);
+    assert.deepEqual(inspect(other.name, identity), empty);
+    assert.equal(spawnSync('docker', ['stop', '--time', '0', other.name]).status, 0);
+    await other.completed;
+  }
+  assert.equal(spawnSync('docker', ['stop', '--time', '0', owner.name]).status, 0);
+  await owner.completed;
+  const replacementIdentity = 'tenant-a/workspace-a/replacement';
+  const replacement = await start(replacementIdentity);
+  assert.notEqual(replacement.allocationId, owner.allocationId);
+  assert.deepEqual(inspect(replacement.name, replacementIdentity), empty);
+});
+
+/** Wait until the customer-named process itself holds the setup lock. */
+async function waitForHolder(name: string) {
+  const probe = [
+    'for p in /proc/[0-9]*; do',
+    '  [ "$(readlink $p/fd/9 2>/dev/null)" = /opt/kilo-cloud/.setup.lock ] || continue;',
+    '  grep -q FLOCK $p/fdinfo/9 2>/dev/null || continue;',
+    '  [ "$(cat $p/comm)" = customer-tool ] && exit 0;',
+    'done; exit 1',
+  ].join('\n');
+  const end = Date.now() + 10_000;
+  while (Date.now() < end) {
+    if (spawnSync('docker', ['exec', name, 'sh', '-c', probe]).status === 0) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail('the customer-tool process did not hold the setup lock');
+}
+
 void test('an interrupted install keeps the complete old active release and the next start succeeds', async () => {
   const root = await setup();
   await succeeds(root, await fixtureRuntime('A'));
@@ -498,7 +664,8 @@ void test('concurrent setup is excluded while the first installer owns the lock'
   heldHash = runtime.control.sha256;
   const pending = run(root, runtime);
   await waitHeld();
-  const invocation = command(runtime).argv;
+  const secondAllocationId = randomUUID();
+  const invocation = command(runtime, undefined, secondAllocationId).argv;
   const second = spawn(
     'docker',
     ['exec', '--env', `SANDBOX_CONTROL_CREDENTIAL=${credential}`, pending.name, ...invocation],
@@ -506,11 +673,72 @@ void test('concurrent setup is excluded while the first installer owns the lock'
   );
   const code = await new Promise<number | null>(resolve => second.on('exit', resolve));
   assert.equal(code, 74);
-  assert.deepEqual(reports, [{ allocationId, code: 'install_interrupted', authenticated: true }]);
+  // The second bootstrap reports the holder of the setup lock, not the code alone.
+  const conflictReports = reportsFor(secondAllocationId);
+  assert.equal(conflictReports.length, 1);
+  const [conflict] = conflictReports;
+  assert.equal(conflict?.code, 'install_interrupted');
+  assert.equal(conflict?.lock, 'held');
+  assert.equal(conflict?.stage, 'lock');
+  assert.equal(typeof conflict?.lockHolderPid, 'number');
+  // The holder is the first bootstrap shell: a fixed platform label, not a
+  // redacted placeholder.
+  assert.equal(conflict?.lockHolderCommand, 'sh');
   releaseHeld?.();
   heldHash = undefined;
   const result = await pending.completed;
   assert.equal(result.code, 0, result.stderr);
+});
+
+void test('a lock holder with a customer process name is reported as unknown', async () => {
+  const root = await setup();
+  // The harness owns the container's host mapping, so the bootstrap can report.
+  const holderContainer = run(root, await fixtureRuntime(), { background: true });
+  await waitRunning(holderContainer.name);
+  const holder = spawn(
+    'docker',
+    [
+      'exec',
+      holderContainer.name,
+      '/bin/sh',
+      '-c',
+      // A copied shell with a customer-like name holds the lock. The descriptor
+      // survives the exec, so the lock is held by a process called customer-tool.
+      // Its pid is written out so the report can be checked against it.
+      "cp /bin/sh /tmp/customer-tool && echo $$ > /opt/kilo-cloud/holder.pid && exec 9>/opt/kilo-cloud/.setup.lock && flock -n 9 && exec /tmp/customer-tool -c 'while :; do sleep 60; done'",
+    ],
+    { stdio: ['ignore', 'ignore', 'ignore'] }
+  );
+  holder.on('error', () => undefined);
+  await waitForHolder(holderContainer.name);
+  const holderPid = Number(await fs.readFile(path.join(root, 'platform', 'holder.pid'), 'utf8'));
+  assert.ok(Number.isInteger(holderPid) && holderPid > 0);
+  const runtime = await fixtureRuntime();
+  select(runtime);
+  const secondAllocationId = randomUUID();
+  const invocation = command(runtime, undefined, secondAllocationId).argv;
+  const second = spawn(
+    'docker',
+    [
+      'exec',
+      '--env',
+      `SANDBOX_CONTROL_CREDENTIAL=${credential}`,
+      holderContainer.name,
+      ...invocation,
+    ],
+    { stdio: ['ignore', 'ignore', 'ignore'] }
+  );
+  const code = await new Promise<number | null>(resolve => second.on('exit', resolve));
+  assert.equal(code, 74);
+  const conflictReports = reportsFor(secondAllocationId);
+  assert.equal(conflictReports.length, 1);
+  const [conflict] = conflictReports;
+  assert.equal(conflict?.lock, 'held');
+  assert.equal(conflict?.stage, 'lock');
+  // The pid belongs to the holder whose label is reported.
+  assert.equal(conflict?.lockHolderPid, holderPid);
+  // The raw process name never leaves the container.
+  assert.equal(conflict?.lockHolderCommand, 'unknown');
 });
 
 void test('the setup lock stays held by the supervisor and protects files used by its processes', async () => {
@@ -581,9 +809,16 @@ void test('a corrupt cached archive is not reused and the authorized retry repai
   bytes[0] ^= 1;
   await fs.writeFile(cached, bytes);
   responseMode = 'unauthorized';
-  const failed = await run(root, runtime).completed;
+  const invocation = run(root, runtime);
+  const failed = await invocation.completed;
   assert.equal(failed.code, 71);
-  assert.deepEqual(reports, [{ allocationId, code: 'artifact_unauthorized', authenticated: true }]);
+  const failedReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(failedReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'artifact_unauthorized', authenticated: true },
+  ]);
+  assert.equal(failedReports[0]?.lock, 'acquired');
+  // The download failed inside the archive step, before extraction started.
+  assert.equal(failedReports[0]?.stage, 'archive');
   assert.equal(
     (await fs.readFile(path.join(root, 'workspace/starts-B'), 'utf8')).split('start').length - 1,
     1
@@ -600,14 +835,54 @@ void test('a CLI that exits successfully with the wrong selected version fails i
   await fails(root, runtime, 'cli_probe_failed', 76);
 });
 
+void test('a corrupt active release link reports the release stage', async () => {
+  const root = await setup();
+  await fs.writeFile(path.join(root, 'platform/active'), 'not-a-link');
+  const runtime = await fixtureRuntime();
+  select(runtime);
+  const invocation = run(root, runtime);
+  const result = await invocation.completed;
+  assert.equal(result.code, 73);
+  const releaseReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(releaseReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'artifact_invalid', authenticated: true },
+  ]);
+  // The previous-release read is its own step, not base compatibility.
+  assert.equal(releaseReports[0]?.stage, 'release');
+});
+
+void test('a write failure during extraction reports its stage and error code', async () => {
+  const root = await setup();
+  await fs.mkdir(path.join(root, 'readonly-cli'), { recursive: true });
+  const runtime = await fixtureRuntime();
+  select(runtime);
+  const invocation = run(root, runtime, { readOnlyCli: true });
+  const result = await invocation.completed;
+  assert.equal(result.code, 74);
+  const writeReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(writeReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'install_interrupted', authenticated: true },
+  ]);
+  // The diagnostic travels on stdout, so a failing filesystem still names the step.
+  assert.equal(writeReports[0]?.lock, 'acquired');
+  assert.equal(writeReports[0]?.stage, 'extract');
+  assert.equal(writeReports[0]?.causeCode, 'EROFS');
+});
+
 void test('a first-install alias failure leaves a complete active target for installed aliases', async () => {
   const root = await setup();
   await fs.mkdir(path.join(root, 'platform/kilo-git-credential'));
   const runtime = await fixtureRuntime();
   select(runtime);
-  const result = await run(root, runtime).completed;
+  const invocation = run(root, runtime);
+  const result = await invocation.completed;
   assert.equal(result.code, 73);
-  assert.deepEqual(reports, [{ allocationId, code: 'artifact_invalid', authenticated: true }]);
+  const linkReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(linkReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'artifact_invalid', authenticated: true },
+  ]);
+  assert.equal(linkReports[0]?.lock, 'acquired');
+  assert.equal(linkReports[0]?.stage, 'link');
   const active = await fs.readlink(path.join(root, 'platform/active'));
   const release = active.replace('/opt/kilo-cloud', path.join(root, 'platform'));
   const control = (await fs.readlink(path.join(release, 'control'))).replace(
@@ -618,4 +893,111 @@ void test('a first-install alias failure leaves a complete active target for ins
     (await fs.stat(path.join(control, 'usr/local/bin/kilocode-control-plane-wrapper.js'))).isFile(),
     true
   );
+});
+
+void test('the unprivileged workload identity can execute the installed runtime and helpers but cannot modify them', async () => {
+  const root = await setup();
+  const runtime = await fixtureRuntime('B', 'B', {
+    extraControl: [
+      {
+        path: GIT_CREDENTIAL_HELPER.realPath.slice(1),
+        mode: 0o777,
+        bytes: Buffer.from('#!/bin/sh\nprintf cred-ok\n'),
+      },
+      {
+        path: GIT_SIGNING_HELPER.realPath.slice(1),
+        mode: 0o775,
+        bytes: Buffer.from('#!/bin/sh\nprintf sign-ok\n'),
+      },
+      {
+        path: 'usr/local/bin/github-review-publish-mcp',
+        mode: 0o755,
+        bytes: Buffer.from('#!/bin/sh\nprintf publish-ok\n'),
+      },
+      {
+        path: 'usr/local/bin/bb',
+        mode: 0o755,
+        bytes: Buffer.from('#!/bin/sh\nprintf bb-ok\n'),
+      },
+    ],
+  });
+  const observed = await succeeds(root, runtime);
+  const cli = observed.env.KILO_RUNTIME_CLI_PATH as string;
+  const credentialAlias = '/opt/kilo-cloud/kilo-git-credential';
+  const signAlias = '/opt/kilo-cloud/kilo-git-sign';
+  const publishHelper = '/opt/kilo-cloud/active/control/usr/local/bin/github-review-publish-mcp';
+  const bbHelper = '/opt/kilo-cloud/active/control/usr/local/bin/bb';
+  const supervisor =
+    '/opt/kilo-cloud/active/control/usr/local/bin/kilocode-control-plane-supervisor.sh';
+
+  const asWorkload = (script: string, ...args: string[]) =>
+    spawnSync(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--platform',
+        'linux/amd64',
+        '--user',
+        '10001:10001',
+        '--mount',
+        `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
+        '--entrypoint',
+        '/bin/sh',
+        image,
+        '-c',
+        script,
+        'sh',
+        ...args,
+      ],
+      { encoding: 'utf8' }
+    );
+
+  const exec = asWorkload(
+    'printf "%s|%s|%s|%s|%s" "$("$1" serve)" "$("$2")" "$("$3")" "$("$4")" "$("$5")" && test -r "$6"',
+    cli,
+    credentialAlias,
+    signAlias,
+    publishHelper,
+    bbHelper,
+    supervisor
+  );
+  assert.equal(exec.status, 0, exec.stderr);
+  assert.equal(exec.stdout.trim(), 'B|cred-ok|sign-ok|publish-ok|bb-ok');
+
+  for (const target of [cli, path.dirname(path.dirname(path.dirname(cli))), supervisor]) {
+    const write = asWorkload(
+      'chmod 0777 "$1" 2>/dev/null || exit 3; : > "$1.probe" 2>/dev/null && exit 4; exit 0',
+      target
+    );
+    assert.equal(write.status, 3, `uid 10001 must not chmod ${target}`);
+  }
+  const touch = asWorkload(': >> "$1" 2>/dev/null', cli);
+  assert.notEqual(touch.status, 0, 'uid 10001 must not write the CLI');
+
+  const archiveRead = asWorkload(
+    'for f in /opt/kilo-cloud/archives/*.tar.zst; do test -r "$f" && exit 1; done; exit 0'
+  );
+  assert.equal(archiveRead.status, 0, 'uid 10001 must not read cached 0600 archives');
+
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const info = await fs.lstat(full);
+      assert.equal(info.uid, 0, full);
+      if (!entry.isSymbolicLink()) {
+        assert.equal(info.mode & 0o022, 0, `${full} must not be group/world-writable`);
+      }
+      if (entry.isDirectory()) await walk(full);
+    }
+  };
+  for (const sub of ['cli', 'control', 'releases']) {
+    await walk(path.join(root, 'platform', sub));
+  }
+  const hostCliDir = path.join(
+    root,
+    'platform',
+    path.relative('/opt/kilo-cloud', path.dirname(path.dirname(path.dirname(cli))))
+  );
+  assert.equal((await fs.stat(hostCliDir)).mode & 0o777, 0o755);
 });

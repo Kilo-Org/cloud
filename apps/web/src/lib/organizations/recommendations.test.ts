@@ -1,4 +1,24 @@
-import { buildRecommendations, type RecommendationState } from './recommendations';
+const mockSelect = jest.fn();
+const mockExecute = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  readDb: {
+    select: (...args: unknown[]) => mockSelect(...args),
+    execute: (...args: unknown[]) => mockExecute(...args),
+  },
+}));
+jest.mock('./organization-seats', () => ({ getOrganizationSeatUsage: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveEffectiveOrganizationSsoPolicy: jest.fn(),
+}));
+
+import { getOrganizationSeatUsage } from './organization-seats';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  buildRecommendations,
+  getRecommendationState,
+  type RecommendationState,
+} from './recommendations';
 
 const organizationId = '00000000-0000-4000-8000-000000000001';
 
@@ -42,6 +62,24 @@ function completedKeys(state: RecommendationState): string[] {
 
 function find(state: RecommendationState, key: string) {
   return buildRecommendations(organizationId, state).find(r => r.key === key);
+}
+
+function mockRecommendationQueries(
+  agentConfigRows: unknown[],
+  integrationRows: unknown[] = [],
+  cloudAgentUsed = false
+) {
+  const results: unknown[][] = [agentConfigRows, integrationRows, [{ value: 1 }]];
+  mockSelect.mockImplementation(() => ({
+    from: () => ({
+      where: () => ({
+        then(resolve: (value: unknown) => unknown, reject?: (reason?: unknown) => unknown) {
+          return Promise.resolve(results.shift() ?? []).then(resolve, reject);
+        },
+      }),
+    }),
+  }));
+  mockExecute.mockResolvedValue({ rows: [{ cloud_agent_used: cloudAgentUsed }] });
 }
 
 describe('buildRecommendations', () => {
@@ -159,5 +197,102 @@ describe('buildRecommendations', () => {
       })
     );
     expect(recommendations.every(r => r.actionUrl.includes(organizationId))).toBe(true);
+  });
+});
+
+describe('getRecommendationState', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValue({
+      total: 5,
+      used: 2,
+    } as Awaited<ReturnType<typeof getOrganizationSeatUsage>>);
+    jest.mocked(resolveEffectiveOrganizationSsoPolicy).mockResolvedValue({
+      status: 'not_required',
+      organizationId,
+    });
+  });
+
+  it('derives feature adoption and recommendation gaps from one shared snapshot', async () => {
+    mockRecommendationQueries(
+      [
+        {
+          agent_type: 'code_review',
+          platform: 'github',
+          is_enabled: true,
+          config: { focus_areas: ['security'], gate_threshold: 'high' },
+        },
+        {
+          agent_type: 'security_scan',
+          platform: 'github',
+          is_enabled: true,
+          config: { sla_enabled: true, auto_analysis_enabled: true },
+        },
+      ],
+      [
+        {
+          platform: 'github',
+          integration_status: 'active',
+          auth_invalid_at: null,
+          suspended_at: null,
+          github_app_type: 'full',
+          metadata: null,
+        },
+        {
+          platform: 'linear',
+          integration_status: 'active',
+          auth_invalid_at: null,
+          suspended_at: null,
+          github_app_type: null,
+          metadata: { bot_enabled: true },
+        },
+      ],
+      true
+    );
+
+    const state = await getRecommendationState(organizationId);
+
+    expect(state).toMatchObject({
+      sourceControlConnected: true,
+      codeReviewerEnabled: true,
+      securityAgentEnabled: true,
+      teamIntegrationConnected: true,
+      cloudAgentUsed: true,
+      codeReviewMissingSecurityFocus: false,
+      securitySlaDisabled: false,
+      securityAutoAnalysisDisabled: false,
+    });
+  });
+
+  it('excludes broken integrations from active flags and reports them as broken', async () => {
+    mockRecommendationQueries(
+      [],
+      [
+        {
+          platform: 'github',
+          integration_status: 'active',
+          auth_invalid_at: '2026-01-01T00:00:00Z',
+          suspended_at: null,
+          github_app_type: 'full',
+          metadata: null,
+        },
+      ]
+    );
+
+    const state = await getRecommendationState(organizationId);
+
+    expect(state.brokenIntegrationPlatforms).toEqual(['github']);
+    expect(state.sourceControlConnected).toBe(false);
+    expect(state.githubConnected).toBe(false);
+  });
+
+  it('keeps feature flags off when no snapshot rows are present', async () => {
+    mockRecommendationQueries([]);
+
+    const state = await getRecommendationState(organizationId);
+
+    expect(state.codeReviewerEnabled).toBe(false);
+    expect(state.securityAgentEnabled).toBe(false);
+    expect(state.sourceControlConnected).toBe(false);
   });
 });

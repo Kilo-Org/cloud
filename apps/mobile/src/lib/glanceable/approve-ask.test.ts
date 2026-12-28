@@ -11,6 +11,7 @@ const answerPermissionMutate = vi.fn();
 const orgAnswerPermissionMutate = vi.fn();
 const getSessionQuery = vi.fn();
 const listActiveSessionsQuery = vi.fn();
+const readAppUnlockPreference = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     activeSessions: { list: { query: listActiveSessionsQuery } },
@@ -51,6 +52,7 @@ const buildActiveSessionsTrayInput = vi.fn((organizationId: string | null) => ({
   organizationId,
 }));
 vi.mock('@/lib/active-sessions-live', () => ({ buildActiveSessionsTrayInput }));
+vi.mock('@/lib/auth/app-unlock-preference', () => ({ readAppUnlockPreference }));
 const readWaitingAsk = vi.fn();
 const recordWaitingAsk = vi.fn();
 const getWaitingAsk = vi.fn(() => null);
@@ -74,6 +76,8 @@ const { PendingPermissionUnreadableError } =
 // it rather than replacing it.
 const { ackSessionAttention, isAttentionAcked, __resetSessionAttentionForTests } =
   await import('@/lib/session-attention');
+const { _resetGlanceablePersistForTests, adoptGlanceableScopeKey } =
+  await import('@/lib/glanceable/persist');
 
 function connectedFrame(permissionIds: readonly string[]): CloudAgentEvent {
   return {
@@ -146,7 +150,7 @@ describe('answerSessionPermission', () => {
   });
 
   it('answers through the organization client when an organization is set', async () => {
-    orgAnswerPermissionMutate.mockResolvedValue(undefined);
+    orgAnswerPermissionMutate.mockResolvedValue({ success: true });
     await answerSessionPermission({
       kiloSessionId: 'ses_1',
       cloudAgentSessionId: 'agent_1',
@@ -163,7 +167,7 @@ describe('answerSessionPermission', () => {
   });
 
   it('answers through the personal client when no organization is set', async () => {
-    answerPermissionMutate.mockResolvedValue(undefined);
+    answerPermissionMutate.mockResolvedValue({ success: true });
     await answerSessionPermission({
       kiloSessionId: 'ses_1',
       cloudAgentSessionId: 'agent_1',
@@ -180,7 +184,7 @@ describe('answerSessionPermission', () => {
 
   it('resolves the cloud-agent id from the row when the caller does not know it', async () => {
     getSessionQuery.mockResolvedValue({ cloud_agent_session_id: 'agent_2' });
-    answerPermissionMutate.mockResolvedValue(undefined);
+    answerPermissionMutate.mockResolvedValue({ success: true });
     await answerSessionPermission({
       kiloSessionId: 'ses_2',
       requestId: 'perm_2',
@@ -197,6 +201,15 @@ describe('answerSessionPermission', () => {
     getSessionQuery.mockResolvedValue({ cloud_agent_session_id: null });
     await expect(
       answerSessionPermission({ kiloSessionId: 'ses_3', requestId: 'perm_3', response: 'once' })
+    ).rejects.toBeInstanceOf(NotApprovableError);
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(orgAnswerPermissionMutate).not.toHaveBeenCalled();
+  });
+
+  it('throws NOT_APPROVABLE when the row has a whitespace-only cloud-agent session id', async () => {
+    getSessionQuery.mockResolvedValue({ cloud_agent_session_id: '   ' });
+    await expect(
+      answerSessionPermission({ kiloSessionId: 'ses_4', requestId: 'perm_4', response: 'once' })
     ).rejects.toBeInstanceOf(NotApprovableError);
     expect(answerPermissionMutate).not.toHaveBeenCalled();
     expect(orgAnswerPermissionMutate).not.toHaveBeenCalled();
@@ -543,9 +556,56 @@ describe('runGlanceableApprove', () => {
     vi.clearAllMocks();
     // The ack store is module-level: drop one case's answers before the next.
     __resetSessionAttentionForTests();
+    // Biometric App Lock is off unless a case turns it on.
+    readAppUnlockPreference.mockResolvedValue('disabled');
     getSessionQuery.mockResolvedValue({ cloud_agent_session_id: 'agent_1' });
     fetchCloudAgentStreamTicket.mockImplementation(resolveTicket);
     createConnection.mockImplementation(fakeStream([connectedFrame(['perm_1'])]).open);
+  });
+
+  it('is locked without answering when Biometric App Lock is enabled for an aggregate ask', async () => {
+    readAppUnlockPreference.mockResolvedValue('enabled');
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'locked' });
+
+    expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(fetchCloudAgentStreamTicket).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('is locked without answering when Biometric App Lock is enabled for a session card', async () => {
+    readAppUnlockPreference.mockResolvedValue('enabled');
+    orgAnswerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(
+      runGlanceableApprove({
+        target: { kiloSessionId: 'ses_1', organizationId: 'org_1', approvalKey: 'key' },
+      })
+    ).resolves.toEqual({ kind: 'locked' });
+
+    expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(orgAnswerPermissionMutate).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('stays retryable when the Biometric App Lock preference cannot be confirmed', async () => {
+    readAppUnlockPreference.mockResolvedValue('unreadable');
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
+
+    expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
   });
 
   it('is none when no ask is recorded', async () => {
@@ -568,8 +628,36 @@ describe('runGlanceableApprove', () => {
 
   it('answers the recorded permission and clears the record', async () => {
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
-    answerPermissionMutate.mockResolvedValue(undefined);
+    answerPermissionMutate.mockResolvedValue({ success: true });
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
+    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
+    expect(answerPermissionMutate).toHaveBeenCalledWith(
+      { sessionId: 'agent_1', permissionId: 'perm_1', response: 'once' },
+      { context: { skipBatch: true } }
+    );
+    expect(recordWaitingAsk).toHaveBeenCalledWith(null);
+  });
+
+  it('skips the cloud-agent session lookup when the ask carries its bound id', async () => {
+    readWaitingAsk.mockResolvedValue({
+      ...PERMISSION_ASK,
+      boundCloudAgentSessionId: 'agent_bound',
+    });
+    answerPermissionMutate.mockResolvedValue({ success: true });
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).toHaveBeenCalledWith(
+      { sessionId: 'agent_bound', permissionId: 'perm_1', response: 'once' },
+      { context: { skipBatch: true } }
+    );
+    expect(recordWaitingAsk).toHaveBeenCalledWith(null);
+  });
+
+  it('resolves the cloud-agent session when the mirrored bound id is empty', async () => {
+    readWaitingAsk.mockResolvedValue({ ...PERMISSION_ASK, boundCloudAgentSessionId: '' });
+    answerPermissionMutate.mockResolvedValue({ success: true });
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
+    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
     expect(answerPermissionMutate).toHaveBeenCalledWith(
       { sessionId: 'agent_1', permissionId: 'perm_1', response: 'once' },
       { context: { skipBatch: true } }
@@ -585,7 +673,7 @@ describe('runGlanceableApprove', () => {
     createConnection.mockImplementation(
       fakeStream([connectedFrame(['perm_first', 'perm_second'])]).open
     );
-    answerPermissionMutate.mockResolvedValue(undefined);
+    answerPermissionMutate.mockResolvedValue({ success: true });
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
     expect(answerPermissionMutate).toHaveBeenCalledWith(
       { sessionId: 'agent_1', permissionId: 'perm_second', response: 'once' },
@@ -624,6 +712,33 @@ describe('runGlanceableApprove', () => {
     expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
   });
 
+  it('answers the tapped aggregate request when it still matches the recorded ask', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+    await expect(
+      runGlanceableApprove({
+        aggregateTarget: { kiloSessionId: 'ses_1', permissionId: 'perm_1' },
+      })
+    ).resolves.toEqual({ kind: 'approved' });
+    expect(answerPermissionMutate).toHaveBeenCalledWith(
+      { sessionId: 'agent_1', permissionId: 'perm_1', response: 'once' },
+      { context: { skipBatch: true } }
+    );
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(true);
+  });
+
+  it('refuses an aggregate target that no longer matches the recorded ask', async () => {
+    readWaitingAsk.mockResolvedValue({ ...PERMISSION_ASK, boundPermissionId: 'perm_2' });
+    await expect(
+      runGlanceableApprove({
+        aggregateTarget: { kiloSessionId: 'ses_1', permissionId: 'perm_1' },
+      })
+    ).resolves.toEqual({ kind: 'gone', replaced: true });
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
   it('is retryable, with no request read, while the ask names no request', async () => {
     // A record with no binding cannot name a request, so the tap resolves
     // nothing and answers nothing.
@@ -638,7 +753,7 @@ describe('runGlanceableApprove', () => {
 
   it('acks the answered raise so the republish counts it as answered', async () => {
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
-    answerPermissionMutate.mockResolvedValue(undefined);
+    answerPermissionMutate.mockResolvedValue({ success: true });
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
     expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(true);
   });
@@ -648,7 +763,7 @@ describe('runGlanceableApprove', () => {
       ...PERMISSION_ASK,
       statusUpdatedAt: '2026-09-18T21:00:00.000Z',
     });
-    answerPermissionMutate.mockResolvedValue(undefined);
+    answerPermissionMutate.mockResolvedValue({ success: true });
 
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
 
@@ -696,6 +811,27 @@ describe('runGlanceableApprove', () => {
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });
 
+  it('is gone but replaced, and never acks, when the answer reports not pending', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    createConnection
+      .mockImplementationOnce(fakeStream([connectedFrame(['perm_1'])]).open)
+      .mockImplementationOnce(fakeStream([connectedFrame(['perm_2'])]).open);
+    answerPermissionMutate.mockResolvedValue({ success: false });
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'gone', replaced: true });
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+  });
+
+  it('acks when a not-pending answer left nothing pending', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    createConnection
+      .mockImplementationOnce(fakeStream([connectedFrame(['perm_1'])]).open)
+      .mockImplementation(fakeStream([connectedFrame([])]).open);
+    answerPermissionMutate.mockResolvedValue({ success: false });
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'gone' });
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(true);
+  });
+
   it('is gone when the projection has no pending permission', async () => {
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
     createConnection.mockImplementation(fakeStream([connectedFrame([])]).open);
@@ -741,6 +877,15 @@ describe('runGlanceableApprove', () => {
     }
   );
 
+  it('is retryable, not gone, when the stream ticket refuses with an SSO 403', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    fetchCloudAgentStreamTicket.mockRejectedValue(new StreamTicketHttpError(403, 'sso_required'));
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+  });
+
   it.each([new Error('network down'), new StreamTicketHttpError(500, 'server exploded')])(
     'is retryable when the stream ticket fails transiently (%s)',
     async rejection => {
@@ -781,8 +926,10 @@ describe('refreshGlanceableSnapshot', () => {
   }
 
   beforeEach(() => {
+    vi.clearAllMocks();
     // The ack store is module-level: drop one case's answers before the next.
     __resetSessionAttentionForTests();
+    _resetGlanceablePersistForTests();
   });
 
   it('publishes the first response immediately', async () => {
@@ -814,43 +961,156 @@ describe('refreshGlanceableSnapshot', () => {
     expect(publisher.handleSessions).toHaveBeenCalledWith([{ id: 'ses_1', status: 'idle' }], ctx);
   });
 
-  it('polls every interval while the answered session still waits', async () => {
+  it('polls only the answered session status between the initial and final tray reads', async () => {
     const publisher = makePublisher();
-    const responses = [
-      [{ id: 'ses_1', status: 'permission' }],
-      [{ id: 'ses_1', status: 'permission' }],
-      [{ id: 'ses_1', status: 'busy' }],
-    ];
-    const fetchRows = vi.fn(async () => responses.shift() ?? []);
-    const sleep = vi.fn();
-    await refreshGlanceableSnapshot(
-      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
-      { fetchRows, createPublisher: () => publisher, sleep }
-    );
-    expect(fetchRows).toHaveBeenCalledTimes(3);
-    expect(publisher.handleSessions).toHaveBeenCalledTimes(3);
-    expect(sleep).toHaveBeenCalledTimes(2);
-  });
-
-  it('stops at the deadline while the session still waits', async () => {
-    const publisher = makePublisher();
-    const rows = [{ id: 'ses_1', status: 'permission' }];
-    const fetchRows = vi.fn(async () => rows);
-    const sleep = vi.fn();
+    const waitingRows = [{ id: 'ses_1', status: 'permission' }];
+    const settledRows = [{ id: 'ses_1', status: 'idle' }];
+    const fetchRows = vi
+      .fn(async () => waitingRows)
+      .mockResolvedValueOnce(waitingRows)
+      .mockResolvedValueOnce(settledRows);
+    const fetchSessionStatus = vi
+      .fn(async () => 'permission')
+      .mockResolvedValueOnce('permission')
+      .mockResolvedValueOnce('idle');
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
     await refreshGlanceableSnapshot(
       { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
       {
         fetchRows,
+        fetchSessionStatus,
         createPublisher: () => publisher,
         sleep,
         pollIntervalMs: 1000,
-        deadlineMs: 3000,
+        maxPollIntervalMs: 8000,
+        deadlineMs: 10_000,
+        random: () => 0.5,
       }
     );
-    // t=0, 1 s, 2 s, 3 s: four real responses, then the budget ends the poll.
-    expect(fetchRows).toHaveBeenCalledTimes(4);
-    expect(publisher.handleSessions).toHaveBeenCalledTimes(4);
-    expect(sleep).toHaveBeenCalledTimes(3);
+    // Initial tray read + one final authoritative read; every wait tick is a
+    // targeted status read rather than another full roster query.
+    expect(fetchRows).toHaveBeenCalledTimes(2);
+    expect(fetchSessionStatus).toHaveBeenCalledTimes(2);
+    expect(fetchSessionStatus).toHaveBeenNthCalledWith(1, 'ses_1');
+    expect(sleep).toHaveBeenCalledTimes(2);
+    expect(sleep.mock.calls.map(call => call[0])).toEqual([1000, 2000]);
+    expect(publisher.handleSessions).toHaveBeenCalledTimes(2);
+    expect(publisher.handleSessions).toHaveBeenLastCalledWith(settledRows, ctx);
+  });
+
+  it('treats a null status read as settled and publishes one final tray read', async () => {
+    const publisher = makePublisher();
+    const waitingRows = [{ id: 'ses_1', status: 'permission' }];
+    const settledRows = [{ id: 'ses_1', status: 'idle' }];
+    const fetchRows = vi.fn().mockResolvedValueOnce(waitingRows).mockResolvedValueOnce(settledRows);
+    const fetchSessionStatus = vi.fn(async () => null);
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      { fetchRows, fetchSessionStatus, createPublisher: () => publisher, sleep, random: () => 0.5 }
+    );
+    expect(fetchRows).toHaveBeenCalledTimes(2);
+    expect(fetchSessionStatus).toHaveBeenCalledTimes(1);
+    expect(publisher.handleSessions).toHaveBeenCalledTimes(2);
+    expect(publisher.handleSessions).toHaveBeenLastCalledWith(settledRows, ctx);
+  });
+
+  it('stops at the deadline without another full tray read while the session still waits', async () => {
+    const publisher = makePublisher();
+    const rows = [{ id: 'ses_1', status: 'permission' }];
+    const fetchRows = vi.fn(async () => rows);
+    const fetchSessionStatus = vi.fn(async () => 'permission');
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      {
+        fetchRows,
+        fetchSessionStatus,
+        createPublisher: () => publisher,
+        sleep,
+        pollIntervalMs: 1000,
+        maxPollIntervalMs: 8000,
+        deadlineMs: 3000,
+        random: () => 0.5,
+      }
+    );
+    // t=0 full read, then waits 1 s + 2 s; the 3 s budget ends polling.
+    expect(fetchRows).toHaveBeenCalledTimes(1);
+    expect(fetchSessionStatus).toHaveBeenCalledTimes(2);
+    expect(sleep.mock.calls.map(call => call[0])).toEqual([1000, 2000]);
+    expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses exponential backoff with bounded jitter clamped to the deadline', async () => {
+    const publisher = makePublisher();
+    const rows = [{ id: 'ses_1', status: 'permission' }];
+    const fetchRows = vi.fn(async () => rows);
+    const fetchSessionStatus = vi.fn(async () => 'permission');
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      {
+        fetchRows,
+        fetchSessionStatus,
+        createPublisher: () => publisher,
+        sleep,
+        pollIntervalMs: 1000,
+        maxPollIntervalMs: 8000,
+        deadlineMs: 7000,
+        // Clamped to 0: the -25% jitter boundary.
+        random: () => -1,
+      }
+    );
+    // 750 + 1500 + 3000 = 5250, then 1750 to land exactly on the 7000 ms budget.
+    expect(sleep.mock.calls.map(call => call[0])).toEqual([750, 1500, 3000, 1750]);
+    expect(fetchRows).toHaveBeenCalledTimes(1);
+    expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps the jittered backoff at maxPollIntervalMs', async () => {
+    const publisher = makePublisher();
+    const rows = [{ id: 'ses_1', status: 'permission' }];
+    const fetchRows = vi.fn(async () => rows);
+    const fetchSessionStatus = vi.fn(async () => 'permission');
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      {
+        fetchRows,
+        fetchSessionStatus,
+        createPublisher: () => publisher,
+        sleep,
+        pollIntervalMs: 1000,
+        maxPollIntervalMs: 2500,
+        deadlineMs: 10_000,
+        // Clamped to 1: the +25% jitter boundary must not exceed the cap.
+        random: () => 2,
+      }
+    );
+    expect(sleep.mock.calls.map(call => call[0])).toEqual([1250, 2500, 2500, 2500, 1250]);
+    expect(fetchRows).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses cliSessionsV2.get for the targeted status polls by default', async () => {
+    const publisher = makePublisher();
+    const waitingRows = [{ id: 'ses_1', status: 'permission' }];
+    const settledRows = [{ id: 'ses_1', status: 'idle' }];
+    listActiveSessionsQuery
+      .mockResolvedValueOnce({ sessions: waitingRows })
+      .mockResolvedValueOnce({ sessions: settledRows });
+    getSessionQuery
+      .mockResolvedValueOnce({ status: 'permission' })
+      .mockResolvedValueOnce({ status: 'idle' });
+    createGlanceablePublisher.mockReturnValue(publisher);
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      { sleep, pollIntervalMs: 1000, deadlineMs: 10_000, random: () => 0.5 }
+    );
+    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
+    expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    expect(listActiveSessionsQuery).toHaveBeenCalledTimes(2);
+    expect(publisher.handleSessions).toHaveBeenCalledTimes(2);
   });
 
   it('stops on a fetch error without publishing fabricated data', async () => {
@@ -865,20 +1125,75 @@ describe('refreshGlanceableSnapshot', () => {
     expect(publisher.handleSessions).not.toHaveBeenCalled();
   });
 
-  it('keeps the last real snapshot when a later fetch fails', async () => {
+  it('keeps the last real snapshot when the final tray fetch fails', async () => {
     const publisher = makePublisher();
     const rows = [{ id: 'ses_1', status: 'permission' }];
     const fetchRows = vi
       .fn()
       .mockResolvedValueOnce(rows)
       .mockRejectedValueOnce(new Error('offline'));
+    const fetchSessionStatus = vi.fn(async () => 'idle');
     await refreshGlanceableSnapshot(
       { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
-      { fetchRows, createPublisher: () => publisher, sleep: vi.fn() }
+      {
+        fetchRows,
+        fetchSessionStatus,
+        createPublisher: () => publisher,
+        sleep: vi.fn(() => Promise.resolve()),
+        random: () => 0.5,
+      }
     );
     expect(fetchRows).toHaveBeenCalledTimes(2);
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
     expect(publisher.handleSessions).toHaveBeenCalledWith(rows, ctx);
+  });
+
+  it('stops on a status read error without another full tray fetch', async () => {
+    const publisher = makePublisher();
+    const rows = [{ id: 'ses_1', status: 'permission' }];
+    const fetchRows = vi.fn(async () => rows);
+    const fetchSessionStatus = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      {
+        fetchRows,
+        fetchSessionStatus,
+        createPublisher: () => publisher,
+        sleep,
+        random: () => 0.5,
+      }
+    );
+    expect(fetchRows).toHaveBeenCalledTimes(1);
+    expect(fetchSessionStatus).toHaveBeenCalledTimes(1);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts polling without fetching when the local scope changes during a wait', async () => {
+    const publisher = makePublisher();
+    const rows = [{ id: 'ses_1', status: 'permission' }];
+    const fetchRows = vi.fn(async () => rows);
+    const fetchSessionStatus = vi.fn(async () => 'permission');
+    const sleep = vi.fn(async () => {
+      adoptGlanceableScopeKey('terminal:signed_out');
+    });
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      {
+        fetchRows,
+        fetchSessionStatus,
+        createPublisher: () => publisher,
+        sleep,
+        random: () => 0.5,
+      }
+    );
+    expect(fetchRows).toHaveBeenCalledTimes(1);
+    expect(fetchSessionStatus).not.toHaveBeenCalled();
+    expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
+    expect(publisher.redraw).toHaveBeenCalledTimes(1);
   });
 
   it('refetches the tray through the shared tray input and the shared publisher', async () => {
@@ -924,6 +1239,7 @@ describe('refreshGlanceableSnapshot', () => {
       // The refresh awaits the binding itself and redraws; its publisher is
       // thrown away, so it must not leave a listener behind.
       redrawOnAskBound: false,
+      replayOnSignOutCleared: false,
     });
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
   });
@@ -946,6 +1262,7 @@ describe('refreshGlanceableSnapshot', () => {
       context: { userId: 'user_1', organizationId: null },
       skipWaitingAskSessionId: undefined,
       redrawOnAskBound: false,
+      replayOnSignOutCleared: false,
     });
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
   });

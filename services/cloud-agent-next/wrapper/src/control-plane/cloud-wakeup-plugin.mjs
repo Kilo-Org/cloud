@@ -1,7 +1,14 @@
+let wakeupSecret;
+
 export default {
   id: 'cloud-wakeup',
   async setup(ctx) {
-    const { url, secret } = ctx.options;
+    const { url } = ctx.options;
+    const secret = wakeupSecret || process.env.KILO_CLOUD_WAKEUP_SECRET;
+    if (!secret) throw new Error('Cloud wakeup secret is not configured.');
+    wakeupSecret = secret;
+    process.env.KILO_CLOUD_WAKEUP_SECRET = '';
+    delete process.env.KILO_CLOUD_WAKEUP_SECRET;
     const activeGoals = new Set();
     const lifetime = new AbortController();
     void (async () => {
@@ -65,7 +72,7 @@ export default {
               await ctx.session.instructions.entry.put({
                 sessionID,
                 key: 'cloud-wakeup',
-                value: `${wakeup.id}: due ${due}. Mode: ${mode}. ${notes}\nWhen it fires this session resumes with: ${wakeup.prompt}`,
+                value: `${wakeup.id}: due ${due}. Mode: ${mode}. ${notes}`,
               });
               output = `Scheduled wakeup ${wakeup.id}, due ${due} (in ${remainingSeconds}s).\nWhen it fires this session resumes with: ${wakeup.prompt}`;
               if (wakeup.mode === 'sleep') output += `\n\n${notes}`;

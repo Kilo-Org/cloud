@@ -1,6 +1,6 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
@@ -13,9 +13,35 @@ import {
 
 const UNASSIGNED = '__unassigned__';
 
+export type ReviewAssignmentOrganization = {
+  id: string;
+  name: string;
+  isInstallationOwner: boolean;
+};
+
+export type ReviewAssignmentRepository = {
+  id: number;
+  name: string;
+  fullName: string;
+  private: boolean;
+};
+
+export type ReviewAssignment = {
+  repositoryId: number;
+  organizationId: string;
+};
+
+export type ReviewRepositoryAssignmentsData = {
+  organizations: ReviewAssignmentOrganization[];
+  repositories: ReviewAssignmentRepository[];
+  assignments: ReviewAssignment[];
+};
+
 type ReviewRepositoryAssignmentsProps = {
   organizationId: string;
   integrationId: string;
+  preloadedData?: ReviewRepositoryAssignmentsData;
+  onAssignmentsChange?: () => void | Promise<void>;
 };
 
 /**
@@ -26,16 +52,26 @@ type ReviewRepositoryAssignmentsProps = {
 export function ReviewRepositoryAssignments({
   organizationId,
   integrationId,
+  preloadedData,
+  onAssignmentsChange,
 }: ReviewRepositoryAssignmentsProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const input = { organizationId, integrationId };
-  const query = useQuery(trpc.githubApps.listReviewRepositoryAssignments.queryOptions(input));
+  const query = useQuery(
+    trpc.githubApps.listReviewRepositoryAssignments.queryOptions(
+      preloadedData === undefined ? input : skipToken
+    )
+  );
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({
-      queryKey: trpc.githubApps.listReviewRepositoryAssignments.queryKey(input),
-    });
+  const invalidate = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.githubApps.listReviewRepositoryAssignments.queryKey(input),
+      }),
+      onAssignmentsChange?.(),
+    ]);
+  };
   const assign = useMutation(
     trpc.githubApps.assignReviewRepository.mutationOptions({
       onSuccess: async () => {
@@ -56,19 +92,21 @@ export function ReviewRepositoryAssignments({
     })
   );
 
-  if (query.isLoading) {
-    return (
-      <p className="rounded-lg border p-4 text-sm text-muted-foreground">Loading repositories…</p>
-    );
+  if (preloadedData === undefined) {
+    if (query.isLoading) {
+      return (
+        <p className="rounded-lg border p-4 text-sm text-muted-foreground">Loading repositories…</p>
+      );
+    }
+    if (query.isError) {
+      return (
+        <p className="rounded-lg border p-4 text-sm text-destructive">
+          Could not load repository assignments.
+        </p>
+      );
+    }
   }
-  if (query.isError) {
-    return (
-      <p className="rounded-lg border p-4 text-sm text-destructive">
-        Could not load repository assignments.
-      </p>
-    );
-  }
-  const data = query.data;
+  const data = preloadedData ?? query.data;
   if (!data || data.repositories.length === 0) return null;
 
   const installationOwner = data.organizations.find(

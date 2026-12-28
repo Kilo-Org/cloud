@@ -1,12 +1,13 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionManualRequestLabelPartitions,
+  provisionMicrodollarUsagePartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -14,27 +15,27 @@ import {
 /**
  * Usage Ledger Partition Maintenance
  *
- * Run monthly. Creates the next two months' partitions (idempotent).
- * Old partitions are retained indefinitely because balance recomputation
- * depends on the full history of each usage ledger.
+ * Creates the current and next two months of ledger and manual label partitions.
+ * This job only provisions partitions. Balance recomputation needs the full ledger history.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const [
     { created: exaCreated, errors: exaErrors },
     { created: chargeCreated, errors: chargeErrors },
     { created: enkryptCreated, errors: enkryptErrors },
+    { created: microdollarCreated, errors: microdollarErrors },
+    { created: manualLabelCreated, errors: manualLabelErrors },
     { created: usageHourlyCreated, errors: usageHourlyErrors },
     { created: usageDailyCreated, errors: usageDailyErrors },
   ] = await Promise.all([
     provisionExaUsageLogPartitions(db),
     provisionComputeUsageChargePartitions(db),
     provisionEnkryptUsagePartitions(db),
+    provisionMicrodollarUsagePartitions(db),
+    provisionManualRequestLabelPartitions(db),
     provisionUsageHourlyPartitions(db),
     provisionUsageDailyPartitions(db),
   ]);
@@ -42,6 +43,8 @@ export async function GET(request: Request) {
     ...exaCreated,
     ...chargeCreated,
     ...enkryptCreated,
+    ...microdollarCreated,
+    ...manualLabelCreated,
     ...usageHourlyCreated,
     ...usageDailyCreated,
   ];
@@ -49,6 +52,8 @@ export async function GET(request: Request) {
     ...exaErrors,
     ...chargeErrors,
     ...enkryptErrors,
+    ...microdollarErrors,
+    ...manualLabelErrors,
     ...usageHourlyErrors,
     ...usageDailyErrors,
   ];
@@ -65,9 +70,12 @@ export async function GET(request: Request) {
     `[usage-partition-maintenance] created=[${created.join(', ')}] errors=${errors.length}`
   );
 
-  return NextResponse.json({
-    success: errors.length === 0,
-    created,
-    errors,
-  });
+  return NextResponse.json(
+    {
+      success: errors.length === 0,
+      created,
+      errors,
+    },
+    { status: errors.length === 0 ? 200 : 500 }
+  );
 }

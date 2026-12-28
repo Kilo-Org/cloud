@@ -2,6 +2,12 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 
+type KeyboardSnapshot = { isVisible: boolean; height: number };
+
+const selectNoOcclusion = (): number => 0;
+const selectVisibleHeight = (state: KeyboardSnapshot): number =>
+  state.isVisible ? state.height : 0;
+
 /**
  * The keyboard this screen's own input raised.
  *
@@ -15,8 +21,8 @@ import { useKeyboardState } from 'react-native-keyboard-controller';
  * iOS emits focus again when it restores the field on return.
  */
 export function useOwnedKeyboard() {
-  const { isVisible, height } = useKeyboardState();
   const [owned, setOwned] = useState(false);
+  const occlusion = useKeyboardState(owned ? selectVisibleHeight : selectNoOcclusion);
   const handleInputFocus = useCallback(() => {
     setOwned(true);
   }, []);
@@ -26,7 +32,7 @@ export function useOwnedKeyboard() {
   useFocusEffect(useCallback(() => handleInputBlur, [handleInputBlur]));
   return {
     owned,
-    occlusion: owned && isVisible ? height : 0,
+    occlusion: owned ? occlusion : 0,
     handleInputFocus,
     handleInputBlur,
   };

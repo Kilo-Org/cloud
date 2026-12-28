@@ -101,7 +101,32 @@ async function resolveScopedAncestryRoot(
   return scope.memberRootKiloSessionIds.includes(root.sessionId) ? root : null;
 }
 
-export type ScopedChildSessionResolution = { kind: 'denied' } | { kind: 'ok'; rootScopeId: string };
+export type ScopedChildSessionResolution =
+  | { kind: 'denied' }
+  | { kind: 'ok'; rootScopeId: string; memberRootSessionId: string };
+
+export type CachedScopedChildSessionAccess = {
+  organizationId: string | null;
+  cloudAgentSessionScopeId: string;
+  cloudAgentWorktreeId: string;
+  memberRootKiloSessionId: string;
+};
+
+/** Validates cached scoped child attributes against the asserted v2 scope. */
+export function resolveScopedChildSessionCacheHit(
+  cached: CachedScopedChildSessionAccess | null,
+  scope: CloudAgentSessionScopeV2
+): { kind: 'ok'; rootScopeId: string; memberRootSessionId: string } | null {
+  if (!cached) return null;
+  if (cached.organizationId !== scope.organizationId) return null;
+  if (cached.cloudAgentWorktreeId !== scope.worktreeId) return null;
+  if (!scope.memberRootKiloSessionIds.includes(cached.memberRootKiloSessionId)) return null;
+  return {
+    kind: 'ok',
+    rootScopeId: cached.cloudAgentSessionScopeId,
+    memberRootSessionId: cached.memberRootKiloSessionId,
+  };
+}
 
 export async function resolveScopedChildSession(
   db: WorktreeScopeDb,
@@ -133,7 +158,7 @@ export async function resolveScopedChildSession(
   if (rootScopeId === null || row.cloudAgentSessionScopeId !== rootScopeId) {
     return { kind: 'denied' };
   }
-  return { kind: 'ok', rootScopeId };
+  return { kind: 'ok', rootScopeId, memberRootSessionId: memberRoot.sessionId };
 }
 
 export type ScopedCreateParentResolution =

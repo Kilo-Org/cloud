@@ -6,14 +6,21 @@ import {
   ORIGIN_ENV,
   PROTECTED_RESOURCE_PATH,
   protectedResourceMetadata,
+  stsDeployment,
 } from './credential-admission';
 import { createSecureProxyHandler } from './secure-proxy';
+import type {
+  PinnedUpstreamRequest,
+  ResolveHostAddresses,
+  UpstreamTransport,
+} from './upstream-url-policy';
 
 const originalFetch = global.fetch;
 const SHARED_SECRET = 'proxy-secret';
 const KID = 'sts-test-1';
 const JWKS_PATH = '/.well-known/jwks.json';
 const UPSTREAM_URL = 'https://llm.example.com/v1/chat/completions';
+const PUBLIC_IP = '104.18.2.115';
 const UPSTREAM_BODY = {
   model: 'upstream-model',
   kilo_secure_proxy: { url: UPSTREAM_URL, headers: { authorization: 'Bearer upstream-key' } },
@@ -21,7 +28,7 @@ const UPSTREAM_BODY = {
 const FORWARDED = {
   url: UPSTREAM_URL,
   method: 'POST',
-  redirect: 'manual',
+  addresses: [PUBLIC_IP],
   body: JSON.stringify({ model: 'upstream-model' }),
   headers: { authorization: 'Bearer upstream-key', 'content-type': 'application/json' },
 };
@@ -93,6 +100,9 @@ function urlOf(input: RequestInfo | URL): string {
   return input instanceof Request ? input.url : input.toString();
 }
 
+let activeResolve: ResolveHostAddresses | undefined;
+let activeSendUpstream: UpstreamTransport | undefined;
+
 /** Every issuer's key set at its canonical URL; any other URL is the upstream. */
 function mockNetwork(options: { keySetStatus?: number; upstream?: () => Response } = {}) {
   const isKeySet = (input: RequestInfo | URL) => urlOf(input).endsWith(JWKS_PATH);
@@ -100,23 +110,28 @@ function mockNetwork(options: { keySetStatus?: number; upstream?: () => Response
     if (isKeySet(input)) {
       return Response.json({ keys: [trusted.jwk] }, { status: options.keySetStatus ?? 200 });
     }
-    return options.upstream?.() ?? new Response('{"ok":true}', { status: 200 });
+    throw new Error(`Unexpected fetch to non-JWKS URL: ${urlOf(input)}`);
   });
   global.fetch = fetchMock;
+  const resolveHostAddresses = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IP]);
+  const sendUpstreamRequest = vi.fn<UpstreamTransport>(
+    async (_request: PinnedUpstreamRequest) =>
+      options.upstream?.() ?? new Response('{"ok":true}', { status: 200 })
+  );
+  activeResolve = resolveHostAddresses;
+  activeSendUpstream = sendUpstreamRequest;
   return {
-    count: () => fetchMock.mock.calls.length,
+    count: () => fetchMock.mock.calls.length + sendUpstreamRequest.mock.calls.length,
     keySetUrls: () =>
       fetchMock.mock.calls.filter(([input]) => isKeySet(input)).map(([input]) => urlOf(input)),
     forwarded: () =>
-      fetchMock.mock.calls
-        .filter(([input]) => !isKeySet(input))
-        .map(([input, init]) => ({
-          url: urlOf(input),
-          method: init?.method,
-          redirect: init?.redirect,
-          body: init?.body,
-          headers: Object.fromEntries(new Headers(init?.headers)),
-        })),
+      sendUpstreamRequest.mock.calls.map(([request]) => ({
+        url: request.url.toString(),
+        method: request.method,
+        addresses: [...request.addresses],
+        body: request.body,
+        headers: Object.fromEntries(request.headers),
+      })),
   };
 }
 
@@ -125,7 +140,11 @@ function stubEnv(values: Record<string, string | undefined>) {
 }
 
 function newHandler() {
-  return createSecureProxyHandler({ waitUntil: () => {} });
+  return createSecureProxyHandler({
+    waitUntil: () => {},
+    resolveHostAddresses: activeResolve,
+    sendUpstreamRequest: activeSendUpstream,
+  });
 }
 
 beforeEach(() => {
@@ -137,8 +156,21 @@ beforeEach(() => {
 
 afterEach(() => {
   global.fetch = originalFetch;
+  activeResolve = undefined;
+  activeSendUpstream = undefined;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it('refuses a token naming a foreign issuer', async () => {
+  const network = mockNetwork();
+
+  const response = await newHandler()(
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.example.test' })}`)
+  );
+
+  expect(response.status).toBe(401);
+  expect(network.forwarded()).toEqual([]);
 });
 
 it('forwards a valid ai-gateway token using the production key set', async () => {
@@ -179,13 +211,8 @@ const REFUSALS: [string, () => string, number, string][] = [
     'workload',
   ],
   ['a user subject', () => serviceToken({ sub: 'user:1' }), 401, 'identity'],
-  ['the staging env claim', () => serviceToken({ env: 'staging' }), 401, 'environment'],
-  [
-    'the staging issuer',
-    () => serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' }),
-    401,
-    'issuer',
-  ],
+  ['the development env claim', () => serviceToken({ env: 'development' }), 401, 'environment'],
+  ['a foreign issuer', () => serviceToken({ iss: 'https://sts.example.test' }), 401, 'issuer'],
   [
     'an expired token',
     () => {
@@ -241,7 +268,7 @@ const INVALID_ORIGINS = [
 const NO_DEPLOYMENT: [string, Record<string, string | undefined>][] = [
   ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
   ['a production target outside production', { VERCEL_ENV: 'preview' }],
-  ['a staging target in production', { VERCEL_TARGET_ENV: 'staging' }],
+  ['a retired staging target with production labels', { VERCEL_TARGET_ENV: 'staging' }],
   ['a deployment without the configured origin', { [ORIGIN_ENV]: undefined }],
   ...INVALID_ORIGINS.map((value): [string, Record<string, string>] => [
     `the origin ${JSON.stringify(value)}`,
@@ -256,36 +283,38 @@ const NO_DEPLOYMENT: [string, Record<string, string | undefined>][] = [
 ];
 
 describe('the STS environment comes from the deployment labels', () => {
-  it('a staging deployment accepts only staging tokens, from the staging key set', async () => {
+  it('a retired staging target refuses even a local STS token', async () => {
     stubEnv({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
     const network = mockNetwork();
-    const handler = newHandler();
-
-    const staging = await handler(
-      proxyRequest(`Bearer ${serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' })}`)
+    const request = proxyRequest(
+      `Bearer ${serviceToken({ iss: LOCAL_STS_ISSUER, env: 'development' })}`
     );
-    const production = await handler(proxyRequest(`Bearer ${serviceToken()}`));
 
-    expect([staging.status, production.status]).toEqual([200, 401]);
-    expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.staging}${JWKS_PATH}`]);
-    expect(network.forwarded()).toEqual([FORWARDED]);
+    expect(stsDeployment()).toBeNull();
+    const response = await newHandler()(request);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'server_misconfigured' });
+    expect(network.count()).toBe(0);
+    expect(request.bodyUsed).toBe(false);
   });
 
-  it('the local fixture switch off Vercel accepts staging tokens signed by the local STS', async () => {
+  it('the local fixture off Vercel accepts development tokens signed by local STS', async () => {
     stubEnv({ ...OFF_VERCEL, [LOCAL_STS_FIXTURE_ENV]: '1' });
     const network = mockNetwork();
     const handler = newHandler();
 
     const local = await handler(
-      proxyRequest(`Bearer ${serviceToken({ iss: LOCAL_STS_ISSUER, env: 'staging' })}`)
+      proxyRequest(`Bearer ${serviceToken({ iss: LOCAL_STS_ISSUER, env: 'development' })}`)
     );
-    const hosted = await handler(
-      proxyRequest(`Bearer ${serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' })}`)
+    const foreign = await handler(
+      proxyRequest(
+        `Bearer ${serviceToken({ iss: 'https://sts.example.test', env: 'development' })}`
+      )
     );
     const production = await handler(proxyRequest(`Bearer ${serviceToken()}`));
     const missing = await handler(proxyRequest(null));
 
-    expect([local.status, hosted.status, production.status]).toEqual([200, 401, 401]);
+    expect([local.status, foreign.status, production.status]).toEqual([200, 401, 401]);
     expect(network.keySetUrls()).toEqual([`${LOCAL_STS_ISSUER}${JWKS_PATH}`]);
     expect(missing.headers.get('www-authenticate')).toBe(
       `Bearer resource_metadata="http://localhost:3020${PROTECTED_RESOURCE_PATH}"`
@@ -327,18 +356,6 @@ describe('protected-resource metadata', () => {
     expect(network.count()).toBe(0);
   });
 
-  it('names the staging issuer on a staging deployment', async () => {
-    stubEnv({
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
-    });
-
-    await expect(protectedResourceMetadata().json()).resolves.toMatchObject({
-      resource: ORIGIN,
-      authorization_servers: [STS_ISSUERS.staging],
-    });
-  });
-
   it('names the local issuer on the local fixture', async () => {
     stubEnv({
       ...OFF_VERCEL,
@@ -353,6 +370,7 @@ describe('protected-resource metadata', () => {
 
   it.each([
     ['a preview', { VERCEL_TARGET_ENV: 'preview' }],
+    ['a retired staging target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }],
     ['no origin', { [ORIGIN_ENV]: undefined }],
     ['an origin with a path', { [ORIGIN_ENV]: METADATA_URL }],
   ])('is a plain 404 under %s', async (_name, values) => {

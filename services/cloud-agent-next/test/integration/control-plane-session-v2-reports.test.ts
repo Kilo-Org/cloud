@@ -10,7 +10,9 @@ import type { SandboxSessionV2 } from '../../src/control-plane/session/session-d
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { logger } from '../../src/logger.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
+import { parsePendingRunReport } from '../../src/sandbox-session/report-outbox.js';
 import { createMessageId } from '../../src/session/message-id.js';
+import { CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV } from '../../src/telemetry/control-plane-failure.js';
 import type {
   ControlPlaneEvent,
   ControlPlanePromptPayload,
@@ -59,6 +61,15 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
     messageId,
     turn: { type: 'prompt', prompt },
     agent: { mode: 'code', model: 'test/model' },
+  };
+}
+
+/** A command turn may carry no model, so the message has no admitted model. */
+function commandPayload(messageId: string): ControlPlanePromptPayload {
+  return {
+    messageId,
+    turn: { type: 'command', command: 'review', arguments: '' },
+    agent: { mode: 'code' },
   };
 }
 
@@ -469,7 +480,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     const { sessionId, stub, peer } = await setup();
     let captured = await installCapturedQueues(stub);
     const original = {
-      provider: 'vercel' as const,
+      provider: 'cloudflare-containers' as const,
       sandboxId: 'sandbox-1',
       allocationId: 'allocation-1',
       instanceId: 'physical-session-1',
@@ -775,7 +786,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       result: {
         status: 'completed',
         assistant: { messageId: 'msg_assistant', text: 'Answer for m2' },
-        branch: 'main',
+        branch: 'kilo/test-branch',
       },
     });
   });
@@ -866,6 +877,71 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     });
   });
 
+  it('reports managed ownership for an assistant rate limit on an admitted model', async () => {
+    const { sessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+
+    await stub.send(promptPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request was rate limited',
+      assistantReason: 'rate_limited',
+      // The wrapper classifies no BYOK marker as unknown; the admitted model
+      // decides that the throttled key is Kilo-managed.
+      providerOwnership: 'unknown',
+      lastMessageId: 'm1',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    const callback = captured.callbacks[0]?.payload;
+    expect(callback).toMatchObject({
+      messageId: 'm1',
+      status: 'failed',
+      failure: {
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        assistantReason: 'rate_limited',
+        providerOwnership: 'managed',
+      },
+    });
+    const result = await stub.getMessageResult('m1');
+    expect(result).toHaveProperty('result.failure', {
+      ...callback?.failure,
+      retryable: callback?.clientError?.retryable,
+    });
+  });
+
+  it('leaves assistant rate-limit ownership unqualified without an admitted model', async () => {
+    const { sessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+
+    await stub.send(commandPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request was rate limited',
+      assistantReason: 'rate_limited',
+      providerOwnership: 'unknown',
+      lastMessageId: 'm1',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      messageId: 'm1',
+      status: 'failed',
+      failure: {
+        code: 'assistant_error',
+        assistantReason: 'rate_limited',
+        providerOwnership: 'unknown',
+      },
+    });
+  });
+
   it('writes interrupted reports and one callback for a Stop batch', async () => {
     const { stub } = await setup();
     const captured = await installCapturedQueues(stub);
@@ -888,6 +964,129 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(captured.callbacks[0]?.payload.clientError).toMatchObject({
       code: 'USER_INTERRUPT',
       retryable: false,
+    });
+  });
+
+  it('keeps the legacy quota classification until the compute account limit code gate is enabled', async () => {
+    const { stub, peer } = await setup();
+    const captured = await installCapturedQueues(stub);
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'byoc_aws_quota_exceeded',
+    };
+
+    await stub.send(promptPayload('m1'));
+    await stub.onRoute(peer.prepareView);
+    await flush(stub);
+
+    const report = captured.reports.find(candidate => candidate.run.messageId === 'm1');
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'container_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'container_limit_reached',
+      diagnostic: {
+        errorMessageRedacted:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+    });
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('AWS account reached an EC2 quota limit'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'container_limit_reached',
+      },
+    });
+  });
+
+  it('persists and replays the enabled compute account limit code through the report outbox', async () => {
+    const { stub, peer } = await setup();
+    const reports: CloudAgentQueueReport[] = [];
+    const callbacks: CallbackJob[] = [];
+    let attempts = 0;
+    await runInDurableObject(stub, instance => {
+      instance.env[CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV] = '1';
+    });
+    await installQueues(
+      stub,
+      async report => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('report queue down');
+        reports.push(report);
+      },
+      async job => {
+        callbacks.push(job);
+      }
+    );
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'byoc_aws_quota_exceeded',
+    };
+
+    await stub.send(promptPayload('m1'));
+    await stub.onRoute(peer.prepareView);
+    await flush(stub);
+
+    expect(reports).toHaveLength(0);
+    const entries = await runInDurableObject(stub, (_instance, state) =>
+      Array.from(state.storage.kv.list({ prefix: 'report_outbox:' }))
+    );
+    expect(entries).toHaveLength(1);
+    const pending = parsePendingRunReport(entries[0]?.[1]);
+    expect(pending?.report.run).toMatchObject({
+      messageId: 'm1',
+      failureCode: 'compute_account_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
+      diagnostic: { errorMessageRedacted: 'Compute account limit reached' },
+    });
+    expect(CloudAgentQueueReportSchema.safeParse(pending?.report).success).toBe(true);
+
+    const callback = callbacks[0]?.payload;
+    expect(callback).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('AWS account reached an EC2 quota limit'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'compute_account_limit_reached',
+        message: expect.stringContaining('compute account reached its quota limit'),
+      },
+      clientError: {
+        code: 'COMPUTE_ACCOUNT_LIMIT_REACHED',
+        retryable: false,
+      },
+    });
+    const result = await stub.getMessageResult('m1');
+    expect(result).toMatchObject({
+      type: 'found',
+      result: {
+        status: 'failed',
+        failure: {
+          stage: 'pre_dispatch',
+          code: 'container_limit_reached',
+          message: expect.stringContaining('compute account reached its quota limit'),
+          retryable: false,
+        },
+      },
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [key, value] of state.storage.kv.list({ prefix: 'report_outbox:' })) {
+        const entry = value as { report: CloudAgentQueueReport; attempts: number; dueAt: number };
+        state.storage.kv.put(key, { ...entry, dueAt: Date.now() - 1 });
+      }
+    });
+    await flush(stub);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.run).toMatchObject({
+      messageId: 'm1',
+      failureCode: 'compute_account_limit_reached',
+      failureReason: 'compute_account_limit_reached',
     });
   });
 
@@ -1098,7 +1297,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       messageId: promptId,
       status: 'completed',
       lastAssistantMessageText: 'Final answer',
-      lastSeenBranch: 'main',
+      lastSeenBranch: 'kilo/test-branch',
       gateResult: 'pass',
     });
     const firstResult = await stub.getMessageResult(promptId);
@@ -1139,7 +1338,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       messageId: followUpId,
       status: 'completed',
       lastAssistantMessageText: 'Follow-up answer',
-      lastSeenBranch: 'main',
+      lastSeenBranch: 'kilo/test-branch',
     });
     const followUpResult = await stub.getMessageResult(followUpId);
     expect(followUpResult).toMatchObject({
@@ -1300,11 +1499,28 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     const capturedLimited = await installCapturedQueues(limited.stub);
     await limited.stub.send(promptPayload('m1'));
     await waitFor(async () => expect(await messageStatus(limited.stub, 'm1')).toBe('running'));
-    await limited.stub.onOutcome({
-      sessionId: limited.sessionId,
-      status: 'failed',
-      reason: 'execution_limit',
-      lastMessageId: 'm1',
+    const committed = await runInDurableObject(limited.stub, async instance => {
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+      const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
+      try {
+        await instance.onOutcome({
+          sessionId: limited.sessionId,
+          status: 'failed',
+          reason: 'execution_limit',
+          lastMessageId: 'm1',
+        });
+        await instance.alarm();
+        return withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.diagnosticEvent === 'session_message_committed');
+      } finally {
+        withFields.mockRestore();
+        info.mockRestore();
+        warn.mockRestore();
+        error.mockRestore();
+      }
     });
     await flush(limited.stub);
 
@@ -1313,5 +1529,12 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(capturedLimited.reports[0]?.run.status).toBe('interrupted');
     expect(capturedLimited.reports[0]?.run.failureStage).toBe('interruption');
     expect(capturedLimited.reports[0]?.run.failureCode).toBe('system_interrupt');
+    expect(committed).toContainEqual(
+      expect.objectContaining({
+        messageId: 'm1',
+        toState: 'failed',
+        cause: 'execution_limit',
+      })
+    );
   });
 });

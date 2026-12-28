@@ -13,7 +13,9 @@ import {
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import type { User } from '@kilocode/db/schema';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import { organization_sso_domains, type User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { GET as enabledGet } from './enabled/route';
 import { GET as manifestGet } from './manifest/route';
 import { POST as searchPost } from './search/route';
@@ -163,6 +165,21 @@ async function token(scope: string, org?: string): Promise<string> {
     scope,
     sid: randomUUID(),
     ...(org === undefined ? {} : { org }),
+  });
+}
+
+function legacyToken(): string {
+  return signTestApiToken(user, undefined, { expiresIn: 3600 });
+}
+
+function kiloChatLegacyToken(): string {
+  return signTestApiToken(user, { tokenSource: 'kilo-chat' }, { expiresIn: 3600 });
+}
+
+async function requireOrganizationSso(organizationId: string): Promise<void> {
+  await db.insert(organization_sso_domains).values({
+    organization_id: organizationId,
+    domain: `sso-${randomUUID()}.example.test`,
   });
 }
 
@@ -514,6 +531,115 @@ describe('code-indexing UTS admission', () => {
     await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
     expect(mockStorageCalls.batches).toEqual([]);
     expect(mockStorageCalls.deletes).toEqual([]);
+  });
+
+  test.each<readonly [string, () => string]>([
+    ['legacy human token', () => legacyToken()],
+    ['kilo-chat legacy token', () => kiloChatLegacyToken()],
+  ])(
+    'refuses a %s on an SSO-required organization across indexing routes',
+    async (_label, mintToken) => {
+      await requireOrganizationSso(organization.id);
+      const tokenValue = mintToken();
+
+      const enabled = await enabledGet(
+        enabledRequest(`?organizationId=${organization.id}`, tokenValue)
+      );
+      expect(enabled.status).toBe(200);
+      await expect(enabled.json()).resolves.toEqual({ enabled: false });
+
+      const manifest = await manifestGet(
+        new NextRequest(
+          `https://example.test/api/code-indexing/manifest?organizationId=${organization.id}&projectId=project-1&gitBranch=main`,
+          { headers: { authorization: `Bearer ${tokenValue}` } }
+        )
+      );
+      expect(manifest.status).toBe(403);
+      expect(mockStorageCalls.manifests).toEqual([]);
+
+      const search = await searchPost(
+        jsonRequest(
+          'https://example.test/api/code-indexing/search',
+          { organizationId: organization.id, projectId: 'project-1', query: 'fixture' },
+          tokenValue
+        )
+      );
+      expect(search.status).toBe(403);
+      expect(mockStorageCalls.searches).toEqual([]);
+
+      const deletion = await deletePost(
+        jsonRequest(
+          'https://example.test/api/code-indexing/delete',
+          {
+            organizationId: organization.id,
+            projectId: 'project-1',
+            gitBranch: 'main',
+            filePaths: ['src/a.ts'],
+          },
+          tokenValue,
+          { 'x-pathname': '/api/code-indexing/delete' }
+        )
+      );
+      expect(deletion.status).toBe(403);
+      expect(mockStorageCalls.deletes).toEqual([]);
+
+      const upsert = await upsertPut(upsertRequest(tokenValue));
+      expect(upsert.status).toBe(403);
+      expect(mockStorageCalls.batches).toEqual([]);
+      expect(mockStorageCalls.deletes).toEqual([]);
+    }
+  );
+
+  test.each<readonly [string, () => string]>([
+    ['legacy human token', () => legacyToken()],
+    ['kilo-chat legacy token', () => kiloChatLegacyToken()],
+  ])('admits a %s on an organization without effective SSO', async (_label, mintToken) => {
+    const tokenValue = mintToken();
+
+    const enabled = await enabledGet(
+      enabledRequest(`?organizationId=${organization.id}`, tokenValue)
+    );
+    expect(enabled.status).toBe(200);
+    await expect(enabled.json()).resolves.toEqual({ enabled: true });
+
+    const upsert = await upsertPut(upsertRequest(tokenValue));
+    expect(upsert.status).toBe(200);
+  });
+
+  test('resolves policy for a mixed-case organization id while preserving the legacy index namespace', async () => {
+    const tokenValue = legacyToken();
+    const mixedCase = organization.id.toUpperCase();
+
+    const enabled = await enabledGet(enabledRequest(`?organizationId=${mixedCase}`, tokenValue));
+    expect(enabled.status).toBe(200);
+    await expect(enabled.json()).resolves.toEqual({ enabled: true });
+
+    const search = await searchPost(
+      jsonRequest(
+        'https://example.test/api/code-indexing/search',
+        { organizationId: mixedCase, projectId: 'project-1', query: 'fixture' },
+        tokenValue
+      )
+    );
+    expect(search.status).toBe(200);
+    expect(mockStorageCalls.searches).toEqual([
+      expect.objectContaining({ organizationId: mixedCase }),
+    ]);
+  });
+
+  test('refuses a legacy human token on an SSO-required organization with a mixed-case id', async () => {
+    await requireOrganizationSso(organization.id);
+    const tokenValue = legacyToken();
+    const mixedCase = organization.id.toUpperCase();
+
+    const manifest = await manifestGet(
+      new NextRequest(
+        `https://example.test/api/code-indexing/manifest?organizationId=${mixedCase}&projectId=project-1&gitBranch=main`,
+        { headers: { authorization: `Bearer ${tokenValue}` } }
+      )
+    );
+    expect(manifest.status).toBe(403);
+    expect(mockStorageCalls.manifests).toEqual([]);
   });
 });
 

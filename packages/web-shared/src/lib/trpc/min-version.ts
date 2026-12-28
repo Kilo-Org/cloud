@@ -12,9 +12,13 @@ import {
   type AppHeaderList,
 } from '@kilocode/web-shared/lib/app-headers';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import {
+  APP_UPDATE_REQUIRED_UPSTREAM_CODE,
+  isVersionBelow,
+  type AppMinimumVersions,
+} from '@kilocode/app-shared/app-version';
 
-export type MinimumVersions = { ios: string; android: string };
+export type MinimumVersions = AppMinimumVersions;
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 // A "no row" read is a missing configuration, so it must not outlive a fix to
@@ -41,6 +45,8 @@ type CachedMinimumVersions = {
 let cache: CachedMinimumVersions | null = null;
 /** Earliest time at which a failed read, or another wait, may be retried. */
 let nextRetryAt = 0;
+/** Whether the failure of the current backoff window has been reported. */
+let failureReported = false;
 /**
  * The read later callers join. It never rejects, and is released when it
  * settles or when it is older than `READ_MAX_AGE_MS`, so a read that outlives
@@ -107,14 +113,19 @@ async function runRead(generation: number): Promise<void> {
       fetchedAt: Date.now(),
     };
     nextRetryAt = 0;
+    failureReported = false;
   } catch (error) {
     if (readGeneration !== generation) {
       return;
     }
-    // One report per attempt, and the backoff below suppresses every attempt
-    // inside the window, so an outage is reported at most once per window.
+    // A wait that already timed out reported this window; otherwise report the
+    // rejection once. The backoff below suppresses every attempt inside the
+    // window, so an outage is reported at most once per window.
     nextRetryAt = Date.now() + FAILURE_BACKOFF_MS;
-    captureException(error);
+    if (!failureReported) {
+      failureReported = true;
+      captureException(error);
+    }
   }
 }
 
@@ -178,7 +189,8 @@ function waitForRead(read: Promise<void>): Promise<boolean> {
  * cannot pin an unbounded number of pool connections. A failed read is
  * negatively cached for `FAILURE_BACKOFF_MS`: callers get the last-known value
  * without awaiting a read that is already failing, and neither a failure nor an
- * expired wait is retried inside the window.
+ * expired wait is retried inside the window. A rejection, expired wait, or
+ * spent live-read budget is reported to Sentry once per window.
  *
  * Resolves `null` only when the last successful read found no row. When nothing
  * is cached and the read fails or does not answer in time, it rejects with
@@ -196,10 +208,26 @@ export async function getMinimumVersions(): Promise<MinimumVersions | null> {
     }
     throw minimumVersionUnavailableError();
   }
+  if (nextRetryAt !== 0) {
+    // The previous backoff window expired, so this attempt opens a new one that
+    // reports its own failure even when no new read can be started.
+    nextRetryAt = 0;
+    failureReported = false;
+  }
   const read = ensureRead(now);
   const settled = read ? await waitForRead(read) : false;
   if (!settled) {
     nextRetryAt = Date.now() + FAILURE_BACKOFF_MS;
+    if (!failureReported) {
+      failureReported = true;
+      captureException(
+        new Error(
+          read
+            ? 'Timed out waiting for app_min_versions read'
+            : 'App minimum version read budget exhausted'
+        )
+      );
+    }
   }
   if (cache) {
     return cache.versions;
@@ -210,8 +238,9 @@ export async function getMinimumVersions(): Promise<MinimumVersions | null> {
 /**
  * Retryable failure of the `app_min_versions` read. Deliberately carries no
  * `app_update_required` cause, so the mobile client retries the call instead of
- * entering its forced-update state. The underlying error is reported to Sentry
- * by the read that failed.
+ * entering its forced-update state. The read that failed, hung, or was skipped
+ * because the live-read budget was spent is reported to Sentry once per
+ * backoff window.
  */
 export function minimumVersionUnavailableError(): TRPCError {
   return new TRPCError({
@@ -224,6 +253,6 @@ export function appUpdateRequiredError(): TRPCError {
   return new TRPCError({
     code: 'FORBIDDEN',
     message: 'App update required',
-    cause: new UpstreamApiError('app_update_required'),
+    cause: new UpstreamApiError(APP_UPDATE_REQUIRED_UPSTREAM_CODE),
   });
 }

@@ -1,12 +1,30 @@
 import { Effect, Result } from 'effect';
 import * as Crypto from 'expo-crypto';
-import { remoteMcpSignIn } from '@kilocode/harness-sdk/plugins/remote-mcp';
-
-import { withMcpSseProbeMarking } from '@/lib/telemetry/mcp-sse-probe';
+import { fetch as expoFetch } from 'expo/fetch';
+import {
+  remoteMcpSignIn,
+  type RemoteMcpSignInDeps,
+} from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { openRemoteMcpAuthorization } from './remote-mcp-oauth-browser';
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import { type StoredRemoteMcpServer } from './remote-mcp-store';
+
+/**
+ * React Native's global `fetch` is backed by `XMLHttpRequest`, which follows
+ * redirects in native code and ignores `redirect: 'manual'`. Remote MCP OAuth
+ * relies on manual redirects and omitted cookies to enforce its destination
+ * policy, so every request goes through `expo/fetch` instead.
+ */
+const remoteMcpOAuthFetch: NonNullable<RemoteMcpSignInDeps['fetch']> = (url, init) =>
+  expoFetch(url.toString(), {
+    method: init?.method,
+    headers: init?.headers as HeadersInit | undefined,
+    body: init?.body as string | undefined,
+    signal: (init?.signal ?? null) as AbortSignal | null,
+    redirect: 'manual',
+    credentials: 'omit',
+  });
 
 /**
  * A person's sign-in to one OAuth server, in the browser. The provider is the
@@ -50,7 +68,7 @@ export async function signInRemoteMcpServer(
     Effect.result(
       remoteMcpSignIn(
         { id: server.id, name: server.name, url: server.url, auth: { type: 'oauth' } },
-        { fetch: withMcpSseProbeMarking(fetch), authProvider }
+        { fetch: remoteMcpOAuthFetch, authProvider }
       )
     )
   );

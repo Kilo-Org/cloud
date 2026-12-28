@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildCloudAgentRules } from './cloud-agent-rules.js';
+import {
+  buildCloudAgentRules,
+  CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS,
+  CLOUD_AGENT_RULES_FILENAME,
+  CLOUD_AGENT_RULES_INSTRUCTION_NAME,
+} from './cloud-agent-rules.js';
 import {
   WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
   WORKSPACE_ARTIFACT_MAX_FILES,
@@ -7,6 +12,14 @@ import {
 } from './workspace-artifacts.js';
 
 const MIB = 1024 * 1024;
+
+describe('cloud agent rules location', () => {
+  it('exports one built-in rules path and reserved instruction name', () => {
+    expect(CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS).toEqual(['.kilocode', 'rules']);
+    expect(CLOUD_AGENT_RULES_FILENAME).toBe('cloud-agent.md');
+    expect(CLOUD_AGENT_RULES_INSTRUCTION_NAME).toBe('cloud-agent');
+  });
+});
 
 describe('buildCloudAgentRules artifacts guidance', () => {
   it('keeps the ephemeral line and omits the Artifacts section by default', () => {

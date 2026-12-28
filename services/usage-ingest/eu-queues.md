@@ -1,30 +1,31 @@
 # EU usage queues
 
+Queue identities, producer bindings, the Worker name, and the selected production shared pair
+are defined once in `packages/worker-utils/src/usage-ingest-queues.ts` (re-exported from
+`@kilocode/worker-utils`) and consumed by `scripts/provision-queues.mjs`, o11y alerts, and the
+config validation tests. Keep the EU and global pair identities distinct and update
+`USAGE_INGEST_SELECTED_PAIR` alongside `wrangler.jsonc` during cutover or routing rollback.
+
 `wrangler.jsonc` selects one source and matching DLQ per environment:
 
 | Environment | Worker | Source / DLQ | Mode and capacity |
 |---|---|---|---|
 | Production (top-level) | `usage-ingest` | `usage-ingest-processing-eu` / `usage-ingest-processing-dlq-eu` | Processing, batch6/parallelism2/cap225 (up to 450 writer calls) |
-| Staging | `usage-ingest-staging` | `usage-ingest-processing-staging-eu` / `usage-ingest-processing-dlq-staging-eu` | Processing, batch2/parallelism2/cap200 (at most400 writer calls) |
 
-Each environment also binds its old global pair as the
+Production also binds its old global pair as the
 [stall hedge](README.md#stall-hedge-to-the-global-queue) target
-(`usage-ingest-processing` / `usage-ingest-processing-dlq` in production,
-`usage-ingest-processing-staging` / `usage-ingest-processing-dlq-staging` in staging),
+(`usage-ingest-processing` / `usage-ingest-processing-dlq`),
 consumed by the same Worker at cap 25 with batch 1 (25 more writer calls). Hedged copies are stored
 outside the EU jurisdiction; EU was a latency experiment, not a residency requirement.
 
-Each environment also has a dedicated EU tagged pair for Enkrypt and Exa fallback usage
-(`usage-ingest-enkrypt-eu` / `usage-ingest-enkrypt-dlq-eu` in production,
-`usage-ingest-enkrypt-staging-eu` / `usage-ingest-enkrypt-dlq-staging-eu` in staging),
-consumed by the same Worker at batch1 with cap 50 in production and 10 in staging (at most 50
-or 10 more writer calls). Tagged producers publish to it only; the
-consumer and preparation are always in place. See
+Production also has a dedicated EU tagged pair for Enkrypt and Exa fallback usage
+(`usage-ingest-enkrypt-eu` / `usage-ingest-enkrypt-dlq-eu`),
+consumed by the same Worker at batch1 with cap 50 (at most 50 more writer calls). Tagged producers
+publish to it only; the consumer and preparation are always in place. See
 [Enkrypt usage queue](README.md#enkrypt-usage-queue).
 
-Production uses batch6/parallelism2/cap225; staging policy is unchanged at
-batch2/parallelism2/cap200. The production cap `225` is a bounded single-knob
-trial; batch, fill timeout, parallelism, retries and staging are unchanged.
+Production uses batch6/parallelism2/cap225. The production cap `225` is a bounded single-knob
+trial; batch, fill timeout, parallelism, and retries are unchanged.
 Complete the production merge gate below before merge or deployment. Receipt mode at batch1/cap1 belongs
 to the preceding EU plumbing prerequisite, which must be deployed and verified first.
 **Merging this change arms an automatic production queue cutover.** The production
@@ -61,8 +62,8 @@ Keep publishers paused through cutover and post-deployment verification below.
 ## Automatic deployment preparation
 
 Normal CI runs the [same helper](scripts/provision-queues.mjs) before uploading the
-selected usage-ingest Worker. It reads production's top-level config or staging's
-config, verifies existing queues have explicit `jurisdiction: "eu"`, and creates
+production usage-ingest Worker. It reads production's top-level config,
+verifies existing queues have explicit `jurisdiction: "eu"`, and creates
 only missing members with that API field (DLQ first, with detail readback). Names
 alone do not prove jurisdiction. Unknown/wrong jurisdiction, incomplete/ambiguous
 lookup or API failures stop upload; reruns reuse compatible resources. The helper
@@ -113,8 +114,10 @@ environment. It reads back detachment. Missing/already-detached obsolete queues
 are no-ops; foreign/unknown ownership, permissions or API errors stop deployment.
 No queue is deleted, purged or assigned a new jurisdiction; both queue pairs and
 messages remain intact. Wrangler then configures the selected consumer normally.
-Native resource auto-creation is disabled only for the selected EU usage-ingest
-deployment; other Workers retain their existing route.
+Native resource auto-creation is disabled (`--experimental-provision=false`) for the
+usage-ingest deployment whenever any declared producer queue name ends in `-eu`. That includes
+the selected EU deployment and the production rollback configuration that retains the dedicated
+tagged EU pair; other Workers retain their existing route.
 
 The helper exports its supported environments. Older selected source revisions
 without a helper, or with only the historical staging helper, keep normal global
@@ -124,10 +127,9 @@ even if an old relay file remains. Use a reviewed direct-writer source; this
 workflow does not deploy or fall back to the retired relay.
 
 For an authorized local production deployment, run
-`pnpm --filter cloudflare-usage-ingest exec node scripts/provision-queues.mjs production`
+`pnpm --filter cloudflare-usage-ingest queues:prepare:production`
 before `pnpm --filter cloudflare-usage-ingest exec wrangler deploy --experimental-provision=false`.
-Staging keeps `pnpm --filter cloudflare-usage-ingest queues:prepare` before its
-existing deployment commands. The helper requires an already injected
+The helper requires an already injected
 `CLOUDFLARE_API_TOKEN`; it does not load credentials/dotenv or log token/body values.
 Actual token permissions must support Queue reads/create/update/consumer removal and
 normal Worker deployment; account admin UI access is not required. See
@@ -135,10 +137,10 @@ normal Worker deployment; account admin UI access is not required. See
 
 ## Stall hedge removal
 
-Remove the hedge with a forward PR, not a revert: set `USAGE_INGEST_HEDGE_MODE` to
-`off` and deploy, wait until the hedge queue is empty, then remove the hedge consumer,
-binding and variables in a new PR; preparation then detaches the global consumer as
-the legacy shape does. A plain revert, or deploying a source revision from before the
+Remove the hedge with a forward PR, not a revert: first deploy a code change stopping
+new hedge sends, wait until the hedge queue is empty, then remove the hedge consumer
+and binding in a new PR; preparation then detaches the global consumer as the legacy
+shape does. A plain revert, or deploying a source revision from before the
 hedge, restores the unconditional detach and could leave hedge copies unprocessed,
 some of which may be the only accepted copy of an event. The same happens when the
 removal PR deploys before the hedge queue has drained: preparation does not check the
@@ -153,11 +155,16 @@ a consumer does not prove drain. Keep publishing paused until deployment and
 verification finish, including on prep or upload failures. Verify a single selected
 source attachment before resuming. Old queues stay inactive and intact.
 
-To return to global, **retain the helper and deployment workflow** and restore
-only the four source/DLQ references for that environment:
+To return to global, **retain the helper and deployment workflow** and update
+`packages/worker-utils/src/usage-ingest-queues.ts` together with the matching
+source/DLQ references in `wrangler.jsonc` for that environment:
 
-- Production: `usage-ingest-processing` / `usage-ingest-processing-dlq` at top-level.
-- Staging: `usage-ingest-processing-staging` / `usage-ingest-processing-dlq-staging`.
+- Production: set `USAGE_INGEST_SELECTED_PAIR` to `'global'` so
+  `USAGE_INGEST_SELECTED_QUEUES` selects the global
+  `usage-ingest-processing` / `usage-ingest-processing-dlq` pair at top-level, while
+  `USAGE_INGEST_QUEUES.enkrypt` keeps the dedicated EU tagged pair unchanged. Keep
+  `USAGE_INGEST_QUEUES.eu` as the EU identity; overwriting it would conflate the two
+  pairs and break preparation and alert-target selection.
 
 Redeploy with that environment paused/drained. Preparation requires the original
 global pair to exist, detaches the EU consumer, then Wrangler reconnects global. Keep the
@@ -172,8 +179,9 @@ mode/capacity and any later processing/drain ownership; receipt mode is not an
 accounting rollback once processing has been enabled separately.
 
 Update log queue-field filters and GraphQL/queue backlog/DLQ IDs for the selected
-pair, including o11y's `DEAD_LETTER_QUEUE_NAME` (see the
-[dead-letter alert](README.md#dead-letter-alert)); distinguish global/EU during
-transition and restore global targets on rollback.
+pair; o11y's `USAGE_QUEUE_NAME` and `DEAD_LETTER_QUEUE_NAME` derive from
+`USAGE_INGEST_SELECTED_QUEUES` in the canonical topology module (see the
+[dead-letter alert](README.md#dead-letter-alert)).
+Distinguish global/EU during transition and restore global targets on rollback.
 EU jurisdiction restricts queue data location, not Worker placement or measured
 latency. See [Cloudflare's jurisdiction contract](https://developers.cloudflare.com/queues/configuration/data-location/).

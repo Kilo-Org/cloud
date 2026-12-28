@@ -1,15 +1,25 @@
 import { createMiddleware } from 'hono/factory';
 import type { MiddlewareHandler } from 'hono';
-import { getWorkerDb } from '@kilocode/db/client';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import { ProtectedResourceMetadataSchema } from '@kilocode/uts-contracts';
+import {
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+  isInteractiveUserUtsGrant,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
+  mergeProtectedResourceMetadata,
   type UtsFeedBinding,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   type UserBearerEnv,
   type UtsUserGate,
+  type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import { logger } from './logger';
 import type { HonoContext } from '../ai-attribution.worker';
@@ -39,8 +49,43 @@ const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) =>
     connectionTimeoutMillis: ACCOUNT_CHECK_TIMEOUT_MS,
     statement_timeout: ACCOUNT_CHECK_TIMEOUT_MS,
   });
-  return findAttributionIdentityVerdict(db, claims);
+  // A follow-up domain-authority read reuses this connection instead of letting the pool's
+  // `maxUses: 1` teardown close it and acquire a fresh one for the second statement.
+  const client = await db.$client.connect();
+  let failed = false;
+  let failure: unknown;
+  try {
+    const scopedDb = drizzle(client) as unknown as Pick<WorkerDb, 'select'>;
+    return await findAttributionIdentityVerdict(scopedDb, claims);
+  } catch (error) {
+    failed = true;
+    failure = error;
+    throw error;
+  } finally {
+    if (!failed) client.release();
+    else client.release(failure instanceof Error ? failure : true);
+  }
 };
+
+/**
+ * Derives a route contract from its registry entry so the Worker cannot drift from the central
+ * scope registry. Construction fails closed if the registry stops requiring the session and
+ * organization claim these attribution routes rely on.
+ */
+function attributionUtsRoute(scope: string): UtsUserRoute {
+  const entry = utsScopeEntry(scope);
+  if (
+    entry === null ||
+    entry.audience !== AI_ATTRIBUTION_AUDIENCE ||
+    !entry.requiresSession ||
+    !entry.requiresOrgClaim
+  ) {
+    throw new Error(
+      `AI attribution UTS scope ${scope} does not require a session and organization`
+    );
+  }
+  return { scope, requiresSession: true, org: 'required' };
+}
 
 /**
  * The UTS contract of the two `/attributions` routes. Both act in the token's organization, so a
@@ -48,12 +93,8 @@ const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) =>
  * decides which clients may hold it and caps its lifetime.
  */
 export const ATTRIBUTION_UTS_ROUTES = {
-  identityRead: { scope: 'ai-attribution:identity.read', requiresSession: true, org: 'required' },
-  attributionsWrite: {
-    scope: 'ai-attribution:attributions.write',
-    requiresSession: true,
-    org: 'required',
-  },
+  identityRead: attributionUtsRoute(AI_ATTRIBUTION_IDENTITY_READ_SCOPE),
+  attributionsWrite: attributionUtsRoute(AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE),
 } as const;
 
 export type AttributionUserRoute = keyof typeof ATTRIBUTION_UTS_ROUTES;
@@ -68,13 +109,18 @@ export const attributionUserGate = createUtsUserGate({
  * The UTS settings of the user routes. A deployment without the feed binding answers 500 rather
  * than admitting a token it cannot verify (the gate fails closed).
  */
-export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & { UTS_FEED?: UtsFeedBinding };
+export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> &
+  StsFeedEnv & {
+    UTS_FEED?: UtsFeedBinding;
+  };
 
 function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return {
+    environment: env.ENVIRONMENT,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'kilo-ai-attribution'),
+  };
 }
-
-const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
 
 /**
  * `GET /.well-known/oauth-protected-resource` for both credential families. The admin STS receiver
@@ -86,28 +132,9 @@ export async function attributionProtectedResourceMetadata(
   env: AttributionUserBearerEnv,
   sts: Response | null
 ): Promise<Response | null> {
-  const uts = attributionUserGate.metadata(userBearerEnv(env));
-  if (!uts.ok) return sts;
-  if (sts === null) return uts;
-
-  const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
-  const user = ProtectedResourceMetadata.safeParse(await uts.json());
-  // One resource cannot carry two documents. Both derive `resource` from this Worker's origin, so
-  // a difference is a configuration error: keep the STS answer.
-  if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
-    return sts;
-  }
-  return Response.json(
-    {
-      ...internal.data,
-      authorization_servers: [
-        ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
-      ],
-      scopes_supported: [
-        ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
-      ],
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
+  return await mergeProtectedResourceMetadata(
+    sts,
+    attributionUserGate.metadata(userBearerEnv(env))
   );
 }
 
@@ -202,6 +229,10 @@ export function createAuthMiddleware(
         c.set('user_id', decision.caller.userId);
         c.set('organization_id', organizationId);
         c.set('token_pepper', undefined);
+        c.set('uts_amr', decision.claims.amr);
+        c.set('uts_interactive', isInteractiveUserUtsGrant(decision.claims));
+        c.set('uts_token_org', decision.claims.org);
+        c.set('uts_sso_org', decision.claims.sso_org);
         if (presented !== null) c.set('token', presented);
 
         logger.info('Request authenticated', {
@@ -257,7 +288,15 @@ export function createIdentityMiddleware(
     const organizationId = c.get('organization_id');
     const claims: AttributionIdentityClaims =
       credential === 'uts'
-        ? { credential, kiloUserId, organizationId }
+        ? {
+            credential,
+            kiloUserId,
+            organizationId,
+            amr: c.get('uts_amr'),
+            interactive: c.get('uts_interactive') === true,
+            tokenOrganizationId: c.get('uts_token_org'),
+            ssoOrganizationId: c.get('uts_sso_org'),
+          }
         : {
             credential,
             kiloUserId,
@@ -277,6 +316,7 @@ export function createIdentityMiddleware(
       });
       return c.json({ success: false, error: 'Account checks are temporarily unavailable' }, 503, {
         'retry-after': String(ACCOUNT_CHECK_RETRY_AFTER_SECONDS),
+        'cache-control': 'no-store',
       });
     }
 
@@ -284,6 +324,11 @@ export function createIdentityMiddleware(
       logger.warn('Attribution identity refused', { ...loggedClaims, reason: verdict.refusal });
       if (verdict.refusal === 'credential_stale') {
         return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      }
+      if (verdict.refusal === 'sso_required') {
+        return c.json({ success: false, error: 'sso_required' }, 403, {
+          'cache-control': 'no-store',
+        });
       }
       return c.json({ success: false, error: 'Access denied' }, 403);
     }

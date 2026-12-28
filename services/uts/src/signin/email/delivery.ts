@@ -1,12 +1,19 @@
+import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
+import { errorFields } from '../../audit/maintenance';
 import { type EmailBlock, emailHtml } from '../../notices/email-layout';
-import type { ChannelOutcome, EmailMessage, EmailTransport } from '../../notices/transports';
-import { mailgunEmail } from '../../notices/transports';
+import type { EmailMessage, EmailTransport } from '../../notices/transports';
+import {
+  type MailgunEmailResult,
+  mailgunEmail,
+  mailgunEmailDetailed,
+} from '../../notices/transports';
 import {
   type MailSettings,
   type RecipientRule,
   type SignInConfig,
   recipientAllowed,
 } from '../providers/config';
+import type { ProviderSignInAccess, StartEmailInput, StartEmailResult } from '../providers/store';
 import type { MailResult, SignInEmail, SignInMailer } from './mailer';
 import { type TurnstileCheck, turnstileCheck } from './turnstile';
 
@@ -40,27 +47,68 @@ export type EmailSignIn =
   | { status: 'unavailable' }
   | { status: 'on'; hashKey: Uint8Array; delivery: EmailDelivery };
 
+export async function sendSignInEmail(
+  access: ProviderSignInAccess,
+  mailer: SignInMailer,
+  stored: Extract<StartEmailResult, { outcome: 'stored' }>,
+  input: Pick<StartEmailInput, 'email' | 'emailHash' | 'sendLimitHash'> & {
+    issuer: string;
+    linkToken: string;
+    code: string;
+    recovery?: true;
+  },
+  background?: (work: Promise<unknown>) => void
+): Promise<MailResult> {
+  const sent = await mailer({
+    to: input.email,
+    link: `${input.issuer}${UTS_EMAIL_LINK_PATH}#t=${input.linkToken}`,
+    code: stored.withCode ? input.code : null,
+    expiresAt: stored.expiresAt,
+    ...(input.recovery ? { recovery: true } : {}),
+  });
+  // Only a delivered start supersedes the code already in the inbox. If settlement fails,
+  // both codes remain valid; do not fail a send the user already received.
+  const settled = access(store =>
+    store.settleEmailStart({
+      emailHash: input.emailHash,
+      sendLimitHash: input.sendLimitHash,
+      id: stored.id,
+      delivered: sent === 'sent',
+    })
+  ).catch(error =>
+    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed', ...errorFields(error) }))
+  );
+  if (background === undefined) await settled;
+  else background(settled);
+  return sent;
+}
+
 /** The platform `fetch`, called through a closure as the runtime expects. */
 export const platformFetch: typeof fetch = (input, init) => fetch(input, init);
+
+/** The message limited to the addresses the rule allows, or null when none remain. */
+function guardedMessage(rule: RecipientRule, message: EmailMessage): EmailMessage | null {
+  if (rule.kind === 'any') return message;
+  const to = message.to.filter(address => recipientAllowed(rule, address));
+  if (to.length < message.to.length) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.mail.recipient_refused',
+        refused: message.to.length - to.length,
+      })
+    );
+  }
+  return to.length === 0 ? null : { ...message, to };
+}
 
 /**
  * Sends to the addresses the rule allows and drops the rest without sending. A message left with
  * no address is `no_target`: this environment has nobody to send it to.
  */
 export function guardedEmail(rule: RecipientRule, transport: EmailTransport): EmailTransport {
-  if (rule.kind === 'any') return transport;
   return async message => {
-    const to = message.to.filter(address => recipientAllowed(rule, address));
-    if (to.length < message.to.length) {
-      console.error(
-        JSON.stringify({
-          event: 'uts.mail.recipient_refused',
-          refused: message.to.length - to.length,
-        })
-      );
-    }
-    if (to.length === 0) return 'no_target';
-    return await transport({ ...message, to });
+    const guarded = guardedMessage(rule, message);
+    return guarded === null ? 'no_target' : await transport(guarded);
   };
 }
 
@@ -74,16 +122,22 @@ export function noticeEmailTransport(
     : null;
 }
 
-function mailResultOf(outcome: ChannelOutcome): MailResult {
-  switch (outcome) {
+function mailResultOf(result: MailgunEmailResult): MailResult {
+  switch (result.outcome) {
     case 'sent':
       return 'sent';
     case 'retryable_failure':
-      return 'retryable';
+      return {
+        outcome: 'retryable',
+        ...(result.reason === undefined ? {} : { reason: result.reason }),
+      };
     case 'permanent_failure':
     case 'no_target':
     case 'not_configured':
-      return 'failed';
+      return {
+        outcome: 'failed',
+        ...(result.reason === undefined ? {} : { reason: result.reason }),
+      };
   }
 }
 
@@ -99,10 +153,12 @@ export function signInEmail(message: SignInEmail): Omit<EmailMessage, 'to'> {
   const until = `${message.expiresAt.toISOString().slice(11, 16)} UTC`;
   const lead = 'Open this link to sign in to Kilo:';
   const codeLead = 'Or enter this code on the sign-in page:';
-  const expiry =
-    message.code === null
-      ? `The link works for 10 minutes, until ${until}.`
-      : `The link and the code work for 10 minutes, until ${until}.`;
+  const minutes = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS / 60;
+  const expiry = message.recovery
+    ? `${message.code === null ? 'The link works' : 'The link and the code work'} only in the browser where you started, until ${message.expiresAt.toISOString().slice(11, 19)} UTC.`
+    : message.code === null
+      ? `The link works for ${minutes} minutes, until ${until}.`
+      : `The link and the code work for ${minutes} minutes, until ${until}.`;
   const text = [lead, '', message.link, ''];
   const body: EmailBlock[] = [
     { kind: 'paragraph', text: lead },
@@ -146,14 +202,20 @@ export function emailSignIn(
     if (hash.status !== 'on') {
       return { status: 'misconfigured', missing: ['SIGNIN_EMAIL_HASH_KEY'] };
     }
-    const transport = guardedEmail(mail.recipients, mailgunEmail(mail.mailgun, fetcher));
+    const send = mailgunEmailDetailed(mail.mailgun, fetcher);
     return {
       status: 'on',
       hashKey: hash.hashKey,
       delivery: {
         kind: 'mailgun',
-        mailer: async message =>
-          mailResultOf(await transport({ to: [message.to], ...signInEmail(message) })),
+        mailer: async message => {
+          const guarded = guardedMessage(mail.recipients, {
+            to: [message.to],
+            ...signInEmail(message),
+          });
+          if (guarded === null) return { outcome: 'failed', reason: 'recipient_refused' };
+          return mailResultOf(await send(guarded));
+        },
         turnstile: turnstileCheck(mail.turnstile, new URL(issuer).hostname, fetcher),
         siteKey: mail.turnstile.siteKey,
         recipients: mail.recipients,

@@ -1,4 +1,10 @@
 import {
+  CODE_REVIEW_WORKER_ROUTE_NAMES,
+  CODE_REVIEW_WORKER_ROUTE_PATHS,
+  type CodeReviewWorkerRouteName,
+} from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
   STS_CODE_REVIEW_CANCEL,
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
@@ -25,8 +31,8 @@ export const CODE_REVIEW_STS_AUDIENCE = STS_CODE_REVIEW_DISPATCH.audience;
 /** The one workload that sends to the review routes; STS grants their scopes to it alone. */
 export const REVIEW_SENDER = 'web';
 
-const REVIEW_ROUTE_NAMES = ['dispatch', 'statusRead', 'cancel', 'retryFresh'] as const;
-export type ReviewRouteName = (typeof REVIEW_ROUTE_NAMES)[number];
+const REVIEW_ROUTE_NAMES = CODE_REVIEW_WORKER_ROUTE_NAMES;
+export type ReviewRouteName = CodeReviewWorkerRouteName;
 
 /** One review route: as registered with Hono, and its one STS scope. */
 type ReviewRoute = { method: 'GET' | 'POST'; path: string; scope: string };
@@ -39,22 +45,22 @@ type ReviewRoute = { method: 'GET' | 'POST'; path: string; scope: string };
 export const REVIEW_ROUTES: Readonly<Record<ReviewRouteName, ReviewRoute>> = {
   dispatch: {
     method: 'POST',
-    path: '/review',
+    path: CODE_REVIEW_WORKER_ROUTE_PATHS.dispatch,
     scope: STS_CODE_REVIEW_DISPATCH.scope,
   },
   statusRead: {
     method: 'GET',
-    path: '/reviews/:reviewId/status',
+    path: CODE_REVIEW_WORKER_ROUTE_PATHS.statusRead,
     scope: STS_CODE_REVIEW_STATUS_READ.scope,
   },
   cancel: {
     method: 'POST',
-    path: '/reviews/:reviewId/cancel',
+    path: CODE_REVIEW_WORKER_ROUTE_PATHS.cancel,
     scope: STS_CODE_REVIEW_CANCEL.scope,
   },
   retryFresh: {
     method: 'POST',
-    path: '/reviews/:reviewId/retry-fresh',
+    path: CODE_REVIEW_WORKER_ROUTE_PATHS.retryFresh,
     scope: STS_CODE_REVIEW_RETRY_FRESH.scope,
   },
 };
@@ -97,14 +103,15 @@ const COUNTER_ROUTE = 'review';
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request. Production is the script's
- * `workers.dev` address (it has no routes); there is no staging deployment.
+ * `workers.dev` address, the one the web sender calls (`wrangler.jsonc` also serves
+ * `code-review.kiloapps.io`); `development` is the local Worker on loopback.
  */
 function createReceiver() {
   return createInternalServiceReceiver({
     receiver: RECEIVER,
     audience: CODE_REVIEW_STS_AUDIENCE,
     routes: Object.values(RECEIVER_ROUTES),
-    resourceOrigins: { production: 'https://kilo-code-review-worker.engineering-e11.workers.dev' },
+    resourceOrigins: { production: CODE_REVIEW_PRODUCTION_ORIGIN },
     localOrigin: 'http://localhost:8789',
   });
 }

@@ -123,7 +123,7 @@ it('never consults an override origin in production mode', async () => {
   }
 });
 
-it('sends a Vercel preview nothing: a staging token never reaches the production origin', async () => {
+it('does not mint or call the production origin from a Vercel preview', async () => {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     NODE_ENV: 'production',

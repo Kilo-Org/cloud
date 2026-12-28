@@ -1,15 +1,11 @@
 /// <reference types="node" />
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  PENDING_PURGE_BATCHES_PER_RUN,
-  PENDING_PURGE_BATCH_SIZE,
-  type NewPendingAuthorization,
-} from './oauth-store';
 import { getOAuthApi, type OAuthProviderOptions } from '@cloudflare/workers-oauth-provider';
 import backfillPreviousRefreshTokenSql from '../../drizzle/0013_backfill_previous_refresh_token.sql';
-import { TOKEN_REQUEST_MAX_BYTES, hashRefreshToken } from '../oauth/refresh-reuse';
-import { totpCode } from '../otp/totp';
+import refreshTokenRoleSql from '../../drizzle/0016_refresh_token_role.sql';
+import { hashRefreshToken, TOKEN_REQUEST_MAX_BYTES } from '../oauth/refresh-reuse';
+import { createFakeDoState, type FakeDoStateRecorder } from '../test-support/fake-do-state';
 
 // `cloudflare:workers` does not exist under plain node vitest; the DO under
 // test only extends its DurableObject base, so a stub base class is enough.
@@ -32,102 +28,8 @@ const {
   providerOptions: shippedProviderOptions,
 } = await import('../index');
 
-// Test support, inlined: a fake `DurableObjectStorage` whose `sql.exec`
-// delegates to a real `node:sqlite` database, so these tests run the REAL
-// drizzle durable-sqlite driver, the REAL generated migration SQL, and real
-// SQLite semantics inside plain node vitest.
-type CursorRow = Record<string, unknown>;
-
-function toSqliteParam(value: unknown): string | number | bigint | null | Uint8Array {
-  if (value === undefined) return null;
-  if (typeof value === 'boolean') return value ? 1 : 0;
-  return value as string | number | bigint | Uint8Array | null;
-}
-
-function sqlExec(db: DatabaseSync, query: string, ...params: unknown[]) {
-  const rows = db.prepare(query).all(...params.map(toSqliteParam)) as CursorRow[];
-  const arrays = rows.map(row => Object.values(row));
-  let index = 0;
-  const iterator = {
-    next: (): IteratorResult<CursorRow> =>
-      index < rows.length
-        ? { value: rows[index++], done: false }
-        : { value: undefined as never, done: true },
-  };
-  return {
-    toArray: () => rows,
-    one: () => rows[0],
-    raw: () => ({ toArray: () => arrays, one: () => arrays[0] }),
-    next: () => iterator.next(),
-    [Symbol.iterator]: () => iterator,
-  };
-}
-
-/**
- * What the fake storage saw, for tests that assert on the shape of the SQL the
- * store issued and on the alarm it scheduled.
- */
-type FakeDoStateRecorder = {
-  statements: { query: string; params: unknown[] }[];
-  alarms: number[];
-};
-
-function alarmTimeMs(time: number | Date | string): number {
-  if (time instanceof Date) return time.getTime();
-  return typeof time === 'number' ? time : Date.parse(time);
-}
-
-/** A `DurableObjectState`-shaped fake for constructing the DO under test. */
-function createFakeDoState(db: DatabaseSync, recorder?: FakeDoStateRecorder) {
-  const kv = new Map<string, unknown>();
-  let ready: Promise<unknown> = Promise.resolve();
-  let alarm: number | null = null;
-  return {
-    waitUntil: (_promise: Promise<unknown>) => {},
-    /** Resolves once the constructor's migration finished; lets a test drop a table safely. */
-    whenReady: () => ready,
-    storage: {
-      sql: {
-        exec: (query: string, ...params: unknown[]) => {
-          recorder?.statements.push({ query, params });
-          return sqlExec(db, query, ...params);
-        },
-      },
-      transactionSync: <T>(callback: () => T): T => {
-        db.exec('BEGIN');
-        try {
-          const result = callback();
-          db.exec('COMMIT');
-          return result;
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      },
-      get: async (key: string) => kv.get(key),
-      put: async (key: string, value: unknown) => {
-        kv.set(key, value);
-      },
-      getAlarm: async () => alarm,
-      setAlarm: async (time: number | Date | string) => {
-        alarm = alarmTimeMs(time);
-        recorder?.alarms.push(alarm);
-      },
-      deleteAlarm: async () => {
-        alarm = null;
-      },
-    },
-    blockConcurrencyWhile: <T>(callback: () => Promise<T>): Promise<T> => {
-      const migration = callback();
-      ready = migration;
-      return migration;
-    },
-  };
-}
-
 const NOW = '2026-09-09T12:00:00.000Z';
 const LATER = '2026-09-09T12:05:00.000Z';
-const EXPIRED = '2026-09-09T11:00:00.000Z';
 
 function createStore(db: DatabaseSync): InstanceType<typeof KiloMcpOAuthStore> {
   return new KiloMcpOAuthStore(createFakeDoState(db) as never, {} as never);
@@ -154,24 +56,27 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await recreated.getRefreshToken(first, NOW)).toEqual({
         userId: 'u',
         grantId: 'g',
-        current: false,
-        previous: false,
+        role: 'superseded',
       });
       expect(await recreated.getRefreshToken(second, NOW)).toEqual({
         userId: 'u',
         grantId: 'g',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await recreated.getRefreshToken(other, NOW)).toEqual({
         userId: 'u',
         grantId: 'other',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await recreated.getRefreshToken('u:g:second', NOW)).toBeNull();
       expect(await recreated.getRefreshToken(second, LATER)).toBeNull();
-      await recreated.purgeExpired('2026-09-09T12:06:00.000Z');
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse('2026-09-09T12:06:00.000Z'));
+        await recreated.alarm();
+      } finally {
+        vi.useRealTimers();
+      }
       expect(db.prepare('SELECT count(*) AS n FROM oauth_refresh_token_history').get()?.n).toBe(0);
     });
 
@@ -188,27 +93,97 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
 
       const rows = db
         .prepare(
-          'SELECT token_hash, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+          'SELECT token_hash, current, previous, role FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
         )
-        .all('u', 'rotating') as Array<{ token_hash: string; current: number; previous: number }>;
+        .all('u', 'rotating') as Array<{
+        token_hash: string;
+        current: number;
+        previous: number;
+        role: string | null;
+      }>;
       expect(rows).toHaveLength(8);
-      expect(rows[0]).toEqual({ token_hash: hashes[9], current: 1, previous: 0 });
-      expect(rows[1]).toEqual({ token_hash: hashes[8], current: 0, previous: 1 });
-      expect(rows.slice(2).every(row => row.current === 0 && row.previous === 0)).toBe(true);
+      expect(rows[0]).toEqual({
+        token_hash: hashes[9],
+        current: 1,
+        previous: 0,
+        role: 'current',
+      });
+      expect(rows[1]).toEqual({
+        token_hash: hashes[8],
+        current: 0,
+        previous: 1,
+        role: 'previous',
+      });
+      expect(
+        rows
+          .slice(2)
+          .every(row => row.current === 0 && row.previous === 0 && row.role === 'superseded')
+      ).toBe(true);
 
       expect(await store.getRefreshToken(hashes[9]!, NOW)).toEqual({
         userId: 'u',
         grantId: 'rotating',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await store.getRefreshToken(hashes[8]!, NOW)).toEqual({
         userId: 'u',
         grantId: 'rotating',
-        current: false,
-        previous: true,
+        role: 'previous',
       });
       expect(await store.getRefreshToken(hashes[0]!, NOW)).toBeNull();
+    });
+
+    it('retains pre-wrapper rows while rotating bounded wrapped history', async () => {
+      const grant = { userId: 'u', grantId: 'legacy-retained' };
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('legacy-row', 'u', 'legacy-retained', 1, 0, 'current', LATER);
+      await store.rememberRefreshToken('wrapped-0', grant, LATER, 'legacy-row');
+      for (let index = 1; index <= 10; index++) {
+        await store.rememberRefreshToken(
+          `wrapped-${index}`,
+          grant,
+          LATER,
+          index === 1 ? 'wrapped-0' : `wrapped-${index - 1}`
+        );
+      }
+      const rows = db
+        .prepare(
+          'SELECT token_hash, legacy FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+        )
+        .all('u', 'legacy-retained') as Array<{ token_hash: string; legacy: number }>;
+      expect(rows.map(row => row.token_hash)).toContain('legacy-row');
+      expect(rows.map(row => row.token_hash)).not.toContain('wrapped-0');
+      expect(rows.find(row => row.token_hash === 'legacy-row')?.legacy).toBe(1);
+      expect(rows.filter(row => row.legacy === 0)).toHaveLength(8);
+      expect(await store.getRefreshToken('legacy-row', NOW)).toEqual({
+        userId: 'u',
+        grantId: 'legacy-retained',
+        role: 'superseded',
+      });
+      expect(await store.getRefreshToken('wrapped-0', NOW)).toBeNull();
+    });
+
+    it('bounds every history row of a grant by the earliest stored expiry', async () => {
+      const grant = { userId: 'u', grantId: 'bounded-rows' };
+      const late = '2026-09-09T12:10:00.000Z';
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('older-row', 'u', 'bounded-rows', 1, 0, 'current', LATER);
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('later-row', 'u', 'bounded-rows', 0, 0, 'superseded', late);
+      await store.rememberRefreshToken('new-row', grant, late, 'older-row');
+      const rows = db
+        .prepare(
+          'SELECT token_hash, expires_at FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ?'
+        )
+        .all('u', 'bounded-rows') as Array<{ token_hash: string; expires_at: string }>;
+      expect(rows).toHaveLength(3);
+      expect(rows.every(row => row.expires_at === LATER)).toBe(true);
+      expect(await store.hasActiveRefreshTokens(grant, NOW)).toBe(true);
+      expect(await store.hasActiveRefreshTokens(grant, '2026-09-09T12:06:00.000Z')).toBe(false);
+      expect(await store.getRefreshToken('new-row', '2026-09-09T12:06:00.000Z')).toBeNull();
     });
 
     it('keeps the newest hashes when every write shares one expires_at', async () => {
@@ -233,14 +208,12 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await store.getRefreshToken('tied-9', NOW)).toEqual({
         userId: 'u',
         grantId: 'tied',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await store.getRefreshToken('tied-8', NOW)).toEqual({
         userId: 'u',
         grantId: 'tied',
-        current: false,
-        previous: false,
+        role: 'superseded',
       });
       // The two oldest are the ones the bound is supposed to shed.
       expect(await store.getRefreshToken('tied-1', NOW)).toBeNull();
@@ -267,8 +240,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await store.getRefreshToken(live, NOW)).toEqual({
         userId: 'u',
         grantId: 'live',
-        current: true,
-        previous: false,
+        role: 'current',
       });
     });
 
@@ -319,6 +291,162 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       ]);
     });
 
+    it('adds the nullable role column in the additive migration and backfills legacy rows once', async () => {
+      const legacy = new DatabaseSync(':memory:');
+      try {
+        legacy.exec(`
+          CREATE TABLE oauth_refresh_token_history (
+            token_hash text PRIMARY KEY NOT NULL,
+            user_id text NOT NULL,
+            grant_id text NOT NULL,
+            current integer NOT NULL,
+            previous integer NOT NULL DEFAULT false,
+            expires_at text NOT NULL
+          );
+          CREATE INDEX idx_oauth_refresh_token_grant
+            ON oauth_refresh_token_history (user_id, grant_id);
+        `);
+        const insertLegacy = legacy.prepare(
+          'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        insertLegacy.run('legacy-current', 'u', 'g', 1, 0, LATER);
+        insertLegacy.run('legacy-both', 'u', 'g', 1, 1, LATER);
+        insertLegacy.run('legacy-previous', 'u', 'g', 0, 1, LATER);
+        insertLegacy.run('legacy-superseded', 'u', 'g', 0, 0, LATER);
+
+        legacy.exec(refreshTokenRoleSql);
+
+        // The migration is expand-only: it adds the nullable column, leaving
+        // data convergence to store startup.
+        const expandedRows = legacy
+          .prepare('SELECT token_hash, role FROM oauth_refresh_token_history ORDER BY token_hash')
+          .all() as Array<{ token_hash: string; role: string | null }>;
+        expect(expandedRows).toEqual([
+          { token_hash: 'legacy-both', role: null },
+          { token_hash: 'legacy-current', role: null },
+          { token_hash: 'legacy-previous', role: null },
+          { token_hash: 'legacy-superseded', role: null },
+        ]);
+      } finally {
+        legacy.close();
+      }
+
+      const upgraded = new DatabaseSync(':memory:');
+      try {
+        const initState = createFakeDoState(upgraded);
+        new KiloMcpOAuthStore(initState as never, {} as never);
+        await initState.whenReady();
+
+        const insert = upgraded.prepare(
+          'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        );
+        insert.run('legacy-current', 'u', 'g', 1, 0, null, LATER);
+        insert.run('legacy-both', 'u', 'g', 1, 1, null, LATER);
+        insert.run('legacy-previous', 'u', 'g', 0, 1, null, LATER);
+        insert.run('legacy-superseded', 'u', 'g', 0, 0, null, LATER);
+        insert.run('already-canonical', 'u', 'g', 1, 1, 'superseded', LATER);
+
+        // Shared DO storage persists across cold starts, as it does in production.
+        const storage = new Map<string, unknown>();
+        const startupRecorder: FakeDoStateRecorder = { statements: [], alarms: [] };
+        const startupState = createFakeDoState(upgraded, startupRecorder, storage);
+        const started = new KiloMcpOAuthStore(startupState as never, {} as never);
+        await startupState.whenReady();
+
+        // The first startup fills only null roles and records the one-time guard.
+        expect(
+          startupRecorder.statements.some(statement => /^\s*update\b/i.test(statement.query))
+        ).toBe(true);
+        const rows = upgraded
+          .prepare('SELECT token_hash, role FROM oauth_refresh_token_history ORDER BY token_hash')
+          .all() as Array<{ token_hash: string; role: string | null }>;
+        expect(rows).toEqual([
+          { token_hash: 'already-canonical', role: 'superseded' },
+          { token_hash: 'legacy-both', role: 'current' },
+          { token_hash: 'legacy-current', role: 'current' },
+          { token_hash: 'legacy-previous', role: 'previous' },
+          { token_hash: 'legacy-superseded', role: 'superseded' },
+        ]);
+        expect(await started.getRefreshToken('legacy-both', NOW)).toEqual({
+          userId: 'u',
+          grantId: 'g',
+          role: 'current',
+        });
+        expect(await started.getRefreshToken('already-canonical', NOW)).toEqual({
+          userId: 'u',
+          grantId: 'g',
+          role: 'superseded',
+        });
+
+        // A later cold start must not scan the table again. Rows a pre-role
+        // writer leaves with a null role still read from the legacy flags.
+        insert.run('post-guard-legacy', 'u', 'g', 0, 1, null, LATER);
+        const reopenRecorder: FakeDoStateRecorder = { statements: [], alarms: [] };
+        const reopenedState = createFakeDoState(upgraded, reopenRecorder, storage);
+        const reopened = new KiloMcpOAuthStore(reopenedState as never, {} as never);
+        await reopenedState.whenReady();
+
+        expect(
+          reopenRecorder.statements.some(statement => /^\s*update\b/i.test(statement.query))
+        ).toBe(false);
+        expect(
+          upgraded
+            .prepare('SELECT role FROM oauth_refresh_token_history WHERE token_hash = ?')
+            .get('post-guard-legacy')
+        ).toEqual({ role: null });
+        expect(await reopened.getRefreshToken('post-guard-legacy', NOW)).toEqual({
+          userId: 'u',
+          grantId: 'g',
+          role: 'previous',
+        });
+      } finally {
+        upgraded.close();
+      }
+    });
+
+    it('lets non-contradictory legacy flags override a stale role after a mixed-version write', async () => {
+      const insert = db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      const seeded: Array<[string, number, number, string | null]> = [
+        // A pre-role writer superseded this row's flags without clearing its
+        // stale `current` role: it must read as superseded so a replay revokes.
+        ['stale-current-superseded', 0, 0, 'current'],
+        // A pre-role writer made this row the previous token without changing
+        // its stale `current` role: the provider still accepts it.
+        ['stale-current-previous', 0, 1, 'current'],
+        // A pre-role writer made this row current again without clearing its
+        // stale `previous` role: it must not be treated as only previous.
+        ['stale-previous-current', 1, 0, 'previous'],
+        ['stale-previous-superseded', 0, 0, 'previous'],
+        ['stale-superseded-previous', 0, 1, 'superseded'],
+        ['stale-superseded-current', 1, 0, 'superseded'],
+        // Contradictory legacy flags cannot come from a single role; the
+        // stored role keeps its precedence.
+        ['contradictory-role', 1, 1, 'superseded'],
+        ['legacy-current-row', 1, 0, null],
+        ['legacy-both-row', 1, 1, null],
+        ['legacy-previous-row', 0, 1, null],
+        ['legacy-superseded-row', 0, 0, null],
+      ];
+      for (const [hash, current, previous, role] of seeded) {
+        insert.run(hash, 'u', 'roles', current, previous, role, LATER);
+      }
+
+      const read = async (hash: string) => (await store.getRefreshToken(hash, NOW))?.role ?? null;
+      expect(await read('stale-current-superseded')).toBe('superseded');
+      expect(await read('stale-current-previous')).toBe('previous');
+      expect(await read('stale-previous-current')).toBe('current');
+      expect(await read('stale-previous-superseded')).toBe('superseded');
+      expect(await read('stale-superseded-previous')).toBe('previous');
+      expect(await read('stale-superseded-current')).toBe('current');
+      expect(await read('contradictory-role')).toBe('superseded');
+      expect(await read('legacy-current-row')).toBe('current');
+      expect(await read('legacy-both-row')).toBe('current');
+      expect(await read('legacy-previous-row')).toBe('previous');
+      expect(await read('legacy-superseded-row')).toBe('superseded');
+    });
+
     it('rolls back supersession if recording the newly issued hash fails', async () => {
       await store.rememberRefreshToken('original', { userId: 'atomic', grantId: 'g' }, LATER, null);
       db.exec(
@@ -331,574 +459,11 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         expect(await store.getRefreshToken('original', NOW)).toEqual({
           userId: 'atomic',
           grantId: 'g',
-          current: true,
-          previous: false,
+          role: 'current',
         });
       } finally {
         db.exec('DROP TRIGGER fail_history');
       }
-    });
-  });
-
-  describe('pending authorizations (s2, library-owned flow)', () => {
-    const authRequest = {
-      responseType: 'code',
-      clientId: 'c-1',
-      redirectUri: 'https://a.test/cb',
-      scope: ['mcp'],
-      state: 'st',
-      codeChallenge: 'challenge-value-000000000000000000000000000000',
-      codeChallengeMethod: 'S256',
-      resource: 'https://mcp.test/mcp',
-    };
-    const pendingInput = (
-      overrides: Partial<NewPendingAuthorization> = {}
-    ): NewPendingAuthorization => ({
-      id: 'pa-1',
-      authRequest,
-      deviceAuthCode: 'PAIR-PA-1',
-      userCode: 'SHOW-CODE',
-      flowToken: 'flow-tok-1',
-      createdAt: NOW,
-      expiresAt: LATER,
-      ...overrides,
-    });
-
-    it('creates a pending record and round-trips the AuthRequest JSON', async () => {
-      await store.createPendingAuthorization(pendingInput());
-      const record = await store.getPendingAuthorization('pa-1');
-      expect(record).toMatchObject({
-        id: 'pa-1',
-        deviceAuthCode: 'PAIR-PA-1',
-        userCode: 'SHOW-CODE',
-        status: 'pending',
-        kiloUserId: null,
-        organizationId: null,
-        kiloToken: null,
-        flowToken: 'flow-tok-1',
-        createdAt: NOW,
-        expiresAt: LATER,
-      });
-      expect(record?.authRequest).toEqual(authRequest);
-      const appliedMigrations = db.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all();
-      const recreated = createStore(db);
-      expect(await recreated.getPendingAuthorization('pa-1')).toEqual(record);
-      expect(db.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all()).toEqual(
-        appliedMigrations
-      );
-      expect(await store.getPendingAuthorization('pa-ghost')).toBeNull();
-    });
-
-    it('enforces the unique device_auth_code index across records', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-2', deviceAuthCode: 'PAIR-PA-2' })
-      );
-      await expect(
-        store.createPendingAuthorization(
-          pendingInput({ id: 'pa-dup', deviceAuthCode: 'PAIR-PA-2' })
-        )
-      ).rejects.toThrow();
-    });
-
-    it('records the pairing first-writer-wins and never overwrites the token', async () => {
-      expect(
-        await store.recordPairingApproval(
-          'PAIR-PA-1',
-          { kiloUserId: 'u-1', kiloToken: 'kilo-1' },
-          NOW
-        )
-      ).toBe(true);
-      expect(
-        await store.recordPairingApproval(
-          'PAIR-PA-1',
-          { kiloUserId: 'u-stolen', kiloToken: 'kilo-stolen' },
-          NOW
-        )
-      ).toBe(false);
-      expect(await store.getPendingAuthorization('pa-1')).toMatchObject({
-        status: 'pending',
-        kiloUserId: 'u-1',
-        kiloToken: 'kilo-1',
-      });
-      expect(
-        await store.recordPairingApproval('PAIR-PA-GHOST', { kiloUserId: 'u', kiloToken: 't' }, NOW)
-      ).toBe(false);
-    });
-
-    it('refuses to record an expired pending authorization', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-exp-rec', deviceAuthCode: 'PAIR-PA-EXPREC', expiresAt: EXPIRED })
-      );
-      expect(
-        await store.recordPairingApproval(
-          'PAIR-PA-EXPREC',
-          { kiloUserId: 'u', kiloToken: 't' },
-          NOW
-        )
-      ).toBe(false);
-    });
-
-    it('approves a pending authorization exactly once and keeps the recorded token', async () => {
-      expect(
-        await store.approvePendingAuthorization(
-          'PAIR-PA-1',
-          { kiloUserId: 'u-1', organizationId: 'o-1' },
-          NOW
-        )
-      ).toBe(true);
-      // not pending anymore — a second approval changes nothing.
-      expect(
-        await store.approvePendingAuthorization(
-          'PAIR-PA-1',
-          { kiloUserId: 'u-2', organizationId: null },
-          NOW
-        )
-      ).toBe(false);
-      expect(await store.getPendingAuthorization('pa-1')).toMatchObject({
-        status: 'approved',
-        kiloUserId: 'u-1',
-        organizationId: 'o-1',
-        kiloToken: 'kilo-1',
-      });
-      expect(
-        await store.approvePendingAuthorization(
-          'PAIR-PA-GHOST',
-          { kiloUserId: 'u', organizationId: null },
-          NOW
-        )
-      ).toBe(false);
-    });
-
-    it('completes only an approved, live authorization, exactly once', async () => {
-      expect(await store.completePendingAuthorization('pa-not-approved', NOW)).toBe(false);
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-not-approved', deviceAuthCode: 'PAIR-PA-NA' })
-      );
-      expect(await store.completePendingAuthorization('pa-not-approved', NOW)).toBe(false);
-
-      expect(await store.completePendingAuthorization('pa-1', NOW)).toBe(true);
-      expect(await store.completePendingAuthorization('pa-1', NOW)).toBe(false);
-      expect((await store.getPendingAuthorization('pa-1'))?.status).toBe('completed');
-      expect(await store.completePendingAuthorization('pa-ghost', NOW)).toBe(false);
-    });
-
-    it('refuses to complete an approved authorization after expiry', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-complete-exp', deviceAuthCode: 'PAIR-PA-CEX', expiresAt: LATER })
-      );
-      await store.approvePendingAuthorization(
-        'PAIR-PA-CEX',
-        { kiloUserId: 'u', organizationId: null },
-        NOW
-      );
-      expect(await store.completePendingAuthorization('pa-complete-exp', LATER)).toBe(false);
-      expect((await store.getPendingAuthorization('pa-complete-exp'))?.status).toBe('approved');
-    });
-
-    it('releases an approved authorization back to retryable pending, exactly once', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-release', deviceAuthCode: 'PAIR-PA-REL' })
-      );
-      // Still pending: nothing to release.
-      expect(await store.releasePendingAuthorization('pa-release', NOW)).toBe(false);
-      expect(
-        await store.approvePendingAuthorization(
-          'PAIR-PA-REL',
-          { kiloUserId: 'u-rel', organizationId: 'o-rel' },
-          NOW
-        )
-      ).toBe(true);
-      expect(await store.releasePendingAuthorization('pa-release', NOW)).toBe(true);
-      // The pairing is kept (the retry must not repeat sign-in) but the org
-      // choice is dropped with the non-terminal status.
-      expect(await store.getPendingAuthorization('pa-release')).toMatchObject({
-        status: 'pending',
-        kiloUserId: 'u-rel',
-        organizationId: null,
-      });
-      expect(await store.releasePendingAuthorization('pa-release', NOW)).toBe(false);
-      expect(await store.releasePendingAuthorization('pa-ghost', NOW)).toBe(false);
-    });
-
-    it('refuses to release an approved authorization after expiry', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-release-exp', deviceAuthCode: 'PAIR-PA-REX', expiresAt: LATER })
-      );
-      await store.approvePendingAuthorization(
-        'PAIR-PA-REX',
-        { kiloUserId: 'u', organizationId: null },
-        NOW
-      );
-      expect(await store.releasePendingAuthorization('pa-release-exp', LATER)).toBe(false);
-      expect((await store.getPendingAuthorization('pa-release-exp'))?.status).toBe('approved');
-    });
-
-    it('denies a pending authorization exactly once', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-deny', deviceAuthCode: 'PAIR-PA-DENY' })
-      );
-      expect(await store.denyPendingAuthorization('PAIR-PA-DENY', NOW)).toBe(true);
-      expect((await store.getPendingAuthorization('pa-deny'))?.status).toBe('denied');
-      expect(await store.denyPendingAuthorization('PAIR-PA-DENY', NOW)).toBe(false);
-      expect(await store.denyPendingAuthorization('PAIR-PA-GHOST', NOW)).toBe(false);
-    });
-
-    it('expires a pending authorization exactly once', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({ id: 'pa-expire', deviceAuthCode: 'PAIR-PA-EXP' })
-      );
-      expect(await store.expirePendingAuthorization('PAIR-PA-EXP', NOW)).toBe(true);
-      expect((await store.getPendingAuthorization('pa-expire'))?.status).toBe('expired');
-      expect(await store.expirePendingAuthorization('PAIR-PA-EXP', NOW)).toBe(false);
-      expect(await store.expirePendingAuthorization('PAIR-PA-GHOST', NOW)).toBe(false);
-    });
-
-    it('purges expired pending rows and keeps live ones', async () => {
-      await store.createPendingAuthorization(
-        pendingInput({
-          id: 'pa-purge',
-          deviceAuthCode: 'PAIR-PA-PURGE',
-          createdAt: EXPIRED,
-          expiresAt: EXPIRED,
-        })
-      );
-      const deleted = await store.purgeExpired(NOW);
-      expect(deleted).toBeGreaterThanOrEqual(1);
-      expect(await store.getPendingAuthorization('pa-purge')).toBeNull();
-      expect(await store.getPendingAuthorization('pa-2')).not.toBeNull();
-    });
-
-    it('reclaims one expired batch per start and keeps live rows', async () => {
-      const insertDb = new DatabaseSync(':memory:');
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const insertState = createFakeDoState(insertDb, recorder);
-      const insertStore = new KiloMcpOAuthStore(insertState as never, {} as never);
-      await insertState.whenReady();
-      // Seeded rows carry the same timestamp they expired at, so no seed call
-      // reclaims anything: only a later start may.
-      const expiredCount = PENDING_PURGE_BATCH_SIZE * 2 + 5;
-      for (let index = 0; index < expiredCount; index += 1) {
-        await insertStore.createPendingAuthorization(
-          pendingInput({
-            id: `pa-stale-${index}`,
-            deviceAuthCode: `PAIR-STALE-${index}`,
-            createdAt: EXPIRED,
-            expiresAt: EXPIRED,
-          })
-        );
-      }
-      const countErased = () =>
-        Number(
-          insertDb
-            .prepare('SELECT count(*) AS n FROM oauth_pending_authorizations WHERE expires_at < ?')
-            .get(NOW)?.n ?? -1
-        );
-      expect(countErased()).toBe(expiredCount);
-
-      recorder.statements.length = 0;
-      await insertStore.createPendingAuthorization(
-        pendingInput({ id: 'pa-fresh', deviceAuthCode: 'PAIR-FRESH' })
-      );
-
-      expect(countErased()).toBe(expiredCount - PENDING_PURGE_BATCH_SIZE);
-      expect(await insertStore.getPendingAuthorization('pa-fresh')).toMatchObject({
-        status: 'pending',
-        expiresAt: LATER,
-      });
-      for (const statement of recorder.statements) {
-        expect(statement.params.length).toBeLessThanOrEqual(100);
-      }
-    });
-
-    it('reclaims at most one expired batch per create', async () => {
-      const backlogDb = new DatabaseSync(':memory:');
-      const backlogState = createFakeDoState(backlogDb);
-      const backlogStore = new KiloMcpOAuthStore(backlogState as never, {} as never);
-      await backlogState.whenReady();
-      const expiredCount = PENDING_PURGE_BATCH_SIZE * 2 + 5;
-      for (let index = 0; index < expiredCount; index += 1) {
-        await backlogStore.createPendingAuthorization(
-          pendingInput({
-            id: `pa-backlog-${index}`,
-            deviceAuthCode: `PAIR-BACKLOG-${index}`,
-            createdAt: EXPIRED,
-            expiresAt: EXPIRED,
-          })
-        );
-      }
-      const countErased = () =>
-        Number(
-          backlogDb
-            .prepare('SELECT count(*) AS n FROM oauth_pending_authorizations WHERE expires_at < ?')
-            .get(NOW)?.n ?? -1
-        );
-
-      for (const step of [1, 2, 3]) {
-        await backlogStore.createPendingAuthorization(
-          pendingInput({ id: `pa-next-${step}`, deviceAuthCode: `PAIR-NEXT-${step}` })
-        );
-        expect(countErased()).toBe(Math.max(0, expiredCount - PENDING_PURGE_BATCH_SIZE * step));
-      }
-      expect(
-        backlogDb
-          .prepare('SELECT count(*) AS n FROM oauth_pending_authorizations WHERE expires_at >= ?')
-          .get(NOW)?.n
-      ).toBe(3);
-    });
-
-    it('keeps a start whose own timestamp is already past', async () => {
-      // Reclaim runs before the insert, so a caller-supplied timestamp in the
-      // past does not make the call delete the record it is writing.
-      await store.createPendingAuthorization(
-        pendingInput({
-          id: 'pa-stale-start',
-          deviceAuthCode: 'PAIR-STALE-START',
-          createdAt: NOW,
-          expiresAt: EXPIRED,
-        })
-      );
-      expect(await store.getPendingAuthorization('pa-stale-start')).not.toBeNull();
-    });
-
-    it('reclaims expired rows on a later create and keeps live rows', async () => {
-      const orderDb = new DatabaseSync(':memory:');
-      const orderState = createFakeDoState(orderDb);
-      const orderStore = new KiloMcpOAuthStore(orderState as never, {} as never);
-      await orderState.whenReady();
-      const baseMs = Date.parse(NOW);
-      const ttlMs = 10 * 60 * 1000;
-      const minuteIso = (minute: number) => new Date(baseMs + minute * 60 * 1000).toISOString();
-      const createMinute = async (minute: number) => {
-        for (let slot = 0; slot < 40; slot += 1) {
-          await orderStore.createPendingAuthorization(
-            pendingInput({
-              id: `pa-order-${minute}-${slot}`,
-              deviceAuthCode: `PAIR-ORDER-${minute}-${slot}`,
-              createdAt: minuteIso(minute),
-              expiresAt: new Date(baseMs + minute * 60 * 1000 + ttlMs).toISOString(),
-            })
-          );
-        }
-      };
-      const countExpiredAt = (minute: number) =>
-        Number(
-          orderDb
-            .prepare('SELECT count(*) AS n FROM oauth_pending_authorizations WHERE expires_at < ?')
-            .get(minuteIso(minute))?.n ?? -1
-        );
-
-      await createMinute(0);
-      await createMinute(5);
-      expect(countExpiredAt(5)).toBe(0);
-
-      await createMinute(12);
-
-      // The minute-0 records reached their expiry; the minute-5 and minute-12
-      // records are still actionable and untouched.
-      expect(countExpiredAt(12)).toBe(0);
-      const remainingIds = new Set(
-        (
-          orderDb
-            .prepare('SELECT id FROM oauth_pending_authorizations WHERE expires_at >= ?')
-            .all(minuteIso(12)) as Array<{ id: string }>
-        ).map(row => row.id)
-      );
-      expect(remainingIds.size).toBe(80);
-      expect(remainingIds.has('pa-order-0-0')).toBe(false);
-      expect(remainingIds.has('pa-order-5-0')).toBe(true);
-      expect(remainingIds.has('pa-order-12-0')).toBe(true);
-    });
-
-    it('deletes a large expired set with an exact count', async () => {
-      const bulkDb = new DatabaseSync(':memory:');
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const bulkState = createFakeDoState(bulkDb, recorder);
-      const bulkStore = new KiloMcpOAuthStore(bulkState as never, {} as never);
-      await bulkState.whenReady();
-      const expiredCount = PENDING_PURGE_BATCH_SIZE * 3 + 7;
-      // The live row first: a later start reclaims an expired batch in its own
-      // call, which would take rows away from the count under test.
-      await bulkStore.createPendingAuthorization(
-        pendingInput({ id: 'pa-live', deviceAuthCode: 'PAIR-LIVE' })
-      );
-      for (let index = 0; index < expiredCount; index += 1) {
-        await bulkStore.createPendingAuthorization(
-          pendingInput({
-            id: `pa-expired-${index}`,
-            deviceAuthCode: `PAIR-EXPIRED-${index}`,
-            createdAt: EXPIRED,
-            expiresAt: EXPIRED,
-          })
-        );
-      }
-
-      recorder.statements.length = 0;
-      expect(await bulkStore.purgeExpired(NOW)).toBe(expiredCount);
-
-      const pendingRows = bulkDb
-        .prepare('SELECT id FROM oauth_pending_authorizations ORDER BY id')
-        .all();
-      expect(pendingRows).toEqual([{ id: 'pa-live' }]);
-      expect(
-        recorder.statements.filter(statement =>
-          /delete from "oauth_pending_authorizations"/i.test(statement.query)
-        ).length
-      ).toBeGreaterThan(1);
-      for (const statement of recorder.statements) {
-        expect(statement.params.length).toBeLessThanOrEqual(100);
-      }
-    });
-
-    it('deletes a large expired set in one call', async () => {
-      const singleDb = new DatabaseSync(':memory:');
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const singleState = createFakeDoState(singleDb, recorder);
-      const singleStore = new KiloMcpOAuthStore(singleState as never, {} as never);
-      await singleState.whenReady();
-      const expiredCount = PENDING_PURGE_BATCH_SIZE * (PENDING_PURGE_BATCHES_PER_RUN + 2);
-      for (let index = 0; index < expiredCount; index += 1) {
-        await singleStore.createPendingAuthorization(
-          pendingInput({
-            id: `pa-single-${index}`,
-            deviceAuthCode: `PAIR-SINGLE-${index}`,
-            createdAt: EXPIRED,
-            expiresAt: EXPIRED,
-          })
-        );
-      }
-
-      expect(await singleStore.purgeExpired(NOW)).toBe(expiredCount);
-      expect(
-        singleDb.prepare('SELECT count(*) AS n FROM oauth_pending_authorizations').get()?.n
-      ).toBe(0);
-    });
-
-    it('finishes a set larger than one run over successive runs', async () => {
-      const cappedDb = new DatabaseSync(':memory:');
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const cappedState = createFakeDoState(cappedDb, recorder);
-      const cappedStore = new KiloMcpOAuthStore(cappedState as never, {} as never);
-      await cappedState.whenReady();
-      const expiredCount = PENDING_PURGE_BATCH_SIZE * (PENDING_PURGE_BATCHES_PER_RUN + 2);
-      for (let index = 0; index < expiredCount; index += 1) {
-        await cappedStore.createPendingAuthorization(
-          pendingInput({
-            id: `pa-capped-${index}`,
-            deviceAuthCode: `PAIR-CAPPED-${index}`,
-            createdAt: EXPIRED,
-            expiresAt: EXPIRED,
-          })
-        );
-      }
-      const countPending = () =>
-        Number(
-          cappedDb.prepare('SELECT count(*) AS n FROM oauth_pending_authorizations').get()?.n ?? -1
-        );
-      recorder.alarms.length = 0;
-
-      await cappedStore.alarm();
-      expect(countPending()).toBe(PENDING_PURGE_BATCH_SIZE * 2);
-      const early = recorder.alarms[0];
-      expect(early).toBeGreaterThan(Date.now() + 4 * 60 * 1000);
-      expect(early).toBeLessThan(Date.now() + 6 * 60 * 1000);
-
-      await cappedStore.alarm();
-      expect(countPending()).toBe(0);
-      expect(recorder.alarms).toHaveLength(1);
-      await expect(cappedState.storage.getAlarm()).resolves.toBeNull();
-    });
-
-    it('deletes expired history and protected-request rows on its own run', async () => {
-      const tablesDb = new DatabaseSync(':memory:');
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const tablesState = createFakeDoState(tablesDb, recorder);
-      const tablesStore = new KiloMcpOAuthStore(tablesState as never, {} as never);
-      await tablesState.whenReady();
-      await tablesStore.rememberRefreshToken(
-        'table-row',
-        { userId: 'u', grantId: 'g' },
-        EXPIRED,
-        null
-      );
-      tablesDb
-        .prepare(
-          `INSERT INTO mcp_protected_requests
-             (id, session_id, kilo_user_id, client_id, path, kind, status, created_at, expires_at)
-           VALUES ('pr-row', 's', 'u', 'c', '/x', 'admin', 'pending', ?, ?)`
-        )
-        .run(EXPIRED, EXPIRED);
-      recorder.alarms.length = 0;
-
-      await tablesStore.alarm();
-
-      expect(
-        tablesDb.prepare('SELECT count(*) AS n FROM oauth_refresh_token_history').get()?.n
-      ).toBe(0);
-      expect(tablesDb.prepare('SELECT count(*) AS n FROM mcp_protected_requests').get()?.n).toBe(0);
-    });
-
-    it('arms only while rows will expire, and keeps retrying after a failed run', async () => {
-      const alarmDb = new DatabaseSync(':memory:');
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const alarmState = createFakeDoState(alarmDb, recorder);
-      const alarmStore = new KiloMcpOAuthStore(alarmState as never, {} as never);
-      await alarmState.whenReady();
-      recorder.alarms.length = 0;
-
-      await alarmStore.alarm();
-      expect(recorder.alarms).toHaveLength(0);
-      await expect(alarmState.storage.getAlarm()).resolves.toBeNull();
-
-      alarmDb.exec('DROP TABLE oauth_pending_authorizations');
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        await expect(alarmStore.alarm()).resolves.toBeUndefined();
-        await expect(alarmStore.alarm()).resolves.toBeUndefined();
-        expect(warn).toHaveBeenCalledWith(
-          expect.stringContaining('[kilo-mcp] oauth store housekeeping incomplete')
-        );
-      } finally {
-        warn.mockRestore();
-      }
-      expect(recorder.alarms).toHaveLength(2);
-      for (const early of recorder.alarms) {
-        expect(early).toBeGreaterThan(Date.now() + 4 * 60 * 1000);
-        expect(early).toBeLessThan(Date.now() + 6 * 60 * 1000);
-      }
-    });
-
-    it('arms for the earliest stored expiry instead of a fixed interval', async () => {
-      const expiryDb = new DatabaseSync(':memory:');
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const expiryState = createFakeDoState(expiryDb, recorder);
-      const expiryStore = new KiloMcpOAuthStore(expiryState as never, {} as never);
-      await expiryState.whenReady();
-
-      await expiryStore.createPendingAuthorization(
-        pendingInput({ id: 'pa-late', deviceAuthCode: 'PAIR-LATE' })
-      );
-      await expiryStore.createPendingAuthorization(
-        pendingInput({
-          id: 'pa-soon',
-          deviceAuthCode: 'PAIR-SOON',
-          expiresAt: '2026-09-09T12:01:00.000Z',
-        })
-      );
-
-      expect(recorder.alarms.at(-1)).toBe(Date.parse('2026-09-09T12:01:00.000Z'));
-    });
-
-    it('arms for the earliest stored row when the object is recreated', async () => {
-      const recreateDb = new DatabaseSync(':memory:');
-      const first = createStore(recreateDb);
-      await first.rememberRefreshToken('recreate-row', { userId: 'u', grantId: 'g' }, LATER, null);
-
-      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
-      const recreatedState = createFakeDoState(recreateDb, recorder);
-      new KiloMcpOAuthStore(recreatedState as never, {} as never);
-      await recreatedState.whenReady();
-
-      expect(recorder.alarms).toEqual([Date.parse(LATER)]);
     });
   });
 
@@ -912,6 +477,22 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       'idx_oauth_refresh_token_history_expires_at'
     );
     expect(indexNames('mcp_protected_requests')).toContain('idx_mcp_protected_requests_expires_at');
+  });
+
+  it('drops the dead pending-authorization table and its indexes', () => {
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    expect(tables.map(row => row.name)).not.toContain('oauth_pending_authorizations');
+    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{
+      name: string;
+    }>;
+    expect(indexes.map(row => row.name)).not.toContain(
+      'uq_oauth_pending_authorizations_device_auth_code'
+    );
+    expect(indexes.map(row => row.name)).not.toContain(
+      'idx_oauth_pending_authorizations_expires_at'
+    );
   });
 });
 
@@ -975,6 +556,8 @@ describe('production token routing (real provider + DO SQLite)', () => {
       authorizeEndpoint: '/authorize',
       tokenEndpoint: '/token',
       scopesSupported: ['mcp'],
+      resourceMetadata: { resource: 'https://kilo-mcp.test/mcp' },
+      requiredScopes: ['mcp'],
     };
     const helpers = getOAuthApi(providerOptions, env);
     // DCR is not served: the Worker answers `/register` with 404 and UTS owns
@@ -1038,91 +621,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
     expect(exchanged.status).toBe(200);
     const initial = (await exchanged.json()) as { refresh_token: string; access_token: string };
     const refresh = (token: string) => post({ grant_type: 'refresh_token', refresh_token: token });
-    /**
-     * Drive the REAL browser consent flow (`/authorize` -> `/authorize/status`
-     * -> `/authorize/org`) so the completion path's client-record renewal runs,
-     * and return the authorization code the client would exchange. Only the
-     * apps/web device-auth pairing calls are stubbed, on the global fetch the
-     * consent deps fall back to when no `fetchImpl` is injected.
-     */
-    const signIn = async (): Promise<string> => {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: string | URL) => {
-          const url = String(input);
-          if (url.endsWith('/api/device-auth/codes')) {
-            return Response.json({
-              code: 'PAIR-1',
-              user_code: 'SHOW-CODE',
-              requestingClient: {
-                clientId: client.clientId,
-                clientName: 'Test Client',
-                redirectOrigin: 'https://client.test',
-              },
-            });
-          }
-          if (url.endsWith('/api/device-auth/codes/PAIR-1')) {
-            return Response.json({
-              status: 'approved',
-              token: 'kilo-token-2',
-              userId: 'user-2',
-              requestingClient: {
-                clientId: client.clientId,
-                clientName: 'Test Client',
-                redirectOrigin: 'https://client.test',
-              },
-              clientConfirmed: true,
-            });
-          }
-          throw new Error(`unexpected fetch during the consent flow: ${url}`);
-        })
-      );
-      const url = new URL('https://kilo-mcp.test/authorize');
-      url.searchParams.set('client_id', client.clientId);
-      url.searchParams.set('redirect_uri', 'https://client.test/cb');
-      url.searchParams.set('response_type', 'code');
-      url.searchParams.set('code_challenge', challenge);
-      url.searchParams.set('code_challenge_method', 'S256');
-      url.searchParams.set('scope', 'mcp');
-      url.searchParams.set('state', 'state');
-      url.searchParams.set('resource', 'https://kilo-mcp.test/mcp');
-      const page = await worker.fetch(
-        new Request(url),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(page.status).toBe(200);
-      // The pending record the consent page just created carries its own id
-      // and the flow token the page set as the binding cookie.
-      const row = db
-        .prepare(
-          'SELECT id, flow_token FROM oauth_pending_authorizations ORDER BY created_at DESC LIMIT 1'
-        )
-        .get() as { id: string; flow_token: string } | undefined;
-      const id = row?.id ?? '';
-      const cookie = `kilo_mcp_flow_${id}=${row?.flow_token ?? ''}`;
-      const status = await worker.fetch(
-        new Request(`https://kilo-mcp.test/authorize/status?id=${encodeURIComponent(id)}`, {
-          headers: { Cookie: cookie },
-        }),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(status.status).toBe(200);
-      const chosen = await worker.fetch(
-        new Request(`https://kilo-mcp.test/authorize/org?id=${encodeURIComponent(id)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookie },
-          body: new URLSearchParams({ organization_id: 'personal' }),
-        }),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(chosen.status).toBe(302);
-      const code = new URL(chosen.headers.get('Location') as string).searchParams.get('code');
-      if (!code) throw new Error('the consent flow returned no authorization code');
-      return code;
-    };
     return {
       db,
       env,
@@ -1131,8 +629,8 @@ describe('production token routing (real provider + DO SQLite)', () => {
       clientSecret: client.clientSecret,
       initial,
       refresh,
+      verifyRefreshToken: (token: string) => store.verifyRefreshToken(token),
       exchange,
-      signIn,
       postForm,
       fetchToken: (request: Request) =>
         worker.fetch(request, env, context as unknown as ExecutionContext),
@@ -1172,6 +670,58 @@ describe('production token routing (real provider + DO SQLite)', () => {
       expect((await h.mcp(newest.access_token)).status).toBe(401);
       expect((await h.mcp(h.initial.access_token)).status).toBe(401);
       expect(h.getByName).toHaveBeenCalledWith('kilo-mcp-oauth');
+    } finally {
+      h.db.close();
+    }
+  });
+
+  it('rotates a pre-existing unwrapped refresh token and upgrades it to a signed token', async () => {
+    const h = await harness();
+    try {
+      const verified = await h.verifyRefreshToken(h.initial.refresh_token);
+      expect(verified.authenticated).toBe(true);
+      if (!verified.authenticated) throw new Error('expected a wrapped refresh token');
+      const legacy = verified.token;
+      const stored = h.db
+        .prepare('SELECT token_hash FROM oauth_refresh_token_history')
+        .all() as Array<{ token_hash: string }>;
+      expect(stored.map(row => row.token_hash)).toContain(await hashRefreshToken(legacy));
+      expect(stored.map(row => row.token_hash)).not.toContain(
+        await hashRefreshToken(h.initial.refresh_token)
+      );
+
+      const response = await h.refresh(legacy);
+      expect(response.status).toBe(200);
+      const rotated = (await response.json()) as { refresh_token: string; access_token: string };
+      expect(rotated.refresh_token).toContain('.v1.');
+      expect(rotated.refresh_token).not.toBe(legacy);
+      expect((await h.mcp(rotated.access_token)).status).toBe(200);
+      expect((await h.refresh(rotated.refresh_token)).status).toBe(200);
+    } finally {
+      h.db.close();
+    }
+  });
+
+  it('still revokes a superseded token when its signature suffix is stripped', async () => {
+    const h = await harness();
+    try {
+      const firstResponse = await h.refresh(h.initial.refresh_token);
+      expect(firstResponse.status).toBe(200);
+      const first = (await firstResponse.json()) as { refresh_token: string; access_token: string };
+      const secondResponse = await h.refresh(first.refresh_token);
+      expect(secondResponse.status).toBe(200);
+      const second = (await secondResponse.json()) as { access_token: string };
+      expect((await h.mcp(second.access_token)).status).toBe(200);
+
+      const separator = h.initial.refresh_token.lastIndexOf('.v1.');
+      const stripped = h.initial.refresh_token.slice(0, separator);
+      const replay = await h.refresh(stripped);
+      expect(replay.status).toBe(400);
+      expect(await replay.json()).toEqual({
+        error: 'invalid_grant',
+        error_description: 'Refresh token reuse detected; the grant has been revoked.',
+      });
+      expect((await h.mcp(second.access_token)).status).toBe(401);
     } finally {
       h.db.close();
     }
@@ -1242,7 +792,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
     const atDay = (day: number) => SESSION_START_MS + day * 24 * 60 * 60 * 1000;
 
     beforeEach(() => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(SESSION_START_MS);
     });
 
@@ -1321,7 +871,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
     const atSecond = (second: number) => SESSION_START_MS + second * 1000;
 
     beforeEach(() => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(SESSION_START_MS);
     });
 
@@ -1333,62 +883,183 @@ describe('production token routing (real provider + DO SQLite)', () => {
     it('keeps only the newest 8 hashes and still refuses a replay after pruning', async () => {
       const h = await harness();
       try {
-        const [, grantId] = h.initial.refresh_token.split(':');
+        const [userId, grantId] = h.initial.refresh_token.split(':');
         const issued = [h.initial.refresh_token];
+        const accesses = [h.initial.access_token];
         for (let i = 1; i <= 20; i++) {
           // A real rotation lands milliseconds apart; step the clock a second
           // so the prune order is the order the tokens were issued.
           vi.setSystemTime(atSecond(i));
           const response = await h.refresh(issued[i - 1]!);
           expect(response.status).toBe(200);
-          issued.push(((await response.json()) as { refresh_token: string }).refresh_token);
+          const rotated = (await response.json()) as {
+            refresh_token: string;
+            access_token: string;
+          };
+          issued.push(rotated.refresh_token);
+          accesses.push(rotated.access_token);
         }
+        expect(issued.every(token => token.includes('.v1.'))).toBe(true);
 
         const rows = h.db
           .prepare(
-            'SELECT token_hash, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+            'SELECT token_hash, current, previous, role FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
           )
           .all('user', grantId) as Array<{
           token_hash: string;
           current: number;
           previous: number;
+          role: string | null;
         }>;
-        const hashes = await Promise.all(issued.map(token => hashRefreshToken(token)));
+        // History is keyed by the raw provider token, never its client wrapper.
+        const rawTokens = await Promise.all(
+          issued.map(async token => {
+            const verified = await h.verifyRefreshToken(token);
+            if (!verified.authenticated) throw new Error('expected a wrapped refresh token');
+            return verified.token;
+          })
+        );
+        const hashes = await Promise.all(rawTokens.map(token => hashRefreshToken(token)));
+        expect(rows.map(row => row.token_hash)).not.toContain(await hashRefreshToken(issued[20]!));
         // (i) A month of rotations cannot grow the single global DO without bound.
         expect(rows).toHaveLength(8);
+        expect(rows.map(row => row.token_hash)).toEqual(hashes.slice(13).reverse());
         // (ii) Both tokens the provider still accepts survive with right flags.
-        expect(rows[0]).toEqual({ token_hash: hashes[20], current: 1, previous: 0 });
-        expect(rows[1]).toEqual({ token_hash: hashes[19], current: 0, previous: 1 });
-        expect(rows.slice(2).every(row => row.current === 0 && row.previous === 0)).toBe(true);
+        expect(rows[0]).toEqual({
+          token_hash: hashes[20],
+          current: 1,
+          previous: 0,
+          role: 'current',
+        });
+        expect(rows[1]).toEqual({
+          token_hash: hashes[19],
+          current: 0,
+          previous: 1,
+          role: 'previous',
+        });
+        expect(
+          rows
+            .slice(2)
+            .every(row => row.current === 0 && row.previous === 0 && row.role === 'superseded')
+        ).toBe(true);
 
-        // (iii) A pruned hash is no longer matched by the guard, so the replay
-        // reaches the provider and is refused there — and the grant stays alive
-        // for the token the client actually holds.
+        // (iii) Forged public parts and tampered tags are forwarded and refused
+        // by the provider without ending the live grant.
         vi.setSystemTime(atSecond(21));
-        const replay = await h.refresh(issued[0]!);
-        expect(replay.status).toBe(400);
-        expect(await replay.json()).toMatchObject({
+        const forged = await h.refresh(`${userId}:${grantId}:forged`);
+        expect(forged.status).toBe(400);
+        expect(await forged.json()).toMatchObject({
           error: 'invalid_grant',
           error_description: 'Invalid refresh token',
         });
+        const current = issued[20]!;
+        const signatureStart = current.lastIndexOf('.v1.') + 4;
+        const tampered =
+          current.slice(0, signatureStart) +
+          (current[signatureStart] === 'A' ? 'B' : 'A') +
+          current.slice(signatureStart + 1);
+        const tamperedResponse = await h.refresh(tampered);
+        expect(tamperedResponse.status).toBe(400);
+        expect(await tamperedResponse.json()).toMatchObject({
+          error: 'invalid_grant',
+          error_description: 'Invalid refresh token',
+        });
+        expect((await h.mcp(accesses[20]!)).status).toBe(200);
 
         // (iv) The token the provider rotated away from last is still accepted,
         // after pruning, and the rotation it performs succeeds.
         vi.setSystemTime(atSecond(22));
         const previous = await h.refresh(issued[19]!);
         expect(previous.status).toBe(200);
-        const rotated = (await previous.json()) as { access_token: string };
+        const rotated = (await previous.json()) as { access_token: string; refresh_token: string };
         expect((await h.mcp(rotated.access_token)).status).toBe(200);
 
-        // (v) That acceptance leaves issued[20] as neither current nor previous,
-        // so a replay of it is the case the provider refuses: the guard revokes.
+        // (v) Replaying the pruned issued token is authenticated by its tag and
+        // the grant's live history, so the guard revokes the whole grant rather
+        // than forwarding a token only the provider knows is stale.
         vi.setSystemTime(atSecond(23));
-        const stale = await h.refresh(issued[20]!);
-        expect(stale.status).toBe(400);
-        expect(await stale.json()).toMatchObject({
+        const replay = await h.refresh(issued[0]!);
+        expect(replay.status).toBe(400);
+        expect(await replay.json()).toEqual({
           error: 'invalid_grant',
           error_description: 'Refresh token reuse detected; the grant has been revoked.',
         });
+        const historyCount = () =>
+          h.db
+            .prepare(
+              'SELECT count(*) AS n FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ?'
+            )
+            .get('user', grantId)?.n;
+        expect(historyCount()).toBe(0);
+        expect((await h.refresh(rotated.refresh_token)).status).toBe(400);
+        expect((await h.mcp(rotated.access_token)).status).toBe(401);
+
+        // (vi) A replay after the grant's history is gone forwards again instead
+        // of emitting a second reuse revocation.
+        vi.setSystemTime(atSecond(24));
+        const afterRevoke = await h.refresh(rotated.refresh_token);
+        expect(afterRevoke.status).toBe(400);
+        const afterRevokeBody = (await afterRevoke.json()) as {
+          error?: string;
+          error_description?: string;
+        };
+        expect(afterRevokeBody.error).toBe('invalid_grant');
+        expect(afterRevokeBody.error_description).not.toBe(
+          'Refresh token reuse detected; the grant has been revoked.'
+        );
+        expect(historyCount()).toBe(0);
+      } finally {
+        h.db.close();
+      }
+    });
+
+    it('recognizes a pruned token after its visible suffix is removed', async () => {
+      const h = await harness();
+      try {
+        const issued = [h.initial.refresh_token];
+        for (let i = 1; i <= 20; i++) {
+          vi.setSystemTime(atSecond(i));
+          const response = await h.refresh(issued[i - 1]!);
+          expect(response.status).toBe(200);
+          const rotated = (await response.json()) as { refresh_token: string };
+          issued.push(rotated.refresh_token);
+        }
+        const oldest = issued[0]!;
+        const separator = oldest.lastIndexOf('.v1.');
+        expect(separator).toBeGreaterThan(0);
+        const replay = await h.refresh(oldest.slice(0, separator));
+        expect(replay.status).toBe(400);
+        expect(await replay.json()).toEqual({
+          error: 'invalid_grant',
+          error_description: 'Refresh token reuse detected; the grant has been revoked.',
+        });
+        expect((await h.refresh(issued[20]!)).status).toBe(400);
+      } finally {
+        h.db.close();
+      }
+    });
+
+    it('bounds rotated history by the original grant deadline', async () => {
+      const h = await harness();
+      try {
+        vi.setSystemTime(atSecond(29 * 24 * 60 * 60));
+        let current = h.initial.refresh_token;
+        const rotated: string[] = [];
+        for (let i = 0; i < 10; i++) {
+          const response = await h.refresh(current);
+          expect(response.status).toBe(200);
+          const body = (await response.json()) as { refresh_token: string };
+          rotated.push(body.refresh_token);
+          current = body.refresh_token;
+        }
+        vi.setSystemTime(atSecond(31 * 24 * 60 * 60));
+        const replay = await h.refresh(rotated[0]!);
+        expect(replay.status).toBe(400);
+        const body = (await replay.json()) as { error?: string; error_description?: string };
+        expect(body.error).toBe('invalid_grant');
+        expect(body.error_description).not.toBe(
+          'Refresh token reuse detected; the grant has been revoked.'
+        );
       } finally {
         h.db.close();
       }
@@ -1518,6 +1189,165 @@ describe('production token routing (real provider + DO SQLite)', () => {
   });
 });
 
+describe('alarm housekeeping batching', () => {
+  let db: DatabaseSync;
+  let recorder: FakeDoStateRecorder;
+  let state: ReturnType<typeof createFakeDoState>;
+  let store: InstanceType<typeof KiloMcpOAuthStore>;
+
+  const PAST = '2026-09-09T11:00:00.000Z';
+  const FUTURE = LATER;
+
+  beforeEach(async () => {
+    db = new DatabaseSync(':memory:');
+    recorder = { statements: [], alarms: [] };
+    state = createFakeDoState(db, recorder);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    db.close();
+  });
+
+  const count = (table: string, where = '', ...params: string[]) =>
+    (
+      db
+        .prepare(`SELECT count(*) AS n FROM ${table}${where ? ` WHERE ${where}` : ''}`)
+        .get(...params) as { n: number }
+    ).n;
+
+  const seedHistory = (prefix: string, rows: number, expiresAt: string) => {
+    const insert = db.prepare(
+      'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, expires_at) VALUES (?, ?, ?, 1, 0, ?)'
+    );
+    db.exec('BEGIN');
+    try {
+      for (let index = 0; index < rows; index++) {
+        insert.run(`${prefix}-${index}`, 'u', `${prefix}-grant`, expiresAt);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+
+  const seedRequests = (prefix: string, rows: number, expiresAt: string) => {
+    const insert = db.prepare(
+      "INSERT INTO mcp_protected_requests (id, session_id, kilo_user_id, client_id, path, kind, input_json, status, attempts, created_at, expires_at) VALUES (?, 's', 'admin', 'c', 'p', 'admin', NULL, 'pending', 0, ?, ?)"
+    );
+    db.exec('BEGIN');
+    try {
+      for (let index = 0; index < rows; index++) {
+        insert.run(`${prefix}-${index}`, PAST, expiresAt);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+
+  const seedAuthenticator = () => {
+    db.prepare(
+      "INSERT INTO mcp_admin_authenticators (kilo_user_id, secret, verified_at, created_at, updated_at) VALUES ('admin', 'secret', ?, ?, ?)"
+    ).run(NOW, NOW, NOW);
+  };
+
+  it('deletes expired rows in bounded primary-key batches and arms a continuation alarm', async () => {
+    seedHistory('old', 130, PAST);
+    seedRequests('old', 70, PAST);
+    seedHistory('future', 3, FUTURE);
+    seedRequests('future', 2, FUTURE);
+    seedAuthenticator();
+    recorder.statements.length = 0;
+    recorder.alarms.length = 0;
+
+    await store.alarm();
+
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(66);
+    expect(count('mcp_protected_requests', 'expires_at < ?', NOW)).toBe(6);
+    expect(count('oauth_refresh_token_history', 'expires_at > ?', NOW)).toBe(3);
+    expect(count('mcp_protected_requests', 'expires_at > ?', NOW)).toBe(2);
+    expect(count('mcp_admin_authenticators')).toBe(1);
+
+    const deletes = recorder.statements.filter(statement => /^\s*delete\b/i.test(statement.query));
+    expect(deletes).toHaveLength(2);
+    expect(recorder.statements.every(statement => statement.params.length <= 100)).toBe(true);
+    expect(deletes.every(statement => statement.params.length <= 64)).toBe(true);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+  });
+
+  it('drains a multi-batch backlog across continuation alarms and arms the next future expiry', async () => {
+    seedHistory('old', 130, PAST);
+    seedHistory('future', 1, FUTURE);
+    recorder.alarms.length = 0;
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(66);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(2);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(0);
+    expect(count('oauth_refresh_token_history', 'expires_at > ?', NOW)).toBe(1);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(FUTURE));
+  });
+
+  it('clears the alarm once every expired row is gone and both tables are empty', async () => {
+    seedHistory('old', 10, PAST);
+    seedRequests('old', 10, PAST);
+
+    await store.alarm();
+
+    expect(count('oauth_refresh_token_history')).toBe(0);
+    expect(count('mcp_protected_requests')).toBe(0);
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+
+  it('reopening replaces a later or stale stored alarm with the earliest expiry', async () => {
+    seedHistory('future', 1, FUTURE);
+
+    await state.storage.setAlarm(Date.parse(FUTURE) + 60 * 60 * 1000);
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+
+    await state.storage.setAlarm(Date.parse(NOW) - 6 * 60 * 1000);
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+  });
+
+  it('reopening preserves a fresh earlier stored alarm instead of delaying it', async () => {
+    seedHistory('future', 1, FUTURE);
+    const freshEarlier = Date.parse(NOW) - 2_000;
+    await state.storage.setAlarm(freshEarlier);
+
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+
+    expect(await state.storage.getAlarm()).toBe(freshEarlier);
+  });
+
+  it('arming a new expiry replaces a stale past alarm', async () => {
+    const stale = Date.parse(NOW) - 6 * 60 * 1000;
+    await state.storage.setAlarm(stale);
+    const hash = await hashRefreshToken('u:g:stale-alarm');
+
+    await store.rememberRefreshToken(hash, { userId: 'u', grantId: 'g' }, FUTURE, null);
+
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+  });
+});
+
 describe('native retry safety (marked RPCs under a lost acknowledgement)', () => {
   const WRITE_STATEMENT =
     /\b(insert|update|delete|create|drop|alter|pragma|begin|commit|rollback)\b/i;
@@ -1539,17 +1369,6 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
     }));
   };
 
-  const authRequest = {
-    responseType: 'code',
-    clientId: 'c-retry',
-    redirectUri: 'https://a.test/cb',
-    scope: ['mcp'],
-    state: 'st-retry',
-    codeChallenge: 'challenge-value-000000000000000000000000000000',
-    codeChallengeMethod: 'S256',
-    resource: 'https://mcp.test/mcp',
-  };
-
   beforeEach(async () => {
     db = new DatabaseSync(':memory:');
     recorder = { statements: [], alarms: [] };
@@ -1563,21 +1382,8 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
   });
 
   it('answers repeated marked reads identically and writes nothing', async () => {
-    await store.createPendingAuthorization({
-      id: 'pa-retry',
-      authRequest,
-      deviceAuthCode: 'PAIR-RETRY',
-      userCode: 'SHOW-RETRY',
-      flowToken: 'flow-retry',
-      createdAt: NOW,
-      expiresAt: LATER,
-    });
     const hash = await hashRefreshToken('u:g:retry');
     await store.rememberRefreshToken(hash, { userId: 'u', grantId: 'g' }, LATER, null);
-    const { secret } = await store.ensureAuthenticator('admin-retry', NOW);
-    expect(
-      await store.confirmAuthenticator('admin-retry', await totpCode(secret, Date.parse(NOW)), NOW)
-    ).toBe(true);
     const request = await store.createProtectedRequest({
       sessionId: 'session-retry',
       kiloUserId: 'admin-retry',
@@ -1593,13 +1399,11 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
     recorder.alarms.length = 0;
 
     const readAll = async () => ({
-      pending: await store.getPendingAuthorization('pa-retry'),
       refresh: await store.getRefreshToken(hash, NOW),
       peek: await store.peekProtectedRequest(request.id, 'session-retry', NOW),
     });
     const first = await readAll();
-    expect(first.pending).toMatchObject({ id: 'pa-retry', status: 'pending' });
-    expect(first.refresh).toEqual({ userId: 'u', grantId: 'g', current: true, previous: false });
+    expect(first.refresh).toEqual({ userId: 'u', grantId: 'g', role: 'current' });
     expect(first.peek).toEqual({ status: 'pending' });
 
     // A duplicate delivery issues the same SELECTs and returns the same rows.
@@ -1607,5 +1411,41 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
     expect(snapshot()).toEqual(before);
     expect(recorder.alarms).toEqual([]);
     expect(recorder.statements.some(s => WRITE_STATEMENT.test(s.query))).toBe(false);
+  });
+});
+
+describe('startup lifecycle (real drizzle durable-sqlite over node:sqlite)', () => {
+  it('completes startup after the database closes during key provisioning', async () => {
+    const db = new DatabaseSync(':memory:');
+    const kv = new Map<string, unknown>();
+    let closed = false;
+    try {
+      const initState = createFakeDoState(db, undefined, kv);
+      new KiloMcpOAuthStore(initState as never, {} as never);
+      await initState.whenReady();
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('startup-row', 'u', 'g', 1, 0, 'current', LATER);
+
+      const base = createFakeDoState(db, undefined, kv);
+      const state = {
+        ...base,
+        storage: {
+          ...base.storage,
+          get: async (key: string) => {
+            if (key === 'refresh_token_mac_key') {
+              db.close();
+              closed = true;
+            }
+            return base.storage.get(key);
+          },
+        },
+      };
+      new KiloMcpOAuthStore(state as never, {} as never);
+      await state.whenReady();
+      expect(await state.storage.getAlarm()).toBe(Date.parse(LATER));
+    } finally {
+      if (!closed) db.close();
+    }
   });
 });

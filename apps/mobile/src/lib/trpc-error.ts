@@ -1,11 +1,16 @@
-import { z } from 'zod';
-
 import {
-  ACCOUNT_BLOCKED_REFUSAL_REASONS,
   accountBlockedRefusalReason,
   type AccountBlockedRefusalReason,
 } from '@kilocode/app-shared/auth';
-import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
+import { z } from 'zod';
+import {
+  CONTROL_PLANE_TIMEOUT_MESSAGE,
+  hasTrpcErrorEnvelope,
+  parseTrpcErrorEnvelope,
+  readTrpcErrorEnvelopeData,
+  readTrpcErrorEnvelopeField,
+  readTrpcErrorTopLevelCode,
+} from '@kilocode/app-shared/control-plane';
 
 import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 
@@ -13,26 +18,14 @@ import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 // `data.message` / `data.upstreamCode`; server-shaped errors expose the same
 // under `shape.data`. Anything else is treated as an unknown transient error.
 
-const DirectErrorSchema = z.looseObject({
-  data: z.looseObject({
-    code: z.string().optional(),
-    message: z.string().optional(),
-    upstreamCode: z.string().optional(),
-    zodError: z.unknown().optional(),
-  }),
-});
-const ShapedErrorSchema = z.looseObject({
-  shape: z.looseObject({
-    data: z.looseObject({
-      code: z.string().optional(),
-      message: z.string().optional(),
-      upstreamCode: z.string().optional(),
-      zodError: z.unknown().optional(),
-    }),
-  }),
-});
-const TopLevelCodeSchema = z.looseObject({ code: z.string() });
 const NamedErrorSchema = z.looseObject({ name: z.string() });
+const StringSchema = z.string();
+const EnvelopeRecordSchema = z.record(z.string(), z.unknown());
+
+function namedError(error: unknown): string | undefined {
+  const parsed = NamedErrorSchema.safeParse(error);
+  return parsed.success ? parsed.data.name : undefined;
+}
 
 /**
  * True when the error is a tRPC client error: one named `TRPCClientError`, or
@@ -41,12 +34,7 @@ const NamedErrorSchema = z.looseObject({ name: z.string() });
  * that acts on a server verdict must not read it from an unrelated error.
  */
 export function isTrpcClientError(error: unknown): boolean {
-  const named = NamedErrorSchema.safeParse(error);
-  return (
-    (named.success && named.data.name === 'TRPCClientError') ||
-    DirectErrorSchema.safeParse(error).success ||
-    ShapedErrorSchema.safeParse(error).success
-  );
+  return namedError(error) === 'TRPCClientError' || hasTrpcErrorEnvelope(error);
 }
 
 /**
@@ -59,24 +47,39 @@ export function readTrpcErrorField(
   error: unknown,
   field: 'code' | 'message' | 'upstreamCode'
 ): string | undefined {
-  const direct = DirectErrorSchema.safeParse(error);
-  if (direct.success && direct.data.data[field] !== undefined) {
-    return direct.data.data[field];
-  }
-  const shaped = ShapedErrorSchema.safeParse(error);
-  if (shaped.success && shaped.data.shape.data[field] !== undefined) {
-    return shaped.data.shape.data[field];
+  const value = StringSchema.safeParse(readTrpcErrorEnvelopeField(error, field));
+  if (value.success) {
+    return value.data;
   }
   if (field === 'code') {
-    const top = TopLevelCodeSchema.safeParse(error);
-    if (top.success) {
-      return top.data.code;
-    }
+    return readTrpcErrorTopLevelCode(error);
   }
   if (field === 'message' && error instanceof Error) {
     return error.message;
   }
   return undefined;
+}
+
+const ErrorMessageSchema = z.looseObject({ message: z.string() });
+
+/**
+ * Whether the failure is tRPC's own answer for a procedure path the server
+ * does not define.
+ *
+ * `@trpc/server` rejects an unknown path with `NOT_FOUND` and the message
+ * `No "query"-procedure on path "…"`; that message is the signal that tells
+ * it apart from every other `NOT_FOUND`, which must keep surfacing. The
+ * message travels on the error itself (or a plain-object carrier), and under
+ * the serialized envelope for a shaped error.
+ */
+export function isMissingQueryProcedureError(error: unknown): boolean {
+  if (readTrpcErrorField(error, 'code') !== 'NOT_FOUND') {
+    return false;
+  }
+  const carrier = ErrorMessageSchema.safeParse(error);
+  const message =
+    readTrpcErrorField(error, 'message') ?? (carrier.success ? carrier.data.message : undefined);
+  return message?.includes('No "query"-procedure') === true;
 }
 
 /**
@@ -127,6 +130,11 @@ function isAuthoredRefusal(code: string | undefined, zodError: unknown): boolean
   return true;
 }
 
+function envelopeDataRecord(value: unknown): Record<string, unknown> | undefined {
+  const parsed = EnvelopeRecordSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /**
  * The sentence a tRPC SERVER answered with, or undefined when this error is not
  * a refusal the application wrote for a person.
@@ -140,20 +148,28 @@ function isAuthoredRefusal(code: string | undefined, zodError: unknown): boolean
  * it yields no sentence either.
  */
 export function readTrpcServerMessage(error: unknown): string | undefined {
-  const direct = DirectErrorSchema.safeParse(error);
-  if (direct.success) {
-    const { code, zodError } = direct.data.data;
-    if (!isAuthoredRefusal(code, zodError)) {
+  const envelope = parseTrpcErrorEnvelope(error);
+  if (!envelope) {
+    return undefined;
+  }
+  const directData = envelopeDataRecord(envelope.data);
+  if (directData !== undefined) {
+    const code = StringSchema.safeParse(directData.code);
+    if (!isAuthoredRefusal(code.success ? code.data : undefined, directData.zodError)) {
       return undefined;
     }
     return error instanceof Error ? error.message : undefined;
   }
-  const shaped = ShapedErrorSchema.safeParse(error);
-  if (shaped.success) {
-    const { code, message, zodError } = shaped.data.shape.data;
-    return isAuthoredRefusal(code, zodError) ? message : undefined;
+  const shapedData = envelopeDataRecord(envelope.shape?.data);
+  if (shapedData === undefined) {
+    return undefined;
   }
-  return undefined;
+  const code = StringSchema.safeParse(shapedData.code);
+  const message = StringSchema.safeParse(shapedData.message);
+  return isAuthoredRefusal(code.success ? code.data : undefined, shapedData.zodError) &&
+    message.success
+    ? message.data
+    : undefined;
 }
 
 const TERMINAL_TRPC_CODES = [
@@ -191,8 +207,34 @@ export function isRetryableTrpcError(error: unknown): boolean {
 /** The user-facing state a tRPC call's failure maps to, shared by the screens. */
 export type TrpcErrorVariant = 'permission' | 'not-found' | 'server' | 'timeout';
 
-/** The deepest `cause` chain walked when looking for the client deadline. */
-const MAX_CAUSE_DEPTH = 5;
+/** The user-facing state a tRPC code alone names; timeout comes from the error itself. */
+export type TrpcErrorCodeVariant = Exclude<TrpcErrorVariant, 'timeout'>;
+
+/** The single-error kinds every tRPC failure classifier derives from. */
+export type TrpcErrorKind = 'timeout' | 'permission' | 'not-found' | 'terminal' | 'retryable';
+
+/** Maps a tRPC code to the kind that code names. */
+function trpcErrorKindForCode(code: string | undefined): Exclude<TrpcErrorKind, 'timeout'> {
+  if (code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
+    return 'permission';
+  }
+  if (code === 'NOT_FOUND') {
+    return 'not-found';
+  }
+  if (isTerminalTrpcCode(code)) {
+    return 'terminal';
+  }
+  return 'retryable';
+}
+
+/** Maps a tRPC code to the screen state that code names. */
+export function trpcErrorVariantForCode(code: string | undefined): TrpcErrorCodeVariant {
+  const kind = trpcErrorKindForCode(code);
+  if (kind === 'permission' || kind === 'not-found') {
+    return kind;
+  }
+  return 'server';
+}
 
 /**
  * Whether the failure is a control-plane request that ran out of time, in
@@ -214,17 +256,19 @@ export function isControlPlaneTimeout(error: unknown): boolean {
   if (readTrpcErrorField(error, 'message') === CONTROL_PLANE_TIMEOUT_MESSAGE) {
     return true;
   }
-  let current = error;
-  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
-    if (isRequestDeadlineError(current)) {
-      return true;
-    }
-    if (current === null || current === undefined) {
-      return false;
-    }
-    current = current instanceof Error ? current.cause : undefined;
+  return isRequestDeadlineError(error);
+}
+
+/**
+ * Classifies one failure from the single shared decision tree: timeout first,
+ * then the permission codes (`FORBIDDEN` and every `UNAUTHORIZED`), the removed
+ * item, other terminal codes, and finally retryable failures.
+ */
+export function trpcErrorKind(error: unknown): TrpcErrorKind {
+  if (isControlPlaneTimeout(error)) {
+    return 'timeout';
   }
-  return false;
+  return trpcErrorKindForCode(readTrpcErrorField(error, 'code'));
 }
 
 /**
@@ -236,62 +280,27 @@ export function isControlPlaneTimeout(error: unknown): boolean {
  * retry is offered for it either (`isTerminalTrpcCode`).
  */
 export function trpcErrorVariant(error: unknown): TrpcErrorVariant {
-  if (isControlPlaneTimeout(error)) {
-    return 'timeout';
-  }
-  const code = readTrpcErrorField(error, 'code');
-  if (code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
-    return 'permission';
-  }
-  if (code === 'NOT_FOUND') {
-    return 'not-found';
+  const kind = trpcErrorKind(error);
+  if (kind === 'timeout' || kind === 'permission' || kind === 'not-found') {
+    return kind;
   }
   return 'server';
 }
 
-type TrpcErrorData = {
-  code?: string;
-  authRequired?: boolean;
-  accountBlocked?: boolean;
-  accountBlockedReason?: AccountBlockedRefusalReason;
-};
-
-const TrpcErrorDataSchema = z.looseObject({
-  code: z.string().optional(),
-  authRequired: z.boolean().optional(),
-  accountBlocked: z.boolean().optional(),
-  // The shared reader drops a value this build does not know, so one unknown
-  // field cannot fail the whole parse and hide a refusal's other fields from
-  // `isAccountBlockedTrpcError` / `isPermissionDeniedError`.
-  accountBlockedReason: z.preprocess(
-    (value: unknown) => accountBlockedRefusalReason(value) ?? undefined,
-    z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional()
-  ),
-});
-const TrpcErrorEnvelopeSchema = z.looseObject({
-  data: z.unknown().optional(),
-  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
-});
-
 /** The serialized tRPC error data, from either the direct or shaped variant. */
-function readTrpcErrorData(error: unknown): TrpcErrorData | undefined {
-  const parsedError = TrpcErrorEnvelopeSchema.safeParse(error);
-  if (!parsedError.success) {
-    return undefined;
-  }
-  const direct = TrpcErrorDataSchema.safeParse(parsedError.data.data);
-  if (direct.success) {
-    return direct.data;
-  }
-  const shaped = TrpcErrorDataSchema.safeParse(parsedError.data.shape?.data);
-  return shaped.success ? shaped.data : undefined;
+function readTrpcErrorData(error: unknown) {
+  return readTrpcErrorEnvelopeData(error);
 }
 
 /**
  * True when the error is a permission loss: a `FORBIDDEN`, or a procedure-level
  * `UNAUTHORIZED` without the context-level `authRequired` flag (which the
  * unauthorized handler signs the user out on). Permission loss must drop the
- * affected cache, not the session.
+ * affected cache, not the session. A blocked-account refusal is a `FORBIDDEN`
+ * and therefore also a permission loss here, so it follows the same cache
+ * cleanup; `isAccountBlockedTrpcError` separately identifies it for surfaces
+ * that explain the block. An organization-scoped denial only refreshes the
+ * shared organizations list; a denial outside an organization does not.
  */
 export function isPermissionDeniedError(error: unknown): boolean {
   const data = readTrpcErrorData(error);
@@ -303,11 +312,13 @@ export function isPermissionDeniedError(error: unknown): boolean {
 
 /**
  * True when the server refused the call because this account is blocked. A
- * blocked account's context-level refusal is a `FORBIDDEN` that is not a
- * permission loss: it stays a refusal while the person is signed in, so the
- * surface that explains it must be told apart from both an ordinary permission
- * denial and the unauthorized handler's sign-out (which keeps
- * `authRequired`). The formatter publishes `accountBlocked: true` and keeps
+ * blocked account's context-level refusal is a `FORBIDDEN` while the person
+ * stays signed in, so the surface that explains it must check this flag before
+ * generic permission-loss handling to tell it apart from an ordinary permission
+ * denial and from the unauthorized handler's sign-out (which keeps
+ * `authRequired`). Because its code is still `FORBIDDEN`,
+ * `isPermissionDeniedError` also returns true and the query client applies the
+ * same cache cleanup. The formatter publishes `accountBlocked: true` and keeps
  * `authRequired` unset; the wire carries no `cause`, so this flag is the one
  * client-readable signal.
  */

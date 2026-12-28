@@ -66,19 +66,23 @@ export function applyVoiceRecognitionResult(
   };
 }
 
+export function isVoiceTranscriptWhitespace(char: string | undefined): boolean {
+  return char === ' ' || char === '\n' || char === '\t' || char === '\r';
+}
+
+export function voiceTranscriptSeparator(baseDraft: string): string {
+  if (baseDraft.length === 0) {
+    return '';
+  }
+  return isVoiceTranscriptWhitespace(baseDraft.at(-1)) ? '' : ' ';
+}
+
 export function appendVoiceTranscript(baseDraft: string, transcript: string): string {
   const trimmedTranscript = transcript.trimStart();
   if (trimmedTranscript.length === 0) {
     return baseDraft;
   }
-  if (baseDraft.length === 0) {
-    return trimmedTranscript;
-  }
-  const lastChar = baseDraft.at(-1);
-  if (lastChar === ' ' || lastChar === '\n' || lastChar === '\t' || lastChar === '\r') {
-    return `${baseDraft}${trimmedTranscript}`;
-  }
-  return `${baseDraft} ${trimmedTranscript}`;
+  return `${baseDraft}${voiceTranscriptSeparator(baseDraft)}${trimmedTranscript}`;
 }
 
 export function classifyVoiceInputPermission(

@@ -3,8 +3,9 @@
 let mockTransportLoads = 0;
 const mockReadSts = jest.fn<Promise<string>, [string]>();
 const mockReadMany = jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>();
-const mockCreateTransportReader = jest.fn((_requiredNames?: ReadonlySet<string>) =>
-  Object.assign(mockReadSts, { readMany: mockReadMany })
+const mockTransportReader = Object.assign(mockReadSts, { readMany: mockReadMany });
+const mockCreateTransportReader = jest.fn(
+  (_requiredNames?: ReadonlySet<string>) => mockTransportReader
 );
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => {
   mockTransportLoads += 1;
@@ -250,7 +251,7 @@ describe('snapshot reads', () => {
 
 describe('lazyStsSecretReader', () => {
   it('shares one load between concurrent first reads', async () => {
-    const load = jest.fn(async () => mockReadSts);
+    const load = jest.fn(async () => mockTransportReader);
     const read = lazyStsSecretReader(load, 1_000);
     await expect(Promise.all([read('A'), read('B')])).resolves.toEqual([DELIVERED, DELIVERED]);
     await read('C');
@@ -260,9 +261,9 @@ describe('lazyStsSecretReader', () => {
   it('forgets a failed load so the next read starts a new one', async () => {
     const failure = new Error('chunk load failed');
     const load = jest
-      .fn<Promise<typeof mockReadSts>, []>()
+      .fn<Promise<typeof mockTransportReader>, []>()
       .mockRejectedValueOnce(failure)
-      .mockResolvedValue(mockReadSts);
+      .mockResolvedValue(mockTransportReader);
     const read = lazyStsSecretReader(load, 1_000);
     await expect(read('A')).rejects.toBe(failure);
     await expect(read('A')).resolves.toBe(DELIVERED);
@@ -272,9 +273,9 @@ describe('lazyStsSecretReader', () => {
   it('fails a load that outlasts its bound and forgets it', async () => {
     jest.useFakeTimers();
     const load = jest
-      .fn<Promise<typeof mockReadSts>, []>()
+      .fn<Promise<typeof mockTransportReader>, []>()
       .mockReturnValueOnce(new Promise(() => undefined))
-      .mockResolvedValue(mockReadSts);
+      .mockResolvedValue(mockTransportReader);
     const read = lazyStsSecretReader(load, 1_000);
     const first = read('A').catch((error: unknown) => error);
     await jest.advanceTimersByTimeAsync(999);

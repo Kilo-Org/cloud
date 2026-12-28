@@ -17,6 +17,7 @@ import {
 import { fenceDirectoryOperations } from './worktree-operations';
 import { directoryForSession, forgetAttachedRoot } from './session-directories';
 import { sessionChildSchema, type SessionChild } from './session-child-schema';
+import { invalidateChangesRemoteRefreshCache } from './worktree-git-operations';
 
 type CleanupSession = SessionChild;
 
@@ -101,9 +102,9 @@ export function createWorktreeKiloCleanupClient(server: KiloServer): WorktreeKil
     },
     async closeTerminals(directory) {
       const ptys = requireData(await client.pty.list({ directory }, options()));
-      for (const pty of ptys) {
+      await cleanupInBatches(ptys, async pty => {
         requireTrue(await client.pty.remove({ ptyID: pty.id, directory }, options()));
-      }
+      });
       if (requireData(await client.pty.list({ directory }, options())).length > 0) {
         throw new Error('Kilo terminal cleanup was not confirmed');
       }
@@ -218,12 +219,127 @@ function cleanupTiming(initialStage: CleanupStage) {
   };
 }
 
-export async function prepareWorktreeDeletion(
-  raw: unknown,
+type SessionOwners = Array<{ client: WorktreeKiloCleanupClient; session: CleanupSession }>;
+
+type WorktreeCleanupManifest = {
+  sessionIds: string[];
+  ownersBySession: Map<string, SessionOwners>;
+  childrenByParent: Map<string, Set<string>>;
+};
+
+async function discoverWorktreeSessions(
+  input: WorktreeDeletePayload,
+  deps: WorktreeCleanupDeps,
+  timing: ReturnType<typeof cleanupTiming>,
+  setSessionCount: (count: number) => void
+): Promise<WorktreeCleanupManifest> {
+  validateWorktreeDirectory(input);
+  invalidateChangesRemoteRefreshCache(input.directory);
+  timing.setStage('deletion_fence');
+  await fenceDirectoryOperations(input.directory);
+  // Fence completion does not stop a capture that already entered its refresh;
+  // evict anything cached while draining so no entry survives deletion.
+  invalidateChangesRemoteRefreshCache(input.directory);
+  timing.setStage('directory_validation');
+  await (deps.assertDirectory ?? assertNoSymlinks)(input.directory);
+  const clients = uniqueClients(deps.clients);
+  timing.setStage('manifest_discovery');
+  const discovered = new Set([
+    ...input.sessionIds,
+    ...(await awaitCleanup(clients.map(client => client.listSessionIds(input.directory)))).flat(),
+  ]);
+  setSessionCount(discovered.size);
+  const ownersBySession = new Map<string, SessionOwners>();
+  const childrenByParent = new Map<string, Set<string>>();
+  let frontier = [...discovered];
+  while (frontier.length > 0) {
+    const nextFrontier: string[] = [];
+    for (let offset = 0; offset < frontier.length; offset += 8) {
+      const batch = frontier.slice(offset, offset + 8);
+      timing.setStage('manifest_discovery');
+      for (const sessionId of batch) {
+        const rememberedDirectory = directoryForSession(sessionId);
+        if (rememberedDirectory && rememberedDirectory !== input.directory)
+          throw new Error('Worktree session directory conflict');
+      }
+      const batchOwners = await awaitCleanup(
+        batch.map(sessionId => ownersForSession(clients, input.directory, sessionId))
+      );
+      for (let index = 0; index < batch.length; index++) {
+        const sessionId = batch[index];
+        const owners = batchOwners[index];
+        if (owners.some(({ session }) => session.directory !== input.directory))
+          throw new Error('Worktree session directory conflict');
+        ownersBySession.set(sessionId, owners);
+      }
+      timing.setStage('session_abort');
+      await awaitCleanup(
+        batch.flatMap(sessionId =>
+          (ownersBySession.get(sessionId) ?? []).map(({ client }) =>
+            client.abortSession(input.directory, sessionId)
+          )
+        )
+      );
+      timing.setStage('manifest_discovery');
+      const childResults = await awaitCleanup(
+        batch.flatMap(sessionId =>
+          (ownersBySession.get(sessionId) ?? []).map(async ({ client }) => ({
+            parentId: sessionId,
+            children: await client.children(input.directory, sessionId),
+          }))
+        )
+      );
+      for (const { parentId, children } of childResults) {
+        let edges = childrenByParent.get(parentId);
+        if (!edges) {
+          edges = new Set();
+          childrenByParent.set(parentId, edges);
+        }
+        for (const child of children) {
+          if (child.directory !== input.directory)
+            throw new Error('Worktree child directory conflict');
+          edges.add(child.id);
+          if (!discovered.has(child.id)) {
+            discovered.add(child.id);
+            nextFrontier.push(child.id);
+            setSessionCount(discovered.size);
+          }
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+  timing.setStage('manifest_discovery');
+  return { sessionIds: [...discovered], ownersBySession, childrenByParent };
+}
+
+function deletionWaves(
+  sessionIds: readonly string[],
+  childrenByParent: ReadonlyMap<string, ReadonlySet<string>>
+): string[][] {
+  const remaining = new Set(sessionIds);
+  const waves: string[][] = [];
+  while (remaining.size > 0) {
+    const ready = [...remaining].filter(sessionId => {
+      const children = childrenByParent.get(sessionId);
+      if (!children) return true;
+      for (const childId of children) {
+        if (childId !== sessionId && remaining.has(childId)) return false;
+      }
+      return true;
+    });
+    const wave = ready.length > 0 ? ready : [...remaining];
+    for (const sessionId of wave) remaining.delete(sessionId);
+    waves.push(wave);
+  }
+  return waves;
+}
+
+async function prepareWorktreeDeletionManifest(
+  input: WorktreeDeletePayload,
   deps: WorktreeCleanupDeps
-): Promise<string[]> {
+): Promise<WorktreeCleanupManifest> {
   const startedAt = Date.now();
-  const input = worktreeDeletePayloadSchema.parse(raw);
   const timing = cleanupTiming('directory_validation');
   let sessionCount = input.sessionIds.length;
   const diagnostic = (phase: 'completed' | 'failed'): void => {
@@ -240,48 +356,24 @@ export async function prepareWorktreeDeletion(
     });
   };
   try {
-    validateWorktreeDirectory(input);
-    timing.setStage('deletion_fence');
-    await fenceDirectoryOperations(input.directory);
-    timing.setStage('directory_validation');
-    await (deps.assertDirectory ?? assertNoSymlinks)(input.directory);
-    const clients = uniqueClients(deps.clients);
-    timing.setStage('manifest_discovery');
-    const sessionIds = new Set([
-      ...input.sessionIds,
-      ...(await Promise.all(clients.map(client => client.listSessionIds(input.directory)))).flat(),
-    ]);
-    sessionCount = sessionIds.size;
-    for (const sessionId of sessionIds) {
-      timing.setStage('manifest_discovery');
-      const rememberedDirectory = directoryForSession(sessionId);
-      if (rememberedDirectory && rememberedDirectory !== input.directory)
-        throw new Error('Worktree session directory conflict');
-      const owners = await ownersForSession(clients, input.directory, sessionId);
-      if (owners.some(({ session }) => session.directory !== input.directory))
-        throw new Error('Worktree session directory conflict');
-      if (owners.length === 0) continue;
-      timing.setStage('session_abort');
-      await Promise.all(
-        owners.map(({ client }) => client.abortSession(input.directory, sessionId))
-      );
-      timing.setStage('manifest_discovery');
-      for (const { client } of owners) {
-        for (const child of await client.children(input.directory, sessionId)) {
-          if (child.directory !== input.directory)
-            throw new Error('Worktree child directory conflict');
-          sessionIds.add(child.id);
-          sessionCount = sessionIds.size;
-        }
-      }
-    }
-    timing.setStage('manifest_discovery');
+    const manifest = await discoverWorktreeSessions(input, deps, timing, count => {
+      sessionCount = count;
+    });
     diagnostic('completed');
-    return [...sessionIds];
+    return manifest;
   } catch (error) {
     diagnostic('failed');
     throw error;
   }
+}
+
+export async function prepareWorktreeDeletion(
+  raw: unknown,
+  deps: WorktreeCleanupDeps
+): Promise<string[]> {
+  const input = worktreeDeletePayloadSchema.parse(raw);
+  const manifest = await prepareWorktreeDeletionManifest(input, deps);
+  return manifest.sessionIds;
 }
 
 export async function deleteWorktree(
@@ -306,7 +398,8 @@ export async function deleteWorktree(
     });
   };
   try {
-    const sessionIds = await prepareWorktreeDeletion(input, deps);
+    const manifest = await prepareWorktreeDeletionManifest(input, deps);
+    const sessionIds = manifest.sessionIds;
     sessionCount = sessionIds.length;
     const journaled = new Set(input.sessionIds);
     if (sessionIds.some(id => !journaled.has(id))) {
@@ -314,47 +407,44 @@ export async function deleteWorktree(
       throw new Error('Worktree cleanup manifest changed');
     }
     const clients = uniqueClients(deps.clients);
-    const ownersBySession = new Map<
-      string,
-      Array<{ client: WorktreeKiloCleanupClient; session: CleanupSession }>
-    >();
-    await cleanupInBatches(sessionIds, async sessionId => {
-      const owners = await ownersForSession(clients, input.directory, sessionId);
-      if (owners.some(({ session }) => session.directory !== input.directory))
-        throw new Error('Worktree session directory conflict');
-      ownersBySession.set(sessionId, owners);
-    });
+    const ownersBySession = manifest.ownersBySession;
     timing.setStage('process_cleanup');
     await cleanupInBatches(sessionIds, async sessionId => {
       const owners = ownersBySession.get(sessionId) ?? [];
       await awaitCleanup(
-        owners.map(async ({ client }) => client.stopSessionProcesses(input.directory, sessionId))
+        owners.map(({ client }) => client.stopSessionProcesses(input.directory, sessionId))
       );
     });
     timing.setStage('terminal_cleanup');
     await deps.detachTerminals?.(input.directory);
-    for (const client of clients) {
-      timing.setStage('terminal_cleanup');
-      await client.closeTerminals(input.directory);
-      timing.setStage('session_delete');
-      for (const sessionId of [...sessionIds].reverse()) {
+    await awaitCleanup(clients.map(client => client.closeTerminals(input.directory)));
+    timing.setStage('session_delete');
+    for (const wave of deletionWaves(sessionIds, manifest.childrenByParent)) {
+      await cleanupInBatches(wave, async sessionId => {
         const owners = ownersBySession.get(sessionId) ?? [];
-        if (!owners.some(owner => owner.client === client)) continue;
-        await client.deleteSession(input.directory, sessionId);
-      }
+        await awaitCleanup(
+          owners.map(({ client }) => client.deleteSession(input.directory, sessionId))
+        );
+      });
     }
     timing.setStage('session_delete_confirmation');
-    for (const [sessionId, owners] of ownersBySession) {
-      for (const { client } of owners) {
-        if (!(await client.getSession(input.directory, sessionId))) continue;
+    const confirmations = sessionIds.flatMap(sessionId =>
+      (ownersBySession.get(sessionId) ?? []).map(({ client }) => ({ client, sessionId }))
+    );
+    for (let offset = 0; offset < confirmations.length; offset += 8) {
+      const batch = confirmations.slice(offset, offset + 8);
+      const remaining = await awaitCleanup(
+        batch.map(async ({ client, sessionId }) => ({
+          session: await client.getSession(input.directory, sessionId),
+        }))
+      );
+      if (remaining.some(({ session }) => session)) {
         timing.setStage('session_delete_unconfirmed');
         throw new Error('Kilo session deletion was not confirmed');
       }
     }
     timing.setStage('directory_dispose');
-    for (const client of clients) {
-      await client.disposeDirectory(input.directory);
-    }
+    await awaitCleanup(clients.map(client => client.disposeDirectory(input.directory)));
     timing.setStage('runtime_retirement');
     await deps.retireDirectory?.(input.directory);
     timing.setStage('directory_validation');

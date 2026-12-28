@@ -1,5 +1,6 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
-import { BuiltinAgentSettingsSchema } from '@kilocode/cloud-agent-profile';
+import type * as EnvironmentSecretReadsModule from '../../environment-secret-reads.js';
+import type * as OrganizationAdmission from '../../session/organization-admission.js';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
@@ -12,33 +13,42 @@ import type { TRPCContext } from '../../types.js';
 const {
   db,
   mergeProfileConfigurationMock,
-  getBuiltinAgentSettingsMock,
-  getModelContextLimitsMock,
-  getWebSearchPreferenceMock,
+  mergeExplicitProfileConfigurationMock,
+  getCloudAgentUserSettingsMock,
   loadEnvironmentForSessionMock,
+  loadHostedEnvironmentForSessionMock,
   loadSetupRunForSessionMock,
   assertKiloModelAvailableMock,
   assertRepositoryAccessMock,
   assertEnvironmentRepositoriesAccessMock,
   assertOrganizationMembershipMock,
+  assertOrganizationAutomationAdmittedMock,
   parentSpawnContextMock,
   parentMetadataMock,
   balanceMock,
+  recordEnvironmentSecretReadMock,
 } = vi.hoisted(() => ({
   db: { mockedDb: true },
   mergeProfileConfigurationMock: vi.fn(),
-  getBuiltinAgentSettingsMock: vi.fn(),
-  getModelContextLimitsMock: vi.fn(),
-  getWebSearchPreferenceMock: vi.fn(async () => 'default'),
+  mergeExplicitProfileConfigurationMock: vi.fn(),
+  getCloudAgentUserSettingsMock: vi.fn(async () => ({
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+  })),
   loadEnvironmentForSessionMock: vi.fn(),
+  loadHostedEnvironmentForSessionMock: vi.fn(),
   loadSetupRunForSessionMock: vi.fn(),
   assertKiloModelAvailableMock: vi.fn(),
   assertRepositoryAccessMock: vi.fn(),
   assertEnvironmentRepositoriesAccessMock: vi.fn(),
   assertOrganizationMembershipMock: vi.fn(),
+  assertOrganizationAutomationAdmittedMock: vi.fn(),
   parentSpawnContextMock: vi.fn(),
   parentMetadataMock: vi.fn(),
   balanceMock: vi.fn(),
+  recordEnvironmentSecretReadMock: vi.fn(),
 }));
 
 vi.mock('@kilocode/cloud-agent-profile', async importActual => {
@@ -46,10 +56,10 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   return {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
-    getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
-    getModelContextLimits: getModelContextLimitsMock,
-    getWebSearchPreference: getWebSearchPreferenceMock,
+    mergeExplicitProfileConfiguration: mergeExplicitProfileConfigurationMock,
+    getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
+    loadHostedEnvironmentForSession: loadHostedEnvironmentForSessionMock,
     loadSetupRunForSession: loadSetupRunForSessionMock,
   };
 });
@@ -70,6 +80,14 @@ vi.mock('../../session/validate-repository-access.js', () => ({
 vi.mock('./organization-membership.js', () => ({
   assertOrganizationMembership: assertOrganizationMembershipMock,
 }));
+
+vi.mock('../../session/organization-admission.js', async importActual => {
+  const actual = await importActual<typeof OrganizationAdmission>();
+  return {
+    ...actual,
+    assertOrganizationAutomationAdmitted: assertOrganizationAutomationAdmittedMock,
+  };
+});
 
 // The workspace records its policy from the chat that created it; the fake
 // derives it from that chat's metadata through the production helper.
@@ -92,6 +110,10 @@ vi.mock('../../control-plane/workspace/workspace-stub.js', async () => {
   };
 });
 vi.mock('../../balance-validation.js', () => ({ validateBalanceOnly: balanceMock }));
+vi.mock('../../environment-secret-reads.js', async importOriginal => ({
+  ...(await importOriginal<typeof EnvironmentSecretReadsModule>()),
+  recordEnvironmentSecretRead: recordEnvironmentSecretReadMock,
+}));
 
 import {
   preflightSessionCreation,
@@ -147,12 +169,23 @@ function request(overrides: Partial<SessionCreateRequest> = {}): SessionCreateRe
   };
 }
 
+function userSettings(overrides: Record<string, unknown> = {}) {
+  return {
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+    ...overrides,
+  };
+}
+
 describe('session creation preflight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    mergeExplicitProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     loadSetupRunForSessionMock.mockResolvedValue(null);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
@@ -165,6 +198,57 @@ describe('session creation preflight', () => {
     });
     parentMetadataMock.mockResolvedValue(parentMetadata());
     balanceMock.mockResolvedValue({ success: true });
+  });
+
+  it('checks organization access for an automation caller and not for an interactive create', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'kilo-code-review-worker' },
+      'prepareSession'
+    );
+
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(db, context.userId, 'org-1');
+    expect(assertOrganizationAutomationAdmittedMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        origin: 'code-review',
+        procedure: 'prepareSession',
+      })
+    );
+
+    assertOrganizationAutomationAdmittedMock.mockClear();
+
+    // The web app admits its interactive creates under the `web` STS workload;
+    // that caller keeps its existing path on the same route the organization UI uses.
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'web' },
+      'prepareSession'
+    );
+
+    expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();
+  });
+
+  it('stops an automation create before registration when the organization is access-blocked', async () => {
+    const creation = request({ options: { kilocodeOrganizationId: 'org-1' } });
+    assertOrganizationAutomationAdmittedMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization trial has expired.' })
+    );
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        { ...context, internalServiceWorkload: 'cloudflare-webhook-agent-ingest' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization trial has expired.',
+    });
   });
 
   it('checks current parent authority and billing using trusted runtime credentials, not the scoped bearer', async () => {
@@ -252,7 +336,6 @@ describe('session creation preflight', () => {
       env: {
         ...context.env,
         INTERNAL_API_SECRET: 'fixture-internal-secret',
-        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
       },
       authToken: jwt.sign({ aud: 'cloud-agent-next' }, 'fixture'),
@@ -464,6 +547,7 @@ describe('session creation preflight', () => {
         profileId: '123e4567-e89b-12d3-a456-426614174011',
         owner: { type: 'organization', id: organizationId },
         userId: 'user-123',
+        includePersonalDefault: true,
         repoFullName: 'acme/repo',
         platform: 'github',
       })
@@ -471,6 +555,7 @@ describe('session creation preflight', () => {
     expect(endpointValidator).toHaveBeenCalledWith(resolved);
     expect(resolved).toEqual({
       ...input,
+      finalization: { autoCommit: true, autoBranch: true },
       profile: {
         ...input.profile,
         resolved: {
@@ -555,7 +640,7 @@ describe('session creation preflight', () => {
     }
   );
 
-  it('resolves an explicit profile for a non-approved origin', async () => {
+  it('resolves an explicit profile for a non-approved origin with the explicit merge', async () => {
     await preflightSessionCreation(
       request({
         profile: { id: '123e4567-e89b-12d3-a456-426614174011' },
@@ -565,7 +650,8 @@ describe('session creation preflight', () => {
       'prepareSession'
     );
 
-    expect(mergeProfileConfigurationMock).toHaveBeenCalledOnce();
+    expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledOnce();
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
   });
 
   it('accepts a built-in mode without resolved runtime agents', async () => {
@@ -649,6 +735,35 @@ describe('session creation preflight', () => {
     }
   );
 
+  it.each(['webhook', 'scheduled'])(
+    'rejects a delegated prepareSession custom mode from a %s parent workspace',
+    async createdOnPlatform => {
+      parentSpawnContextMock.mockResolvedValueOnce({
+        token: 'trusted-parent-model-token',
+        createdOnPlatform,
+      });
+      const authority = {
+        version: 1 as const,
+        ownerId: context.userId,
+        parentSessionId: PARENT_SESSION_ID,
+        organizationId: null,
+        authorizationId: '12345678-1234-4234-8234-123456789abc',
+        expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+      };
+
+      await expect(
+        preflightSessionCreation(
+          request({
+            parentCloudAgentSessionId: PARENT_SESSION_ID,
+            agent: { mode: 'missing-agent', model: 'kilo/test-model' },
+          }),
+          { ...context, cloudAgentAuthority: authority },
+          'prepareSession'
+        )
+      ).rejects.toThrow('does not match any runtimeAgents');
+    }
+  );
+
   it.each([
     {
       name: 'command',
@@ -689,6 +804,20 @@ describe('session creation preflight', () => {
     expect(assertKiloModelAvailableMock).toHaveBeenCalledOnce();
   });
 
+  it('preserves inline envVars for a Security Agent session without a profile', async () => {
+    const resolved = await preflightSessionCreation(
+      request({
+        options: { createdOnPlatform: 'security-agent' },
+        profile: { overrides: { envVars: { GIT_LFS_SKIP_SMUDGE: '1' } } },
+      }),
+      context,
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+    expect(resolved.profile?.resolved?.envVars).toEqual({ GIT_LFS_SKIP_SMUDGE: '1' });
+  });
+
   describe('repository environment resolution', () => {
     const environmentId = '123e4567-e89b-12d3-a456-426614174099';
     const githubRepository = { type: 'github' as const, repo: 'acme/repo' };
@@ -724,6 +853,150 @@ describe('session creation preflight', () => {
       expect(resolved.profile?.resolved?.environmentSetupCommandCount).toBe(1);
       expect(resolved.environment).toEqual(environmentLoad({}, environmentId).reference);
       expect(resolved.environmentSandboxAllocation).toBe('cloudflare-containers-standard-4');
+    });
+
+    it('uses explicit profile resolution for a hosted environment on an explicit-profile-only origin', async () => {
+      const layer = { envVars: { FROM_ENV: 'env' }, setupCommands: ['env-command'] };
+      loadHostedEnvironmentForSessionMock.mockResolvedValueOnce({
+        status: 'match',
+        environment: environmentLoad(layer, environmentId),
+      });
+      mergeExplicitProfileConfigurationMock.mockResolvedValueOnce({
+        envVars: { FROM_ENV: 'env' },
+        setupCommands: ['env-command'],
+        environmentSetupCommandCount: 1,
+      });
+
+      const resolved = await preflightSessionCreation(
+        request({
+          repository: githubRepository,
+          requestedEnvironment: { id: environmentId, configurationRevision: 4 },
+          options: { createdOnPlatform: 'agent-manager' },
+        }),
+        context,
+        'createHostedWorkspace',
+        undefined,
+        { hostedEnvironmentSelection: true }
+      );
+
+      expect(loadEnvironmentForSessionMock).not.toHaveBeenCalled();
+      expect(loadHostedEnvironmentForSessionMock).toHaveBeenCalledWith(db, {
+        owner: { type: 'user', id: 'user-123' },
+        repository: { platform: 'github', repoFullName: 'acme/repo' },
+        environmentId,
+      });
+      expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ environment: layer, profileId: undefined })
+      );
+      expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+      expect(resolved.profile?.resolved?.setupCommands).toEqual(['env-command']);
+      expect(resolved.profile?.resolved?.environmentSetupCommandCount).toBe(1);
+      expect(resolved.environment).toEqual(environmentLoad({}, environmentId).reference);
+    });
+
+    it('refuses a start whose AWS reference was cleaned up after it was read', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      loadEnvironmentForSessionMock
+        .mockResolvedValueOnce({
+          status: 'match',
+          environment: environmentLoad(awsLayer, environmentId),
+        })
+        // The cleanup deleted the environment between the first read and the marker commit.
+        .mockResolvedValueOnce({ status: 'requested-not-found' });
+
+      await expect(
+        preflightSessionCreation(
+          request({ repository: githubRepository, options: webOptions }),
+          context,
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
+        context.env,
+        { type: 'user', id: 'user-123' },
+        environmentId
+      );
+    });
+
+    it('refuses a start when the AWS protection marker cannot be recorded', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      loadEnvironmentForSessionMock.mockResolvedValueOnce({
+        status: 'match',
+        environment: environmentLoad(awsLayer, environmentId),
+      });
+      recordEnvironmentSecretReadMock.mockRejectedValueOnce(new Error('database unavailable'));
+
+      await expect(
+        preflightSessionCreation(
+          request({ repository: githubRepository, options: webOptions }),
+          context,
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(loadEnvironmentForSessionMock).toHaveBeenCalledOnce();
+    });
+
+    it('accepts a start whose AWS reference is unchanged after the marker', async () => {
+      const awsLayer = {
+        networkSecrets: {
+          TOKEN: {
+            allowedHosts: ['example.com'],
+            locations: ['header'],
+            aws: {
+              installation: '123e4567-e89b-12d3-a456-426614174000',
+              parameter:
+                '/kilo/123e4567-e89b-12d3-a456-426614174000/secrets/123e4567-e89b-12d3-a456-426614174001',
+              version: 1,
+            },
+          },
+        },
+      };
+      const load = {
+        status: 'match' as const,
+        environment: environmentLoad(awsLayer, environmentId),
+      };
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(load).mockResolvedValueOnce(load);
+
+      const resolved = await preflightSessionCreation(
+        request({ repository: githubRepository, options: webOptions }),
+        context,
+        'prepareSession'
+      );
+
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
+        context.env,
+        { type: 'user', id: 'user-123' },
+        environmentId
+      );
+      expect(loadEnvironmentForSessionMock).toHaveBeenCalledTimes(2);
+      expect(resolved.environment?.environmentId).toBe(environmentId);
     });
 
     it('carries an explicit zero environment setup boundary', async () => {
@@ -782,10 +1055,11 @@ describe('session creation preflight', () => {
         );
 
         expect(loadEnvironmentForSessionMock).not.toHaveBeenCalled();
-        expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+        expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledWith(
           db,
           expect.objectContaining({ environment: undefined })
         );
+        expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
         expect(resolved.environment).toBeUndefined();
       }
     );
@@ -1406,8 +1680,8 @@ describe('user built-in agent overrides', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
@@ -1421,10 +1695,14 @@ describe('user built-in agent overrides', () => {
   });
 
   it('injects the user overrides into a web session profile resolution', async () => {
-    getBuiltinAgentSettingsMock.mockResolvedValue({
-      explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
-      plan: { disable: true },
-    });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({
+        builtinAgents: {
+          explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
+          plan: { disable: true },
+        },
+      })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
@@ -1432,7 +1710,8 @@ describe('user built-in agent overrides', () => {
       'prepareSession'
     );
 
-    expect(getBuiltinAgentSettingsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.profile?.resolved?.builtinAgents).toEqual({
       explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
       plan: { disable: true },
@@ -1440,9 +1719,13 @@ describe('user built-in agent overrides', () => {
   });
 
   it('injects the user overrides even when the origin skips default profile resolution', async () => {
-    getBuiltinAgentSettingsMock.mockResolvedValue({
-      compaction: { model: 'kilo/anthropic/claude-haiku-4.5' },
-    });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({
+        builtinAgents: {
+          compaction: { model: 'kilo/anthropic/claude-haiku-4.5' },
+        },
+      })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
@@ -1459,7 +1742,7 @@ describe('user built-in agent overrides', () => {
   it.each(['cloud-agent-web', 'code-review'])(
     'uses defaults when the preference read fails for %s',
     async createdOnPlatform => {
-      getBuiltinAgentSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
+      getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
       const childLogger = logger.withFields({});
       const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
       const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
@@ -1479,10 +1762,8 @@ describe('user built-in agent overrides', () => {
     }
   );
 
-  it('uses defaults when stored preferences fail schema validation', async () => {
-    getBuiltinAgentSettingsMock.mockImplementationOnce(async () =>
-      BuiltinAgentSettingsSchema.parse({ futureAgent: { model: 'future/model' } })
-    );
+  it('uses defaults when no valid builtin agent overrides remain', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(userSettings());
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
@@ -1502,8 +1783,8 @@ describe('user model context limits', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
@@ -1517,7 +1798,9 @@ describe('user model context limits', () => {
   });
 
   it('injects the user caps into a web session profile resolution', async () => {
-    getModelContextLimitsMock.mockResolvedValue({ 'openai/gpt-6.1-sol': 300_000 });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({ modelContextLimits: { 'openai/gpt-6.1-sol': 300_000 } })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
@@ -1525,25 +1808,30 @@ describe('user model context limits', () => {
       'prepareSession'
     );
 
-    expect(getModelContextLimitsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.profile?.resolved?.modelContextLimits).toEqual({
       'openai/gpt-6.1-sol': 300_000,
     });
   });
 
   it('carries the saved web search opt-out into personal workspace creation', async () => {
-    getWebSearchPreferenceMock.mockResolvedValueOnce('off');
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ webSearchPreference: 'off' })
+    );
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
       context,
       'prepareSession'
     );
-    expect(getWebSearchPreferenceMock).toHaveBeenCalledWith(db, context.userId);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.profile?.resolved?.webSearchDisabled).toBe(true);
   });
 
   it('carries an explicit web search provider into personal workspace creation', async () => {
-    getWebSearchPreferenceMock.mockResolvedValueOnce('parallel');
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ webSearchPreference: 'parallel' })
+    );
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
       context,
@@ -1553,7 +1841,10 @@ describe('user model context limits', () => {
     expect(resolved.profile?.resolved?.webSearchDisabled).toBeUndefined();
   });
 
-  it('does not read the personal web search setting for organization workspaces', async () => {
+  it('ignores the personal web search setting for organization workspaces', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ webSearchPreference: 'off' })
+    );
     const resolved = await preflightSessionCreation(
       request({
         options: {
@@ -1564,12 +1855,12 @@ describe('user model context limits', () => {
       context,
       'prepareSession'
     );
-    expect(getWebSearchPreferenceMock).not.toHaveBeenCalled();
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
     expect(resolved.profile?.resolved?.webSearchDisabled).toBeUndefined();
   });
 
   it('uses the web search default when the preference read fails', async () => {
-    getWebSearchPreferenceMock.mockRejectedValueOnce(new Error('database unavailable'));
+    getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
     const childLogger = logger.withFields({});
     const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
     const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
@@ -1587,7 +1878,9 @@ describe('user model context limits', () => {
   });
 
   it('injects the user caps even when the origin skips default profile resolution', async () => {
-    getModelContextLimitsMock.mockResolvedValue({ 'openai/gpt-6.1-sol': 300_000 });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({ modelContextLimits: { 'openai/gpt-6.1-sol': 300_000 } })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
@@ -1602,7 +1895,7 @@ describe('user model context limits', () => {
   });
 
   it('uses defaults when the preference read fails', async () => {
-    getModelContextLimitsMock.mockRejectedValueOnce(new Error('database unavailable'));
+    getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
     const childLogger = logger.withFields({});
     const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
     const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
@@ -1621,6 +1914,213 @@ describe('user model context limits', () => {
   });
 });
 
+describe('user automatic git settings', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('applies the saved defaults to a web session with no explicit choice', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: false, autoBranch: true } })
+    );
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(resolved.finalization).toEqual({
+      autoCommit: false,
+      autoBranch: true,
+    });
+  });
+
+  it('keeps an explicit per-session choice over the saved defaults', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: false, autoBranch: true } })
+    );
+
+    const resolved = await preflightSessionCreation(
+      request({
+        options: { createdOnPlatform: 'cloud-agent-web' },
+        finalization: { autoCommit: true, autoBranch: false },
+      }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.finalization).toEqual({
+      autoCommit: true,
+      autoBranch: false,
+    });
+  });
+
+  const orgId = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+  it.each([
+    ['hosted CLI organization tenant', { hostedTenant: { organizationId: orgId } }],
+    ['legacy organization-bound token', { legacyTokenOrganizationId: orgId }],
+    ['UTS organization token', { utsSessionReaderOrganizationId: orgId }],
+  ])('does not apply personal defaults for a %s', async (_name, credentialContext) => {
+    await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'cloud-agent-web',
+          kilocodeOrganizationId: orgId,
+        },
+      }),
+      { ...context, ...credentialContext },
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        owner: { type: 'organization', id: orgId },
+        userId: 'user-123',
+        includePersonalDefault: false,
+      })
+    );
+  });
+
+  it('does not apply personal defaults for an organization-bound bot work grant', async () => {
+    await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'slack',
+          kilocodeOrganizationId: orgId,
+        },
+      }),
+      {
+        ...context,
+        botWorkGrant: {
+          binding: {
+            grantId: '11111111-1111-4111-8111-111111111111',
+            subject: 'user-123',
+            target: 'installation:22222222-2222-4222-8222-222222222222',
+            organizationId: orgId,
+            purpose: 'slack-bot',
+          },
+          platform: 'slack',
+          token: 'bot-token',
+        },
+      },
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        owner: { type: 'organization', id: orgId },
+        userId: 'user-123',
+        includePersonalDefault: false,
+      })
+    );
+  });
+
+  it('still applies personal defaults for a personal bot work grant', async () => {
+    await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'slack',
+        },
+      }),
+      {
+        ...context,
+        botWorkGrant: {
+          binding: {
+            grantId: '11111111-1111-4111-8111-111111111111',
+            subject: 'user-123',
+            target: 'installation:22222222-2222-4222-8222-222222222222',
+            organizationId: null,
+            purpose: 'slack-bot',
+          },
+          platform: 'slack',
+          token: 'bot-token',
+        },
+      },
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        owner: { type: 'user', id: 'user-123' },
+        includePersonalDefault: true,
+      })
+    );
+  });
+
+  it('does not apply personal defaults to an automation origin', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: false, autoBranch: false } })
+    );
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'code-review' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
+    expect(resolved.finalization).toBeUndefined();
+  });
+
+  it('applies the personal defaults to an organization session', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: true, autoBranch: true } })
+    );
+
+    const resolved = await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'cloud-agent-web',
+          kilocodeOrganizationId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+        },
+      }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.finalization).toEqual({
+      autoCommit: true,
+      autoBranch: true,
+    });
+  });
+
+  it('keeps publication off when the preference read fails', async () => {
+    getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
+    const childLogger = logger.withFields({});
+    const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.finalization).toEqual({
+      autoCommit: false,
+      autoBranch: true,
+    });
+    expect(withFields).toHaveBeenCalledWith({
+      event: 'cloud_agent_auto_git_preferences_read_failed',
+      userId: context.userId,
+      errorClass: 'Error',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'Unable to load automatic git preferences; keeping publication off'
+    );
+  });
+});
+
 describe('environment setup sessions', () => {
   const draftEnvironmentId = '123e4567-e89b-12d3-a456-426614174088';
   const otherEnvironmentId = '123e4567-e89b-12d3-a456-426614174077';
@@ -1631,6 +2131,7 @@ describe('environment setup sessions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     loadSetupRunForSessionMock.mockResolvedValue(null);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
@@ -2089,8 +2590,8 @@ describe('scoped child network policy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     loadSetupRunForSessionMock.mockResolvedValue(null);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
@@ -2297,6 +2798,42 @@ describe('preflight continuation mode resolution', () => {
     expect(resolveContinuationMode(creation.agent.mode, resolved.profile?.resolved ?? {})).toEqual({
       mode: 'code',
       modeFallback: true,
+    });
+  });
+
+  it('rejects a legacy RSA override when KMS_GCP is bound and accepts it when unbound', async () => {
+    const legacyEnvelope = {
+      encryptedData: 'AAAA',
+      encryptedDEK: 'BBBB',
+      algorithm: 'rsa-aes-256-gcm' as const,
+      version: 1 as const,
+    };
+    const creation = request({
+      profile: {
+        overrides: {
+          encryptedSecrets: { LEGACY_SECRET: legacyEnvelope },
+        },
+      },
+    });
+
+    await expect(
+      preflightSessionCreation(creation, context, 'startSession')
+    ).resolves.toMatchObject({
+      profile: { resolved: { encryptedSecrets: { LEGACY_SECRET: legacyEnvelope } } },
+    });
+
+    const kmsContext = {
+      ...context,
+      env: {
+        ...context.env,
+        KMS_GCP: { fetch: vi.fn() } as unknown as TRPCContext['env']['KMS_GCP'],
+      },
+    };
+    await expect(
+      preflightSessionCreation(creation, kmsContext, 'startSession')
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Legacy RSA credential envelopes are not accepted for new sessions',
     });
   });
 });

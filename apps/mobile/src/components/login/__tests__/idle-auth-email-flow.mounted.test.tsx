@@ -93,7 +93,16 @@ vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'Activ
 vi.mock('@/components/login/email-otp-form', () => ({ EmailOtpForm: 'EmailOtpForm' }));
 vi.mock('@/components/login/apple-logo', () => ({ AppleLogo: 'AppleLogo' }));
 vi.mock('@/components/login/google-logo', () => ({ GoogleLogo: 'GoogleLogo' }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Mail: 'Mail' }));
+vi.mock('@/components/ui/icons', () => ({
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  ChevronLeft: 'ChevronLeft',
+  ChevronRight: 'ChevronRight',
+  KeyRound: 'KeyRound',
+  LogOut: 'LogOut',
+  Logs: 'Logs',
+  Mail: 'Mail',
+}));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#14130f', mutedForeground: '#6f6a61' }),
 }));
@@ -272,13 +281,13 @@ describe('IdleAuth email sign-in', () => {
     });
   });
 
-  it('names the browser sign-in page when codes are stopped for the address', async () => {
+  it('offers the emailed link when codes are stopped for the address', async () => {
     adapters.startEmail.mockResolvedValueOnce({ withCode: false });
     const { renderer } = await mount();
 
     await submit(renderer, 'stopped@example.com');
 
-    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.signupStepUp'));
+    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.emailLinkSent'));
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
     act(() => {
       renderer.unmount();
@@ -326,7 +335,7 @@ describe('IdleAuth email sign-in', () => {
     });
   });
 
-  it('keeps a generic verify refusal inline until the person edits the code', async () => {
+  it('keeps a rejected-code refusal inline until the person edits the code', async () => {
     const renderer = await mountCodeStep();
     adapters.complete.mockRejectedValueOnce(new MobileUtsError('invalid_code'));
 
@@ -337,13 +346,16 @@ describe('IdleAuth email sign-in', () => {
       await Promise.resolve();
     });
 
-    expect(codeStep(renderer.root).props.error).toBe(i18n.t('login.couldNotCompleteSignIn'));
-    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
+    expect(codeStep(renderer.root).props.error).toBe(i18n.t('authErrors.invalidCode'));
+    // The copy names the resend and the other sign-in methods, so both controls render.
+    expect(codeStep(renderer.root).props.recovery).toBe('options');
 
     act(() => {
       (codeStep(renderer.root).props.onCodeChange as () => void)();
     });
+    // A wrong code is not a dead end: editing it retires the refusal and its control.
     expect(codeStep(renderer.root).props.error).toBeUndefined();
+    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
     act(() => {
       renderer.unmount();
     });
@@ -374,11 +386,48 @@ describe('IdleAuth email sign-in', () => {
       (codeStep(renderer.root).props.onAlternativeSignIn as () => void)();
       await Promise.resolve();
     });
-    expect(start).toHaveBeenCalledWith('signin', undefined, undefined);
+    // The browser page pre-fills the address the code step was for.
+    expect(start).toHaveBeenCalledWith('signin', 'unlinked@example.com', undefined);
     act(() => {
       renderer.unmount();
     });
   });
+
+  it.each(['email_unverified', 'method_in_use'] as const)(
+    'keeps a terminal %s refusal and its other-sign-in-methods control across edits and resends',
+    async code => {
+      const renderer = await mountCodeStep();
+      adapters.complete.mockRejectedValueOnce(new MobileUtsError(code));
+
+      await act(async () => {
+        (codeStep(renderer.root).props.onVerify as (code: string) => void)('123456');
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // On the code step an existing sign-in method is the way on: the copy names the
+      // options control beside the message instead of sending the person back to email.
+      const expectedMessage = i18n.t('authErrors.differentOauth');
+      expect(codeStep(renderer.root).props.error).toBe(expectedMessage);
+      expect(codeStep(renderer.root).props.recovery).toBe('options');
+
+      act(() => {
+        (codeStep(renderer.root).props.onCodeChange as () => void)();
+      });
+      expect(codeStep(renderer.root).props.error).toBe(expectedMessage);
+      expect(codeStep(renderer.root).props.recovery).toBe('options');
+
+      await act(async () => {
+        await (codeStep(renderer.root).props.onResend as () => Promise<boolean>)();
+      });
+      expect(codeStep(renderer.root).props.error).toBe(expectedMessage);
+      expect(codeStep(renderer.root).props.recovery).toBe('options');
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  );
 
   it('resends through the adapter and keeps the code step', async () => {
     const renderer = await mountCodeStep();

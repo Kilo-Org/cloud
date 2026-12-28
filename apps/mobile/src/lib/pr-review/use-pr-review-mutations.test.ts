@@ -24,10 +24,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
+
+import type * as ReactQueryModule from '@tanstack/react-query';
 import type * as OperationKeyModule from '@/lib/operation-key';
+import { i18n } from '@/i18n';
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { buildProviderSubmitInput, formatPendingCommentBody } from './build-submit-review-input';
+import { PR_OPERATION_AMBIGUOUS_MESSAGE } from './merge/pr-operation-ledger';
 import { useCreateReviewCommentMutation, useSubmitReviewMutation } from './use-pr-review-mutations';
 
 const hoistedKeys = vi.hoisted(() => ({
@@ -62,7 +68,7 @@ vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onError?: (error: unknown) => void;
-  onSettled?: (data?: unknown, error?: unknown, vars?: unknown) => Promise<void> | void;
+  onSuccess?: (data?: unknown, error?: unknown, vars?: unknown) => Promise<void> | void;
 };
 
 let lastCapturedOptions: MutationOptions | null = null;
@@ -73,27 +79,51 @@ const providerSubmitReviewMutateMock = vi.fn();
 const invalidateQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
 
-vi.mock('@tanstack/react-query', () => ({
-  useMutation: (opts: MutationOptions) => {
-    lastCapturedOptions = opts;
-    return { mutateAsync: vi.fn(), mutate: vi.fn() };
-  },
-  useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) => {
-      invalidateQueriesMock(...args);
+function createQueryClient() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = queryClient.invalidateQueries.bind(queryClient);
+  queryClient.invalidateQueries = ((...args: Parameters<QueryClient['invalidateQueries']>) => {
+    invalidateQueriesMock(...args);
+    return invalidate(...args);
+  }) as QueryClient['invalidateQueries'];
+  return queryClient;
+}
+
+let currentQueryClient = createQueryClient();
+
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof ReactQueryModule>();
+  return {
+    ...actual,
+    useMutation: (opts: MutationOptions) => {
+      lastCapturedOptions = opts;
+      return { mutateAsync: vi.fn(), mutate: vi.fn() };
     },
-  }),
-}));
+    useQueryClient: () => currentQueryClient,
+  };
+});
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
       getPullRequest: { queryKey: () => ['githubPrReview', 'getPullRequest'] },
-      listReviewThreads: { pathFilter: () => ['githubPrReview', 'listReviewThreads'] },
+      listReviewThreads: {
+        pathFilter: () => ({ queryKey: [['githubPrReview', 'listReviewThreads']] }),
+        infiniteQueryKey: (input: unknown) => [
+          ['githubPrReview', 'listReviewThreads'],
+          { input, type: 'infinite' },
+        ],
+      },
     },
     providerReview: {
       getPullRequest: { queryKey: () => ['providerReview', 'getPullRequest'] },
-      listDiscussions: { pathFilter: () => ['providerReview', 'listDiscussions'] },
+      listDiscussions: {
+        pathFilter: () => ({ queryKey: [['providerReview', 'listDiscussions']] }),
+        infiniteQueryKey: (input: unknown) => [
+          ['providerReview', 'listDiscussions'],
+          { input, type: 'infinite' },
+        ],
+      },
     },
   }),
   trpcClient: {
@@ -190,6 +220,7 @@ function resetMocks() {
   providerSubmitReviewMutateMock.mockReset();
   invalidateQueriesMock.mockReset();
   toastErrorMock.mockReset();
+  currentQueryClient = createQueryClient();
   hoistedKeys.getKey.mockClear();
   hoistedKeys.rotateKey.mockClear();
 }
@@ -271,10 +302,19 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
     expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
   });
 
-  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', () => {
-    useCreateReviewCommentMutation(REF);
-    lastCapturedOptions?.onError?.(new Error("Couldn't confirm — check the PR before retrying."));
-    expect(toastErrorMock).toHaveBeenCalledWith("Couldn't confirm — check the PR before retrying.");
+  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', async () => {
+    // The raw marker is the English constant, so a toast in the active
+    // catalog's copy can only come from the ambiguous branch mapping it.
+    await i18n.changeLanguage('fi');
+    try {
+      useCreateReviewCommentMutation(REF);
+      lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE));
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'Toiminnon onnistumista ei voitu vahvistaa. Tarkista PR ennen kuin yrität uudelleen.'
+      );
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 
   it('onError still toasts the message (so the retryable inline error surfaces)', () => {
@@ -283,15 +323,33 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
   });
 
-  it('onSettled invalidates the PR review caches (overview + threads)', async () => {
+  it('fire-and-forget refreshes the PR review caches when the mutation fails', () => {
+    useCreateReviewCommentMutation(REF);
+    lastCapturedOptions?.onError?.(new Error('boom'));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+  });
+
+  it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useCreateReviewCommentMutation(REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSuccess?.();
 
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest'],
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listReviewThreads']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads']],
+    });
   });
 });
 
@@ -418,15 +476,24 @@ describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
     expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
   });
 
-  it('onSettled invalidates the provider caches (overview + discussions)', async () => {
+  it('onSuccess invalidates the provider caches (overview + discussions)', async () => {
     useCreateReviewCommentMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSuccess?.();
 
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'getPullRequest'],
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['providerReview', 'listDiscussions']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        ['providerReview', 'listDiscussions'],
+        { input: GITLAB_IDENTITY, type: 'infinite' },
+      ],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['providerReview', 'listDiscussions']],
+    });
   });
 });
 
@@ -479,6 +546,26 @@ describe('useCreateReviewCommentMutation (s6 bitbucket arm)', () => {
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(
       '{"resource":["bitbucket","acme","widgets",77],"body":"inline nit","path":"src/a.ts","line":5,"side":"LEFT"}'
     );
+  });
+
+  it('onSuccess reconciles the active bitbucket discussion cache only', async () => {
+    useCreateReviewCommentMutation(BITBUCKET_REF);
+
+    await lastCapturedOptions?.onSuccess?.();
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        ['providerReview', 'listDiscussions'],
+        { input: BITBUCKET_IDENTITY, type: 'infinite' },
+      ],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['providerReview', 'listDiscussions']],
+    });
   });
 });
 
@@ -556,21 +643,44 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
     expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
   });
 
-  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', () => {
-    useSubmitReviewMutation(REF);
-    lastCapturedOptions?.onError?.(new Error("Couldn't confirm — check the PR before retrying."));
-    expect(toastErrorMock).toHaveBeenCalledWith("Couldn't confirm — check the PR before retrying.");
+  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', async () => {
+    // The raw marker is the English constant, so a toast in the active
+    // catalog's copy can only come from the ambiguous branch mapping it.
+    await i18n.changeLanguage('fi');
+    try {
+      useSubmitReviewMutation(REF);
+      lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE));
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'Toiminnon onnistumista ei voitu vahvistaa. Tarkista PR ennen kuin yrität uudelleen.'
+      );
+      // The review may have been submitted before the response was lost.
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+        refetchType: 'none',
+      });
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 
-  it('onSettled invalidates the PR review caches (overview + threads)', async () => {
+  it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useSubmitReviewMutation(REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSuccess?.();
 
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest'],
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listReviewThreads']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads']],
+    });
   });
 });
 
@@ -671,6 +781,149 @@ describe('useSubmitReviewMutation (s6 provider arms)', () => {
   });
 });
 
+describe('review cache refresh work count (real QueryClient)', () => {
+  const GITHUB_THREADS_KEY = [
+    ['githubPrReview', 'listReviewThreads'],
+    { input: REF, type: 'infinite' },
+  ] as const;
+  const GITLAB_THREADS_KEY = [
+    ['providerReview', 'listDiscussions'],
+    { input: GITLAB_IDENTITY, type: 'infinite' },
+  ] as const;
+
+  type Page = { items: string[] };
+
+  function mountThreads(
+    queryKey: readonly unknown[],
+    onFetch: (pageParam: number) => void,
+    hold?: { active: boolean; release?: () => void }
+  ) {
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      onFetch(pageParam);
+      if (hold?.active) {
+        await new Promise<void>(resolve => {
+          hold.release = resolve;
+        });
+      }
+      return { items: [`p${pageParam}`] };
+    };
+    const observer = new InfiniteQueryObserver(currentQueryClient, {
+      queryKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    return { observer, unsubscribe };
+  }
+
+  beforeEach(() => {
+    resetMocks();
+  });
+
+  afterEach(() => {
+    currentQueryClient.clear();
+  });
+
+  it('refreshes only page one of a mounted active GitHub PR with retained pages', async () => {
+    const calls: number[] = [];
+    const gate: { active: boolean; release?: () => void } = { active: false };
+    const active = mountThreads(
+      GITHUB_THREADS_KEY,
+      pageParam => {
+        calls.push(pageParam);
+      },
+      gate
+    );
+
+    await active.observer.refetch();
+    await active.observer.fetchNextPage();
+    await active.observer.fetchNextPage();
+    expect(active.observer.getCurrentResult().data?.pages).toHaveLength(3);
+    calls.length = 0;
+    gate.active = true;
+
+    useCreateReviewCommentMutation(REF);
+    const settled = lastCapturedOptions?.onSuccess?.();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+
+    expect(calls).toEqual([0]);
+    expect(active.observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    gate.active = false;
+    gate.release?.();
+    await settled;
+
+    expect(calls).toEqual([0]);
+    expect(active.observer.getCurrentResult().data).toEqual({
+      pages: [{ items: ['p0'] }],
+      pageParams: [0],
+    });
+    active.unsubscribe();
+  });
+
+  it('leaves unrelated mounted and cached PR discussion queries untouched', async () => {
+    const active = mountThreads(GITHUB_THREADS_KEY, () => undefined);
+    await active.observer.refetch();
+
+    const unrelatedKey = [
+      ['githubPrReview', 'listReviewThreads'],
+      { input: { owner: 'octocat', repo: 'hello', number: 2 }, type: 'infinite' },
+    ] as const;
+    const unrelatedCalls: number[] = [];
+    const unrelated = mountThreads(unrelatedKey, pageParam => {
+      unrelatedCalls.push(pageParam);
+    });
+    await unrelated.observer.refetch();
+    await unrelated.observer.fetchNextPage();
+    unrelatedCalls.length = 0;
+
+    const cachedOnlyKey = [
+      ['githubPrReview', 'listReviewThreads'],
+      { input: { owner: 'octocat', repo: 'hello', number: 3 }, type: 'infinite' },
+    ] as const;
+    const cachedOnly = mountThreads(cachedOnlyKey, () => undefined);
+    await cachedOnly.observer.refetch();
+    cachedOnly.unsubscribe();
+    expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
+
+    useCreateReviewCommentMutation(REF);
+    await lastCapturedOptions?.onSuccess?.();
+
+    expect(unrelatedCalls).toEqual([]);
+    expect(unrelated.observer.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(currentQueryClient.getQueryState(cachedOnlyKey)?.isInvalidated).toBe(false);
+    expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
+
+    unrelated.unsubscribe();
+    active.unsubscribe();
+  });
+
+  it('removes an unmounted active provider discussion query so its next mount loads page one', async () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    const numberOfFetches: number[] = [];
+    const observer = mountThreads(GITLAB_THREADS_KEY, pageParam => {
+      numberOfFetches.push(pageParam);
+    });
+    await observer.observer.refetch();
+    await observer.observer.fetchNextPage();
+    expect(observer.observer.getCurrentResult().data?.pages).toHaveLength(2);
+    observer.unsubscribe();
+    numberOfFetches.length = 0;
+
+    useSubmitReviewMutation(GITLAB_REF);
+    await lastCapturedOptions?.onSuccess?.();
+
+    expect(numberOfFetches).toEqual([]);
+    expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
+    expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
+  });
+});
+
 describe('create_review_comment fingerprint (P1-A-08c changed-input)', () => {
   it('stays stable for a retry of the same comment and rotates when any intent input changes', () => {
     const original = prIntentFingerprint('create_review_comment', COMMENT_INPUT);
@@ -725,8 +978,7 @@ describe('submit_review fingerprint (P1-A-08c changed-input)', () => {
 });
 
 describe('provider pending-comment body builders (s6, c3)', () => {
-  it('formatPendingCommentBody anchors a single-line position like the pending list shows it', async () => {
-    const { formatPendingCommentBody } = await import('./use-pr-review-mutations');
+  it('formatPendingCommentBody anchors a single-line position like the pending list shows it', () => {
     expect(formatPendingCommentBody({ path: 'src/a.ts', line: 10, body: 'note' })).toBe(
       'src/a.ts:L10\n\nnote'
     );
@@ -734,8 +986,7 @@ describe('provider pending-comment body builders (s6, c3)', () => {
       formatPendingCommentBody({ path: 'src/a.ts', line: 12, startLine: 10, body: 'range' })
     ).toBe('src/a.ts:L10–L12\n\nrange');
   });
-  it('buildProviderSubmitInput sends anchored items as a real comments batch (c3)', async () => {
-    const { buildProviderSubmitInput } = await import('./use-pr-review-mutations');
+  it('buildProviderSubmitInput sends anchored items as a real comments batch (c3)', () => {
     expect(
       buildProviderSubmitInput('Looks good overall.', [
         { path: 'src/a.ts', side: 'RIGHT' as const, line: 10, body: 'first' },
@@ -749,8 +1000,7 @@ describe('provider pending-comment body builders (s6, c3)', () => {
       ],
     });
   });
-  it('buildProviderSubmitInput keeps the text-anchored body for items without an anchor (c3)', async () => {
-    const { buildProviderSubmitInput } = await import('./use-pr-review-mutations');
+  it('buildProviderSubmitInput keeps the text-anchored body for items without an anchor (c3)', () => {
     expect(
       buildProviderSubmitInput('Summary.', [
         { path: 'src/a.ts', line: 10, body: 'folded' },
@@ -761,8 +1011,7 @@ describe('provider pending-comment body builders (s6, c3)', () => {
       comments: [{ path: 'src/b.ts', side: 'RIGHT', line: 2, body: 'anchored' }],
     });
   });
-  it('buildProviderSubmitInput drops empty parts: a summary-only approve posts exactly the summary', async () => {
-    const { buildProviderSubmitInput } = await import('./use-pr-review-mutations');
+  it('buildProviderSubmitInput drops empty parts: a summary-only approve posts exactly the summary', () => {
     expect(buildProviderSubmitInput('  LGTM  ', [])).toEqual({ body: 'LGTM', comments: [] });
     expect(buildProviderSubmitInput('', [])).toEqual({ body: '', comments: [] });
   });

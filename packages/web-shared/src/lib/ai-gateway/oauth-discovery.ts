@@ -1,15 +1,50 @@
 import 'server-only';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   gatewayEndpointResource,
+  gatewayProtectedResourceScopes,
+  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 
-const ENDPOINT_METADATA_PREFIX = `${UTS_PROTECTED_RESOURCE_METADATA_PATH}/`;
+const productionAiGatewayOrigin = resourceOriginOf('production', KILO_GATEWAY_AUDIENCE);
+if (productionAiGatewayOrigin === null) {
+  throw new Error('UTS_RESOURCE_ORIGINS names no production AI gateway origin');
+}
+
+/** The production AI gateway origin registered in `@kilocode/uts-contracts`. */
+export const PRODUCTION_AI_GATEWAY_ORIGIN = productionAiGatewayOrigin;
 
 function gatewayOAuthResource() {
   return gatewayUtsDeployment();
+}
+
+/** The RFC 9728 protected-resource metadata URL for `path` on `origin`. */
+export function gatewayProtectedResourceMetadataUrl(origin: string, path = ''): string {
+  return `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}${path}`;
+}
+
+/** The RFC 9728 protected-resource metadata document served for `resource`. */
+export function gatewayProtectedResourceMetadataResponse(
+  resource: string,
+  authorizationServers: readonly string[],
+  scopesSupported: readonly string[],
+  init?: ResponseInit
+): Response {
+  return Response.json(
+    {
+      resource,
+      authorization_servers: [...authorizationServers],
+      scopes_supported: [...scopesSupported],
+      bearer_methods_supported: ['header'],
+      resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+    },
+    init
+  );
 }
 
 /**
@@ -25,24 +60,25 @@ export function handleGatewayProtectedResourceMetadata(request: Request): Respon
     return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   const { pathname } = new URL(request.url);
-  const resource =
-    pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH
-      ? discovery.resource
-      : pathname.startsWith(ENDPOINT_METADATA_PREFIX)
-        ? gatewayEndpointResource(
-            discovery.transport.environment,
-            pathname.slice(UTS_PROTECTED_RESOURCE_METADATA_PATH.length)
-          )
-        : null;
-  if (resource === null) {
+  const metadataPath = new URL(gatewayProtectedResourceMetadataUrl(discovery.resource)).pathname;
+  let resource: string | null = null;
+  let scopesSupported: readonly string[] | null = null;
+  if (pathname === metadataPath) {
+    resource = discovery.resource;
+    scopesSupported = [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE];
+  } else if (pathname.startsWith(`${metadataPath}/`)) {
+    const endpointPath = pathname.slice(metadataPath.length);
+    resource = gatewayEndpointResource(discovery.transport.environment, endpointPath);
+    scopesSupported = gatewayProtectedResourceScopes(endpointPath);
+  }
+  if (resource === null || scopesSupported === null) {
     return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
-  return Response.json({
+  return gatewayProtectedResourceMetadataResponse(
     resource,
-    authorization_servers: [discovery.transport.issuer],
-    scopes_supported: [KILO_GATEWAY_INFERENCE_SCOPE],
-    bearer_methods_supported: ['header'],
-  });
+    [discovery.transport.issuer],
+    scopesSupported
+  );
 }
 
 /**
@@ -70,7 +106,7 @@ function gatewayOAuthMetadataUrl(request: Request): string | null {
     const host = request.headers.get(name);
     if (host !== null && host.toLowerCase() !== canonicalHost) return null;
   }
-  return `${discovery.resource}${UTS_PROTECTED_RESOURCE_METADATA_PATH}${url.pathname}`;
+  return gatewayProtectedResourceMetadataUrl(discovery.resource, url.pathname);
 }
 
 export function withGatewayOAuthChallenge<T extends Response>(request: Request, refusal: T): T {

@@ -15,9 +15,10 @@ import { getPostgresErrorCode } from '@/lib/db-errors';
 export const DEFAULT_ANALYZE_LIMITS = {
   /**
    * Longest one ANALYZE may run. The heaviest table at full retention is `webhook_events_v2`:
-   * each of its daily partitions is smaller than the sample, so its whole heap is read, ~865k
-   * pages over 60 days, about 90 s at the throttle below if none is cached. Its TOAST is mostly
-   * not read, because scalar values over 1 kB are skipped without detoasting. Each table's
+   * each of its daily partitions is smaller than the sample, so its whole heap is read, at most
+   * ~430k pages over 30 days (half the ~865k measured at 60 days), about 45 s at the throttle
+   * below if none is cached. Its TOAST is mostly not read, because scalar values over 1 kB are
+   * skipped without detoasting. Each table's
    * statement holds back dead-row cleanup across the database while it runs (see `analyzeTable`),
    * so this stays a few times that rather than the whole budget.
    */

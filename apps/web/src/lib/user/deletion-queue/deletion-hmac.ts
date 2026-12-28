@@ -8,7 +8,7 @@ export class DeletionHmacError extends Error {
   }
 }
 
-class DeletionHmacCredentialUnavailableError extends DeletionHmacError {}
+export class DeletionHmacCredentialUnavailableError extends DeletionHmacError {}
 
 export function isDeletionHmacParseError(error: unknown): boolean {
   return (
@@ -66,8 +66,8 @@ export async function deletionRequestAuditHmac(params: {
   return hmacDeletionEmail('unresolved');
 }
 
-export async function hmacResourceRef(resourceId: string): Promise<string> {
-  return createHmac('sha256', await readDeletionHmacKey())
+export async function hmacResourceRef(resourceId: string, key?: Buffer): Promise<string> {
+  return createHmac('sha256', key ?? (await readDeletionHmacKey()))
     .update(resourceId, 'utf8')
     .digest('hex');
 }

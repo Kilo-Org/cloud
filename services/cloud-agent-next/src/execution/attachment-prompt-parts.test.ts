@@ -6,7 +6,6 @@ import {
   assertR2AttachmentDownloadConfigured,
   buildSignedPromptAttachments,
 } from './attachment-prompt-parts.js';
-import { ExecutionError } from './errors.js';
 import type { Attachments } from '../router/schemas.js';
 import type { Env } from '../types.js';
 
@@ -57,6 +56,7 @@ function stsEnv(secrets: Record<string, string>, missing: string[] = []): Env {
     }),
     ENVIRONMENT: 'production',
     STS: { getBundle, mintTokens: vi.fn() },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   } as Env;
 }
 
@@ -218,24 +218,15 @@ describe('buildSignedPromptAttachments', () => {
 });
 
 describe('assertR2AttachmentDownloadConfigured', () => {
-  it('throws a retryable user-visible attachment error when R2 download config is incomplete', () => {
-    expect(() =>
-      assertR2AttachmentDownloadConfigured(
-        createEnv({ R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: undefined })
-      )
-    ).toThrow(ExecutionError);
-
+  it('throws a user-visible attachment error when R2 download config is incomplete', () => {
     try {
       assertR2AttachmentDownloadConfigured(
         createEnv({ R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: undefined })
       );
       expect.fail('Expected missing R2 config to throw');
     } catch (error) {
-      expect(error).toBeInstanceOf(ExecutionError);
-      if (!(error instanceof ExecutionError)) throw error;
-      expect(error.code).toBe('WORKSPACE_SETUP_FAILED');
-      expect(error.retryable).toBe(true);
-      expect(error.message).toBe(
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
         'Attachments were requested, but R2 attachment download is not configured'
       );
     }

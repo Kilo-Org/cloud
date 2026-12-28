@@ -36,6 +36,7 @@ import {
   recordCreditRenewalTerminalFailure,
   runSweep,
 } from './lifecycle.js';
+import { SenderCredentialError } from './sender-auth.js';
 import type { BillingQueueMessage, BillingWorkerEnv } from './types.js';
 
 let loggedValues: unknown[] = [];
@@ -778,6 +779,92 @@ describe('kiloclaw billing worker handler', () => {
     });
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('retries a credit-renewal item on a non-retryable credential error instead of early-acking it', async () => {
+    const { env } = createEnv();
+    vi.mocked(processCreditRenewalItem).mockRejectedValueOnce(
+      new SenderCredentialError('token_denied', false)
+    );
+    const message = {
+      body: {
+        kind: 'credit_renewal_item',
+        runId: '77777777-7777-4777-8777-777777777777',
+        sweep: 'credit_renewal_item',
+        subscriptionId: '88888888-8888-4888-8888-888888888888',
+        renewalBoundary: '2026-06-01T00:00:00.000Z',
+      },
+      attempts: 1,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    };
+
+    await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
+
+    expect(message.retry).toHaveBeenCalledTimes(1);
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(recordCreditRenewalTerminalFailure).not.toHaveBeenCalled();
+    expect(findLogRecord('Billing lifecycle run failed before DLQ')).toBeUndefined();
+    expect(findLogRecord('Billing queue message failed')).toMatchObject({
+      event: 'queue_retry',
+      attempts: 1,
+      willGoToDlq: false,
+    });
+  });
+
+  it('records terminal failure for a credit-renewal item only once attempts are exhausted on a non-retryable credential error', async () => {
+    const { env } = createEnv();
+    vi.mocked(processCreditRenewalItem).mockRejectedValueOnce(
+      new SenderCredentialError('token_denied', false)
+    );
+    const message = {
+      body: {
+        kind: 'credit_renewal_item',
+        runId: '77777777-7777-4777-8777-777777777777',
+        sweep: 'credit_renewal_item',
+        subscriptionId: '88888888-8888-4888-8888-888888888888',
+        renewalBoundary: '2026-06-01T00:00:00.000Z',
+      },
+      attempts: 3,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    };
+
+    await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
+
+    expect(recordCreditRenewalTerminalFailure).toHaveBeenCalledTimes(1);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(findLogRecord('Billing lifecycle run failed before DLQ')).toMatchObject({
+      event: 'run_failed',
+      attempts: 3,
+      willGoToDlq: true,
+    });
+  });
+
+  it('early-acks other kinds on a non-retryable credential error with willGoToDlq false in the run_failed log', async () => {
+    const { env } = createEnv();
+    vi.mocked(runSweep).mockRejectedValueOnce(new SenderCredentialError('token_denied', false));
+    const message = {
+      body: {
+        kind: 'lifecycle',
+        runId: '66666666-6666-4666-8666-666666666666',
+        sweep: 'interrupted_auto_resume',
+      },
+      attempts: 1,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    };
+
+    await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
+
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(findLogRecord('Billing lifecycle run failed before DLQ')).toMatchObject({
+      event: 'run_failed',
+      attempts: 1,
+      willGoToDlq: false,
+    });
   });
 
   it('retries the last credit-renewal item attempt when terminal failure recording fails', async () => {

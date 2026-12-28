@@ -101,58 +101,66 @@ export function PrMergeSection({
   });
 
   // Bounded polling for the brief window after GitHub queues a
-  // mergeability re-check. Poll on a fixed interval up to N ticks, then
-  // surface a retryable row. The timer is cleared on unmount AND on
-  // every status transition away from 'unknown'.
-  const tickRef = useRef(0);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  // The timer outlives any one render, so it reads the callback through a ref
-  // updated every render: the orchestrator's refetch is re-created each render,
-  // and a tick must call the current one. That keeps the interval's lifetime
-  // keyed only to `status`, so a re-render never restarts (and so never
-  // extends) the bounded poll.
+  // mergeability re-check. Poll up to N ticks, then surface a retryable row.
+  // Each next tick is scheduled only after the previous refetch settles, so a
+  // slow overview request is not cancelled and restarted by an overlapping
+  // tick. The pending timer is cleared on unmount AND on every status
+  // transition away from 'unknown'.
   const onRefetchRef = useRef(onRefetch);
   onRefetchRef.current = onRefetch;
   const [hasTimedOut, setHasTimedOut] = useState(false);
 
   useEffect(() => {
-    if (status !== 'unknown') {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-      tickRef.current = 0;
-      setHasTimedOut(false);
-      return;
-    }
-    if (intervalRef.current) {
-      return;
-    }
-    tickRef.current = 0;
     setHasTimedOut(false);
-    intervalRef.current = setInterval(() => {
-      tickRef.current += 1;
-      if (tickRef.current >= MERGEABILITY_POLL_MAX_TICKS) {
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-          intervalRef.current = null;
-        }
-        setHasTimedOut(true);
+    if (status !== 'unknown') {
+      return undefined;
+    }
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ticks = 0;
+
+    // The timer outlives any one render, so it reads the callback through a ref
+    // updated every render: the orchestrator's refetch is re-created each
+    // render, and a tick must call the current one. Because the effect's
+    // lifetime is keyed only to `status`, a re-render never restarts (and so
+    // never extends) the bounded poll.
+    const scheduleNext = (): void => {
+      if (cancelled) {
         return;
       }
-      ignoreRejection(onRefetchRef.current());
-    }, MERGEABILITY_POLL_INTERVAL_MS);
-  }, [status]);
+      timer = setTimeout(() => {
+        timer = null;
+        if (cancelled) {
+          return;
+        }
+        ticks += 1;
+        if (ticks >= MERGEABILITY_POLL_MAX_TICKS) {
+          setHasTimedOut(true);
+          return;
+        }
+        void (async () => {
+          try {
+            await onRefetchRef.current();
+          } catch {
+            /* handled by the hook's onError toast / query error state */
+          } finally {
+            scheduleNext();
+          }
+        })();
+      }, MERGEABILITY_POLL_INTERVAL_MS);
+    };
 
-  useEffect(
-    () => () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-    },
-    []
-  );
+    };
+  }, [status]);
 
   const prRef = useMemo(
     () => githubPrRef(owner, repo, overview.number),

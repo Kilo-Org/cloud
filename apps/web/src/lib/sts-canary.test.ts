@@ -684,13 +684,6 @@ describe('stsCanaryVerifyTarget', () => {
       'production',
       'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
     ],
-    [
-      'staging',
-      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-      'https://usage-ingest-staging.engineering-e11.workers.dev/usage',
-      'staging',
-      'https://usage-ingest-staging.engineering-e11.workers.dev/sts-canary/verify',
-    ],
   ] as const)(
     'pins the %s verify endpoint to the deployment own origin',
     (_name, runtime, url, environment, expected) => {
@@ -700,7 +693,7 @@ describe('stsCanaryVerifyTarget', () => {
 
   it.each([
     [
-      'another environment origin',
+      'the retired staging origin',
       'https://usage-ingest-staging.engineering-e11.workers.dev/usage',
     ],
     ['another host', 'https://usage-ingest.example.test/usage'],
@@ -726,7 +719,7 @@ describe('stsCanaryConfiguration', () => {
   const productionRuntime = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
   const stagingRuntime = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
   const productionAppUrl = 'https://app.kilo.ai';
-  const productionStsUrl = 'https://sts.kiloapps.io';
+  const productionStsUrl = 'https://sts.kilo-sts.dev';
   const productionUsageUrl = 'https://usage-ingest.engineering-e11.workers.dev/usage';
 
   it('pins discovery and verify to the same production environment', () => {
@@ -744,14 +737,14 @@ describe('stsCanaryConfiguration', () => {
       verifyUrl: 'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
       document: {
         resource: 'https://app.kilo.ai/api/internal/sts-canary',
-        authorization_servers: ['https://sts.kiloapps.io'],
+        authorization_servers: ['https://sts.kilo-sts.dev'],
         scopes_supported: ['web:sts.canary'],
         bearer_methods_supported: ['header'],
       },
     });
   });
 
-  it('builds the staging pair for the staging custom environment', () => {
+  it('returns null for a retired staging custom environment even with its former staging URLs', () => {
     expect(
       stsCanaryConfiguration(
         stagingRuntime,
@@ -759,36 +752,27 @@ describe('stsCanaryConfiguration', () => {
         'https://sts-staging.kiloapps.io',
         'https://usage-ingest-staging.engineering-e11.workers.dev/usage'
       )
-    ).toEqual({
-      environment: 'staging',
-      metadataUrl:
-        'https://staging-app.kilo.ai/.well-known/oauth-protected-resource/api/internal/sts-canary',
-      verifyUrl: 'https://usage-ingest-staging.engineering-e11.workers.dev/sts-canary/verify',
-      document: {
-        resource: 'https://staging-app.kilo.ai/api/internal/sts-canary',
-        authorization_servers: ['https://sts-staging.kiloapps.io'],
-        scopes_supported: ['web:sts.canary'],
-        bearer_methods_supported: ['header'],
-      },
-    });
+    ).toBeNull();
   });
 
-  it('refuses a discovery whose environment disagrees with the publish target', () => {
-    // A production deployment with the staging STS_URL, and the reverse.
+  it('returns null for a retired production STS_URL', () => {
     expect(
       stsCanaryConfiguration(
         productionRuntime,
         productionAppUrl,
-        'https://sts-staging.kiloapps.io',
+        'https://sts.example.test',
         productionUsageUrl
       )
     ).toBeNull();
+  });
+
+  it('refuses production canary configuration with a foreign issuer', () => {
     expect(
       stsCanaryConfiguration(
-        stagingRuntime,
-        'https://staging-app.kilo.ai',
-        productionStsUrl,
-        'https://usage-ingest-staging.engineering-e11.workers.dev/usage'
+        productionRuntime,
+        productionAppUrl,
+        'https://sts.example.test',
+        productionUsageUrl
       )
     ).toBeNull();
   });

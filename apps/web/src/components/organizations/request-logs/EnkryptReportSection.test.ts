@@ -68,14 +68,42 @@ function report(
   };
 }
 
-function scanCardText(guardrailReport: EnkryptGuardrailReport): string {
+function renderReport(guardrailReport: EnkryptGuardrailReport) {
   const markup = renderToStaticMarkup(
     createElement(EnkryptReportSection, { report: guardrailReport })
   );
   const { document } = parseHTML(`<!doctype html><html><body>${markup}</body></html>`);
-  const card = document.querySelector('[aria-label="Enkrypt input guardrail scans"] li');
+  return document;
+}
+
+function scanCardText(guardrailReport: EnkryptGuardrailReport): string {
+  const card = renderReport(guardrailReport).querySelector(
+    '[aria-label="Enkrypt input guardrail scans"] li'
+  );
   return (card?.textContent ?? '').replace(/\s+/g, ' ');
 }
+
+describe('EnkryptReportSection configured PII detector', () => {
+  it('shows the labels of the selected native groups', () => {
+    const document = renderReport({
+      ...report(timedOutScan),
+      settings: {
+        status: 'ready',
+        detectors: [
+          {
+            detector: 'pii',
+            action: 'log',
+            pii_groups: ['api_key', 'credentials', 'personal_info', 'contact_info'],
+          },
+        ],
+      },
+    });
+
+    expect(document.body.textContent).toContain(
+      'API keys, Credentials, Personal information, Contact information'
+    );
+  });
+});
 
 describe('EnkryptReportSection scan card', () => {
   it('breaks down a scan the deadline cut short', () => {
@@ -144,11 +172,7 @@ describe('EnkryptReportSection rate limit', () => {
   };
 
   function sectionText(guardrailReport: EnkryptGuardrailReport): string {
-    const markup = renderToStaticMarkup(
-      createElement(EnkryptReportSection, { report: guardrailReport })
-    );
-    const { document } = parseHTML(`<!doctype html><html><body>${markup}</body></html>`);
-    return (document.body.textContent ?? '').replace(/\s+/g, ' ');
+    return (renderReport(guardrailReport).body.textContent ?? '').replace(/\s+/g, ' ');
   }
 
   it('says that calls were not sent because of the rate limit', () => {

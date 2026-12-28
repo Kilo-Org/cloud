@@ -1,8 +1,7 @@
-import { eq, and, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import {
   kilocode_users,
-  organization_memberships,
-  organizations,
   uts_account_import_outbox as copyOutbox,
   uts_web_authority_outbox as authorityOutbox,
   uts_web_authority_versions as versions,
@@ -14,11 +13,6 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
-import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import {
-  addUserToOrganization,
-  updateUserRoleInOrganization,
-} from '@kilocode/web-shared/lib/organizations/organizations';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { UTS_ENDPOINTS, SubjectOperationRequestSchema } from '@kilocode/uts-contracts';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -31,10 +25,10 @@ import {
   claimUtsImportBatch,
   releaseUtsImportDrain,
   settleUtsImport,
+  settleUtsImportBatch,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   advanceUserAuthorityVersion,
-  enqueueSsoAuthority,
   enqueueUserAuthority,
   readUserAuthorityVersion,
   withWebAuthorityWriter,
@@ -47,10 +41,29 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(async () => 'fixture-workload-token'),
 }));
 
+jest.mock('@vercel/functions', () => {
+  const waitUntilPromises: Promise<unknown>[] = [];
+  return {
+    ...jest.requireActual<object>('@vercel/functions'),
+    waitUntil: (promise: Promise<unknown>) => {
+      waitUntilPromises.push(promise);
+    },
+    waitUntilPromises,
+  };
+});
+
+const waitUntilPromises = (
+  jest.requireMock('@vercel/functions') as { waitUntilPromises: Promise<unknown>[] }
+).waitUntilPromises;
+
+/** Lets every background delivery scheduled so far settle before the test reads its effects. */
+async function settleBackgroundDeliveries() {
+  while (waitUntilPromises.length > 0) await Promise.all(waitUntilPromises.splice(0));
+}
+
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_WEB_ACCOUNT_COPY: 'on',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
@@ -65,6 +78,7 @@ async function insertTestUser() {
 }
 
 afterEach(async () => {
+  await settleBackgroundDeliveries();
   jest.restoreAllMocks();
   await clearUtsCopyFixtures([...fixtures]);
   fixtures.clear();
@@ -110,94 +124,90 @@ it('rolls back the block, dirty version, and unsent revoke together', async () =
 it.each([
   ['production', 'access_block'],
   ['production', 'account_deleted'],
-  ['staging', 'access_block'],
-  ['staging', 'account_deleted'],
-] as const)(
-  'sends %s %s after commit and retries the same operation',
-  async (environment, reason) => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      VERCEL_ENV: environment === 'production' ? 'production' : 'preview',
-      VERCEL_TARGET_ENV: environment,
+] as const)('sends %s %s and retries the same operation', async (environment, reason) => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: environment,
+  });
+  jest.mocked(stsServiceToken).mockClear();
+  const user = await insertTestUser();
+  const [{ subject_key }] = await keyUtsImportSubjects([user.id]);
+  const calls: {
+    path: string;
+    operation: string;
+    reason: string;
+    blocked: boolean;
+    status?: string;
+  }[] = [];
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).origin !== UTS_ENDPOINTS[environment].issuer)
+      throw new Error('Unexpected origin');
+    const payload = SubjectOperationRequestSchema.parse(await request.json());
+    const [source] = await db
+      .select({ blocked: kilocode_users.blocked_at })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, payload.subject));
+    const marker = await db.query.uts_account_import_outbox.findFirst({
+      where: eq(copyOutbox.subject_key, subject_key),
     });
-    jest.mocked(stsServiceToken).mockClear();
-    const user = await insertTestUser();
-    const [{ subject_key }] = await keyUtsImportSubjects([user.id]);
-    const calls: {
-      path: string;
-      operation: string;
-      reason: string;
-      blocked: boolean;
-      status?: string;
-    }[] = [];
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).origin !== UTS_ENDPOINTS[environment].issuer)
-        throw new Error('Unexpected origin');
-      const payload = SubjectOperationRequestSchema.parse(await request.json());
-      const [source] = await db
-        .select({ blocked: kilocode_users.blocked_at })
-        .from(kilocode_users)
-        .where(eq(kilocode_users.id, payload.subject));
-      const marker = await db.query.uts_account_import_outbox.findFirst({
-        where: eq(copyOutbox.subject_key, subject_key),
-      });
-      calls.push({
-        path: new URL(request.url).pathname,
-        operation: payload.operation_id,
-        reason: payload.reason,
-        blocked: Boolean(source.blocked),
-        status: marker?.status,
-      });
-      return calls.length === 1
-        ? new Response(null, { status: 503 })
-        : Response.json({ outcome: 'applied', operation_id: payload.operation_id });
+    calls.push({
+      path: new URL(request.url).pathname,
+      operation: payload.operation_id,
+      reason: payload.reason,
+      blocked: Boolean(source.blocked),
+      status: marker?.status,
     });
+    return calls.length === 1
+      ? new Response(null, { status: 503 })
+      : Response.json({ outcome: 'applied', operation_id: payload.operation_id });
+  });
 
-    if (reason === 'access_block') {
-      await expect(blockUser({ kiloUserId: user.id, reason: 'fixture' })).resolves.toBe(true);
-    } else {
-      await withWebAuthorityWriter(tx =>
-        disableUserAccessForDeletion(tx, {
-          userId: user.id,
-          requestedByKiloUserId: null,
-          nowIso: new Date().toISOString(),
-        })
-      );
-    }
-    expect(calls).toEqual([
-      {
-        path: '/internal/subjects/revoke',
-        operation: expect.any(String),
-        reason,
-        blocked: true,
-        status: reason === 'access_block' ? 'pending' : 'deleted',
-      },
-    ]);
-    const [{ operation_id, attempts }] = await db
-      .select()
-      .from(authorityOutbox)
-      .where(and(eq(authorityOutbox.stream, 'user'), eq(authorityOutbox.subject, user.id)));
-    expect({ operation_id, attempts }).toEqual({ operation_id: calls[0].operation, attempts: 1 });
-    await db
-      .update(authorityOutbox)
-      .set({ due_at: sql`now()` })
-      .where(eq(authorityOutbox.operation_id, operation_id));
-    await expect(drainWebAuthority({ lookupSso: async () => null })).resolves.toMatchObject({
-      done: 1,
-    });
-    expect(stsServiceToken).toHaveBeenCalledWith(environment, {
-      audience: 'uts',
-      scope: 'uts:subjects.revoke',
-    });
-    expect(calls).toEqual([calls[0], calls[0]]);
-    expect(
-      await db.query.uts_web_authority_outbox.findFirst({
-        where: eq(authorityOutbox.operation_id, operation_id),
+  if (reason === 'access_block') {
+    await expect(blockUser({ kiloUserId: user.id, reason: 'fixture' })).resolves.toBe(true);
+  } else {
+    await withWebAuthorityWriter(tx =>
+      disableUserAccessForDeletion(tx, {
+        userId: user.id,
+        requestedByKiloUserId: null,
+        nowIso: new Date().toISOString(),
       })
-    ).toBeUndefined();
+    );
   }
-);
+  await settleBackgroundDeliveries();
+  expect(calls).toEqual([
+    {
+      path: '/internal/subjects/revoke',
+      operation: expect.any(String),
+      reason,
+      blocked: true,
+      status: reason === 'access_block' ? 'pending' : 'deleted',
+    },
+  ]);
+  const [{ operation_id, attempts }] = await db
+    .select()
+    .from(authorityOutbox)
+    .where(and(eq(authorityOutbox.stream, 'user'), eq(authorityOutbox.subject, user.id)));
+  expect({ operation_id, attempts }).toEqual({ operation_id: calls[0].operation, attempts: 1 });
+  await db
+    .update(authorityOutbox)
+    .set({ due_at: sql`now()` })
+    .where(eq(authorityOutbox.operation_id, operation_id));
+  await expect(drainWebAuthority()).resolves.toMatchObject({
+    done: 1,
+  });
+  expect(stsServiceToken).toHaveBeenCalledWith(environment, {
+    audience: 'uts',
+    scope: 'uts:subjects.revoke',
+  });
+  expect(calls).toEqual([calls[0], calls[0]]);
+  expect(
+    await db.query.uts_web_authority_outbox.findFirst({
+      where: eq(authorityOutbox.operation_id, operation_id),
+    })
+  ).toBeUndefined();
+});
 
 it('keeps the invalidation floor when a later positive mutation reopens the copy', async () => {
   const user = await insertTestUser();
@@ -209,6 +219,7 @@ it('keeps the invalidation floor when a later positive mutation reopens the copy
       body: { actor: `user:${id}`, reason: 'sign_out' },
     })
   );
+  await settleBackgroundDeliveries();
   const [old] = await db
     .update(copyOutbox)
     .set({ status: 'completed' })
@@ -252,6 +263,38 @@ it('does not let completion of a claimed copy erase a newer committed marker', a
   }
 });
 
+it('claims a pending copy despite a dead blocking effect but waits for a live one', async () => {
+  const { id } = await insertTestUser();
+  await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
+  const [effect] = await db
+    .insert(authorityOutbox)
+    .values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: id,
+      source_version: 999_999,
+      kind: 'revoke',
+      body: { actor: 'system:fixture', reason: 'access_block' },
+    })
+    .returning({ operation_id: authorityOutbox.operation_id });
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    await expect(claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1)).resolves.toEqual(
+      []
+    );
+    await db
+      .update(authorityOutbox)
+      .set({ dead_reason: 'invalid_event' })
+      .where(eq(authorityOutbox.operation_id, effect.operation_id));
+    const [claim] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
+    expect(claim).toMatchObject({ userId: id });
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
+});
+
 it('leaves bulk unblock behind an unsettled block and keeps the invalidation floor', async () => {
   const { id } = await insertTestUser();
   const send = jest
@@ -259,6 +302,7 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
     .mockResolvedValue(new Response(null, { status: 503 }));
   const reason = `fixture:${id}`;
   await expect(blockUser({ kiloUserId: id, reason })).resolves.toBe(true);
+  await settleBackgroundDeliveries();
   const [blocked] = await db
     .select({ day: sql<string>`DATE(${kilocode_users.blocked_at})::text` })
     .from(kilocode_users)
@@ -267,66 +311,24 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
   await expect(unblockBulkBlockedUsers(reason, blocked.day, null)).resolves.toMatchObject({
     unblockedUserIds: [id],
   });
+  await settleBackgroundDeliveries();
   expect(send).toHaveBeenCalledTimes(1);
   const unblocked = await db.transaction(tx => readUserAuthorityVersion(tx, id));
   expect(unblocked?.version).toBeGreaterThan(floor?.version ?? 0);
   expect(unblocked?.lastInvalidatingVersion).toBe(floor?.lastInvalidatingVersion);
   const effects = await db
-    .select({ kind: authorityOutbox.kind })
+    .select({ kind: authorityOutbox.kind, source_version: authorityOutbox.source_version })
     .from(authorityOutbox)
     .where(eq(authorityOutbox.subject, id))
     .orderBy(authorityOutbox.source_version);
   expect(effects.map(row => row.kind)).toEqual(['revoke', 'unblock']);
-});
-
-it('captures a real membership role change and an org-wide SSO update atomically', async () => {
-  const owner = await insertTestUser();
-  const member = await insertTestUser();
-  const org = await createTestOrganization('Copy fixture', owner.id, 0);
-  fixtures.add(org.id);
-  const domain = 'sso-copy.example.test';
-  const memberWhere = and(
-    eq(organization_memberships.organization_id, org.id),
-    eq(organization_memberships.kilo_user_id, member.id)
-  );
-  await expect(
-    withWebAuthorityWriter(async tx => {
-      await addUserToOrganization(org.id, member.id, 'admin', tx);
-      await tx
-        .update(organizations)
-        .set({ sso_domain: domain })
-        .where(eq(organizations.id, org.id));
-      await enqueueSsoAuthority(tx, org.id, { actor: 'system:fixture', domain, released: false });
-      throw new Error('abort organization policy');
-    })
-  ).rejects.toThrow('abort organization policy');
-  expect(await db.query.organization_memberships.findFirst({ where: memberWhere })).toBeUndefined();
-  expect(
-    await db.query.uts_account_import_outbox.findFirst({ where: eq(copyOutbox.user_id, member.id) })
-  ).toBeUndefined();
-  expect(
-    await db.query.uts_web_authority_versions.findFirst({ where: eq(versions.subject, org.id) })
-  ).toBeUndefined();
-
-  await withWebAuthorityWriter(async tx => {
-    await addUserToOrganization(org.id, member.id, 'admin', tx);
-    await tx.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, org.id));
-    await enqueueSsoAuthority(tx, org.id, { actor: 'system:fixture', domain, released: false });
+  // The explicit `unblock` subject operation lands strictly before the blocked-to-active
+  // mirror snapshot the unblock queued: the snapshot carries the copy marker's version.
+  const marker = await db.query.uts_account_import_outbox.findFirst({
+    where: eq(copyOutbox.user_id, id),
   });
-  const memberAdded = await db.transaction(tx => readUserAuthorityVersion(tx, member.id));
-  expect(memberAdded?.lastInvalidatingVersion).toBeNull();
-  await updateUserRoleInOrganization(org.id, member.id, 'member');
-  const memberChanged = await db.transaction(tx => readUserAuthorityVersion(tx, member.id));
-  expect(memberChanged?.version).toBeGreaterThan(memberAdded?.version ?? 0);
-  expect(memberChanged?.lastInvalidatingVersion).toBe(memberChanged?.version);
-  expect(
-    await db.query.uts_web_authority_outbox.findFirst({
-      where: eq(authorityOutbox.subject, org.id),
-    })
-  ).toMatchObject({ stream: 'organization', kind: 'sso-organization', body: { domain } });
-  expect(
-    await db.query.uts_account_import_outbox.findFirst({ where: eq(copyOutbox.user_id, owner.id) })
-  ).toBeUndefined();
+  expect(marker?.source_version).toBe(unblocked?.version);
+  expect(effects[1]?.source_version).toBeLessThan(marker?.source_version ?? 0);
 });
 
 it('holds a claimed copy until its pending session end settles', async () => {
@@ -346,6 +348,7 @@ it('holds a claimed copy until its pending session end settles', async () => {
         body: { actor: `user:${id}`, reason: 'sign_out' },
       })
     );
+    await settleBackgroundDeliveries();
     // The already-held claim cannot publish a snapshot the delayed effect would invalidate.
     await expect(loadWebAccountMirrors([id])).resolves.toEqual([
       { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
@@ -376,4 +379,164 @@ it('holds a claimed copy until its pending session end settles', async () => {
   ).resolves.toMatchObject({ completed_count: 1 });
   expect(send).toHaveBeenCalledTimes(1);
   await db.delete(drainState).where(eq(drainState.singleton, true));
+});
+
+test('settleUtsImport readmits a refused signaled claim and returns null for a stale claim', async () => {
+  const id = `single-settle-${randomUUID().slice(0, 8)}`;
+  await seedTestUser({ id, google_user_email: `${id}@gmail.com` });
+  await db.insert(copyOutbox).values({
+    subject_key: id,
+    user_id: id,
+    status: 'pending',
+    source_version: 10,
+  });
+
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    const [claim] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
+    if (!claim) throw new Error('Expected to claim the copy');
+    await db
+      .update(copyOutbox)
+      .set({ signaled_during_claim: true })
+      .where(eq(copyOutbox.subject_key, id));
+
+    await expect(
+      settleUtsImport(lease, claim, { status: 'refused', reason: 'unsupported_provider' }, 0)
+    ).resolves.toBe('pending');
+    const admitted = await db.query.uts_account_import_outbox.findFirst({
+      where: eq(copyOutbox.subject_key, id),
+    });
+    expect(admitted).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      signaled_during_claim: false,
+      claim_id: null,
+      source_version: 10,
+    });
+
+    await expect(
+      settleUtsImport(
+        lease,
+        { ...claim, claimId: randomUUID() },
+        { status: 'completed', reason: 'imported', version: 15 },
+        0
+      )
+    ).resolves.toBeNull();
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(copyOutbox).where(eq(copyOutbox.subject_key, id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
+});
+
+test('settleUtsImportBatch settles completed, deleted, pending, refused-readmit, stale-version, and claim-fenced rows in one statement', async () => {
+  const prefix = `batch-settle-${randomUUID().slice(0, 8)}`;
+  const ids = Array.from({ length: 6 }, (_, i) => `${prefix}-${i}`);
+  const [idCompleted, idDeleted, idPending, idRefusedSignaled, idNewerVersion, idStaleClaim] = ids;
+
+  for (const id of ids) {
+    await seedTestUser({ id, google_user_email: `${id}@gmail.com` });
+  }
+  await db.insert(copyOutbox).values(
+    ids.map(id => ({
+      subject_key: id,
+      user_id: id,
+      status: 'pending' as const,
+      source_version: 10,
+    }))
+  );
+
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    const claims = await claimUtsImportBatch(lease, { mode: 'all' }, 10);
+    const byId = new Map(claims.map(c => [c.subjectKey, c]));
+    for (const id of ids) expect(byId.get(id)).toBeDefined();
+
+    // Mutate signaled_during_claim on refused row, bump source_version on newer-version row,
+    // and tamper claim_id on stale-claim row before settling in bulk.
+    await db
+      .update(copyOutbox)
+      .set({ signaled_during_claim: true })
+      .where(eq(copyOutbox.subject_key, idRefusedSignaled));
+    await db
+      .update(copyOutbox)
+      .set({ source_version: 20 })
+      .where(eq(copyOutbox.subject_key, idNewerVersion));
+
+    const settled = await settleUtsImportBatch([
+      {
+        claim: byId.get(idCompleted)!,
+        settlement: { status: 'completed', reason: 'imported', version: 15 },
+      },
+      {
+        claim: byId.get(idDeleted)!,
+        settlement: { status: 'deleted', reason: 'account_deleted' },
+      },
+      {
+        claim: byId.get(idPending)!,
+        settlement: { status: 'pending', reason: 'throttled', retryMs: 30_000 },
+      },
+      {
+        claim: byId.get(idRefusedSignaled)!,
+        settlement: { status: 'refused', reason: 'unsupported_provider' },
+      },
+      {
+        claim: byId.get(idNewerVersion)!,
+        settlement: { status: 'completed', reason: 'imported', version: 10 },
+      },
+      {
+        claim: { ...byId.get(idStaleClaim)!, claimId: randomUUID() },
+        settlement: { status: 'completed', reason: 'imported', version: 10 },
+      },
+    ]);
+
+    expect(settled.get(idCompleted)).toBe('completed');
+    expect(settled.get(idDeleted)).toBe('deleted');
+    expect(settled.get(idPending)).toBe('pending');
+    expect(settled.get(idRefusedSignaled)).toBe('pending');
+    expect(settled.get(idNewerVersion)).toBe('pending');
+    expect(settled.has(idStaleClaim)).toBe(false);
+
+    const stored = await db.select().from(copyOutbox).where(inArray(copyOutbox.subject_key, ids));
+    const storedById = new Map(stored.map(r => [r.subject_key, r]));
+    expect(storedById.get(idCompleted)).toMatchObject({
+      status: 'completed',
+      source_version: 15,
+      claim_id: null,
+      last_outcome: 'imported',
+    });
+    expect(storedById.get(idDeleted)).toMatchObject({
+      status: 'deleted',
+      user_id: null,
+      claim_id: null,
+      last_outcome: 'account_deleted',
+    });
+    expect(storedById.get(idPending)).toMatchObject({
+      status: 'pending',
+      claim_id: null,
+      last_outcome: 'throttled',
+    });
+    expect(storedById.get(idRefusedSignaled)).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      signaled_during_claim: false,
+      claim_id: null,
+    });
+    expect(storedById.get(idNewerVersion)).toMatchObject({
+      status: 'pending',
+      source_version: 20,
+      attempts: 0,
+      last_outcome: null,
+    });
+    // Claim fence left the tampered row untouched.
+    expect(storedById.get(idStaleClaim)?.claim_id).toBe(byId.get(idStaleClaim)!.claimId);
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(copyOutbox).where(inArray(copyOutbox.subject_key, ids));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, ids));
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
 });

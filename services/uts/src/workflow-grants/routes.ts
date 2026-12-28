@@ -2,45 +2,63 @@ import {
   BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
   BITBUCKET_CODE_REVIEW_SCOPES,
   BitbucketCodeReviewGrantRevokeRequestSchema,
-  SessionHandleSchema,
-  UTS_WORKFLOW_GRANT_MAX_SCOPES,
+  FactoryWorkflowManageRequestSchema,
+  FactoryWorkflowVerifyRequestSchema,
+  FactoryWorkflowVerifyResponseSchema,
+  SANDBOX_V1_SCOPES,
+  UTS_FACTORY_WORKFLOW_INACTIVE_HEADER,
+  UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
+  UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
+  UTS_SANDBOX_WORKLOAD,
+  UTS_FACTORY_WORKFLOW_PURPOSE,
+  UTS_FACTORY_WORKFLOW_WORKLOAD,
+  UTS_GIT_FORGE_PURPOSE,
+  UTS_GIT_FORGE_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
-  UtsAccessTokenClaimsSchema,
-  UtsScopeSchema,
-  UtsWorkflowPurposeSchema,
-  UtsWorkGrantTargetSchema,
+  UtsDirectWorkflowTokenClaimsSchema,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+  type UtsEnvironment,
+  WorkflowGrantMigrateGitForgeRequestSchema,
+  WorkflowGrantMigrateGitForgeResponseSchema,
+  WorkflowGrantMigrateGitForgeRevokeRequestSchema,
+  WorkflowGrantMigrateGitForgeRevokeResponseSchema,
+  WorkflowGrantRequestSchema,
   WorkflowGrantResponseSchema,
   WorkflowTokenRequestSchema,
   WorkflowTokenResponseSchema,
   audienceOfScope,
-  bitbucketCodeReviewerSubject,
+  isCanonicalGitForgeGrantScopeSet,
+  sandboxV1AllowlistAdmits,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
-import { Buffer } from 'node:buffer';
-import { z } from 'zod';
+
 import type { UtsConfig } from '../env';
 import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import { type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
-import {
-  invalidClient,
-  invalidSession,
-  orgDenied,
-  slowDown,
-  webClientUnavailable,
-} from '../bff/responses';
-import { handleRetryAfter, type HandleWindows } from '../bff/limits';
+import { type WebClientKeys, authenticateBrowserSessionCall } from '../bff/client-auth';
+import { accountHeld, invalidClient, invalidSession, orgDenied } from '../bff/responses';
+import type { HandleWindows } from '../bff/limits';
 import {
   accountOnlyRefusal,
+  orgScopeRefusal,
   workflowGrantScopeRefusal,
   type ScopeRegistry,
 } from '../scopes/policy';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  admitServiceCaller,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
+import { slowDown } from '../exchange/endpoint';
 import type { SignerAccess } from '../token/mint';
-import { sha256 } from '../token/credentials';
-import type { WorkflowGrantAccess } from './store';
+
+import type { WorkflowGrantAccess, WorkflowGrantStore } from './store';
 import { isWorkGrantScope, workSourceEnrollment } from './work-source';
 import type { WorkSources } from './work-source-store';
 import {
@@ -48,6 +66,9 @@ import {
   workflowTokenLifetimeSeconds,
   workflowTokenPoliciesFor,
 } from './policy';
+
+/** Every internal workflow-grant body names a grant, a scope or an organization: 8 KiB is ample. */
+const MAX_BODY_BYTES = 8 * 1024;
 
 /**
  * The durable workflow grant API (`workflow-grants.ts`, design 5.3).
@@ -84,19 +105,56 @@ export type WorkflowTokenDeps = {
   grants: WorkflowGrantAccess | null;
   policies: WorkflowTokenPolicies;
   nowSeconds: () => number;
+  /** Per-isolate caller + per-grant attempt budgets, charged before the store. */
+  windows?: ExchangeWindows;
 };
 
-const OrgSchema = z.uuid();
-const BITBUCKET_SCOPES = new Set<string>(Object.values(BITBUCKET_CODE_REVIEW_SCOPES));
-const BITBUCKET_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
+/** This isolate's workflow-token budgets when the caller wires none. */
+const WORKFLOW_TOKEN_WINDOWS = newExchangeWindows();
+const FACTORY_VERIFY_WINDOWS = newExchangeWindows();
 
-function policiesOff(policies: WorkflowTokenPolicies): Response | null {
+/** STS-authorized grant operations without a token signer. */
+export type WorkflowGrantServiceDeps = {
+  config: UtsConfig;
+  callers: ServiceTokenVerifier;
+  scopes: ScopeRegistry;
+  grants: WorkflowGrantAccess | null;
+  policies: WorkflowTokenPolicies;
+};
+
+const FACTORY_WORKLOAD = UTS_FACTORY_WORKFLOW_WORKLOAD;
+const BITBUCKET_SCOPES = new Set<string>(Object.values(BITBUCKET_CODE_REVIEW_SCOPES));
+const BITBUCKET_WORKLOAD = UTS_GIT_FORGE_WORKLOAD;
+
+function factoryWorkflowEnabled({
+  config,
+  policies,
+  scopes,
+}: Pick<WorkflowGrantDeps, 'config' | 'policies' | 'scopes'>) {
+  const rollout = config.sandboxV1EnabledIds;
+  const entry = scopes(SANDBOX_V1_SCOPES.use);
+  return (
+    config.environment === 'development' &&
+    rollout !== undefined &&
+    (rollout.any || rollout.ids.size > 0) &&
+    entry !== null &&
+    !entry.accountOnly &&
+    !entry.forbidsOrgClaim &&
+    workflowScopeEligible(SANDBOX_V1_SCOPES.use, entry) &&
+    policies.status === 'on' &&
+    workflowTokenPoliciesFor(policies.policies, FACTORY_WORKLOAD, SANDBOX_V1_SCOPES.use).includes(
+      UTS_FACTORY_WORKFLOW_PURPOSE
+    )
+  );
+}
+
+function policiesOff(policies: Exclude<WorkflowTokenPolicies, { status: 'on' }>): Response {
   if (policies.status === 'misconfigured') {
     console.error(
       JSON.stringify({ event: 'uts.workflow.misconfigured', problems: policies.problems })
     );
   }
-  return policies.status === 'on' ? null : jsonResponse({ error: 'not_found' }, 404);
+  return jsonResponse({ error: 'not_found' }, 404);
 }
 
 async function createGrant(
@@ -106,58 +164,58 @@ async function createGrant(
   assertion: { jkt: Uint8Array; jti: string; expiresAt: Date }
 ): Promise<Response> {
   const purposeParam = params.one('purpose');
-  const purpose =
-    purposeParam.status === 'present'
-      ? UtsWorkflowPurposeSchema.safeParse(purposeParam.value)
-      : null;
-  const rawScopes = params.all('scope');
-  const scopes = rawScopes.every(scope => UtsScopeSchema.safeParse(scope).success)
-    ? rawScopes
-    : null;
   const orgParam = params.one('org');
-  const org = orgParam.status === 'present' ? OrgSchema.safeParse(orgParam.value) : null;
   const targetParam = params.one('target');
-  const target =
-    targetParam.status === 'present' ? UtsWorkGrantTargetSchema.safeParse(targetParam.value) : null;
+  const factoryParam = params.one('factory');
+  const idempotencyParam = params.one('idempotency_key');
+  let factory: unknown;
+  if (factoryParam.status === 'present') {
+    try {
+      factory = JSON.parse(factoryParam.value);
+    } catch {
+      return oauthError('invalid_request', 400, 'invalid factory binding');
+    }
+  }
+  const parsed = WorkflowGrantRequestSchema.safeParse({
+    purpose: purposeParam.status === 'present' ? purposeParam.value : undefined,
+    scopes: params.all('scope'),
+    org: orgParam.status === 'present' ? orgParam.value : undefined,
+    target: targetParam.status === 'present' ? targetParam.value : undefined,
+    factory,
+    idempotency_key: idempotencyParam.status === 'present' ? idempotencyParam.value : undefined,
+  });
   if (
-    purpose === null ||
-    !purpose.success ||
-    scopes === null ||
-    scopes.length === 0 ||
-    scopes.length > UTS_WORKFLOW_GRANT_MAX_SCOPES ||
-    new Set(scopes).size !== scopes.length ||
+    !parsed.success ||
+    new Set(parsed.data.scopes).size !== parsed.data.scopes.length ||
     orgParam.status === 'repeated' ||
-    (org !== null && !org.success) ||
     targetParam.status === 'repeated' ||
-    (target !== null && !target.success)
+    factoryParam.status === 'repeated' ||
+    idempotencyParam.status === 'repeated'
   ) {
-    return oauthError(
-      'invalid_request',
-      400,
-      'purpose, one to eight distinct scopes and one optional organization are required'
-    );
+    return oauthError('invalid_request', 400, 'invalid workflow grant parameters');
   }
-  const orgId = org?.data ?? null;
+  const { purpose, scopes, target, org } = parsed.data;
+  const orgId = org?.toLowerCase() ?? null;
+  if (purpose === UTS_FACTORY_WORKFLOW_PURPOSE && !factoryWorkflowEnabled(deps)) {
+    return oauthError('access_denied', 403);
+  }
   if (
-    scopes.some(scope => BITBUCKET_SCOPES.has(scope)) &&
-    (purpose.data !== 'git-forge' ||
-      orgId === null ||
-      scopes.length !== BITBUCKET_SCOPES.size ||
-      scopes.some(scope => !BITBUCKET_SCOPES.has(scope)))
-  ) {
-    return oauthError('invalid_scope', 400, 'Bitbucket Code Reviewer needs an organization grant');
-  }
+    purpose === UTS_GIT_FORGE_PURPOSE
+      ? !isCanonicalGitForgeGrantScopeSet(scopes, orgId)
+      : scopes.some(scope => BITBUCKET_SCOPES.has(scope))
+  )
+    return oauthError('invalid_scope', 400, 'the scopes do not name one forge connection');
   const binding =
-    target?.data === undefined
+    target === undefined
       ? null
       : workSourceEnrollment({
           environment: deps.config.environment,
-          purpose: purpose.data,
+          purpose,
           scopes,
           orgId,
-          target: target.data,
+          target,
         });
-  if (target?.data === undefined ? scopes.some(isWorkGrantScope) : binding === null) {
+  if (target === undefined ? scopes.some(isWorkGrantScope) : binding === null) {
     return oauthError('invalid_scope', 400, 'the target and scopes do not name one work source');
   }
   const refusal = workflowGrantScopeRefusal(scopes, orgId, deps.scopes);
@@ -168,14 +226,14 @@ async function createGrant(
     environment: deps.config.environment,
     handleHash,
     assertion,
-    purpose: purpose.data,
-    requestingWorkload: binding?.actor ?? UTS_WORKFLOW_PURPOSES[purpose.data],
+    purpose,
+    requestingWorkload: binding?.actor ?? UTS_WORKFLOW_PURPOSES[purpose],
     scopes: [...scopes].sort(),
     orgId,
   };
   let result;
   try {
-    if (binding !== null && target?.data !== undefined) {
+    if (binding !== null && target !== undefined) {
       if (deps.workSources === undefined) return jsonResponse({ error: 'not_found' }, 404);
       if (deps.workSources === null) return temporarilyUnavailable();
       const { source, subjectAudience, principal } = binding.rule;
@@ -184,11 +242,20 @@ async function createGrant(
         source: binding.root ? 'root' : source,
         subjectAudience,
         principal,
-        target: target.data,
+        target,
       });
     } else {
       if (deps.grants === null) return temporarilyUnavailable();
-      result = await deps.grants(store => store.create(input));
+      result = await deps.grants(store =>
+        store.create({
+          ...input,
+          factory: parsed.data.factory,
+          ...(parsed.data.idempotency_key === undefined
+            ? {}
+            : { idempotencyKey: parsed.data.idempotency_key }),
+          sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
+        })
+      );
     }
   } catch (error) {
     return failureResponse(error, 'workflow_grants');
@@ -198,12 +265,16 @@ async function createGrant(
       return jsonResponse(WorkflowGrantResponseSchema.parse({ grant_id: result.grantId }), 200, {
         Pragma: 'no-cache',
       });
+    case 'account_held':
+      return accountHeld();
     case 'invalid_session':
       return invalidSession();
     case 'org_denied':
       return orgDenied();
     case 'assertion_replay':
       return invalidClient();
+    case 'consent_conflict':
+      return jsonResponse({ error: 'consent_conflict' }, 409);
   }
 }
 
@@ -213,7 +284,7 @@ export async function handleWorkflowGrantRequest(
   pathname: string,
   deps: WorkflowGrantDeps
 ): Promise<Response> {
-  const off = policiesOff(deps.policies);
+  const off = deps.policies.status === 'on' ? null : policiesOff(deps.policies);
   if (off !== null && deps.workSources === undefined) return off;
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
@@ -223,29 +294,15 @@ export async function handleWorkflowGrantRequest(
     if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
     if (off !== null && form.params.one('target').status === 'absent') return off;
     const nowMs = deps.now();
-    const keys = await deps.keys();
-    const auth = await authenticateWebClient(
+    const caller = await authenticateBrowserSessionCall(
       form.params,
-      keys,
-      `${deps.config.endpoints.issuer}${pathname}`,
-      Math.floor(nowMs / 1000)
+      await deps.keys(),
+      deps.config.endpoints.issuer,
+      nowMs,
+      deps.windows
     );
-    if (auth.status === 'unavailable') return webClientUnavailable();
-    if (auth.status !== 'authenticated') return invalidClient();
-    const handleParam = form.params.one('session_handle');
-    const handle =
-      handleParam.status === 'present' ? SessionHandleSchema.safeParse(handleParam.value) : null;
-    if (handle === null || !handle.success) {
-      return oauthError('invalid_request', 400, 'session_handle is required once');
-    }
-    const handleHash = await sha256(handle.data);
-    const retryAfter = handleRetryAfter(
-      deps.windows,
-      Buffer.from(handleHash).toString('base64url'),
-      nowMs
-    );
-    if (retryAfter !== null) return slowDown(retryAfter);
-    return await createGrant(form.params, deps, handleHash, auth.assertion);
+    if (caller instanceof Response) return caller;
+    return await createGrant(form.params, deps, caller.handleHash, caller.assertion);
   } catch (error) {
     return failureResponse(error, 'workflow_grants');
   }
@@ -256,49 +313,31 @@ export async function handleWorkflowTokenRequest(
   request: Request,
   deps: WorkflowTokenDeps
 ): Promise<Response> {
-  const off = policiesOff(deps.policies);
-  if (off !== null) return off;
+  if (deps.policies.status !== 'on') return policiesOff(deps.policies);
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_TOKEN_MINT_SCOPE
-  );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_WORKFLOW_TOKEN_MINT_SCOPE}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-    case 'verified':
-      break;
-  }
-  const workload = check.workload;
-  if (workload === null || deps.policies.status !== 'on') {
-    console.warn(
-      JSON.stringify({
-        event: 'uts.internal.workload_refused',
-        scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE,
-        workload,
-      })
-    );
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-  const body = WorkflowTokenRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const caller = await admitServiceCaller(request, deps.callers, UTS_WORKFLOW_TOKEN_MINT_SCOPE);
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
+  const windows = deps.windows ?? WORKFLOW_TOKEN_WINDOWS;
+  const callerWait = exchangeRetryAfter(windows, 'caller', workload, Date.now());
+  if (callerWait !== null) return slowDown('caller', callerWait);
+  const body = WorkflowTokenRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError('invalid_request', 400, 'the body names a grant and a scope');
   }
   const { grant_id: grantId, scope } = body.data;
+  if (workload === FACTORY_WORKLOAD && !factoryWorkflowEnabled(deps)) {
+    return oauthError('access_denied', 403);
+  }
+  const grantWait = exchangeRetryAfter(
+    windows,
+    'subject',
+    `${workload}:${grantId.toLowerCase()}`,
+    Date.now()
+  );
+  if (grantWait !== null) return slowDown('subject', grantWait);
   const entry = deps.scopes(scope);
   if (entry === null) {
     return oauthError('invalid_scope', 400, 'the scope is not registered');
@@ -327,6 +366,7 @@ export async function handleWorkflowTokenRequest(
         scope,
         purposes,
         lifetimeSeconds,
+        sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
       })
     );
   } catch (error) {
@@ -342,23 +382,33 @@ export async function handleWorkflowTokenRequest(
     return oauthError('access_denied', 403, stored.outcome);
   }
   // A stored grant may predate the consent check, so refuse an account-only scope bound to an
-  // organization before signing, as the ordinary token endpoint does.
+  // organization, or one that cannot be bound to the stored organization, before signing, as the
+  // ordinary token endpoint does.
   if (accountOnlyRefusal([scope], stored.orgId, deps.scopes) !== null) {
     return oauthError('invalid_scope', 400, 'the scope is account-only');
   }
-  let subject = stored.subjectId;
-  if (BITBUCKET_SCOPES.has(scope)) {
-    if (
-      stored.purpose !== 'git-forge' ||
-      stored.orgId === null ||
-      workload !== BITBUCKET_WORKLOAD
-    ) {
-      return oauthError('access_denied', 403, 'grant_inactive');
-    }
-    subject = bitbucketCodeReviewerSubject(stored.orgId);
+  if (orgScopeRefusal([scope], stored.orgId, undefined, deps.scopes) !== null) {
+    return oauthError('invalid_scope', 400, 'the scope cannot be bound to this organization');
   }
+  const subject = stored.subjectId;
+  if (
+    workload === FACTORY_WORKLOAD &&
+    (scope !== SANDBOX_V1_SCOPES.use ||
+      stored.purpose !== UTS_FACTORY_WORKFLOW_PURPOSE ||
+      stored.orgId === null ||
+      !deps.config.sandboxV1EnabledIds ||
+      !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, subject, stored.orgId))
+  )
+    return oauthError('access_denied', 403, 'grant_inactive');
+  if (
+    BITBUCKET_SCOPES.has(scope) &&
+    (stored.purpose !== UTS_GIT_FORGE_PURPOSE ||
+      stored.orgId === null ||
+      workload !== BITBUCKET_WORKLOAD)
+  )
+    return oauthError('access_denied', 403, 'grant_inactive');
   const audience = audienceOfScope(scope);
-  const claims = UtsAccessTokenClaimsSchema.parse({
+  const claims = UtsDirectWorkflowTokenClaimsSchema.parse({
     iss: deps.config.endpoints.issuer,
     exp: nowSeconds + lifetimeSeconds,
     aud: audience,
@@ -387,80 +437,350 @@ export async function handleWorkflowTokenRequest(
   return jsonResponse(answer, 200, { Pragma: 'no-cache' });
 }
 
-/** The one workload that consents to and mints from a `git-forge` grant: the web app. */
-const FORGE_WORKLOAD = 'web';
-
-/**
- * Answers `POST /internal/bitbucket-workspace-access-token-grants/revoke`: ends the `git-forge`
- * grant the web app created for one organization's Bitbucket workspace access token, then
- * publishes its revocation. The caller presents the STS mint scope and must be the web workload.
- * A grant of another purpose, workload, scope or organization is not ended, and a retried
- * retirement succeeds because the statement answers the live feed entries of the grant.
- */
-export async function handleBitbucketWorkspaceAccessTokenGrantRevoke(
+export async function handleFactoryWorkflowVerifyRequest(
   request: Request,
-  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish }
+  deps: WorkflowGrantServiceDeps & { windows?: ExchangeWindows }
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const caller = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_TOKEN_MINT_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
   );
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status === 'missing' || caller.status === 'invalid') {
-    return jsonResponse({ error: 'invalid_token' }, 401);
-  }
-  if (caller.status !== 'verified' || caller.workload !== FORGE_WORKLOAD) {
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-  const body = BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema.safeParse(
-    await request.json().catch(() => null)
+  if (caller instanceof Response) return caller;
+  if (deps.policies.status === 'misconfigured') return temporarilyUnavailable();
+  if (!factoryWorkflowEnabled(deps)) return oauthError('access_denied', 403);
+  const windows = deps.windows ?? FACTORY_VERIFY_WINDOWS;
+  const callerWait = exchangeRetryAfter(windows, 'caller', caller.workload, Date.now());
+  if (callerWait !== null) return slowDown('caller', callerWait);
+  const body = FactoryWorkflowVerifyRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
-  if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
+  if (!body.success) return oauthError('access_denied', 403);
+  const { grant_id: grantId, user_id: accountId } = body.data;
+  const orgId = body.data.org.toLowerCase();
+  if (
+    !deps.config.sandboxV1EnabledIds ||
+    !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, accountId, orgId)
+  ) {
+    return oauthError('access_denied', 403);
+  }
+  const grantWait = exchangeRetryAfter(
+    windows,
+    'subject',
+    `${caller.workload}:${grantId.toLowerCase()}`,
+    Date.now()
+  );
+  if (grantWait !== null) return slowDown('subject', grantWait);
   if (deps.grants === null) return temporarilyUnavailable();
   try {
-    const entries = await deps.grants(store =>
-      store.revokeBitbucketWorkspaceAccessToken({
+    const factory = await deps.grants(store =>
+      store.verifyFactory({
         environment: deps.config.environment,
-        grantId: body.data.grant_id,
-        organizationId: body.data.org,
+        sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
+        grantId,
+        accountId,
+        orgId,
       })
     );
-    if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
-    return new Response(null, { status: 204 });
+    if (factory === null) return oauthError('access_denied', 403);
+    return jsonResponse(FactoryWorkflowVerifyResponseSchema.parse({ factory }), 200);
   } catch (error) {
-    return failureResponse(error, 'bitbucket_workspace_access_token_grant_revoke');
+    return failureResponse(error, 'workflow_grant_verify_factory');
   }
 }
 
-export async function handleBitbucketCodeReviewGrantRevoke(
+export async function handleFactoryWorkflowManageRequest(
   request: Request,
-  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish }
+  action: 'recover' | 'revoke',
+  deps: WorkflowGrantServiceDeps & { publish: FeedPublish }
 ): Promise<Response> {
+  if (deps.config.environment !== 'development') return jsonResponse({ error: 'not_found' }, 404);
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const caller = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_TOKEN_MINT_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
+    workload => workload === 'web'
   );
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status === 'invalid' || caller.status === 'missing') {
-    return jsonResponse({ error: 'invalid_token' }, 401);
-  }
-  if (caller.status !== 'verified' || caller.workload !== BITBUCKET_WORKLOAD) {
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-  const body = BitbucketCodeReviewGrantRevokeRequestSchema.safeParse(
-    await request.json().catch(() => null)
+  if (caller instanceof Response) return caller;
+  const body = FactoryWorkflowManageRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
+  if (!body.success) return oauthError('invalid_request', 400);
+  if (action === 'recover') {
+    if (deps.policies.status === 'misconfigured') return temporarilyUnavailable();
+    if (!factoryWorkflowEnabled(deps)) return jsonResponse({ error: 'not_found' }, 404);
+  }
+  if (deps.grants === null) return temporarilyUnavailable();
+  const input = {
+    environment: deps.config.environment,
+    sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
+    accountId: body.data.user_id,
+    orgId: body.data.org,
+    idempotencyKey: body.data.idempotency_key,
+    factory: body.data.factory,
+  };
+  try {
+    if (action === 'recover') {
+      const grantId = await deps.grants(store => store.recoverFactory(input));
+      return grantId === null
+        ? jsonResponse({ error: 'not_found' }, 404, {
+            [UTS_FACTORY_WORKFLOW_INACTIVE_HEADER]: 'true',
+          })
+        : jsonResponse(WorkflowGrantResponseSchema.parse({ grant_id: grantId }), 200);
+    }
+    const entries = await deps.grants(store => store.revokeFactory(input));
+    if (entries === null) return jsonResponse({ error: 'not_found' }, 404);
+    if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
+    return new Response(null, { status: 204 });
+  } catch (error) {
+    return failureResponse(error, `workflow_grant_${action}_factory`);
+  }
+}
+
+/** The one workload that consents to and mints from a `git-forge` grant: the web app. */
+const FORGE_WORKLOAD = UTS_GIT_FORGE_WORKLOAD;
+
+function forgeMigrationCaller(
+  request: Request,
+  deps: Pick<WorkflowGrantServiceDeps, 'config' | 'callers'>
+) {
+  if (deps.config.environment !== 'production') {
+    return jsonResponse({ error: 'access_denied' }, 403);
+  }
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  return admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+    workload => workload === FORGE_WORKLOAD,
+    (scope, workload) => {
+      console.warn(JSON.stringify({ event: 'uts.internal.workload_refused', scope, workload }));
+      return jsonResponse({ error: 'access_denied' }, 403);
+    }
+  );
+}
+
+/**
+ * Answers `POST /internal/workflow-grants/migrate-git-forge`: the audited mint the flag-gated
+ * Web backfill calls for a connection that predates the cutover. The caller presents the one
+ * production Web STS scope and the workload it names; the request body names the existing
+ * connection's owner, its exact `git-forge` scopes, its optional organization and the backfill
+ * checkpoint's key, from which the grant id is derived so a replay mints no second grant.
+ */
+export async function handleWorkflowGrantMigrateGitForgeRequest(
+  request: Request,
+  deps: WorkflowGrantServiceDeps
+): Promise<Response> {
+  if (deps.policies.status !== 'on') {
+    if (deps.policies.status === 'misconfigured') {
+      console.error(
+        JSON.stringify({ event: 'uts.workflow.misconfigured', problems: deps.policies.problems })
+      );
+    }
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '60' });
+  }
+
+  const caller = await forgeMigrationCaller(request, deps);
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
+  const body = WorkflowGrantMigrateGitForgeRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
+  if (!body.success) {
+    return oauthError(
+      'invalid_request',
+      400,
+      'user_id, one to eight scopes, authorized_at, idempotency_key and one optional organization are required'
+    );
+  }
+  const orgId = body.data.org?.toLowerCase() ?? null;
+  if (
+    !isCanonicalGitForgeGrantScopeSet(body.data.scopes, orgId) ||
+    workflowGrantScopeRefusal(body.data.scopes, orgId, deps.scopes) !== null
+  ) {
+    return oauthError('invalid_scope', 400, 'a scope cannot be held by a git-forge grant');
+  }
+  if (deps.grants === null) return temporarilyUnavailable();
+  let result;
+  try {
+    result = await deps.grants(store =>
+      store.migrateGitForgeGrant({
+        environment: deps.config.environment,
+        accountId: body.data.user_id,
+        scopes: [...body.data.scopes].sort(),
+        org: orgId,
+        authorizedAt: body.data.authorized_at,
+        idempotencyKey: body.data.idempotency_key,
+        migratedByWorkload: workload,
+      })
+    );
+  } catch (error) {
+    return failureResponse(error, 'workflow_grant_migration');
+  }
+  switch (result.outcome) {
+    case 'created':
+      return jsonResponse(
+        WorkflowGrantMigrateGitForgeResponseSchema.parse({ grant_id: result.grantId }),
+        201,
+        { Pragma: 'no-cache' }
+      );
+    case 'invalid_scopes':
+      return oauthError('invalid_scope', 400, 'the scopes do not name one git-forge grant');
+    case 'invalid_request':
+      return oauthError('invalid_request', 400, 'authorized_at must be a past instant');
+    case 'subject_not_found':
+      // Signals a hold-fenced genuine absence (no account row): blocked accounts and older UTS
+      // releases omit this header so Web never records a long cooldown for them, while keeping
+      // the 404 `{ error: 'subject_not_found' }` wire body unchanged.
+      return jsonResponse(
+        { error: 'subject_not_found' },
+        404,
+        result.absent === true ? { 'X-Kilo-Subject-Absent': '1' } : {}
+      );
+    case 'subject_revoked':
+      return jsonResponse({ error: 'subject_revoked' }, 403);
+    case 'org_denied':
+      return jsonResponse({ error: 'org_denied' }, 403);
+    case 'sso_required':
+      return jsonResponse({ error: 'sso_required' }, 403);
+  }
+}
+
+/**
+ * Answers `POST /internal/workflow-grants/migrate-git-forge/revoke`: ends the one migration grant
+ * the Web backfill created for an abandoned connection, then publishes its revocation. The caller
+ * presents the migration scope and must be the production Web workload, and names either the grant
+ * id or the connection fields its id is derived from. A grant a browser consented to, another
+ * account's grant and a grant of another purpose or workload stay active.
+ */
+export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
+  request: Request,
+  deps: Pick<WorkflowGrantServiceDeps, 'config' | 'callers' | 'grants'> & {
+    publish: FeedPublish;
+  }
+): Promise<Response> {
+  const caller = await forgeMigrationCaller(request, deps);
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
+  const body = WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
+  if (!body.success)
+    return oauthError(
+      'invalid_request',
+      400,
+      'grant_id, or idempotency_key with user_id and one connection scope set, is required'
+    );
+  if (deps.grants === null) return temporarilyUnavailable();
+  const data = body.data;
+  // The grant id arm addresses one mint; the derived arm names the same connection fields the
+  // backfill minted from, so the store derives the id the backfill never learned.
+  const base = {
+    environment: deps.config.environment,
+    accountId: data.user_id,
+    revokedByWorkload: workload,
+  };
+  const revocation =
+    'grant_id' in data
+      ? { ...base, grantId: data.grant_id.toLowerCase() }
+      : (() => {
+          const scopes = [...data.scopes].sort();
+          const org = data.org?.toLowerCase() ?? null;
+          return isCanonicalGitForgeGrantScopeSet(scopes, org)
+            ? {
+                ...base,
+                idempotencyKey: data.idempotency_key,
+                scopes,
+                org,
+              }
+            : null;
+        })();
+  if (revocation === null) {
+    return oauthError('invalid_scope', 400, 'a scope cannot be held by a git-forge grant');
+  }
+  try {
+    const entries = await deps.grants(store => store.revokeMigratedGitForgeGrant(revocation));
+    // A grant whose provenance no longer shows is neither retired nor refused: the backfill must
+    // not record it as done.
+    if (!Array.isArray(entries)) return jsonResponse({ error: 'unproven_migration' }, 409);
+    if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
+    return jsonResponse(
+      WorkflowGrantMigrateGitForgeRevokeResponseSchema.parse({ revoked: entries.length > 0 }),
+      200,
+      { Pragma: 'no-cache' }
+    );
+  } catch (error) {
+    return failureResponse(error, 'workflow_grant_migration_revoke');
+  }
+}
+
+/** The Bitbucket grant revocation routes' workload, request body and statement. */
+type BitbucketGrantRevoke = {
+  workload: string;
+  schema: typeof BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema;
+  revoke: (
+    store: WorkflowGrantStore,
+    input: { environment: UtsEnvironment; grantId: string; organizationId: string }
+  ) => Promise<FeedEntry[]>;
+  failure: string;
+};
+
+const BITBUCKET_GRANT_REVOCATIONS: Record<
+  'workspace-access-token' | 'code-review',
+  BitbucketGrantRevoke
+> = {
+  'workspace-access-token': {
+    workload: FORGE_WORKLOAD,
+    schema: BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
+    revoke: (store, input) => store.revokeBitbucketWorkspaceAccessToken(input),
+    failure: 'bitbucket_workspace_access_token_grant_revoke',
+  },
+  'code-review': {
+    workload: BITBUCKET_WORKLOAD,
+    schema: BitbucketCodeReviewGrantRevokeRequestSchema,
+    revoke: (store, input) => store.revokeBitbucketCodeReview(input),
+    failure: 'bitbucket_code_review_grant_revoke',
+  },
+};
+
+/**
+ * Answers one Bitbucket grant revocation: ends the `git-forge` grant the web app created for one
+ * organization's Bitbucket credential, then publishes its revocation. The caller presents the
+ * STS mint scope and must be the kind's workload. A grant of another purpose, workload, scope or
+ * organization is not ended, and a retried retirement succeeds because the statement answers the
+ * live feed entries of the grant.
+ */
+export async function handleBitbucketGrantRevoke(
+  request: Request,
+  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish },
+  kind: keyof typeof BITBUCKET_GRANT_REVOCATIONS
+): Promise<Response> {
+  const target = BITBUCKET_GRANT_REVOCATIONS[kind];
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    workload => workload === target.workload
+  );
+  if (caller instanceof Response) return caller;
+  const body = target.schema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
   if (deps.grants === null) return temporarilyUnavailable();
   try {
     const entries = await deps.grants(store =>
-      store.revokeBitbucketCodeReview({
+      target.revoke(store, {
         environment: deps.config.environment,
         grantId: body.data.grant_id,
         organizationId: body.data.org,
@@ -469,6 +789,6 @@ export async function handleBitbucketCodeReviewGrantRevoke(
     if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
     return new Response(null, { status: 204 });
   } catch (error) {
-    return failureResponse(error, 'bitbucket_code_review_grant_revoke');
+    return failureResponse(error, target.failure);
   }
 }

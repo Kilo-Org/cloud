@@ -1,4 +1,15 @@
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import {
+  UTS_CREDENTIAL_ID_FIELDS,
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_DELIVERY_MAX_ROUNDS,
+  UTS_NOTICE_DELIVERY_STATES,
+  UTS_NOTICE_KINDS,
+  UTS_NOTICE_OUT_OF_BAND_CHANNELS,
+  UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES,
+  type UtsCredentialNoticeKind,
+} from '@kilocode/uts-contracts';
+import { sql, type SQL } from 'drizzle-orm';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
   IdentityStoreError,
@@ -7,7 +18,6 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { NOTICE_ATTEMPT_OUTCOMES, NOTICE_CHANNELS, NOTICE_KINDS } from '../db/enums';
 import { accounts, knownDevices, knownNetworks, noticeAttempts, notices } from '../db/schema';
 import type { NoticeKind, OutOfBandChannel } from './kinds';
 import type { ChannelOutcome } from './transports';
@@ -50,12 +60,93 @@ export type FinishResult =
   | { outcome: 'finished'; delivery: 'pending' | 'delivered' | 'failed' }
   | { outcome: 'stale_claim' };
 
+/**
+ * The identity of one created credential's notice (design 5.13): the JSON `credential` field and
+ * the kind-specific identifier field the create statement writes into the notice `details`.
+ */
+export type CredentialCreatedKey = {
+  [Kind in UtsCredentialNoticeKind]: { credential: Kind } & {
+    [Field in (typeof UTS_CREDENTIAL_ID_FIELDS)[Kind]]: string;
+  };
+}[UtsCredentialNoticeKind];
+
+export function credentialCreatedKey(
+  credential: UtsCredentialNoticeKind,
+  credentialId: string
+): CredentialCreatedKey {
+  return {
+    credential,
+    [UTS_CREDENTIAL_ID_FIELDS[credential]]: credentialId,
+  } as CredentialCreatedKey;
+}
+
+/**
+ * Days a known device or network stays known: a sign-in after this gap is new again, and cleanup
+ * deletes the observations older than it.
+ */
+export const KNOWN_SIGN_IN_CONTEXT_DAYS = 90;
+
+function sqlTable(table: Parameters<typeof getTableConfig>[0]): string {
+  const { name, schema } = getTableConfig(table);
+  const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+  return schema === undefined ? quote(name) : `${quote(schema)}.${quote(name)}`;
+}
+
+// `batch` is validated as an integer before use; inlining it keeps the single statement a
+// prebuilt raw SQL chunk, avoiding per-call SQL template assembly on the cron path.
+const RETENTION_SQL = `
+  WITH stale_devices AS (
+    SELECT device.account_id, device.device_key
+    FROM ${sqlTable(knownDevices)} AS device
+    WHERE device.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    LIMIT __BATCH__
+    FOR UPDATE SKIP LOCKED
+  ), deleted_devices AS (
+    DELETE FROM ${sqlTable(knownDevices)} AS device
+    USING stale_devices
+    WHERE device.account_id = stale_devices.account_id
+      AND device.device_key = stale_devices.device_key
+      AND device.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    RETURNING 1
+  ), stale_networks AS (
+    SELECT network.account_id, network.network_key
+    FROM ${sqlTable(knownNetworks)} AS network
+    WHERE network.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    LIMIT __BATCH__
+    FOR UPDATE SKIP LOCKED
+  ), deleted_networks AS (
+    DELETE FROM ${sqlTable(knownNetworks)} AS network
+    USING stale_networks
+    WHERE network.account_id = stale_networks.account_id
+      AND network.network_key = stale_networks.network_key
+      AND network.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    RETURNING 1
+  ), stale_notices AS (
+    SELECT notice.id
+    FROM ${sqlTable(notices)} AS notice
+    WHERE notice.delivery IN ('delivered', 'failed')
+      AND notice.created_at < now() - interval '400 days'
+    LIMIT __BATCH__
+    FOR UPDATE SKIP LOCKED
+  ), deleted_notices AS (
+    DELETE FROM ${sqlTable(notices)} AS notice
+    USING stale_notices
+    WHERE notice.id = stale_notices.id
+      AND notice.delivery IN ('delivered', 'failed')
+      AND notice.created_at < now() - interval '400 days'
+    RETURNING 1
+  )
+  SELECT
+    (SELECT count(*)::int FROM deleted_devices) AS known_devices,
+    (SELECT count(*)::int FROM deleted_networks) AS known_networks,
+    (SELECT count(*)::int FROM deleted_notices) AS notices
+`;
+
 export type NoticeStore = {
   claimNotice(noticeId: string): Promise<ClaimedNotice | null>;
   claimCredentialNotice(
     accountId: string,
-    credential: 'pat' | 'bot_key',
-    credentialId: string
+    key: CredentialCreatedKey
   ): Promise<ClaimedNotice | null>;
   claimDueNotices(limit: number): Promise<ClaimedNotice[]>;
   finishNotice(input: FinishInput): Promise<FinishResult>;
@@ -63,34 +154,67 @@ export type NoticeStore = {
   maintainNoticeRows(batch: number): Promise<{ kind: string; deleted: number }[]>;
 };
 
+export type NoticesAccessOptions = {
+  connectionTimeoutMillis?: number;
+  connectDeadlineMillis?: number;
+  operationDeadlineMillis?: number;
+};
+
 /** Runs `work` with the notice store of one identity-store connection. */
 export type NoticesAccess = <Result>(
-  work: (store: NoticeStore) => Promise<Result>
+  work: (store: NoticeStore) => Promise<Result>,
+  options?: NoticesAccessOptions
 ) => Promise<Result>;
 
-const OUT_OF_BAND = NOTICE_CHANNELS.filter(
-  (channel): channel is OutOfBandChannel => channel !== 'in_app'
+const CHANNEL_ALTERNATIVES = UTS_NOTICE_OUT_OF_BAND_CHANNELS.join('|');
+const CHANNEL_LIST_SHAPE = new RegExp(
+  `^\\{((?:${CHANNEL_ALTERNATIVES})(?:,(?:${CHANNEL_ALTERNATIVES}))*)?\\}$`
 );
 
 /** `pg` returns an enum array as an array literal such as `{email,push}`. */
 const ChannelListSchema = z
   .string()
-  .regex(/^\{((push|email)(,(push|email))*)?\}$/)
+  .regex(CHANNEL_LIST_SHAPE)
   .transform(literal => (literal === '{}' ? [] : literal.slice(1, -1).split(',')))
-  .pipe(z.array(z.enum(OUT_OF_BAND)));
+  .pipe(z.array(z.enum(UTS_NOTICE_OUT_OF_BAND_CHANNELS)));
+
+const SETTLED_OUTCOME_LITERALS = sql.raw(
+  UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES.map(outcome => `'${outcome}'`).join(', ')
+);
+
+type RetentionRow = {
+  known_devices?: unknown;
+  known_networks?: unknown;
+  notices?: unknown;
+};
+
+function parseRetentionCounts(row: RetentionRow | undefined) {
+  const read = (key: keyof RetentionRow): number => {
+    const count = row?.[key];
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+      throw new Error(`retention delete returned an invalid ${key} count`);
+    }
+    return count;
+  };
+  return {
+    known_devices: read('known_devices'),
+    known_networks: read('known_networks'),
+    notices: read('notices'),
+  };
+}
 
 const ClaimedRowSchema = z
   .object({
     notice_id: z.uuid(),
     claim_id: z.uuid(),
     account_id: z.string(),
-    kind: z.enum(NOTICE_KINDS),
+    kind: z.enum(UTS_NOTICE_KINDS),
     details: z.record(z.string(), z.unknown()),
     created_at: z
       .string()
       .transform(value => new Date(value))
       .pipe(z.date()),
-    round: z.number().int().min(1).max(3),
+    round: z.number().int().min(1).max(UTS_NOTICE_DELIVERY_MAX_ROUNDS),
     recipient_email: z.string(),
     primary_email: z.string(),
     old_email: z.string().nullable(),
@@ -110,10 +234,24 @@ const ClaimedRowSchema = z
     settledChannels: row.settled_channels,
   }));
 
+const FinishRowSchema = z
+  .object({
+    outcome: z.enum(['finished', 'stale_claim']),
+    delivery: z.enum(UTS_NOTICE_DELIVERY_STATES).nullable(),
+  })
+  .transform((row): FinishResult => {
+    if (row.outcome === 'stale_claim') return { outcome: 'stale_claim' };
+    if (row.delivery === null || row.delivery === 'sending') {
+      throw new Error('finished notice without a final delivery');
+    }
+    return { outcome: 'finished', delivery: row.delivery };
+  });
+
 const pending = sql`delivery = 'pending' AND next_attempt_at <= now()
   AND created_at >= now() - interval '24 hours'`;
 const expiredClaim = sql`delivery = 'sending' AND claimed_at < now() - interval '5 minutes'`;
-const retry = sql`${expiredClaim} AND rounds < 3`;
+const retry = sql`${expiredClaim} AND rounds < ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}
+  AND created_at >= now() - interval '24 hours'`;
 
 function requireBatchSize(size: number, maximum: number) {
   if (!Number.isInteger(size) || size < 1 || size > maximum) {
@@ -149,7 +287,7 @@ async function claim(tx: UtsDb, ids: SQL) {
       ARRAY(
         SELECT DISTINCT attempt.channel FROM ${noticeAttempts} AS attempt
         WHERE attempt.notice_id = claimed.id
-          AND attempt.outcome IN ('sent', 'no_target', 'not_configured', 'permanent_failure')
+          AND attempt.outcome IN (${SETTLED_OUTCOME_LITERALS})
         ORDER BY attempt.channel
       ) AS settled_channels
     FROM claimed
@@ -170,15 +308,13 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
       return claimOne(sql`SELECT ${noticeId}::uuid`);
     },
 
-    claimCredentialNotice(accountId, credential, credentialId) {
+    claimCredentialNotice(accountId, key) {
+      const match = Object.entries(key).map(([name, value]) => sql`${name}::text, ${value}::text`);
       return claimOne(sql`
         SELECT id FROM ${notices}
         WHERE account_id = ${accountId} AND created_at > now() - interval '1 hour'
           AND delivery = 'pending' AND kind = 'credential_created'
-          AND details @> jsonb_build_object(
-            'credential', ${credential}::text,
-            ${credential === 'pat' ? 'patId' : 'botKeyId'}::text, ${credentialId}::uuid
-          )
+          AND details @> jsonb_build_object(${sql.join(match, sql`, `)})
       `);
     },
 
@@ -186,17 +322,31 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
       requireBatchSize(limit, 100);
       return store.transaction(async tx => {
         await tx.execute(sql`
-          WITH given_up AS (
-            SELECT id, EXISTS (
+          WITH stale_ids AS (
+            SELECT id FROM (
+              (SELECT id, created_at AS ordered_at FROM ${notices}
+               WHERE delivery = 'pending' AND created_at < now() - interval '24 hours'
+                 AND next_attempt_at <= now()
+               ORDER BY created_at LIMIT 500)
+              UNION ALL
+              (SELECT id, claimed_at AS ordered_at FROM ${notices}
+               WHERE (${expiredClaim} AND rounds = ${UTS_NOTICE_DELIVERY_MAX_ROUNDS})
+                 OR (${expiredClaim} AND created_at < now() - interval '24 hours')
+               ORDER BY claimed_at LIMIT 500)
+            ) AS stale_candidates
+            ORDER BY ordered_at LIMIT 500
+          ), given_up AS (
+            SELECT stale.id, EXISTS (
               SELECT 1 FROM ${noticeAttempts} AS attempt
               WHERE attempt.notice_id = stale.id AND attempt.outcome = 'sent'
             ) AS sent
             FROM ${notices} AS stale
+            JOIN stale_ids ON stale_ids.id = stale.id
             WHERE (delivery = 'pending' AND next_attempt_at <= now()
                 AND created_at < now() - interval '24 hours')
-              OR (${expiredClaim} AND rounds = 3)
-            LIMIT 500
-            FOR UPDATE SKIP LOCKED
+              OR (${expiredClaim} AND rounds = ${UTS_NOTICE_DELIVERY_MAX_ROUNDS})
+              OR (${expiredClaim} AND created_at < now() - interval '24 hours')
+            FOR UPDATE OF stale SKIP LOCKED
           )
           UPDATE ${notices} AS notice
           SET delivery = CASE WHEN given_up.sent THEN 'delivered' ELSE 'failed' END::uts.notice_delivery,
@@ -223,99 +373,112 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     },
 
     async finishNotice({ noticeId, claimId, planned, attempts }) {
-      const roundAttempts = attempts.map((attempt, index) => ({
-        noticeId,
-        position: index + 1,
-        channel: attempt.channel,
-        outcome: z.enum(NOTICE_ATTEMPT_OUTCOMES).parse(attempt.outcome),
-        attemptedAt: attempt.attemptedAt.toISOString(),
-      }));
+      const channels = attempts.map(attempt => attempt.channel);
+      const outcomes = attempts.map(attempt =>
+        z.enum(UTS_NOTICE_ATTEMPT_OUTCOMES).parse(attempt.outcome)
+      );
+      const attemptedAts = attempts.map(attempt => attempt.attemptedAt.toISOString());
       return store.transaction<FinishResult>(async tx => {
-        const [claim] = await tx
-          .select({ round: notices.rounds })
-          .from(notices)
-          .where(
-            and(
-              eq(notices.id, noticeId),
-              eq(notices.claimId, claimId),
-              eq(notices.delivery, 'sending')
-            )
+        const { rows } = await tx.execute(sql`
+          WITH claimed AS (
+            SELECT id, rounds
+            FROM ${notices}
+            WHERE id = ${noticeId}::uuid
+              AND claim_id = ${claimId}::uuid
+              AND delivery = 'sending'
+            FOR UPDATE
+          ), inserted AS (
+            INSERT INTO ${noticeAttempts} (notice_id, round, position, channel, outcome, attempted_at)
+            SELECT claimed.id, claimed.rounds, a.ordinal::smallint, a.channel, a.outcome,
+              a.attempted_at
+            FROM claimed
+            CROSS JOIN LATERAL unnest(
+              ${sql.param(channels)}::uts.notice_channel[],
+              ${sql.param(outcomes)}::uts.notice_attempt_outcome[],
+              ${sql.param(attemptedAts)}::timestamptz[]
+            ) WITH ORDINALITY AS a(channel, outcome, attempted_at, ordinal)
+            RETURNING notice_id, round, position, channel, outcome
+          ), history AS (
+            SELECT attempt.channel, attempt.outcome
+            FROM ${noticeAttempts} AS attempt
+            WHERE attempt.notice_id IN (SELECT id FROM claimed)
+            UNION ALL
+            SELECT inserted.channel, inserted.outcome FROM inserted
+          ), decided AS (
+            SELECT claimed.id, claimed.rounds,
+              (
+                EXISTS (
+                  SELECT 1
+                  FROM unnest(${sql.param(planned)}::uts.notice_channel[]) AS p(channel)
+                  WHERE NOT EXISTS (
+                    SELECT 1 FROM history AS h
+                    WHERE h.channel = p.channel AND h.outcome IN (${SETTLED_OUTCOME_LITERALS})
+                  )
+                )
+                AND claimed.rounds < ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}
+              ) AS unsettled,
+              EXISTS (SELECT 1 FROM history AS h WHERE h.outcome = 'sent') AS sent
+            FROM claimed
+          ), resolution AS (
+            SELECT id, rounds,
+              CASE
+                WHEN unsettled THEN 'pending'
+                WHEN sent THEN 'delivered'
+                ELSE 'failed'
+              END::uts.notice_delivery AS delivery
+            FROM decided
+          ), updated AS (
+            UPDATE ${notices} AS notice
+            SET delivery = resolution.delivery,
+              claim_id = NULL,
+              claimed_at = NULL,
+              next_attempt_at = CASE
+                WHEN resolution.delivery = 'pending' THEN now() + CASE resolution.rounds
+                  WHEN 1 THEN interval '1 minute'
+                  ELSE interval '5 minutes'
+                END
+                ELSE notice.next_attempt_at
+              END,
+              recipient_email = CASE
+                WHEN resolution.delivery = 'pending' THEN notice.recipient_email
+                ELSE NULL
+              END,
+              old_email = CASE
+                WHEN resolution.delivery = 'pending' THEN notice.old_email
+                ELSE NULL
+              END,
+              delivered_at = CASE
+                WHEN resolution.delivery = 'delivered' THEN now()
+                ELSE NULL
+              END,
+              failed_at = CASE
+                WHEN resolution.delivery = 'failed' THEN now()
+                ELSE NULL
+              END
+            FROM resolution
+            WHERE notice.id = resolution.id
+            RETURNING notice.delivery
           )
-          .for('update');
-        if (!claim) return { outcome: 'stale_claim' };
-
-        if (roundAttempts.length) {
-          await tx
-            .insert(noticeAttempts)
-            .values(roundAttempts.map(attempt => ({ ...attempt, round: claim.round })));
-        }
-
-        const history = await tx
-          .select({ channel: noticeAttempts.channel, outcome: noticeAttempts.outcome })
-          .from(noticeAttempts)
-          .where(eq(noticeAttempts.noticeId, noticeId));
-        const unsettled = planned.some(
-          channel =>
-            !history.some(
-              attempt => attempt.channel === channel && attempt.outcome !== 'retryable_failure'
-            )
-        );
-        const sent = history.some(attempt => attempt.outcome === 'sent');
-        const delivery = unsettled && claim.round < 3 ? 'pending' : sent ? 'delivered' : 'failed';
-
-        await tx
-          .update(notices)
-          .set({
-            delivery,
-            claimId: null,
-            claimedAt: null,
-            ...(delivery === 'pending'
-              ? {
-                  nextAttemptAt:
-                    claim.round === 1
-                      ? sql`now() + interval '1 minute'`
-                      : sql`now() + interval '5 minutes'`,
-                }
-              : {
-                  recipientEmail: null,
-                  oldEmail: null,
-                  deliveredAt: delivery === 'delivered' ? sql`now()` : null,
-                  failedAt: delivery === 'failed' ? sql`now()` : null,
-                }),
-          })
-          .where(eq(notices.id, noticeId));
-        return { outcome: 'finished', delivery };
+          SELECT
+            CASE WHEN updated.delivery IS NULL THEN 'stale_claim' ELSE 'finished' END AS outcome,
+            updated.delivery::text AS delivery
+          FROM (SELECT 1) AS one
+          LEFT JOIN updated ON true
+        `);
+        return FinishRowSchema.parse(rows[0]);
       });
     },
 
     async maintainNoticeRows(batch) {
       requireBatchSize(batch, 5000);
+      const statement = sql.raw(RETENTION_SQL.replaceAll('__BATCH__', String(batch)));
       return store.transaction(async tx => {
-        const devices = await tx.execute(sql`
-          DELETE FROM ${knownDevices}
-          WHERE (account_id, device_key) IN (
-            SELECT account_id, device_key FROM ${knownDevices}
-            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
-          ) AND last_seen_at < now() - interval '90 days'
-        `);
-        const networks = await tx.execute(sql`
-          DELETE FROM ${knownNetworks}
-          WHERE (account_id, network_key) IN (
-            SELECT account_id, network_key FROM ${knownNetworks}
-            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
-          ) AND last_seen_at < now() - interval '90 days'
-        `);
-        const finished = sql`delivery IN ('delivered', 'failed')
-          AND created_at < now() - interval '400 days'`;
-        const oldNotices = await tx.execute(sql`
-          DELETE FROM ${notices} WHERE id IN (
-            SELECT id FROM ${notices} WHERE ${finished} LIMIT ${batch}
-          ) AND ${finished}
-        `);
+        const { rows } = await tx.execute(statement);
+        const counts = parseRetentionCounts(rows[0]);
         return [
-          { kind: 'known_devices', deleted: devices.rowCount ?? 0 },
-          { kind: 'known_networks', deleted: networks.rowCount ?? 0 },
-          { kind: 'notices', deleted: oldNotices.rowCount ?? 0 },
+          { kind: 'known_devices', deleted: counts.known_devices },
+          { kind: 'known_networks', deleted: counts.known_networks },
+          { kind: 'notices', deleted: counts.notices },
         ];
       });
     },
@@ -324,6 +487,10 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function noticesAccess(connectionString: string, context: WaitUntil): NoticesAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreNotices(store)));
+  return (work, options) => {
+    const run = (store: IdentityStore) => work(identityStoreNotices(store));
+    return options === undefined
+      ? withIdentityStore(connectionString, context, run)
+      : withIdentityStore(connectionString, context, run, options);
+  };
 }

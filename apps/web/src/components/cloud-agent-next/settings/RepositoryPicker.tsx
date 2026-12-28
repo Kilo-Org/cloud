@@ -46,21 +46,34 @@ export function RepositoryPicker({
   const trpc = useTRPC();
   const [open, setOpen] = useState(false);
 
+  const enabled = open && !disabled;
   const github = useQuery(
     organizationId
-      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
+      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions(
+          {
+            organizationId,
+            forceRefresh: false,
+          },
+          { enabled }
+        )
+      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions(
+          { forceRefresh: false },
+          { enabled }
+        )
   );
   const gitlab = useQuery(
     organizationId
-      ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })
-      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({ forceRefresh: false })
+      ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions(
+          {
+            organizationId,
+            forceRefresh: false,
+          },
+          { enabled }
+        )
+      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions(
+          { forceRefresh: false },
+          { enabled }
+        )
   );
 
   const available = useMemo(() => {

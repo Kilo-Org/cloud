@@ -8,7 +8,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { rootRouter } from '@/routers/root-router';
-import type { NextFetchEvent } from 'next/server';
+import {
+  REPO_ROOT,
+  importedRouteFactoryGuardProblem,
+} from '@/routers/privileged-inventory-test-helpers';
+import type { NextFetchEvent, NextMiddleware } from 'next/server';
 import type { JWT } from 'next-auth/jwt';
 import type {
   NextAuthMiddlewareOptions,
@@ -107,7 +111,7 @@ function nextFetchEvent(): NextFetchEvent {
 }
 
 async function callMiddleware(pathname: string, session: Session, cookie?: string) {
-  const nextMiddleware: NextMiddlewareWithAuth = jest.fn(
+  const nextMiddleware: NextMiddleware = jest.fn(
     async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 })
   );
   const middleware = withAuthenticatedAdminApiRoutes(nextMiddleware);
@@ -137,14 +141,35 @@ const MIDDLEWARE_CHECKED_PATHS = [
   '/admin/api/abuse/blacklisted-domains',
 ];
 
-// The NextAuth claim layer serves only where `UTS_BROWSER_SESSIONS` does not select UTS.
-const savedSwitch = process.env.UTS_BROWSER_SESSIONS;
+// The NextAuth claim layer serves only where the deployment serves no UTS browser sessions.
+const savedDeployment = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+const UNREGISTERED_DEPLOYMENT = {
+  VERCEL: '1',
+  VERCEL_ENV: 'preview',
+  VERCEL_TARGET_ENV: 'preview',
+} as const;
+const DEVELOPMENT_DEPLOYMENT = {
+  VERCEL: undefined,
+  VERCEL_ENV: undefined,
+  VERCEL_TARGET_ENV: undefined,
+} as const;
+function setVercelDeployment(env: Readonly<Record<string, string | undefined>>): void {
+  if (env.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (env.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = env.VERCEL_ENV;
+  if (env.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = env.VERCEL_TARGET_ENV;
+}
 beforeEach(() => {
-  delete process.env.UTS_BROWSER_SESSIONS;
+  setVercelDeployment(UNREGISTERED_DEPLOYMENT);
 });
 afterEach(() => {
-  if (savedSwitch === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = savedSwitch;
+  setVercelDeployment(savedDeployment);
 });
 
 test('uses NextAuth’s legacy AUTH_SECRET fallback without a selected reader', async () => {
@@ -261,15 +286,21 @@ const MOUNTED_PROCEDURES = rootRouter._def.procedures as Record<string, MountedP
 
 /**
  * A handler proves admin access either by calling
- * `getUserFromAuth({ adminOnly: true })` itself or by reaching a mounted tRPC
- * procedure that carries a privileged guard. Every privileged guard tier chains
- * on `adminProcedure`, so any tier proves the admin check.
+ * `getUserFromAuth({ adminOnly: true })` itself, by importing a guarded route
+ * factory, or by reaching a mounted tRPC procedure that carries a privileged
+ * guard. Every privileged guard tier chains on `adminProcedure`, so any tier
+ * proves the admin check.
  */
-function hasAdminCheck(handler: Handler): boolean {
+function hasAdminCheck(routeFile: string, handler: Handler): boolean {
   if (/getUserFromAuth\(\s*\{\s*adminOnly:\s*true/.test(handler.body)) return true;
   const calls = handler.body.matchAll(/\bcaller\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*\(/g);
-  return [...calls].some(
-    call => privilegedGuardTiers(MOUNTED_PROCEDURES[call[1]]?._def?.middlewares ?? []).length > 0
+  const factory = /^export\s+const\s+\w+\s*=\s*([A-Za-z_$][\w$]*)/.exec(handler.body);
+  return (
+    importedRouteFactoryGuardProblem(path.relative(REPO_ROOT, routeFile), factory?.[1] ?? '') ===
+      null ||
+    [...calls].some(
+      call => privilegedGuardTiers(MOUNTED_PROCEDURES[call[1]]?._def?.middlewares ?? []).length > 0
+    )
   );
 }
 
@@ -278,7 +309,7 @@ function unguardedHandlerNames(routeFile: string): string[] {
   const handlers = exportedHandlers(fs.readFileSync(routeFile, 'utf8'));
   if (handlers.length === 0) return [`${route} exports no HTTP handler`];
   return handlers
-    .filter(handler => !hasAdminCheck(handler))
+    .filter(handler => !hasAdminCheck(routeFile, handler))
     .map(handler => `${handler.method} ${route}`);
 }
 
@@ -316,7 +347,7 @@ describe('withAuthenticatedAdminApiRoutes', () => {
   it.each(MIDDLEWARE_CHECKED_PATHS)(
     'leaves %s to the handler’s staff admission where the browser holds a UTS session',
     async pathname => {
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+      setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
       const environment = utsBrowserSessionEnvironment();
       if (environment === null) throw new Error('expected a serving deployment');
       const utsCookie = `${browserSessionCookieNames(environment).session}=handle`;
@@ -331,7 +362,7 @@ describe('withAuthenticatedAdminApiRoutes', () => {
   );
 
   it('leaves the admin API to the handler where the browser holds only a scoped authority', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
     const environment = utsBrowserSessionEnvironment();
     if (environment === null) throw new Error('expected a serving deployment');
     const prefix = environment === 'development' ? '' : '__Host-';
@@ -342,7 +373,7 @@ describe('withAuthenticatedAdminApiRoutes', () => {
   });
 
   it('still applies the NextAuth admin check to a browser without a UTS session', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
     const anonymous = await callMiddleware('/admin/api/users-export', 'anonymous');
     expect(anonymous.result.status).toBe(307);
     expect(anonymous.result.headers.get('location')).toContain('/api/auth/signin');

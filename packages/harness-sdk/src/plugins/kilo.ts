@@ -1,5 +1,6 @@
 import { Layer } from 'effect';
 import {
+  apiKinds,
   type EntropyError,
   type EntropySource,
   type ModelCatalog,
@@ -77,11 +78,8 @@ type KiloLayer = Layer.Layer<
  * holds a different instance from the one the session reads, which is a trap
  * worth closing here rather than documenting.
  */
-/** Best first, which is how `wireFor` reads the list. */
-const everyShape: ModelFacts = { apiKinds: ['messages', 'responses', 'chat_completions'] };
-
 const layerKilo = (setup: KiloSetup): KiloLayer => {
-  const catalog = layerTableCatalog(setup.models ?? {}, setup.fallback ?? everyShape);
+  const catalog = layerTableCatalog(setup.models ?? {}, setup.fallback ?? { apiKinds });
   const token =
     typeof setup.token === 'string'
       ? layerStaticToken(setup.token)

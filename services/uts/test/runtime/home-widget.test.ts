@@ -131,6 +131,13 @@ async function feed(revokedSids: readonly string[]) {
       if (bytes === undefined) throw new Error('no such list');
       return bytes;
     },
+    async lists(hashes) {
+      return hashes.map(hash => {
+        const bytes = lists.get(hash);
+        if (bytes === undefined) throw new Error('no such list');
+        return bytes;
+      });
+    },
   };
   const signers = await keySet();
   const jwks = { keys: [...signers.keys, { ...exported, kid, alg: 'EdDSA', use: 'sig' }] };
@@ -253,11 +260,42 @@ describe('home-widget exchange: issue', () => {
     );
     expect(verified).toMatchObject({ ok: true, caller: { kind: 'user', org: ORG } });
   });
+
+  it('B3-32: signs the organization the statement carries as sso_org only while the switch is on', async () => {
+    const ssoOrganization = 'org_01WIDGETSSO';
+    const tokenOf = async (emitSsoOrgClaim: boolean) => {
+      const grants = fakeGrants({
+        exchangeHomeWidget: async input => ({
+          ...issued(input),
+          ssoOrganizationId: ssoOrganization,
+        }),
+      });
+      const response = await call(
+        await exchangeRequest(await dpopKey(), appRefreshToken(), { org: ORG }),
+        widgetDeps(grants, {
+          config: emitSsoOrgClaim ? { ...config, emitSsoOrgClaim: true } : config,
+        })
+      );
+      expect(response.status).toBe(200);
+      const body = HomeWidgetGrantResponseSchema.parse(await response.json());
+      const verified = await verifyAt(
+        body.access_token,
+        KILO_API_AUDIENCE,
+        KILO_API_HOME_WIDGET_SCOPE
+      );
+      if (!verified.ok || verified.credential !== 'access_token') {
+        throw new Error(`refused: ${verified.ok ? verified.credential : verified.reason}`);
+      }
+      return verified.claims;
+    };
+    expect(await tokenOf(true)).toMatchObject({ org: ORG, sso_org: ssoOrganization });
+    expect(await tokenOf(false)).not.toHaveProperty('sso_org');
+  });
 });
 
 describe('home-widget exchange: refresh and re-exchange', () => {
-  it('refreshes the widget grant with the ordinary refresh grant, for the widget scope only', async () => {
-    const key = await dpopKey();
+  it.each(['EdDSA', 'ES256', 'ES384'] as const)('refreshes a %s widget grant', async alg => {
+    const key = await dpopKey(alg);
     const widgetGrantId = crypto.randomUUID();
     const widgetToken = firstPartyRefreshToken(widgetGrantId, randomCredential());
     const grants = fakeGrants({
@@ -279,6 +317,7 @@ describe('home-widget exchange: refresh and re-exchange', () => {
     expect(body.refresh_token).toBeUndefined();
     const refresh = grants.calls[0].input as FirstPartyRefreshInput;
     expect(refresh.grantId).toBe(widgetGrantId);
+    expect(Buffer.from(refresh.proof.jkt)).toEqual(key.thumbprint);
     const verified = await verifyAt(
       body.access_token,
       KILO_API_AUDIENCE,
@@ -394,7 +433,7 @@ describe('home-widget exchange: refusals before the statement', () => {
       400,
       'unauthorized_client',
     ],
-    ['an unknown client', { client_id: 'kilo-unknown' }, 401, 'invalid_client'],
+    ['an unknown client', { client_id: 'kilo-unknown' }, 400, 'invalid_client'],
     [
       'a refresh token as the requested type',
       { requested_token_type: UTS_REFRESH_TOKEN_TYPE_URN },
@@ -485,6 +524,7 @@ describe('home-widget exchange: statement outcomes', () => {
     ['dpop_replay', 400, 'invalid_dpop_proof'],
     ['invalid_scope', 400, 'invalid_scope'],
     ['org_denied', 400, 'invalid_grant'],
+    ['temporarily_unavailable', 503, 'temporarily_unavailable'],
   ] as const)(
     'answers %s as %i %s, with nothing signed or published',
     async (outcome, status, error) => {

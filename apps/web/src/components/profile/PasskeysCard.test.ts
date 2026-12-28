@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { PasskeysCard as PasskeysCardComponent } from './PasskeysCard';
+import { button, installDom } from './profile-test-helpers';
+
+let mockDefaultPasskeyName = 'Passkey';
+
+jest.mock('@kilocode/uts-contracts', () => ({
+  ...(jest.requireActual('@kilocode/uts-contracts') as Record<string, unknown>),
+  get DEFAULT_PASSKEY_NAME() {
+    return mockDefaultPasskeyName;
+  },
+}));
 
 const mockDeletePasskey = jest.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
   success: true,
@@ -17,21 +26,28 @@ const mockStartRegistration = jest.fn<() => Promise<unknown>>(async () => ({}));
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockQueryResult: {
   data: { passkeys: unknown[] } | undefined;
-  isLoading: boolean;
+  isPending: boolean;
   isError: boolean;
   isFetching: boolean;
   refetch: () => Promise<unknown>;
 } = {
   data: undefined,
-  isLoading: false,
+  isPending: false,
   isError: false,
   isFetching: false,
   refetch: mockRefetch,
 };
 
+const mockGetPasskeysQueryOptions = jest.fn(
+  (_input: unknown, options: Record<string, unknown> = {}) => ({
+    queryKey: ['passkeys'],
+    ...options,
+  })
+);
+
 const mockTrpc = {
   user: {
-    getPasskeys: { queryOptions: () => ({ queryKey: ['passkeys'] }) },
+    getPasskeys: { queryOptions: mockGetPasskeysQueryOptions },
     renamePasskey: {
       mutationOptions: (options: Record<string, unknown>) => ({
         ...options,
@@ -119,77 +135,13 @@ jest.mock('@/components/ui/dialog', () => {
 
 let PasskeysCard!: typeof PasskeysCardComponent;
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
-};
-
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule;
-  try {
-    linkedom = requireFromHere('linkedom') as LinkedomModule;
-  } catch {
-    linkedom = requireFromHere(
-      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-    ) as LinkedomModule;
-  }
-
-  const { window, document } = linkedom.parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  const names = [
-    'window',
-    'document',
-    'HTMLElement',
-    'HTMLInputElement',
-    'Element',
-    'Node',
-    'Text',
-    'Comment',
-    'DocumentFragment',
-    'Document',
-    'SVGElement',
-    'Event',
-    'CustomEvent',
-    'navigator',
-    'requestAnimationFrame',
-    'cancelAnimationFrame',
-  ];
-  for (const name of names) previous.set(name, globals[name]);
-  Object.assign(globals, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
-}
-
-function mountCard(props: { showAdminStepUpNote?: boolean } = {}): {
+function mountCard(
+  props: {
+    showAdminStepUpNote?: boolean;
+    sessionRef?: string | null;
+    pathname?: string;
+  } = {}
+): {
   container: HTMLElement;
   root: Root;
   cleanup: () => void;
@@ -208,14 +160,6 @@ function mountCard(props: { showAdminStepUpNote?: boolean } = {}): {
       dom.cleanup();
     },
   };
-}
-
-function button(container: ParentNode, text: string): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll('button')).find(
-    candidate => candidate.textContent?.trim() === text
-  );
-  if (!found) throw new Error(`button not found: ${text}`);
-  return found as HTMLButtonElement;
 }
 
 function hasButton(container: ParentNode, text: string): boolean {
@@ -310,7 +254,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mockQueryResult.data = undefined;
-  mockQueryResult.isLoading = false;
+  mockQueryResult.isPending = false;
   mockQueryResult.isError = false;
   mockQueryResult.isFetching = false;
   mockBrowserSupportsWebAuthn.mockReturnValue(true);
@@ -329,8 +273,22 @@ afterEach(() => {
 });
 
 describe('PasskeysCard', () => {
-  it('reserves the list height with a skeleton while loading', () => {
-    mockQueryResult.isLoading = true;
+  it('reads passkeys unbatched with the bounded transient retry policy', () => {
+    mockQueryResult.data = { passkeys: [] };
+    mounted = mountCard();
+
+    expect(mockGetPasskeysQueryOptions).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        trpc: { context: { skipBatch: true } },
+        retry: expect.any(Function),
+        retryDelay: expect.any(Function),
+      })
+    );
+  });
+
+  it('reserves the list height with a skeleton while a pending query has not fetched yet', () => {
+    mockQueryResult.isPending = true;
     mounted = mountCard();
 
     expect(mounted.container.querySelector('[role="status"]')).not.toBeNull();
@@ -362,6 +320,46 @@ describe('PasskeysCard', () => {
     mounted = mountCard();
 
     expect(mounted.container.textContent).toContain('Passkey');
+  });
+
+  it('uses the shared default passkey name contract when the passkey has no name', () => {
+    mockDefaultPasskeyName = 'x-drift-check-passkey';
+    try {
+      mockQueryResult.data = { passkeys: [{ ...ROW, name: null }] };
+      mounted = mountCard();
+      const row = mounted.container.querySelector('[role="listitem"]');
+      expect(row?.textContent).toContain('x-drift-check-passkey');
+      expect(row?.textContent).not.toContain('Passkey');
+    } finally {
+      mockDefaultPasskeyName = 'Passkey';
+    }
+  });
+
+  it('shows the authenticator and where the passkey lives without replacing a chosen name', () => {
+    mockQueryResult.data = {
+      passkeys: [
+        { ...ROW, authenticator_name: 'YubiKey 5 Series', storage_kind: 'device_bound' },
+        {
+          ...ROW,
+          id: '22222222-2222-4222-8222-222222222222',
+          name: null,
+          authenticator_name: 'Apple Passwords',
+          storage_kind: 'synced',
+        },
+      ],
+    };
+    mounted = mountCard();
+
+    const rows = Array.from(
+      mounted.container.querySelectorAll('[role="listitem"]'),
+      row => row.textContent
+    );
+    expect(rows[0]).toContain('Work laptop');
+    expect(rows[0]).toContain('YubiKey 5 Series · Device-bound · Added Apr 29, 2026');
+    // An unnamed passkey takes its authenticator's name once, as its label.
+    expect(rows[1]).toContain('Apple Passwords');
+    expect(rows[1]).toContain('Synced · Added Apr 29, 2026');
+    expect(rows[1]).not.toContain('Apple Passwords · ');
   });
 
   it('does not report a capable browser as unsupported before the client reads the credential API', () => {
@@ -683,7 +681,7 @@ describe('PasskeysCard', () => {
     expect(mounted.container.querySelectorAll('[role="listitem"]')).toHaveLength(1);
   });
 
-  it('closes without an error and adds no row when the creation sheet is cancelled', async () => {
+  it('keeps the emailed code and offers Try again when the creation sheet is cancelled', async () => {
     mockQueryResult.data = { passkeys: [ROW] };
     mockFetch.mockResolvedValueOnce(SENT).mockResolvedValueOnce(OPTIONS);
     mockStartRegistration.mockRejectedValue(
@@ -697,8 +695,17 @@ describe('PasskeysCard', () => {
     submitCode();
     await settle();
 
-    expect(dialog()).toBeNull();
-    expect(alerts(mounted.container)).toEqual([]);
+    // The dialog stays open on the code entry with the typed code intact, so
+    // Try again re-runs the ceremony with the same still-live code.
+    expect(dialog()).not.toBeNull();
+    expect(alerts(mounted.container)).toContain(
+      'The passkey prompt was cancelled. Your code is still valid. Try again to create the passkey.'
+    );
+    expect(hasButton(mounted!.container, 'Try again')).toBe(true);
+    const codeInput = mounted!.container.querySelector<HTMLInputElement>(
+      '#passkey-enrollment-code'
+    );
+    expect(codeInput?.value).toBe('123456');
     expect(mounted.container.querySelectorAll('[role="listitem"]')).toHaveLength(1);
     expect(mockRefetch).not.toHaveBeenCalled();
   });
@@ -715,6 +722,25 @@ describe('PasskeysCard', () => {
     expect(hasButton(mounted.container, 'Sign out and sign in again')).toBe(true);
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockRefetch).not.toHaveBeenCalled();
+  });
+
+  it('links a UTS session to its reauth start instead of signing out every browser', async () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mockFetch.mockResolvedValue(refused(401, { error: 'REAUTH_REQUIRED' }));
+    mounted = mountCard({ sessionRef: 'session-ref', pathname: '/connected-accounts' });
+
+    act(() => button(mounted!.container, 'Add a passkey').click());
+    await settle();
+
+    expect(mounted.container.textContent).toContain('Sign in again before adding a passkey');
+    expect(hasButton(mounted.container, 'Sign out and sign in again')).toBe(false);
+    const link = Array.from(mounted.container.querySelectorAll('a')).find(
+      candidate => candidate.textContent?.trim() === 'Sign in again'
+    );
+    expect(link?.getAttribute('href')).toBe(
+      '/api/auth/uts/start?callbackPath=%2Fconnected-accounts&reauth=session-ref'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the rendered list, its controls and the add control when a background refresh fails', () => {

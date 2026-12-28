@@ -1,7 +1,6 @@
 # Production main app database migration gate: the db-gate job of deploy-production.yml in GitHub
 # environment production (main-only). Issues a 15-minute migration-only Postgres login via STS
-# (README "Database migration leases"). workflow_run with schedule and workflow_dispatch uses
-# Q71_DB_MIGRATION_LEASE_CARVE_OUT.
+# (README "Database migration leases").
 workload: ci-db-migrate-app
 environments: [production]
 identity:
@@ -11,8 +10,9 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main]
-  events: [workflow_run, schedule, workflow_dispatch]
+  events: [schedule, workflow_dispatch]
 secrets: []
 dynamic:
   - grant: db-migration-lease

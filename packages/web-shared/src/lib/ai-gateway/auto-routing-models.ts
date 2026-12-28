@@ -15,6 +15,8 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { buildAutoModelCatalogEntry } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 function visibleConcreteModelIds(models: Iterable<string>, availableModelIds: ReadonlySet<string>) {
   return [
@@ -23,7 +25,8 @@ function visibleConcreteModelIds(models: Iterable<string>, availableModelIds: Re
 }
 
 export async function addAutoRoutingModels(
-  models: OpenRouterModelsResponse['data']
+  models: OpenRouterModelsResponse['data'],
+  revisionParts?: unknown[]
 ): Promise<OpenRouterModelsResponse['data']> {
   const availableModelIds = new Set(models.map(model => model.id));
   if (
@@ -36,11 +39,28 @@ export async function addAutoRoutingModels(
     return models;
   }
 
-  const [table, frontierTable, autoFreeCandidates] = await Promise.all([
+  const smallTargetsPromise = availableModelIds.has(KILO_AUTO_SMALL_MODEL.id)
+    ? Promise.all(
+        AUTO_SMALL_TARGET_MODELS.paid.map(target => resolveOpenRouterModelAlias(target))
+      ).then(ids => [AUTO_SMALL_TARGET_MODELS.free, ...ids.filter(id => !isLatestAliasId(id))])
+    : Promise.resolve([]);
+  const [table, frontierTable, autoFreeCandidates, smallTargets] = await Promise.all([
     getCachedRoutingTable(),
     getCachedRoutingTable('frontier'),
     getAutoFreeCandidates(null).catch(() => null),
+    smallTargetsPromise,
   ]);
+  if (revisionParts !== undefined) {
+    revisionParts.push(
+      table,
+      frontierTable,
+      autoFreeCandidates === null ? null : autoFreeCandidates.length
+    );
+    if (autoFreeCandidates !== null) {
+      for (const modelId of autoFreeCandidates) revisionParts.push(modelId);
+    }
+    for (const modelId of smallTargets) revisionParts.push(modelId);
+  }
 
   const efficientModelIds = visibleConcreteModelIds(
     Object.values(table?.routes ?? {})
@@ -55,10 +75,7 @@ export async function addAutoRoutingModels(
     availableModelIds
   );
   const freeModelIds = visibleConcreteModelIds(autoFreeCandidates ?? [], availableModelIds);
-  const smallModelIds = visibleConcreteModelIds(
-    Object.values(AUTO_SMALL_TARGET_MODELS),
-    availableModelIds
-  );
+  const smallModelIds = visibleConcreteModelIds(smallTargets, availableModelIds);
   const hideAutoFreeModel = autoFreeCandidates !== null && freeModelIds.length === 0;
   const autoRoutingChoices = new Map([
     [KILO_AUTO_FRONTIER_MODEL.id, frontierModelIds],

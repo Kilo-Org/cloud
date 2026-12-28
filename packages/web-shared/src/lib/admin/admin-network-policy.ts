@@ -1,5 +1,8 @@
 import { isIP } from 'node:net';
 import * as z from 'zod';
+import { ADMIN_ONLY_TRPC_PROCEDURES } from '@kilocode/uts-contracts';
+
+export { ADMIN_ONLY_TRPC_PROCEDURES };
 
 /**
  * The admin network allowlist: one environment value, one parser, one set of
@@ -21,21 +24,17 @@ export type AdminNetworkEntry = {
   prefix: number | null;
 };
 
-const IPV4_MAPPED_IPV6 = /^(?:::|(?:0{1,4}:){5})ffff:(.+)$/i;
-const IPV4_MAPPED_HEX_TAIL = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i;
-
 /**
- * The IPv4 address an IPv4-mapped IPv6 address (`::ffff:192.0.2.1`,
- * `::ffff:c000:201`) carries, or null for any other address.
+ * The IPv4 address an IPv4-mapped IPv6 address carries, or null for any other
+ * address. It compares the parsed groups, because one address has many
+ * spellings (`::ffff:192.0.2.1`, `0:0::ffff:c000:201`).
  */
 function ipv4FromMappedIpv6(address: string): string | null {
-  const tail = IPV4_MAPPED_IPV6.exec(address)?.[1];
-  if (tail === undefined) return null;
-  if (isIP(tail) === 4) return tail;
-  const hex = IPV4_MAPPED_HEX_TAIL.exec(tail);
-  if (!hex) return null;
-  const high = Number.parseInt(hex[1] ?? '', 16);
-  const low = Number.parseInt(hex[2] ?? '', 16);
+  // A zone index names a local interface, never a mapped client.
+  if (address.includes('%')) return null;
+  const units = addressUnits('ipv6', address);
+  if (units.slice(0, 5).some(unit => unit !== 0) || units[5] !== 0xffff) return null;
+  const [high = 0, low = 0] = units.slice(6);
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
 }
 
@@ -206,24 +205,8 @@ export const ADMIN_ONLY_TRPC_NAMESPACES = [
   'debug.',
 ] as const;
 
-/**
- * Kilo-admin procedures inside mixed namespaces, matched by exact name. Each
- * is called only by a Kilo admin, from admin UI or an admin-only control, and
- * never batched with a non-admin call. `privileged-inventory.test.ts` checks
- * both lists against the router in both directions.
- */
-export const ADMIN_ONLY_TRPC_PROCEDURES = [
-  'organizations.reviewAgent.triggerBitbucketCodeReview',
-  'organizations.seatPurchases',
-  'organizations.sso.addSsoDomain',
-  'organizations.sso.createConfig',
-  'organizations.sso.deleteConfig',
-  'organizations.sso.generateAdminPortalLink',
-  'organizations.sso.removeSsoDomain',
-  'organizations.updatePlan',
-  'organizations.updateSeatsRequired',
-  'test.adminHello',
-] as const;
+// `ADMIN_ONLY_TRPC_PROCEDURES` is re-exported from `@kilocode/uts-contracts` above;
+// `privileged-inventory.test.ts` checks these lists against the router in both directions.
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -300,6 +283,12 @@ export function isAdminPagePath(pathname: string): boolean {
 const MAX_PERCENT_DECODE_ROUNDS = 8;
 const MALFORMED_PERCENT = /%(?![0-9a-fA-F]{2})/;
 
+// Next matches [id] before decoding it. Keep the slash in a legacy OAuth ID
+// escaped so the proxy's x-pathname also has one segment for [id]. Require
+// literal route segments everywhere else, including after the ID.
+const LEGACY_OAUTH_USER_PATH =
+  /^\/admin\/(?:api\/)?users\/oauth%2[Ff](?:google|github|gitlab)(?:%3[Aa]|:)[\w-]+(?:\/[\w-]+)*\/?$/;
+
 /**
  * The path a request names once the runtime decodes it, or `malformed` for a
  * `%` the wire may not carry. Percent-encoding is decoded repeatedly, because
@@ -314,7 +303,13 @@ export type AdminPathCanonicalization =
   | { kind: 'malformed' };
 
 export function canonicalAdminPath(rawPathname: string): AdminPathCanonicalization {
+  if (!rawPathname.includes('%') && !rawPathname.includes('\\') && !rawPathname.includes('//')) {
+    return { kind: 'canonical', pathname: rawPathname, encoded: false };
+  }
   if (MALFORMED_PERCENT.test(rawPathname)) return { kind: 'malformed' };
+  if (LEGACY_OAUTH_USER_PATH.test(rawPathname)) {
+    return { kind: 'canonical', pathname: rawPathname, encoded: false };
+  }
   let pathname = rawPathname;
   let decodedOnce = false;
   for (let round = 0; round < MAX_PERCENT_DECODE_ROUNDS; round++) {
@@ -364,13 +359,51 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
   const wirePathname = withoutQuery(rawPathname);
   const canonical = canonicalAdminPath(wirePathname);
   if (canonical.kind === 'malformed') return { kind: 'malformed' };
-  if (isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname))
-    return { kind: 'plain-admin' };
-  if (isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname))
-    return canonical.pathname === wirePathname
-      ? { kind: 'plain-admin' }
-      : { kind: 'encoded-admin' };
-  return { kind: 'other' };
+  if (canonical.pathname === wirePathname) {
+    const lower = wirePathname.toLowerCase();
+    const isAdmin = lower.startsWith('/admin')
+      ? isAdminPagePath(wirePathname)
+      : lower.startsWith(ADMIN_TRPC_PATH_PREFIX)
+        ? isAdminTrpcPath(wirePathname)
+        : false;
+    return isAdmin ? { kind: 'plain-admin' } : { kind: 'other' };
+  }
+  const wireIsAdmin = isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname);
+  const canonicalIsAdmin =
+    isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname);
+  if (!wireIsAdmin && !canonicalIsAdmin) return { kind: 'other' };
+  // A spelling whose canonical form differs only in the separators it names
+  // (`/admin//api/…`, `/admin/api/%2e%2e/…`, a backslash or an encoded `/`)
+  // would miss the privileged inventory's exact route match and fall back
+  // to a weaker step-up class, so the edge refuses it even though its plain
+  // `/admin` prefix already matched the firewall rule. A spelling the
+  // firewall pattern matched as sent whose decoding changes no separator
+  // (a tRPC batch member carrying `%3F`, an encoded letter in a segment) is
+  // no evasion: it stays plain, and the proxy stamps its canonical form
+  // for the inventory match downstream.
+  const altersSeparators = /\/{2,}|\\|%(?:2f|5c|2e)/i.test(wirePathname);
+  return !wireIsAdmin || altersSeparators ? { kind: 'encoded-admin' } : { kind: 'plain-admin' };
+}
+
+/**
+ * A malformed path with only its valid `%XX` escapes decoded, repeatedly, and its separators
+ * normalized, so one bad `%` elsewhere cannot hide an encoded admin prefix.
+ */
+function decodeValidEscapes(pathname: string): string {
+  let decoded = pathname;
+  for (let round = 0; round < MAX_PERCENT_DECODE_ROUNDS; round++) {
+    const next = decoded.replace(/%([0-9a-fA-F]{2})/g, (_escape, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16))
+    );
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+}
+
+function startsWithAdminPrefix(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  return lower === '/admin' || lower.startsWith('/admin/') || lower.startsWith('/api/trpc');
 }
 
 /**
@@ -380,16 +413,14 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
  */
 export function isAdminEdgePrefix(rawPathname: string): boolean {
   const wirePathname = withoutQuery(rawPathname);
-  const lower = wirePathname.toLowerCase();
-  if (
-    lower === '/admin' ||
-    lower.startsWith('/admin/') ||
-    lower.startsWith('/admin%') ||
-    lower.startsWith('/api/trpc')
-  )
+  if (startsWithAdminPrefix(wirePathname) || wirePathname.toLowerCase().startsWith('/admin%')) {
     return true;
+  }
   const canonical = canonicalAdminPath(wirePathname);
-  if (canonical.kind === 'malformed' || canonical.pathname === wirePathname) return false;
+  if (canonical.kind === 'malformed') {
+    return startsWithAdminPrefix(decodeValidEscapes(wirePathname));
+  }
+  if (canonical.pathname === wirePathname) return false;
   return (
     isAdminPagePath(canonical.pathname) || canonical.pathname.toLowerCase().startsWith('/api/trpc')
   );

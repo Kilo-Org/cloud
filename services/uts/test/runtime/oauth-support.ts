@@ -1,5 +1,9 @@
 import type { AttestationAccess } from '../../src/attest/store';
-import { type UtsScopeEntry, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  type UTS_DPOP_ALGORITHMS,
+  type UtsScopeEntry,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { IdentityStoreError } from '../../src/db/client';
@@ -8,7 +12,9 @@ import type { OAuthDeps, SecretDeps } from '../../src/oauth/routes';
 import type { FeedEntry } from '../../src/revocation/entries';
 import type { FeedPublish, PublishOutcome } from '../../src/revocation/publish';
 import type { ScopeRegistry } from '../../src/scopes/policy';
-import { signerAccess } from '../../src/token/mint';
+import { shardAccessTokenKeys } from '../../src/signer-keys';
+import { idTokenSignerAccess, signerAccess, signerWithIdTokenAccess } from '../../src/token/mint';
+import { unavailableAuthorityPorts } from '../db/sso-stub';
 import { config, env, noSignInMethods } from './test-env';
 
 /** Helpers for the OAuth runtime tests: DPoP keys and proofs, a recording grant store, requests. */
@@ -16,13 +22,18 @@ import { config, env, noSignInMethods } from './test-env';
 export const TOKEN_URL = `${config.endpoints.issuer}/token`;
 export const INTROSPECT_URL = `${config.endpoints.issuer}/introspect`;
 
-export type DpopKey = { privateKey: CryptoKey; jwk: JWK; thumbprint: Buffer };
+export type DpopKey = {
+  alg: (typeof UTS_DPOP_ALGORITHMS)[number];
+  privateKey: CryptoKey;
+  jwk: JWK;
+  thumbprint: Buffer;
+};
 
-export async function dpopKey(): Promise<DpopKey> {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+export async function dpopKey(alg: DpopKey['alg'] = 'EdDSA'): Promise<DpopKey> {
+  const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
   const jwk = await exportJWK(publicKey);
   const thumbprint = Buffer.from(await calculateJwkThumbprint(jwk, 'sha256'), 'base64url');
-  return { privateKey, jwk, thumbprint };
+  return { alg, privateKey, jwk, thumbprint };
 }
 
 export async function dpopProof(key: DpopKey, url = TOKEN_URL): Promise<string> {
@@ -32,7 +43,7 @@ export async function dpopProof(key: DpopKey, url = TOKEN_URL): Promise<string> 
     htu: url,
     iat: Math.floor(Date.now() / 1000),
   })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk: key.jwk })
+    .setProtectedHeader({ alg: key.alg, typ: 'dpop+jwt', jwk: key.jwk })
     .sign(key.privateKey);
 }
 
@@ -82,6 +93,13 @@ export function fakeGrants(implementation: Partial<GrantStore> = {}) {
     introspect: recorded('introspect', calls, implementation.introspect),
     exchangeDelegated: recorded('exchangeDelegated', calls, implementation.exchangeDelegated),
     exchangeHomeWidget: recorded('exchangeHomeWidget', calls, implementation.exchangeHomeWidget),
+    consumeJti: recorded('consumeJti', calls, implementation.consumeJti),
+    storePushedRequest: recorded('storePushedRequest', calls, implementation.storePushedRequest),
+    consumePushedRequest: recorded(
+      'consumePushedRequest',
+      calls,
+      implementation.consumePushedRequest
+    ),
   };
   const access: GrantsAccess = work => work(store);
   return { access, calls };
@@ -171,10 +189,25 @@ export const exemptOnlyStore: AttestationAccess = work =>
     claim: async () => {
       throw new Error('unexpected attestation claim');
     },
+    claimPlayAttestation: async () => {
+      throw new Error('unexpected claimPlayAttestation');
+    },
     settle: async () => {
       throw new Error('unexpected attestation settle');
     },
     exempt: async () => undefined,
+    appAttestKey: async () => {
+      throw new Error('unexpected appAttestKey');
+    },
+    registerAppAttestKey: async () => {
+      throw new Error('unexpected registerAppAttestKey');
+    },
+    advanceAppAttestKey: async () => {
+      throw new Error('unexpected advanceAppAttestKey');
+    },
+    countEmailStartPlayDecode: async () => {
+      throw new Error('unexpected countEmailStartPlayDecode');
+    },
   });
 
 /**
@@ -202,6 +235,9 @@ export function oauthDeps(
   return {
     config,
     grants,
+    // A runtime test names no organization: its ports cannot tell, so a path that gates on one
+    // refuses instead of reading a mirror the deployed worker does not have.
+    ports: unavailableAuthorityPorts,
     // A refusal's denied row is written by the store; the runtime tests record none by default.
     refusals: {
       write: async () => undefined,
@@ -210,6 +246,9 @@ export function oauthDeps(
       now: Date.now,
     },
     sign: signerAccess(env, config),
+    signIdToken: idTokenSignerAccess(env, config),
+    signWithIdToken: signerWithIdTokenAccess(env, config),
+    signerKeys: shardAccessTokenKeys(env, config),
     scopes: testScopes,
     publish: recordingPublisher().publish,
     tickets: { config, tickets: unexpectedStore },
@@ -219,6 +258,7 @@ export function oauthDeps(
     thirdParty: unexpectedStore,
     exchange: null,
     secretDeps: async () => secretDeps,
+    signInStore: secretDeps.signIn.signIn,
     web: {
       config,
       keys: async () => ({ status: 'unconfigured' }),

@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import { AutoRouterSchema } from './router';
 
-/** Worker admin path behind the internal admin secret. */
+/** Worker admin path governed by a scoped STS admin.write service token. */
 export const BENCHMARK_ALIAS_PROMOTION_PATH = '/admin/alias-promotion';
 
 /** Short global fence: a holder reads the affected ready pairs and saves observed pins together. */

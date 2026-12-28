@@ -1,3 +1,4 @@
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { withLogTags } from '../../logger.js';
 import {
   readWorktreeChanges,
@@ -42,7 +43,8 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
           return worktreeChangesFor(
             ctx.env,
@@ -62,7 +64,8 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
           return worktreeChangesFor(
             ctx.env,
@@ -87,7 +90,8 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
           return worktreeChangesFor(
             ctx.env,

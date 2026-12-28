@@ -9,6 +9,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
@@ -31,9 +32,7 @@ import {
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
-  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
   STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
@@ -68,8 +67,14 @@ import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveWorkerMint } from '../../src/broker';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
+import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { loadPolicies } from '../../src/policy/load';
-import { defaultMintAuthority, serveMint, type MintAuthority } from '../../src/tokens/mint';
+import {
+  defaultMintAuthority,
+  resetMintRateBuckets,
+  serveMint,
+  type MintAuthority,
+} from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetTokenSignerObject } from './reset';
 import { config, env } from './test-env';
@@ -86,11 +91,10 @@ export const authority: MintAuthority = {
     {
       'probe.yaml': `
 workload: probe
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [${audiences.slice(0, 8).join(', ')}]
 scopes: [${audiences
         .slice(0, 8)
         .map(audience => `'${audience}:read'`)
@@ -98,7 +102,7 @@ scopes: [${audiences
 `,
       'fly-minter.yaml': `
 workload: fly-minter
-environments: [staging]
+environments: [development]
 identity:
   kind: fly-oidc
   org: acme
@@ -106,7 +110,6 @@ identity:
   app: fly-minter
   appId: '2222'
 secrets: []
-audiences: [aud-1]
 scopes: ['aud-1:read']
 `,
       'fly-prod.yaml': `
@@ -119,27 +122,22 @@ identity:
   app: fly-prod
   appId: '3333'
 secrets: []
-audiences: [aud-1]
 scopes: ['aud-1:read']
 `,
       'vercel-web.yaml': `
 workload: vercel-web
-environments: [staging]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: acme
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments: [preview, { customEnvironmentId: env_Staging1 }]
+  environments: [production]
 secrets: []
 environmentGrants:
-  preview:
-    audiences: [aud-2]
+  production:
     scopes: ['aud-2:read']
-  custom:env_Staging1:
-    audiences: [aud-1]
-    scopes: ['aud-1:read']
 `,
     },
     { scopeRegistry: scopes }
@@ -155,13 +153,24 @@ export const waitUntil = (promise: Promise<unknown>) => {
   pending.push(promise);
 };
 
+/**
+ * Deploys `authority` to the token signers too: each signer re-checks a mint against its own
+ * policies and registry, so a test authority must reach them as a deploy would.
+ */
+export function signUnder(active: MintAuthority): void {
+  TokenSignerDO.policyIndexOverride = active.policies;
+  TokenSignerDO.scopeRegistryOverride = active.scopes;
+}
+
 export function mint(caller: string, request: unknown): Promise<MintResult> {
+  signUnder(authority);
   return serveWorkerMint(env, config, caller, request, waitUntil, authority);
 }
 
 beforeEach(async () => {
   pending = [];
   clearDenialBuffers();
+  resetMintRateBuckets();
   stubOfflineNetwork();
   for (const shard of SHARDS) await resetTokenSignerObject(getTokenSignerStub(env, config, shard));
   await resetDenialObject(getDenialStub(env, config));
@@ -170,6 +179,8 @@ beforeEach(async () => {
 afterEach(() => {
   stubOfflineNetwork();
   vi.restoreAllMocks();
+  TokenSignerDO.policyIndexOverride = null;
+  TokenSignerDO.scopeRegistryOverride = null;
 });
 
 export const SHARDS = Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, shard) => shard);
@@ -219,6 +230,7 @@ export async function mintAsShipped(
   workload: string,
   entry: { audience: string; scope: string }
 ) {
+  signUnder(defaultMintAuthority);
   const result = await serveMint(
     env,
     { ...config, environment },
@@ -269,8 +281,6 @@ const SENDERS = [
   [STS_WEB_CODE_REVIEW_AGENT_CALLBACK, 'cloud-agent-next'],
   [{ audience: 'web', scope: 'web:cloud-agent-automation.authorize' }, 'cloud-agent-next'],
   [STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK, 'cloud-agent-next'],
-  [STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK, 'cloud-agent-next'],
-  [STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK, 'cloud-agent-next'],
   [STS_WEB_CODE_REVIEW_STATUS_CALLBACK, 'kilo-code-review-worker'],
   [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'web'],
   [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'kilo-code-review-worker'],
@@ -303,9 +313,11 @@ const SENDERS = [
   [STS_NOTIFICATIONS_INTERNAL_CALL, 'web'],
   [STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH, 'ai-gateway'],
   [STS_KILO_CHAT_MESSAGES_POST_AS_USER, 'web'],
+  [STS_KILO_CHAT_MESSAGES_POST_AS_USER, 'cloudflare-webhook-agent-ingest'],
   [STS_AUTO_ROUTING_ADMIN_READ, 'web'],
   [STS_AUTO_ROUTING_ADMIN_WRITE, 'web'],
   [STS_AUTO_ROUTING_DECIDE, 'ai-gateway'],
+  [STS_AUTO_ROUTING_CLASSIFY, 'ai-gateway'],
   [STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ, 'web'],
   [STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE, 'web'],
   [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'web'],

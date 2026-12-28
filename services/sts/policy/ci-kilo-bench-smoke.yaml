@@ -10,7 +10,7 @@ identity:
   jobWorkflowRefs: [Kilo-Org/kilo-bench/.github/workflows/smoke-test.yml@refs/heads/main]
   events: [workflow_dispatch]
   directWorkflow: true
-audiences: [uts]
+  requireRefProtected: true
 scopes: [uts:bot-token.mint]
 secrets: []
 dynamic:
@@ -20,3 +20,4 @@ dynamic:
     permissions:
       contents: read
     maxPerHour: 4
+    maxPerRun: 2

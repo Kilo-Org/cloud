@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEADLINE_MS } from '../sandbox-control/deadlines.js';
+import { isInteractiveSessionOrigin } from './control-plane-permission.js';
 import {
   CONTROL_PLANE_TIMERS,
   resolveControlPlaneTimers,
@@ -38,13 +39,33 @@ describe('control-plane idle timers', () => {
 });
 
 describe('control-plane preparation attempt budget', () => {
+  it('retries a fast storage-preflight failure at 10, 30, 90 and 210 s', () => {
+    const { sandbox } = CONTROL_PLANE_TIMERS;
+    const offsets: number[] = [];
+    let total = 0;
+    for (const pause of sandbox.createStorageRetryPausesMs) {
+      total += pause;
+      offsets.push(total);
+    }
+
+    expect(offsets).toEqual([10_000, 30_000, 90_000, 210_000]);
+    expect(sandbox.createStorageRetryWindowMs).toBe(240_000);
+    // Every retry starts inside the window; the last keeps its own create bound.
+    expect(offsets.at(-1)).toBeLessThan(sandbox.createStorageRetryWindowMs);
+  });
+
   it('outlasts every step of one preparation attempt in sequence', () => {
     const { sandbox, wrapper } = CONTROL_PLANE_TIMERS;
     // Environment snapshot starts use the wider repository startup bound.
     const createMs = Math.max(sandbox.providerCreateMs, DEADLINE_MS.repositoryStartup);
     const steps =
-      // A transient create failure creates again inside the same attempt.
+      // A failed create retries inside the bounded window: the window caps every
+      // storage retry's start and the following create keeps its own bound.
       createMs +
+      sandbox.createStorageRetryWindowMs +
+      createMs +
+      // Storage retries do not spend the create budget, so one provider, billing
+      // or timeout failure still gets the budget's pause and its create.
       sandbox.providerCreateRetryMs +
       createMs +
       // A failed snapshot launch stops the container within its own stop bound
@@ -143,6 +164,40 @@ describe('sandbox idle policy for route origins', () => {
   it('keeps the interactive window for Agent Manager routes', () => {
     expect(sandboxIdlePolicyForOrigins(['agent-manager'])).toBe('interactive');
     expect(sandboxIdlePolicyForOrigins(['cloud-agent-web', 'agent-manager'])).toBe('interactive');
+  });
+
+  it('keeps sandbox-v1 routes unattended even alongside interactive origins', () => {
+    expect(sandboxIdlePolicyForOrigins(['sandbox-v1'])).toBe('unattended');
+    expect(sandboxIdlePolicyForOrigins(['sandbox-v1', 'cloud-agent-web'])).toBe('unattended');
+    expect(sandboxIdlePolicyForOrigins(['desktop', 'agent-manager', 'sandbox-v1'])).toBe(
+      'unattended'
+    );
+  });
+
+  it('matches isInteractiveSessionOrigin for single origins', () => {
+    const origins = ['cloud-agent-web', 'desktop', 'agent-manager', 'code-review', 'sandbox-v1'];
+    for (const origin of origins) {
+      expect(sandboxIdlePolicyForOrigins([origin])).toBe(
+        isInteractiveSessionOrigin(origin) ? 'interactive' : 'unattended'
+      );
+    }
+  });
+
+  it('delegates interactive-origin classification to isInteractiveSessionOrigin', async () => {
+    vi.resetModules();
+    vi.doMock('./control-plane-permission.js', () => ({
+      isInteractiveSessionOrigin: (origin: string | undefined) =>
+        origin === 'future-interactive-origin',
+    }));
+    try {
+      const { sandboxIdlePolicyForOrigins: policy } = await import('./control-plane-timers.js');
+      expect(policy(['future-interactive-origin'])).toBe('interactive');
+      expect(policy(['cloud-agent-web'])).toBe('unattended');
+      expect(policy(['sandbox-v1'])).toBe('unattended');
+    } finally {
+      vi.doUnmock('./control-plane-permission.js');
+      vi.resetModules();
+    }
   });
 
   it.each([

@@ -1,11 +1,14 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import {
   ADMIN_EDGE_PATH_PATTERNS,
+  ADMIN_ONLY_TRPC_NAMESPACES,
+  ADMIN_ONLY_TRPC_PROCEDURES,
   adminNetworkFirewallRule,
   canonicalAdminPath,
   checkAdminAllowedNetworksForDeployment,
   classifyAdminEdgePath,
   isAdminEdgePath,
+  isAdminEdgePrefix,
   normalizeClientAddress,
   parseAdminAllowedNetworks,
 } from '@kilocode/web-shared/lib/admin/admin-network-policy';
@@ -156,6 +159,11 @@ describe('normalizeClientAddress', () => {
     ['::ffff:192.0.2.10', { family: 'ipv4', address: '192.0.2.10' }],
     ['::FFFF:c000:20a', { family: 'ipv4', address: '192.0.2.10' }],
     ['0:0:0:0:0:ffff:192.0.2.10', { family: 'ipv4', address: '192.0.2.10' }],
+    ['0:0::ffff:192.0.2.10', { family: 'ipv4', address: '192.0.2.10' }],
+    ['::0:ffff:c000:20a', { family: 'ipv4', address: '192.0.2.10' }],
+    ['0::ffff:c000:020a', { family: 'ipv4', address: '192.0.2.10' }],
+    ['::ffff:0:c000:20a', { family: 'ipv6', address: '::ffff:0:c000:20a' }],
+    ['2001:db8::ffff:192.0.2.10', { family: 'ipv6', address: '2001:db8::ffff:192.0.2.10' }],
   ])('normalizes %s', (value, expected) => {
     expect(normalizeClientAddress(value)).toEqual(expected);
   });
@@ -231,6 +239,49 @@ describe('admin edge path patterns', () => {
   });
 });
 
+describe('ADMIN_ONLY_TRPC_PROCEDURES', () => {
+  test.each(ADMIN_ONLY_TRPC_PROCEDURES)(
+    'matches the canonical admin-only procedure %s on the edge',
+    procedure => {
+      const pathname = `/api/trpc/${procedure}`;
+      expect(isAdminEdgePath(pathname)).toBe(true);
+      expect(
+        ADMIN_EDGE_PATH_PATTERNS.some(pattern => new RegExp(pattern, 'i').test(pathname))
+      ).toBe(true);
+    }
+  );
+
+  test('keeps the canonical procedure registry complete', () => {
+    expect(ADMIN_ONLY_TRPC_PROCEDURES).toEqual([
+      'organizations.reviewAgent.triggerBitbucketCodeReview',
+      'organizations.seatPurchases',
+      'organizations.sso.addSsoDomain',
+      'organizations.sso.createConfig',
+      'organizations.sso.deleteConfig',
+      'organizations.sso.generateAdminPortalLink',
+      'organizations.sso.removeSsoDomain',
+      'organizations.updatePlan',
+      'organizations.updateSeatsRequired',
+      'test.adminHello',
+    ]);
+  });
+
+  test('does not expose step-up status to the edge policy', () => {
+    expect(ADMIN_ONLY_TRPC_PROCEDURES).not.toContain('stepUp.getStatus');
+    expect(isAdminEdgePath('/api/trpc/stepUp.getStatus')).toBe(false);
+  });
+
+  test('covers every non-namespace procedure name from the shared registry', () => {
+    const names = ADMIN_ONLY_TRPC_PROCEDURES.filter(
+      procedure => !ADMIN_ONLY_TRPC_NAMESPACES.some(namespace => procedure.startsWith(namespace))
+    );
+    expect(names.length).toBeGreaterThan(0);
+    for (const procedure of names) {
+      expect(isAdminEdgePath(`/api/trpc/${procedure}`)).toBe(true);
+    }
+  });
+});
+
 describe('adminNetworkFirewallRule', () => {
   test('denies each admin path pattern outside the normalized list', () => {
     const parsed = parseAdminAllowedNetworks('203.0.113.7, 2001:db8::/32,::ffff:192.0.2.1');
@@ -276,6 +327,14 @@ describe('canonicalAdminPath', () => {
     });
   });
 
+  test.each([
+    '/admin/users/oauth%2Fgoogle%3A123',
+    '/admin/users/oauth%2fgithub%3a456/webhooks/trigger-1',
+    '/admin/api/users/oauth%2Fgitlab%3Aabc123/kill-balance-cache',
+  ])('keeps the legacy OAuth ID in a single route segment for %s', pathname => {
+    expect(canonicalAdminPath(pathname)).toMatchObject({ kind: 'canonical', pathname });
+  });
+
   test.each(['/%ZZadmin', '/admin/%4', '/admin/%'])('refuses the malformed path %s', raw => {
     expect(canonicalAdminPath(raw)).toEqual({ kind: 'malformed' });
   });
@@ -299,7 +358,34 @@ describe('canonicalAdminPath', () => {
   });
 });
 
+describe('isAdminEdgePrefix', () => {
+  test.each([
+    ['/%61dmin/api/users/%ZZ', true],
+    ['//admin/api/users/%ZZ', true],
+    ['/%2561dmin/users/%ZZ', true],
+    ['/%61pi/trpc/admin.users.list%ZZ', true],
+    ['/profile/%ZZ', false],
+    ['/%61bout/%ZZ', false],
+  ])('a malformed path %s names an admin prefix: %s', (pathname, expected) => {
+    expect(isAdminEdgePrefix(pathname)).toBe(expected);
+  });
+});
+
 describe('classifyAdminEdgePath', () => {
+  test('plain non-admin paths classify without running a regex', () => {
+    const regexTest = jest.spyOn(RegExp.prototype, 'test');
+    try {
+      const plain = classifyAdminEdgePath('/users/profile');
+      const withQuery = classifyAdminEdgePath('/api/users/profile?x=1');
+      const regexCalls = regexTest.mock.calls.length;
+      expect(regexCalls).toBe(0);
+      expect(plain).toEqual({ kind: 'other' });
+      expect(withQuery).toEqual({ kind: 'other' });
+    } finally {
+      regexTest.mockRestore();
+    }
+  });
+
   test.each(['/admin', '/admin/users', '/ADMIN/api/users', '/api/trpc/admin.users.list'])(
     'matches %s as sent',
     raw => {
@@ -358,6 +444,21 @@ describe('classifyAdminEdgePath', () => {
       expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'plain-admin' });
     }
   );
+
+  test.each([
+    '/admin//api/users',
+    '/admin/api/%2e%2e/users',
+    '/admin/api/..%2fusers',
+    '/admin/users/other%2Fgoogle%3A123',
+    '/admin/users/oauth%2Fgoogle%3A123%2Fusage',
+    '/admin/users/oauth%2Fgoogle%3A123/%2e%2e',
+    '/admin/api/users/oauth%2Fgithub%3A456/dev%2Finsert-usage-record',
+    '/admin/organizations/oauth%2Fgoogle%3A123',
+    '/admin\\api\\users',
+    '/api/trpc/admin.users.list%2fextra',
+  ])('refuses the separator-altering spelling %s under a plain admin prefix', raw => {
+    expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'encoded-admin' });
+  });
 
   test.each(['/%ZZadmin', '/admin/%4'])('refuses the malformed path %s', raw => {
     expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'malformed' });

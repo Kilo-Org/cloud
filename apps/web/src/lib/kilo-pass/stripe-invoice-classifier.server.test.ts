@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/service-fees/constants';
 import { buildServiceFeeLineMetadata } from '@kilocode/web-shared/lib/service-fees/stripe-lines';
 import {
+  classifyKiloPassInvoice,
   invoiceLooksLikeKiloPassByPriceId,
   invoiceLooksLikeOrganizationKiloPass,
 } from './stripe-invoice-classifier.server';
@@ -37,21 +38,27 @@ function invoiceWithLines(
 }
 
 describe('organization Kilo Pass invoice classifier', () => {
+  const organizationMetadata = {
+    type: 'kilo-pass-org',
+    organizationId: 'org_123',
+    kiloUserId: 'user_123',
+    tier: 'tier_19',
+    cadence: 'monthly',
+  };
+
   test('classifies explicit organization metadata before shared personal price fallback', () => {
     const invoice = {
-      parent: {
-        subscription_details: {
-          metadata: {
-            type: 'kilo-pass-org',
-            organizationId: 'org_123',
-            kiloUserId: 'user_123',
-            tier: 'tier_19',
-            cadence: 'monthly',
-          },
-        },
-      },
+      parent: { subscription_details: { metadata: organizationMetadata } },
     };
     expect(invoiceLooksLikeOrganizationKiloPass(invoice as never)).toBe(true);
+  });
+
+  test('organization metadata wins over a shared personal Kilo Pass price line', () => {
+    const invoice = {
+      ...invoiceWithLines([{ priceId: KILO_PASS_PRICE_ID }]),
+      parent: { subscription_details: { metadata: organizationMetadata } },
+    };
+    expect(classifyKiloPassInvoice(invoice as never)).toBe('organization');
   });
 });
 
@@ -68,6 +75,37 @@ describe('personal Kilo Pass invoice classifier', () => {
         ])
       )
     ).toBe(true);
+  });
+
+  test('classifies metadata-only personal Kilo Pass invoices without a known price line', () => {
+    const invoice = {
+      ...invoiceWithLines([{ priceId: 'price_other' }]),
+      parent: {
+        subscription_details: {
+          metadata: {
+            type: 'kilo-pass',
+            kiloUserId: 'user_123',
+            tier: 'tier_19',
+            cadence: 'monthly',
+          },
+        },
+      },
+    };
+    expect(classifyKiloPassInvoice(invoice as never)).toBe('personal');
+  });
+
+  test('returns null for invoices unrelated to Kilo Pass', () => {
+    expect(classifyKiloPassInvoice(invoiceWithLines([{ priceId: 'price_other' }]))).toBeNull();
+    expect(
+      classifyKiloPassInvoice({
+        ...invoiceWithLines([{ priceId: 'price_other' }]),
+        parent: {
+          subscription_details: {
+            metadata: { type: 'kilo-pass', kiloUserId: 'user_123', tier: 'bad', cadence: 'bad' },
+          },
+        },
+      } as never)
+    ).toBeNull();
   });
 
   test('ignores service-fee lines before known Kilo Pass price evidence', () => {

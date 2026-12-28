@@ -56,6 +56,8 @@ function fixture(workerEnv: string, bundle: BundleResult = okBundle(SERVED)) {
   const serviceEnv = {
     ...env,
     WORKER_ENV: workerEnv,
+    STS_ENVIRONMENT: workerEnv === 'production' ? 'production' : 'development',
+    STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
     STS: sts.binding,
     NEXTAUTH_SECRET: nextAuth.secret,
     INTERNAL_API_SECRET: internal.secret,
@@ -247,24 +249,13 @@ describe('route guard diagnostics', () => {
     const { Service, dispatchCore } = await freshWorker();
     const { serviceEnv, getBundle, storeReads } = fixture('production');
     const logs = captureLogs();
-    const labels = internalLabels('dispatch', 'sts');
     const dispatch = (options?: InternalRequestOptions) =>
       send(Service, serviceEnv, internalRequest(DISPATCH_PATH, options));
 
-    // No policy grants the shared secret, so the profile that admits it cannot verify it: the
-    // guard reports the failed read and answers nothing.
-    for (const options of [
-      { secret: null },
-      { secret: WRONG_INTERNAL },
-      { secret: STORE_INTERNAL },
-    ]) {
-      expect(await dispatch(options)).toEqual({ status: 500, body: null });
+    for (const secret of [null, INTERNAL, WRONG_INTERNAL, STORE_INTERNAL]) {
+      expect(await dispatch({ secret })).toMatchObject({ status: 401 });
     }
-    expect(logs.lines(EVENT.secretUnavailable)).toEqual([
-      { ...labels, reason: 'not_granted' },
-      { ...labels, reason: 'not_granted' },
-      { ...labels, reason: 'not_granted' },
-    ]);
+    expect(logs.lines(EVENT.secretUnavailable)).toEqual([]);
     expect(storeReads()).toBe(0);
     expect(getBundle).not.toHaveBeenCalled();
     expect(dispatchCore).not.toHaveBeenCalled();
@@ -288,17 +279,13 @@ describe('route guard diagnostics', () => {
       },
     };
     const logs = captureLogs();
-    const labels = internalLabels('glanceable_refresh', 'sts');
     const body = { userId: 'user-guard-refresh', organizationId: null };
     const refresh = (secret: string | null) =>
       send(Service, guardedEnv, internalRequest(REFRESH_PATH, { secret, body }));
 
-    expect(await refresh(null)).toEqual({ status: 500, body: null });
-    expect(await refresh(STORE_INTERNAL)).toEqual({ status: 500, body: null });
-    expect(logs.lines(EVENT.secretUnavailable)).toEqual([
-      { ...labels, reason: 'not_granted' },
-      { ...labels, reason: 'not_granted' },
-    ]);
+    expect(await refresh(null)).toMatchObject({ status: 401 });
+    expect(await refresh(STORE_INTERNAL)).toMatchObject({ status: 401 });
+    expect(logs.lines(EVENT.secretUnavailable)).toEqual([]);
     expect(refreshes).toEqual([]);
     expect(storeReads()).toBe(0);
     expect(getBundle).not.toHaveBeenCalled();
@@ -331,22 +318,6 @@ describe('route guard diagnostics', () => {
     ]);
     expect(getBundle).not.toHaveBeenCalled();
     expect(logs.lines(EVENT.stsRead)).toEqual([]);
-  });
-
-  it('labels closed-staging refusals as a missing binding, before any bundle read', async () => {
-    const { Service } = await freshWorker();
-    const { serviceEnv, getBundle } = fixture('staging');
-    const closedEnv = { ...serviceEnv, INTERNAL_API_SECRET: undefined, NEXTAUTH_SECRET: undefined };
-    const logs = captureLogs();
-    const token = await bearer('user-guard-staging', NEXTAUTH, 'staging');
-
-    expect(await send(Service, closedEnv, internalRequest(DISPATCH_PATH))).toEqual(UNAUTHORIZED);
-    expect(await send(Service, closedEnv, badgesRequest(token))).toEqual(UNAUTHORIZED);
-    expect(logs.lines(EVENT.secretUnavailable)).toEqual([
-      { ...internalLabels('dispatch', 'secrets-store'), reason: 'binding_missing' },
-      { ...nextAuthLabels('secrets-store'), reason: 'binding_missing' },
-    ]);
-    expect(getBundle).not.toHaveBeenCalled();
   });
 
   it('refuses an unsupported environment with fixed labels and reads neither source', async () => {

@@ -5,7 +5,11 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_API_BENCHMARK_CATALOG_SCOPE } from '@kilocode/uts-contracts';
-import { mintingStsBinding, utsBotTokenAnswer } from './test-support/uts-bot-token';
+import {
+  UTS_TEST_MINT_URL,
+  mintingStsBinding,
+  utsBotTokenAnswer,
+} from './test-support/uts-bot-token';
 import type * as DbModule from './db';
 import type * as SchedulerModule from './scheduler';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -66,9 +70,9 @@ const queueSendBatch = vi.fn();
 const schedulerFirst = vi.fn();
 const schedulerAll = vi.fn();
 const schedulerRun = vi.fn();
-const schedulerPrepare = vi.fn(() => {
+const schedulerPrepare = vi.fn((sql: string) => {
   const statement = {
-    first: schedulerFirst,
+    first: ((...args: unknown[]) => schedulerFirst(sql, ...args)) as typeof schedulerFirst,
     all: schedulerAll,
     run: schedulerRun,
   };
@@ -91,6 +95,7 @@ const claim = {
   lease_reclaims: 0,
 } satisfies SchedulerClaim;
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   BENCH_DB: { prepare: schedulerPrepare } as unknown as D1Database,
   BENCH_QUEUE: { send: queueSend, sendBatch: queueSendBatch },
   BENCHMARK_SCHEDULER_CONFIG: '{}',
@@ -110,7 +115,9 @@ function deadLetterMessage() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  schedulerFirst.mockResolvedValue(null);
+  schedulerFirst.mockImplementation(async (sql?: string) =>
+    typeof sql === 'string' && sql.includes('RETURNING token') ? { token: 'dispatch-lease' } : null
+  );
   schedulerAll.mockResolvedValue({ results: [] });
   schedulerRun.mockResolvedValue({ meta: { changes: 0 } });
   queueSend.mockResolvedValue(undefined);
@@ -170,13 +177,18 @@ describe('processDeadLetter — scheduler claims', () => {
     const next = { ...claim, id: 'next-chunk', token: 'fresh-token', model: 'other/model' };
     vi.mocked(claimScheduledChunks).mockResolvedValueOnce([next]).mockResolvedValue([]);
     await processDeadLetter(env, deadLetterMessage());
-    expect(queueSend).toHaveBeenCalledWith({
-      runId,
-      kind: 'decider',
-      model: 'other/model',
-      claimId: 'next-chunk',
-      claimToken: 'fresh-token',
-    });
+    expect(queueSendBatch).toHaveBeenCalledWith([
+      {
+        body: {
+          runId,
+          kind: 'decider',
+          model: 'other/model',
+          claimId: 'next-chunk',
+          claimToken: 'fresh-token',
+        },
+      },
+    ]);
+    expect(queueSend).not.toHaveBeenCalled();
     expectNoDirectLaneDeath();
   });
 
@@ -244,7 +256,7 @@ describe('processDeadLetter — legacy migration', () => {
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
       const headers = new Headers(init?.headers);
-      if (url.href === 'http://localhost:8800/internal/bot-tokens') {
+      if (url.href === UTS_TEST_MINT_URL) {
         if (typeof init?.body !== 'string') throw new Error('Expected a JSON token request.');
         expect(init?.method).toBe('POST');
         expect(JSON.parse(init.body)).toEqual({

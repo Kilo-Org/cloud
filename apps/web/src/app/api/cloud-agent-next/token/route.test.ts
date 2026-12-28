@@ -9,7 +9,6 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import {
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
@@ -20,9 +19,6 @@ import { POST } from './route';
 
 // Exercise the real control issuer, JWT policy and PostgreSQL authorization state.
 // Substitute the outer auth resolver and secret; the issuer revalidates the bearer.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  isResourceTokenIssuanceEnabled: jest.fn(() => true),
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
   getUserFromSessionForCredentialIssuance: jest.fn(),
@@ -42,7 +38,6 @@ async function createUser() {
 beforeEach(async () => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
   jest.clearAllMocks();
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(true);
   user = await createUser();
   jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
 });
@@ -437,17 +432,7 @@ it('rejects malformed JSON', async () => {
   expect(await response.json()).toEqual({ success: false, error: 'Invalid JSON body' });
 });
 
-it.each(['legacy', 'modern'])('never falls back to legacy issuance for a %s source', async kind => {
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
-  const token = kind === 'legacy' ? sourceToken() : modernSourceToken();
-  const response = await POST(request(token));
-  expect(response.status).toBe(503);
-  expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(await response.json()).not.toHaveProperty('token');
-});
-
-it('keeps bounded issuance for an active modern device credential after rollback', async () => {
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
+it('issues bounded control tokens for active modern device credentials', async () => {
   const [device] = await db.insert(device_sessions).values({ kilo_user_id: user.id }).returning();
   const response = await POST(request(deviceSourceToken(device.id)));
   expect(response.status).toBe(200);

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import type Stripe from 'stripe';
 
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type * as afterResponseModule from '@/lib/after-response';
 import type * as affiliateEventsModule from '@/lib/impact/affiliate-events';
 
 // Use global `jest.mock` so SWC hoists it before the static import below.
@@ -14,11 +15,21 @@ jest.mock('@/lib/impact/affiliate-events', () => {
   };
 });
 
+jest.mock('@/lib/after-response', () => ({
+  __esModule: true,
+  runAfterResponse: jest.fn(async (work: () => Promise<void>) => {
+    await work();
+  }),
+}));
+
 import { enqueueKiloPassAffiliateSaleForInvoice } from '@/lib/kilo-pass/affiliate-sale';
 
 const enqueueAffiliateEventForUser = jest.mocked(
   jest.requireMock<typeof affiliateEventsModule>('@/lib/impact/affiliate-events')
     .enqueueAffiliateEventForUser
+);
+const runAfterResponseMock = jest.mocked(
+  jest.requireMock<typeof afterResponseModule>('@/lib/after-response').runAfterResponse
 );
 
 function makeInvoice(params: {
@@ -72,6 +83,10 @@ describe('enqueueKiloPassAffiliateSaleForInvoice', () => {
   beforeEach(() => {
     enqueueAffiliateEventForUser.mockReset();
     enqueueAffiliateEventForUser.mockResolvedValue(null);
+    runAfterResponseMock.mockReset();
+    runAfterResponseMock.mockImplementation(async (work: () => Promise<void>) => {
+      await work();
+    });
   });
 
   test('reports explicit productAmountMinor and never the invoice gross', async () => {
@@ -95,6 +110,7 @@ describe('enqueueKiloPassAffiliateSaleForInvoice', () => {
       productAmountMinor: 3_920,
     });
 
+    expect(runAfterResponseMock).toHaveBeenCalledTimes(1);
     expect(enqueueAffiliateEventForUser).toHaveBeenCalledTimes(1);
     expect(enqueueAffiliateEventForUser).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -131,6 +147,7 @@ describe('enqueueKiloPassAffiliateSaleForInvoice', () => {
       productAmountMinor: 0,
     });
 
+    expect(runAfterResponseMock).not.toHaveBeenCalled();
     expect(enqueueAffiliateEventForUser).not.toHaveBeenCalled();
   });
 
@@ -146,6 +163,173 @@ describe('enqueueKiloPassAffiliateSaleForInvoice', () => {
       productAmountMinor: 4_900,
     });
 
+    expect(runAfterResponseMock).not.toHaveBeenCalled();
     expect(enqueueAffiliateEventForUser).not.toHaveBeenCalled();
+  });
+
+  test('defers affiliate reporting work until after the response', async () => {
+    const deferred: Array<() => Promise<void>> = [];
+    runAfterResponseMock.mockImplementation(async (work: () => Promise<void>) => {
+      deferred.push(work);
+    });
+    const retrieve = jest.fn();
+    const invoice = makeInvoice({
+      id: 'in_affiliate_deferred',
+      amountPaid: 4_900,
+      promotionCode: 'SAVE20',
+    });
+
+    await enqueueKiloPassAffiliateSaleForInvoice({
+      eventId: 'evt_affiliate_deferred',
+      invoice,
+      stripe: { paymentIntents: { retrieve } } as unknown as Stripe,
+      context: {
+        userId: 'user_deferred',
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      },
+      productAmountMinor: 4_900,
+    });
+
+    expect(runAfterResponseMock).toHaveBeenCalledTimes(1);
+    expect(enqueueAffiliateEventForUser).not.toHaveBeenCalled();
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(deferred).toHaveLength(1);
+
+    await deferred[0]!();
+
+    expect(enqueueAffiliateEventForUser).toHaveBeenCalledTimes(1);
+    expect(enqueueAffiliateEventForUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user_deferred',
+        dedupeKey: 'affiliate:impact:sale:in_affiliate_deferred',
+        orderId: 'in_affiliate_deferred',
+        amount: 49,
+        currencyCode: 'usd',
+        promoCode: 'SAVE20',
+        stripeChargeId: 'ch_affiliate_test',
+      })
+    );
+  });
+
+  test('checks all inline charge IDs before falling back to Stripe recovery', async () => {
+    const retrieve = jest.fn();
+    const invoice = {
+      ...makeInvoice({
+        id: 'in_affiliate_inline_charge',
+        amountPaid: 4_900,
+      }),
+      payments: {
+        object: 'list',
+        has_more: false,
+        url: '/v1/invoices/in_affiliate_inline_charge/payments',
+        data: [
+          {
+            id: 'inpay_intent',
+            object: 'invoice_payment',
+            status: 'paid',
+            payment: {
+              type: 'payment_intent',
+              payment_intent: 'pi_needs_recovery',
+            },
+          },
+          {
+            id: 'inpay_charge',
+            object: 'invoice_payment',
+            status: 'paid',
+            payment: {
+              type: 'charge',
+              charge: 'ch_inline_second',
+            },
+          },
+        ],
+      },
+    } as unknown as Stripe.Invoice;
+
+    await enqueueKiloPassAffiliateSaleForInvoice({
+      eventId: 'evt_affiliate_inline_charge',
+      invoice,
+      stripe: { paymentIntents: { retrieve } } as unknown as Stripe,
+      context: {
+        userId: 'user_inline_charge',
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      },
+      productAmountMinor: 4_900,
+    });
+
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(enqueueAffiliateEventForUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stripeChargeId: 'ch_inline_second',
+      })
+    );
+  });
+
+  test('uses legacy invoice charge without calling Stripe payment intent recovery', async () => {
+    const retrieve = jest.fn();
+    const invoice = {
+      ...makeInvoice({
+        id: 'in_affiliate_legacy_charge',
+        amountPaid: 4_900,
+      }),
+      charge: 'ch_legacy_invoice',
+      payments: {
+        object: 'list',
+        has_more: false,
+        url: '/v1/invoices/in_affiliate_legacy_charge/payments',
+        data: [
+          {
+            id: 'inpay_intent',
+            object: 'invoice_payment',
+            status: 'paid',
+            payment: {
+              type: 'payment_intent',
+              payment_intent: 'pi_needs_recovery',
+            },
+          },
+        ],
+      },
+    } as unknown as Stripe.Invoice;
+
+    await enqueueKiloPassAffiliateSaleForInvoice({
+      eventId: 'evt_affiliate_legacy_charge',
+      invoice,
+      stripe: { paymentIntents: { retrieve } } as unknown as Stripe,
+      context: {
+        userId: 'user_legacy_charge',
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      },
+      productAmountMinor: 4_900,
+    });
+
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(enqueueAffiliateEventForUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stripeChargeId: 'ch_legacy_invoice',
+      })
+    );
+  });
+
+  test('swallows scheduling failures without propagating', async () => {
+    runAfterResponseMock.mockRejectedValueOnce(new Error('after() unavailable'));
+
+    await expect(
+      enqueueKiloPassAffiliateSaleForInvoice({
+        eventId: 'evt_affiliate_schedule_failure',
+        invoice: makeInvoice({
+          id: 'in_affiliate_schedule_failure',
+          amountPaid: 4_900,
+        }),
+        stripe: {} as Stripe,
+        context: {
+          userId: 'user_schedule_failure',
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Monthly,
+        },
+        productAmountMinor: 4_900,
+      })
+    ).resolves.toBeUndefined();
   });
 });

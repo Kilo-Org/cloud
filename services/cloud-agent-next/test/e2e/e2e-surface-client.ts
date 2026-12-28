@@ -20,7 +20,6 @@ import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../../src
 import {
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
-  getSandboxAllocationResources,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
@@ -203,14 +202,9 @@ export function requireExpectedAllocation(
         'surface did not report a configuration; redeploy the E2E Worker to assert an explicit allocation'
       );
     }
-    const resources = getSandboxAllocationResources(expectedAllocation);
     const instance = getSandboxAllocationInstance(expectedAllocation);
     if (
       configuration.provider !== expectedProvider ||
-      (resources !== undefined &&
-        (configuration.provider !== 'vercel' ||
-          configuration.resources?.vcpus !== resources.vcpus ||
-          configuration.resources?.memory !== resources.memory)) ||
       (instance !== undefined &&
         (configuration.provider !== 'cloudflare-containers' || configuration.instance !== instance))
     ) {

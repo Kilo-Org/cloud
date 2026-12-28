@@ -1,5 +1,6 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
+import { stsBinding as createStsBinding } from '@kilocode/sts-contracts/testing';
 
 /**
  * A deterministic STS binding for unit tests that exercise a secret read. Values that are
@@ -12,27 +13,5 @@ export function stsBinding(
   secrets: Record<string, string | undefined>,
   workload = 'auto-routing'
 ): BundleBinding & MintBinding {
-  return {
-    getBundle: async () => {
-      const present = Object.entries(secrets).filter(
-        (entry): entry is [string, string] => entry[1] !== undefined
-      );
-      const missing = Object.entries(secrets)
-        .filter(([, value]) => value === undefined)
-        .map(([name]) => name);
-      return {
-        status: 'ok',
-        workload,
-        environment: 'production',
-        etag: '"auto-routing-fixture"',
-        stale: false,
-        fetchedAt: '2026-12-02T00:00:00.000Z',
-        secrets: Object.fromEntries(present.map(([name, value]) => [name, { value, version: 1 }])),
-        missing,
-      };
-    },
-    mintTokens: async () => {
-      throw new Error('unexpected service token mint');
-    },
-  };
+  return createStsBinding({ secrets, workload, etag: '"auto-routing-fixture"' });
 }

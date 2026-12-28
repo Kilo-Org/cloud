@@ -19,8 +19,10 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import pLimit from 'p-limit';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
-import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
-import { and, eq, isNull, isNotNull } from 'drizzle-orm';
+import { credit_transactions } from '@kilocode/db/schema';
+import { refreshExpirationPointer } from '@kilocode/web-shared/lib/creditAdjustments';
+import { eq } from 'drizzle-orm';
+import { confirmProceed, getDatabaseHost } from './lib/expire-credits-script-utils';
 
 type CreditMutation = {
   type: 'credit_transaction';
@@ -65,15 +67,7 @@ async function main() {
   console.log(`Mode: ${execute ? 'EXECUTE' : 'DRY RUN'}`);
   console.log(`Mutations file: ${mutationsFile}`);
 
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '(unknown)';
-  const dbHost = (() => {
-    try {
-      return new URL(dbUrl).hostname;
-    } catch {
-      return dbUrl;
-    }
-  })();
-  console.log(`Database: ${dbHost}\n`);
+  console.log(`Database: ${getDatabaseHost()}\n`);
 
   // Parse mutations
   const creditMutations: CreditMutation[] = [];
@@ -98,13 +92,7 @@ async function main() {
   }
 
   if (!yes) {
-    const confirmRl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise<string>(resolve => {
-      confirmRl.question('Proceed? (y/N) ', resolve);
-    });
-    confirmRl.close();
-    if (answer.trim().toLowerCase() !== 'y') {
-      console.log('Aborted.');
+    if (!(await confirmProceed(false, 'Proceed? (y/N) '))) {
       return;
     }
     console.log();
@@ -135,24 +123,7 @@ async function main() {
   const results = await Promise.allSettled(
     userIdArray.map(userId =>
       limit(async () => {
-        // Find the earliest remaining expiry_date across the user's credits
-        const [earliest] = await db
-          .select({ expiry_date: credit_transactions.expiry_date })
-          .from(credit_transactions)
-          .where(
-            and(
-              eq(credit_transactions.kilo_user_id, userId),
-              isNotNull(credit_transactions.expiry_date),
-              isNull(credit_transactions.organization_id)
-            )
-          )
-          .orderBy(credit_transactions.expiry_date)
-          .limit(1);
-
-        await db
-          .update(kilocode_users)
-          .set({ next_credit_expiration_at: earliest?.expiry_date ?? null })
-          .where(eq(kilocode_users.id, userId));
+        await db.transaction(tx => refreshExpirationPointer(tx, { type: 'user', id: userId }));
       })
     )
   );

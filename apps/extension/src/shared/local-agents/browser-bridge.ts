@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
-  DOWNLOAD_PERMISSION_MISSING_ERROR,
+  DOWNLOAD_PERMISSION_REQUIRED_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
   authorizedGrantsSchema,
   NEEDS_PERMISSION_ERROR,
@@ -21,6 +21,7 @@ import type { EvalTabResult } from '../tab-debugger';
 import { BROWSER_TOOL_CONTRACT_SHA } from './envelope';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES, SESSION_LOST_MESSAGE } from './jsonrpc';
 import type { JsonRpcParams, JsonRpcResult } from './jsonrpc';
+import { createBoundedTtlSet } from './pairing-consumption';
 
 /*
  * The bridge between the local-agents transport (`tools.*`, `session.*`) and
@@ -113,7 +114,12 @@ const screenshotSchema = z.object({
   text: z.string(),
 });
 
-const base64DataUrlSchema = z.string().regex(/^data:[^,]*;base64,/u);
+const IMAGE_DATA_URL = /^data:(?<mediaType>image\/(?:jpeg|png|webp));base64,/u;
+
+/** The only names an agent may call: the ones `tools.list` offers. The panel's `kilo_` spelling is not one of them. */
+const CONTRACT_TOOL_NAMES: ReadonlySet<string> = new Set(
+  BROWSER_TOOL_CONTRACT.map(tool => tool.name)
+);
 
 const argumentStringSchema = z.string().min(1);
 
@@ -152,8 +158,13 @@ const metaSchema = z.record(z.string(), z.unknown());
  * One runtime result as MCP content. A screenshot leaves as an image plus its
  * text line; every other value is the text the tool already produced, and an
  * object value is its JSON so the model sees the same shape the panel does.
+ * Only the screenshot tool makes images: a page script can answer with an
+ * object of the same shape, and that stays text.
  */
-const contentOf = (result: Extract<EvalTabResult, { readonly ok: true }>): JsonRpcResult => {
+const contentOf = (
+  toolName: string,
+  result: Extract<EvalTabResult, { readonly ok: true }>
+): JsonRpcResult => {
   const { value } = result;
   const text = textValueSchema.safeParse(value);
 
@@ -163,15 +174,17 @@ const contentOf = (result: Extract<EvalTabResult, { readonly ok: true }>): JsonR
 
   const screenshot = screenshotSchema.safeParse(value);
 
-  if (screenshot.success) {
-    const dataUrl = base64DataUrlSchema.safeParse(screenshot.data.dataUrl);
-    const data = dataUrl.success
-      ? screenshot.data.dataUrl.slice(dataUrl.data.indexOf(',') + 1)
-      : '';
+  if (screenshot.success && toolName === 'browser_take_screenshot') {
+    const { dataUrl, mediaType } = screenshot.data;
+    const image = IMAGE_DATA_URL.exec(dataUrl);
+
+    if (image === null || image.groups?.['mediaType'] !== mediaType) {
+      return textContent('The browser returned a screenshot in an unknown format.');
+    }
 
     return {
       content: [
-        { data, mimeType: screenshot.data.mediaType, type: 'image' },
+        { data: dataUrl.slice(image[0].length), mimeType: mediaType, type: 'image' },
         { text: boundBrowserToolText(screenshot.data.text), type: 'text' },
       ],
     };
@@ -218,68 +231,45 @@ export const createRuntimeBrowserBridge = ({
    * `user_stopped`, not a page effect. Bounded by age and size — handles are
    * never reused, so nothing else would ever reclaim them.
    */
-  const ended = new Map<string, number>();
+  const ended = createBoundedTtlSet({
+    maxEntries: ENDED_SESSION_LIMIT,
+    now: clock,
+    ttlMs: ENDED_SESSION_TTL_MS,
+  });
   /**
    * Calls each session has running per tab. A model step may send several tool
    * calls at once; the lease is the session's until the last of them ends.
    */
   const callsInFlight = new Map<string, number>();
 
-  const pruneEnded = (): void => {
-    const expiredBefore = clock() - ENDED_SESSION_TTL_MS;
-
-    for (const [handle, stoppedAt] of ended) {
-      if (stoppedAt < expiredBefore) {
-        ended.delete(handle);
-      }
-    }
-
-    while (ended.size > ENDED_SESSION_LIMIT) {
-      const oldest = ended.keys().next().value;
-
-      if (oldest === undefined) {
-        return;
-      }
-
-      ended.delete(oldest);
-    }
-  };
-
-  const markEnded = (sessionHandle: string): void => {
-    ended.set(sessionHandle, clock());
-    pruneEnded();
-  };
-
-  const isEnded = (sessionHandle: string): boolean => {
-    pruneEnded();
-
-    return ended.has(sessionHandle);
-  };
-
   const liveSession = (sessionHandle: string) =>
     runtime()
       .listSessions()
       .find(session => session.sessionHandle === sessionHandle && !session.ended);
 
-  const assertLive = (sessionHandle: string): void => {
-    if (liveSession(sessionHandle) !== undefined) {
-      return;
+  const assertLive = (sessionHandle: string) => {
+    const session = liveSession(sessionHandle);
+
+    if (session !== undefined) {
+      return session;
     }
 
     // A session the bridge never ended and the runtime does not hold was lost; the CLI may open a new one.
-    throw isEnded(sessionHandle)
+    throw ended.has(sessionHandle)
       ? new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.userStopped, SESSION_STOPPED_ERROR)
       : new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.sessionLost, SESSION_LOST_MESSAGE);
   };
 
   /** The tab one call runs on: the active tab when the session owns it, else the newest group tab. */
-  const targetTab = async (sessionHandle: string): Promise<number | undefined> => {
-    const session = liveSession(sessionHandle);
-    const tabs = session?.tabs ?? [];
-
+  const targetTab = async (tabs: readonly number[]): Promise<number | undefined> => {
     // A session with no tab reads nothing: its first tab is one it opens for itself, never the user's.
     if (tabs.length === 0) {
       return undefined;
+    }
+
+    // One tab is the target regardless of which browser tab is active.
+    if (tabs.length === 1) {
+      return tabs[0];
     }
 
     const active = activeTabId === undefined ? undefined : await activeTabId();
@@ -292,7 +282,7 @@ export const createRuntimeBrowserBridge = ({
   };
 
   const closeOne = async (input: LocalAgentBrowserSessionRef): Promise<void> => {
-    markEnded(input.sessionHandle);
+    ended.add(input.sessionHandle);
     // A closed session owes no approval: the tab it opened is the next session's to adopt.
     await runtime().closeSession({ sessionHandle: input.sessionHandle });
     // The lease and the caller's refs go with the session; the ended group keeps its tabs.
@@ -390,7 +380,7 @@ export const createRuntimeBrowserBridge = ({
     }
 
     if (outcome.result.ok) {
-      const content = contentOf(outcome.result);
+      const content = contentOf(parsed.name, outcome.result);
 
       return outcome.withheldFrames === undefined
         ? content
@@ -406,7 +396,7 @@ export const createRuntimeBrowserBridge = ({
         throw new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.tabTaken, outcome.result.error);
       }
       case AGENT_TAB_OUTSIDE_GROUP_ERROR:
-      case DOWNLOAD_PERMISSION_MISSING_ERROR:
+      case DOWNLOAD_PERMISSION_REQUIRED_ERROR:
       case DOWNLOAD_STEP_TAB_GONE_ERROR: {
         throw new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.blocked, outcome.result.error);
       }
@@ -553,7 +543,11 @@ export const createRuntimeBrowserBridge = ({
       const input = { controllerId, sessionHandle: parsed.data.sessionHandle };
 
       await runtime().restoreSessions();
-      assertLive(input.sessionHandle);
+      const session = assertLive(input.sessionHandle);
+
+      if (!CONTRACT_TOOL_NAMES.has(parsed.data.name)) {
+        return { ...textContent(`Unknown browser tool: ${parsed.data.name}.`), isError: true };
+      }
 
       // Nothing can run it here: answered before the gate, so the CLI never asks for a grant it could not use.
       if (parsed.data.name === 'browser_run_code_unsafe') {
@@ -563,7 +557,7 @@ export const createRuntimeBrowserBridge = ({
         );
       }
 
-      const existing = await targetTab(input.sessionHandle);
+      const existing = await targetTab(session.tabs);
 
       // An agent gets its own tab rather than taking the user's; only the two tools that can start one do.
       if (existing === undefined) {

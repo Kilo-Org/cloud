@@ -1,21 +1,21 @@
 import { ArrowRight, Check, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 
-import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KILO_PASS_ORDERED_CADENCES,
+  KILO_PASS_ORDERED_TIERS,
+} from '@kilocode/web-shared/lib/kilo-pass/constants';
+import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { cn } from '@/lib/utils';
 
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import {
   CreditExpiryNotice,
   usePaidCreditPolicyReady,
 } from '@/components/payment/CreditExpiryNotice';
-
-const TIERS: KiloPassTier[] = [KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199];
-
-const CADENCES: KiloPassCadence[] = [KiloPassCadence.Monthly, KiloPassCadence.Yearly];
 
 type UpdateSummary = {
   title: string;
@@ -33,8 +33,6 @@ type UpdatePanelProps = {
   updateSummary: UpdateSummary;
   planChangeBlockedReason: string | null;
   onOpenSubscriptionDetails: () => void;
-  hasScheduledChange: boolean;
-  effectiveAtLabel: string | null;
   onSelectTier: (tier: KiloPassTier) => void;
   onSelectCadence: (cadence: KiloPassCadence) => void;
 };
@@ -51,8 +49,6 @@ export function UpdatePanel(props: UpdatePanelProps) {
     updateSummary,
     planChangeBlockedReason,
     onOpenSubscriptionDetails,
-    hasScheduledChange,
-    effectiveAtLabel,
     onSelectTier,
     onSelectCadence,
   } = props;
@@ -73,7 +69,7 @@ export function UpdatePanel(props: UpdatePanelProps) {
         <div className="bg-muted/20 border-border/60 flex-1 rounded-lg border px-3 py-2 text-center">
           <div className="text-muted-foreground text-xs">New plan</div>
           <div className="text-sm font-semibold">
-            {getTierName(targetTier)} · {getCadenceLabel(targetCadence)}
+            {getKiloPassTierDisplayName(targetTier)} · {formatKiloPassCadenceLabel(targetCadence)}
           </div>
           <div className="text-xs font-semibold text-white">{newPriceLabel}</div>
         </div>
@@ -82,7 +78,7 @@ export function UpdatePanel(props: UpdatePanelProps) {
       <div className="grid gap-2">
         <div className="text-sm font-medium">Tier</div>
         <div className="grid grid-cols-3 gap-2">
-          {TIERS.map(tier => (
+          {KILO_PASS_ORDERED_TIERS.map(tier => (
             <TierOptionButton
               key={tier}
               tier={tier}
@@ -97,7 +93,7 @@ export function UpdatePanel(props: UpdatePanelProps) {
       <div className="grid gap-2">
         <div className="text-sm font-medium">Cadence</div>
         <div className="grid grid-cols-2 gap-2">
-          {CADENCES.map(cadence => (
+          {KILO_PASS_ORDERED_CADENCES.map(cadence => (
             <CadenceOptionButton
               key={cadence}
               cadence={cadence}
@@ -112,7 +108,6 @@ export function UpdatePanel(props: UpdatePanelProps) {
       <div className="bg-muted/20 border-border/60 grid gap-1 rounded-lg border px-3 py-2">
         <div className="flex items-center justify-between text-sm">
           <span className="font-medium">{updateSummary.title}</span>
-          {hasScheduledChange ? <Badge variant="secondary">Scheduled</Badge> : null}
         </div>
         <p className="text-muted-foreground text-sm">{updateSummary.body}</p>
       </div>
@@ -132,21 +127,14 @@ export function UpdatePanel(props: UpdatePanelProps) {
           </AlertDescription>
         </Alert>
       ) : null}
-
-      {hasScheduledChange && effectiveAtLabel ? (
-        <div className="text-muted-foreground text-xs">Scheduled for {effectiveAtLabel}</div>
-      ) : null}
     </div>
   );
 }
 
 type UpdateFooterProps = {
   onBack: () => void;
-  onCancelPendingChange: () => void;
   onScheduleChange: () => void;
   isMutating: boolean;
-  hasPendingChange: boolean;
-  isCancelingPendingChange: boolean;
   isSchedulingChange: boolean;
   isSameSelection: boolean;
   isPlanChangeBlocked: boolean;
@@ -156,11 +144,8 @@ export function UpdateFooter(props: UpdateFooterProps) {
   const policyReady = usePaidCreditPolicyReady();
   const {
     onBack,
-    onCancelPendingChange,
     onScheduleChange,
     isMutating,
-    hasPendingChange,
-    isCancelingPendingChange,
     isSchedulingChange,
     isSameSelection,
     isPlanChangeBlocked,
@@ -172,30 +157,19 @@ export function UpdateFooter(props: UpdateFooterProps) {
         Back
       </Button>
       <div className="flex flex-1 items-center justify-end gap-2">
-        {hasPendingChange ? (
-          <Button
-            variant="outline"
-            onClick={onCancelPendingChange}
-            disabled={isCancelingPendingChange}
-          >
-            {isCancelingPendingChange ? 'Canceling...' : 'Cancel pending change'}
-          </Button>
-        ) : null}
-        {!hasPendingChange ? (
-          <Button
-            onClick={() => {
-              if (policyReady) onScheduleChange();
-            }}
-            disabled={isSameSelection || isMutating || !policyReady || isPlanChangeBlocked}
-          >
-            {isSchedulingChange ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <Check className="mr-2 h-4 w-4" />
-            )}
-            Schedule change
-          </Button>
-        ) : null}
+        <Button
+          onClick={() => {
+            if (policyReady) onScheduleChange();
+          }}
+          disabled={isSameSelection || isMutating || !policyReady || isPlanChangeBlocked}
+        >
+          {isSchedulingChange ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <Check className="mr-2 h-4 w-4" />
+          )}
+          Schedule change
+        </Button>
       </div>
     </div>
   );
@@ -221,7 +195,7 @@ function TierOptionButton(props: {
         isDisabled && 'cursor-not-allowed opacity-60'
       )}
     >
-      <div className="font-semibold">{getTierName(tier)}</div>
+      <div className="font-semibold">{getKiloPassTierDisplayName(tier)}</div>
     </button>
   );
 }
@@ -233,7 +207,7 @@ function CadenceOptionButton(props: {
   onSelect: () => void;
 }) {
   const { cadence, isSelected, isDisabled, onSelect } = props;
-  const label = getCadenceLabel(cadence);
+  const label = formatKiloPassCadenceLabel(cadence);
 
   return (
     <button
@@ -250,8 +224,4 @@ function CadenceOptionButton(props: {
       <div className="font-semibold">{label}</div>
     </button>
   );
-}
-
-export function getCadenceLabel(cadence: KiloPassCadence) {
-  return cadence === KiloPassCadence.Monthly ? 'Monthly' : 'Yearly';
 }

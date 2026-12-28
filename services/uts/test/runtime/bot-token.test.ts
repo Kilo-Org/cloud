@@ -16,10 +16,12 @@ import {
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UtsAccessTokenClaimsSchema,
+  UTS_EXCHANGE_LIMITS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { FEED_REFRESH_AFTER_MS, type JwksSource, createVerifier } from '@kilocode/verify';
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair } from 'jose';
+import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyGatewayUtsAccess } from '../../../../packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access';
 import {
@@ -30,7 +32,11 @@ import {
 import { handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
-import { handleRequest } from '../../src/http';
+import { exchangeRetryAfter, newExchangeWindows } from '../../src/exchange/limits';
+import * as identity from '../../src/db/client';
+import { handleRequest, type MintOptions } from '../../src/http';
+import { resetOrgsDirectoryCache } from '../../src/sso-authority/cache';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { type SignerAccess, signerAccess } from '../../src/token/mint';
 import { storeFailure } from './oauth-support';
@@ -73,7 +79,7 @@ const unreachable: JwksSource = async () => {
 /** An STS service token of `workload` for audience `uts` and `scope`, as STS signs it. */
 async function stsToken(workload: string, scope: string = UTS_BOT_TOKEN_MINT_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
+  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'development' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
     .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
@@ -135,7 +141,56 @@ async function errorOf(response: Response): Promise<unknown> {
   return await response.json();
 }
 
+function stubActiveBotDatabase() {
+  const tx = {
+    execute: async () => ({
+      rows: [{ locked: true, account_status: 'active', revoked: false, held: false }],
+    }),
+    select: () => ({
+      from: () => ({
+        where: () =>
+          Object.assign(Promise.resolve([{ accountStatus: 'active', revoked: false }]), {
+            limit: async () => [],
+          }),
+      }),
+    }),
+  } as unknown as identity.UtsDb;
+  const store = new identity.IdentityStore(new pg.Client());
+  const transaction = vi.spyOn(store, 'transaction').mockImplementation(async work => work(tx));
+  const access = vi
+    .spyOn(identity, 'withIdentityStore')
+    .mockImplementation(async (_connectionString, _context, work) => work(store));
+  return () => {
+    access.mockRestore();
+    transaction.mockRestore();
+  };
+}
+
+async function workerMint(ports: AuthorityPorts) {
+  const callers = deployedStsCallers(config, createExecutionContext(), () => stsJwks);
+  const options: MintOptions = {
+    authorizationHandoff: null,
+    signer: signerAccess(env, config),
+    scopes: utsScopeEntry,
+    recordingMailer: null,
+    serviceTokens: callers.serviceTokens,
+    botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
+    metadataFetcher: async () => {
+      throw new Error('unexpected metadata fetch');
+    },
+    stsCallers: null,
+    orgsDirectory: ports.orgs,
+    ssoAuthority: ports.sso,
+  };
+  const token = await stsToken(WORKLOAD);
+  const configured = { ...env, BOT_TOKEN_POLICIES: JSON.stringify([policy]) };
+  return () =>
+    handleRequest(mintRequest(gatewayBody, token), configured, createExecutionContext(), options);
+}
+
 afterEach(() => {
+  resetOrgsDirectoryCache();
   resetStsCallerVerifier();
   vi.useRealTimers();
 });
@@ -261,6 +316,7 @@ it('serves CI bot provisioning only at the internal bot route', async () => {
     recordingMailer: null,
     serviceTokens: callers.serviceTokens,
     botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },
@@ -609,7 +665,7 @@ describe('the bot-token mint', () => {
     });
     const missing = await handleBotTokenRequest(mintRequest(gatewayBody, null), routeDeps);
     expect(missing.status).toBe(401);
-    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"');
+    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
 
     const wrongScope = await handleBotTokenRequest(
       mintRequest(gatewayBody, await stsToken(WORKLOAD, UTS_AUTHORITY_SCOPE)),
@@ -627,7 +683,9 @@ describe('the bot-token mint', () => {
       );
       expect(unknown.status).toBe(403);
       expect(await errorOf(unknown)).toEqual({ error: 'insufficient_scope' });
-      expect(unknown.headers.get('WWW-Authenticate')).toBeNull();
+      expect(unknown.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="uts", error="insufficient_scope"'
+      );
     }
     expect(store.calls).toEqual([]);
   });
@@ -749,6 +807,7 @@ describe('the bot-token mint', () => {
       recordingMailer: null,
       serviceTokens: callers.serviceTokens,
       botTokenCallers: callers.botTokenCallers,
+      runtimeDelegationCallers: callers.runtimeDelegationCallers,
       metadataFetcher: async () => {
         throw new Error('unexpected metadata fetch');
       },
@@ -780,6 +839,55 @@ describe('the bot-token mint', () => {
       options
     );
     expect(off.status).toBe(404);
+  });
+
+  it('refuses the next HTTP mint after membership ends on a warm Worker', async () => {
+    const restore = stubActiveBotDatabase();
+    try {
+      let member = true;
+      const mint = await workerMint({
+        orgs: async () => ({
+          outcome: 'ok',
+          organizations: member
+            ? [{ id: ORG, name: 'Test org', role: 'member', ssoEnforcement: 'off' }]
+            : [],
+        }),
+        sso: async () => ({ outcome: 'retry' }),
+      });
+      expect((await mint()).status).toBe(200);
+      member = false;
+      const response = await mint();
+      expect(response.status).toBe(403);
+      expect(await errorOf(response)).toMatchObject({ error_description: 'membership_denied' });
+    } finally {
+      restore();
+    }
+  });
+
+  it('ignores a WorkOS outage but returns 503 for a membership-directory outage', async () => {
+    const restore = stubActiveBotDatabase();
+    try {
+      let directoryAvailable = true;
+      const mint = await workerMint({
+        orgs: async () =>
+          directoryAvailable
+            ? {
+                outcome: 'ok',
+                organizations: [
+                  { id: ORG, name: 'Test org', role: 'member', ssoEnforcement: 'required' },
+                ],
+              }
+            : { outcome: 'retry' },
+        sso: async () => ({ outcome: 'retry' }),
+      });
+      expect((await mint()).status).toBe(200);
+      directoryAvailable = false;
+      const response = await mint();
+      expect(response.status).toBe(503);
+      expect(response.headers.has('Retry-After')).toBe(true);
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -851,4 +959,26 @@ describe('a minted bot token at a verifier', () => {
       status: 401,
     });
   });
+});
+
+it('charges the workload’s mint budget before the body or the store, and answers 429 past it', async () => {
+  const store = recordingStore();
+  const windows = newExchangeWindows();
+  const ports = deps({
+    mint: { status: 'on', policies: [policy], store: store.access },
+    windows,
+  });
+  const token = await stsToken(WORKLOAD);
+  // Spend all but the last mint of this minute's window.
+  const now = Date.now();
+  for (let spent = 1; spent < UTS_EXCHANGE_LIMITS.caller; spent += 1) {
+    expect(exchangeRetryAfter(windows, 'caller', WORKLOAD, now)).toBeNull();
+  }
+  expect((await handleBotTokenRequest(mintRequest(gatewayBody, token), ports)).status).toBe(200);
+  expect(store.calls).toHaveLength(1);
+  const refused = await handleBotTokenRequest(mintRequest(gatewayBody, token), ports);
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get('Retry-After')).not.toBeNull();
+  expect(await refused.json()).toEqual({ error: 'slow_down', limit: 'caller' });
+  expect(store.calls).toHaveLength(1);
 });

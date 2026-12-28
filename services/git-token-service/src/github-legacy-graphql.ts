@@ -1,17 +1,8 @@
-import {
-  Kind,
-  OperationTypeNode,
-  parse,
-  valueFromASTUntyped,
-  type ArgumentNode,
-  type FieldNode,
-  type FragmentDefinitionNode,
-  type OperationDefinitionNode,
-  type SelectionSetNode,
-  type ValueNode,
-} from 'graphql';
+import { Kind, OperationTypeNode, type FieldNode, type SelectionSetNode } from 'graphql';
 import { z } from 'zod';
-import { decodePathnameIteratively } from './github-legacy-policy.js';
+import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
+import { normalizeSafePathname } from './github-legacy-policy.js';
+import { decodeGitHubGraphqlRequest } from './github-graphql-request.js';
 
 export type LegacyGitHubGraphqlFailureReason =
   | 'missing_graphql_body'
@@ -23,22 +14,11 @@ export type LegacyGitHubGraphqlDecision =
   | { allowed: true; repositoryNodeIds: string[] }
   | { allowed: false; reason: LegacyGitHubGraphqlFailureReason };
 
-/** Matches MAX_GITHUB_LEGACY_GRAPHQL_BYTES in @kilocode/worker-utils/scm-capability-contract. */
-export const MAX_LEGACY_GRAPHQL_BODY_BYTES = 6 * 1024 * 1024;
-const MAX_GRAPHQL_QUERY_CHARS = 65_536;
-const MAX_GRAPHQL_TOKENS = 4096;
+export const MAX_LEGACY_GRAPHQL_BODY_BYTES = MAX_GITHUB_LEGACY_GRAPHQL_BYTES;
 const MAX_SELECTION_DEPTH = 32;
 const MAX_SELECTION_FIELDS = 512;
 const MAX_INPUT_INSPECTION_DEPTH = 16;
 export const MAX_INPUT_INSPECTION_NODES = 4096;
-
-const requestSchema = z
-  .object({
-    query: z.string().min(1).max(MAX_GRAPHQL_QUERY_CHARS),
-    variables: z.record(z.string(), z.unknown()).nullable().optional(),
-    operationName: z.string().min(1).nullable().optional(),
-  })
-  .strict();
 
 const REPO_SEGMENT = /^[a-z0-9_.-]+$/i;
 const FORBIDDEN_ORGANIZATION_FIELDS: Record<string, true> = {
@@ -98,17 +78,6 @@ function parseJsonBody(
   } catch {
     return { ok: false, reason: 'invalid_upstream_request' };
   }
-}
-
-function selectOperation(
-  operations: readonly OperationDefinitionNode[],
-  operationName: string | null | undefined
-): OperationDefinitionNode | null {
-  if (operationName) {
-    const matches = operations.filter(operation => operation.name?.value === operationName);
-    return matches.length === 1 ? (matches[0] ?? null) : null;
-  }
-  return operations.length === 1 ? (operations[0] ?? null) : null;
 }
 
 function isMatchingRepositoryPair(
@@ -237,8 +206,8 @@ function isRepositoryResourceUrl(
   }
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port !== '') return false;
   if (url.username || url.password || url.hash) return false;
-  const decoded = decodePathnameIteratively(url.pathname);
-  if (decoded === null || decoded.includes('\\') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(decoded)) {
+  const decoded = normalizeSafePathname(url.pathname);
+  if (decoded === null) {
     return false;
   }
   const normalized = decoded.toLowerCase();
@@ -327,9 +296,16 @@ function inspectMutationInput(
  *
  * Unlike kgh3's strict field/shape allowlist, this filter does not restrict
  * operation or mutation names because gh, gh-stack, and wrapper callers send
- * varied operations (including createCommitOnBranch). Instead, it enforces
- * session-repository binding on every repository selector and mutation input
- * and blocks cross-repository or organization-member/team traversal at every depth.
+ * varied operations (including createCommitOnBranch). Instead, it:
+ * - allows only scalar-only selections on root viewer, user, and rateLimit fields;
+ * - binds repository, organization, repositoryOwner, search, and resource
+ *   arguments (owner/name, repositoryNameWithOwner, repo qualifiers, URLs) to
+ *   the session repository;
+ * - rejects organization member/team fields at every selection depth; and
+ * - checks mutation repository selectors while collecting repository node IDs
+ *   for caller verification, without rejecting foreign IDs inline.
+ * Root node/nodes selections are walked for forbidden fields but their IDs are
+ * not bound to the session repository.
  */
 export function authorizeLegacyGitHubGraphql(
   input: { contentType?: string; body?: Uint8Array },
@@ -337,65 +313,11 @@ export function authorizeLegacyGitHubGraphql(
 ): LegacyGitHubGraphqlDecision {
   const parsedBody = parseJsonBody(input.contentType, input.body);
   if (!parsedBody.ok) return deny(parsedBody.reason);
-  const request = requestSchema.safeParse(parsedBody.value);
-  if (!request.success) return deny('invalid_upstream_request');
 
   try {
-    const document = parse(request.data.query, { maxTokens: MAX_GRAPHQL_TOKENS });
-    const operations: OperationDefinitionNode[] = [];
-    const fragments = new Map<string, FragmentDefinitionNode>();
-    for (const definition of document.definitions) {
-      if (definition.kind === Kind.OPERATION_DEFINITION) {
-        operations.push(definition);
-      } else if (definition.kind === Kind.FRAGMENT_DEFINITION) {
-        if (fragments.has(definition.name.value)) return deny('invalid_upstream_request');
-        fragments.set(definition.name.value, definition);
-      } else {
-        return deny('invalid_upstream_request');
-      }
-    }
-
-    const operation = selectOperation(operations, request.data.operationName);
-    if (!operation || operation.operation === OperationTypeNode.SUBSCRIPTION) {
-      return deny('operation_not_allowed');
-    }
-
-    const variables: Record<string, unknown> = { __proto__: null };
-    const declared = new Set<string>();
-    for (const definition of operation.variableDefinitions ?? []) {
-      const name = definition.variable.name.value;
-      if (declared.has(name)) return deny('invalid_upstream_request');
-      declared.add(name);
-      variables[name] = Object.hasOwn(request.data.variables ?? {}, name)
-        ? request.data.variables?.[name]
-        : definition.defaultValue
-          ? valueFromASTUntyped(definition.defaultValue)
-          : undefined;
-    }
-
-    const readValue = (node: ValueNode): unknown => {
-      if (node.kind === Kind.VARIABLE && !declared.has(node.name.value)) {
-        throw new Error('undeclared variable');
-      }
-      if (node.kind === Kind.OBJECT) {
-        const names = node.fields.map(field => field.name.value);
-        if (new Set(names).size !== names.length) throw new Error('duplicate input field');
-        for (const field of node.fields) readValue(field.value);
-      }
-      if (node.kind === Kind.LIST) {
-        for (const value of node.values) readValue(value);
-      }
-      return valueFromASTUntyped(node, variables);
-    };
-
-    const readArguments = (nodes: readonly ArgumentNode[] | undefined): Record<string, unknown> => {
-      const values: Record<string, unknown> = { __proto__: null };
-      for (const node of nodes ?? []) {
-        if (Object.hasOwn(values, node.name.value)) throw new Error('duplicate argument');
-        values[node.name.value] = readValue(node.value);
-      }
-      return values;
-    };
+    const decoded = decodeGitHubGraphqlRequest(parsedBody.value, { singleOperation: false });
+    if (!decoded.ok) return deny(decoded.reason);
+    const { operation, fragments, readArguments } = decoded.value;
 
     let fieldCount = 0;
     const repositoryNodeIds = new Set<string>();

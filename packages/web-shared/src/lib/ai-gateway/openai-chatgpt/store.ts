@@ -1,9 +1,14 @@
 import 'server-only';
 
-import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { type IndexColumn } from 'drizzle-orm/pg-core';
 import { openai_chatgpt_connections } from '@kilocode/db/schema';
-import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  readDb,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import {
   createOpenAiChatGptSealingKey,
   OPENAI_CHATGPT_ELIGIBILITY_KMS_ACTOR,
@@ -15,8 +20,18 @@ import {
   type OpenAiChatGptKmsOwner,
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
+export type { OpenAiChatGptSealingKey } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
 import { isChatGptUsageLimitCurrent, type ChatGptUsageLimit } from './usage-limit';
+import { invalidateOpenAiChatGptByokEligibility } from './byok-eligibility-cache';
+import { invalidateOpenAiChatGptAccessTokenCache } from './access-token-cache';
+import { invalidateOpenAiChatGptConnectorCache } from './connector-cache';
+import {
+  invalidateOpenAiChatGptLiveConnectionCache,
+  openAiChatGptLiveConnectionCacheGeneration,
+  readOpenAiChatGptLiveConnectionCache,
+  writeOpenAiChatGptLiveConnectionCache,
+} from './live-connection-cache';
 
 /**
  * The clean usage-limit column state. A save, a reconnect, and a successful
@@ -63,10 +78,27 @@ export function openAiChatGptSharedServicesOwner(organizationId: string): OpenAi
   return { organizationId, scope: 'shared_services' };
 }
 
+/**
+ * The server-derived personal owner for an ordinary sign-in. Callers must pass
+ * an explicit owner of this shape (or a locally role-verified organization
+ * owner) to every write: provider profile fields never select the owner.
+ */
+export function openAiChatGptPersonalOwner(kiloUserId: string): OpenAiChatGptOwner {
+  return { kiloUserId, organizationId: null };
+}
+
 /** Stable identity for per-owner state such as the in-flight refresh map. */
 export function openAiChatGptOwnerKey(owner: OpenAiChatGptOwner): string {
   if (owner.scope === 'shared_services') return `shared-services:${owner.organizationId}`;
   return `${owner.kiloUserId}:${owner.organizationId ?? 'personal'}`;
+}
+
+/** Drops every per-owner cache entry after a connection mutation. */
+function invalidateOpenAiChatGptConnectionCaches(owner: OpenAiChatGptOwner): void {
+  const key = openAiChatGptOwnerKey(owner);
+  invalidateOpenAiChatGptByokEligibility(key);
+  invalidateOpenAiChatGptAccessTokenCache(key);
+  invalidateOpenAiChatGptLiveConnectionCache(key);
 }
 
 /**
@@ -194,6 +226,19 @@ export function openAiChatGptOwnerWhere(owner: OpenAiChatGptOwner): SQL {
   return openAiChatGptOwnerShape(owner).row;
 }
 
+/** An unsupported API only needs the owners' switches, never their encrypted credentials. */
+export async function readOpenAiChatGptConnectionState(
+  owners: readonly OpenAiChatGptOwner[]
+): Promise<'enabled' | 'disabled' | null> {
+  if (owners.length === 0) return null;
+  const rows = await readDb
+    .select({ enabled: openai_chatgpt_connections.is_enabled })
+    .from(openai_chatgpt_connections)
+    .where(or(...owners.map(openAiChatGptOwnerWhere)));
+  if (rows.length === 0) return null;
+  return rows.some(row => row.enabled) ? 'enabled' : 'disabled';
+}
+
 /** The name of a KMS failure, safe to log; its message is not. */
 function causeNameOf(cause: unknown): string {
   return cause instanceof Error ? cause.name : 'UnknownError';
@@ -267,11 +312,12 @@ export function healthyOpenAiChatGptConnection(
  */
 function connectionWriteColumns(
   connection: OpenAiChatGptConnection,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  isEnabled: boolean = true
 ) {
   return {
     ...sealOpenAiChatGptConnection(healthyOpenAiChatGptConnection(connection), sealingKey),
-    is_enabled: true,
+    is_enabled: isEnabled,
   };
 }
 
@@ -299,6 +345,11 @@ export type OpenAiChatGptStoredConnection = {
    * not nullable, so every row records a connector.
    */
   createdBy: string;
+  /**
+   * The id of the KMS data key the row's envelope was sealed with, so token
+   * resolution can reuse the connection without re-reading and decrypting it.
+   */
+  credentialKeyId?: string;
 };
 
 /** The plan limit a row records, as the read normalizes it. */
@@ -338,17 +389,25 @@ export type OpenAiChatGptStoredConnectionUnreadable = {
 };
 
 /**
- * The owner's row exists but is disabled: turned off by a person, or disabled after OpenAI
- * rejected its tokens. It is never decrypted, so the two are not told apart.
+ * The owner's row exists but is turned off, which a person does through the connection card's
+ * switch. It is never decrypted. A terminal failure no longer turns the row off, but rows it
+ * turned off earlier read the same until their owner reconnects.
  */
 export type OpenAiChatGptStoredConnectionDisabled = { kind: 'disabled' };
+
+/**
+ * The owner's enabled row exists, but it has no payload or its payload does not parse, such as
+ * one written by an older shape. It cannot serve until the owner reconnects.
+ */
+export type OpenAiChatGptStoredConnectionInvalid = { kind: 'invalid' };
 
 /**
  * The owner's connection for routing, read from the replica like
  * `getOpenAiChatGptStoredConnection`. A missing row reads as null. A disabled row reads as
  * `disabled` without being decrypted, so routing can tell a turned-off connection from none.
  * A payload the KMS service did not open is returned as `unreadable` instead of thrown: routing
- * must then fail the request rather than serve it on another billing path.
+ * must then fail the request rather than serve it on another billing path. An enabled row without a
+ * usable payload is `invalid`, so routing never mistakes it for no connection.
  */
 export async function readOpenAiChatGptStoredConnection(
   owner: OpenAiChatGptOwner
@@ -356,6 +415,7 @@ export async function readOpenAiChatGptStoredConnection(
   | OpenAiChatGptStoredConnection
   | OpenAiChatGptStoredConnectionUnreadable
   | OpenAiChatGptStoredConnectionDisabled
+  | OpenAiChatGptStoredConnectionInvalid
   | null
 > {
   const row = await readOpenAiChatGptConnectionRow(readDb, owner);
@@ -365,7 +425,7 @@ export async function readOpenAiChatGptStoredConnection(
   if (read.kind === 'unreadable') {
     return { kind: 'unreadable', causeName: causeNameOf(read.cause), createdBy: row.created_by };
   }
-  return storedConnectionOf(row, read.connection);
+  return storedConnectionOf(row, read.connection) ?? { kind: 'invalid' };
 }
 
 /**
@@ -379,6 +439,48 @@ export async function getOpenAiChatGptStoredConnectionFromPrimary(
   return await getStoredConnection(db, owner);
 }
 
+/**
+ * Whether the owner has a live personal connection on the primary: an enabled
+ * row whose stored payload says `connected`. Repeated checks are served from a
+ * bounded, short-lived per-owner cache holding only the derived boolean.
+ *
+ * A missing or disabled row returns false without asking the KMS service to
+ * decrypt its payload. A KMS failure and a database failure propagate and are
+ * never cached, so the next check retries.
+ */
+export async function hasLiveOpenAiChatGptConnectionFromPrimary(
+  owner: OpenAiChatGptOwner
+): Promise<boolean> {
+  const ownerKey = openAiChatGptOwnerKey(owner);
+  const cached = readOpenAiChatGptLiveConnectionCache(ownerKey);
+  if (cached !== null) return cached;
+
+  const generation = openAiChatGptLiveConnectionCacheGeneration();
+  const row = await readOpenAiChatGptConnectionRow(db, owner);
+  if (!row || !row.is_enabled) {
+    writeOpenAiChatGptLiveConnectionCache(ownerKey, false, generation);
+    return false;
+  }
+
+  const connection = await decryptOpenAiChatGptConnection(row);
+  const live = connection?.status === 'connected';
+  writeOpenAiChatGptLiveConnectionCache(ownerKey, live, generation);
+  return live;
+}
+
+/**
+ * Whether the owner has an enabled row on the primary, whatever its payload holds. The status
+ * router asks this only when the payload did not open: an enabled row without a usable payload,
+ * such as one whose refused credential was cleared during a KMS outage, still blocks the requests
+ * it would serve, so it must be reported as needing a reconnect rather than as no connection.
+ */
+export async function hasEnabledOpenAiChatGptConnectionRow(
+  owner: OpenAiChatGptOwner
+): Promise<boolean> {
+  const row = await readOpenAiChatGptConnectionRow(db, owner);
+  return row?.is_enabled === true;
+}
+
 async function getStoredConnection(
   fromDb: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner
@@ -389,10 +491,18 @@ async function getStoredConnection(
 }
 
 function storedConnectionOf(
-  row: { is_enabled: boolean; created_by: string },
+  row: {
+    is_enabled: boolean;
+    created_by: string;
+    encrypted_connection_envelope: { key_id: string } | null;
+  },
   connection: OpenAiChatGptConnection | null
 ): OpenAiChatGptStoredConnection | null {
-  return connection ? { connection, isEnabled: row.is_enabled, createdBy: row.created_by } : null;
+  if (!connection) return null;
+  const credentialKeyId = row.encrypted_connection_envelope?.key_id;
+  return credentialKeyId
+    ? { connection, isEnabled: row.is_enabled, createdBy: row.created_by, credentialKeyId }
+    : { connection, isEnabled: row.is_enabled, createdBy: row.created_by };
 }
 
 /**
@@ -401,18 +511,36 @@ function storedConnectionOf(
  * that already holds the `SELECT ... FOR UPDATE` row lock. The write touches
  * only the payload and `is_enabled`: the usage-limit columns and `created_by`
  * are left alone, so a reconnect's connector and recorded limit survive a token
- * rotation. `sealingKey` is created before the lock is taken.
+ * rotation. `sealingKey` is created before the lock is taken. `options.isEnabled`
+ * lets a refresh keep a row's current enabled flag, so a disable that landed
+ * while the request was in flight still stores the rotated credential without
+ * turning the row back on.
  */
 export async function writeOpenAiChatGptConnection(
   fromDb: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  options: { isEnabled?: boolean } = {}
 ): Promise<void> {
   await fromDb
     .update(openai_chatgpt_connections)
-    .set(connectionWriteColumns(connection, sealingKey))
+    .set(connectionWriteColumns(connection, sealingKey, options.isEnabled))
     .where(openAiChatGptOwnerWhere(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
+}
+
+/**
+ * The write-boundary authorization recheck refused the credential write, so
+ * the transaction rolled back and no credential was stored. Callers map this
+ * to the same refusal a failed preflight returns, never to a stored-row
+ * success.
+ */
+export class OpenAiChatGptAuthorizationError extends Error {
+  constructor() {
+    super('OpenAI ChatGPT connection authorization was revoked before the credential write');
+    this.name = 'OpenAiChatGptAuthorizationError';
+  }
 }
 
 /**
@@ -421,13 +549,27 @@ export async function writeOpenAiChatGptConnection(
  * always left enabled and connected with any previous error state cleared.
  * `createdBy` is the acting person and is recorded on organization rows. Returns the key id
  * of the stored credential, which a refusal of it names.
+ *
+ * With `assertAuthorized`, the recheck runs inside the transaction that
+ * upserts the row, before anything is inserted or updated: the callback locks
+ * the membership and organization rows there and re-verifies the live role, so
+ * a demotion or removal that committed after an earlier preflight either
+ * makes the recheck refuse — this throws {@link OpenAiChatGptAuthorizationError}
+ * and the transaction writes no credential — or waits for the write to commit
+ * and then revokes it like any other membership change.
  */
 export async function saveOpenAiChatGptConnection(
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
-  createdBy: string
+  createdBy: string,
+  options: {
+    assertAuthorized?: (tx: DrizzleTransaction) => Promise<boolean>;
+    executor?: DrizzleTransaction;
+    sealingKey?: OpenAiChatGptSealingKey;
+  } = {}
 ): Promise<{ credentialKeyId: string }> {
-  const sealingKey = await createOpenAiChatGptConnectionSealingKey(owner, createdBy);
+  const sealingKey =
+    options.sealingKey ?? (await createOpenAiChatGptConnectionSealingKey(owner, createdBy));
   const columns = connectionWriteColumns(connection, sealingKey);
   const shape = openAiChatGptOwnerShape(owner);
   // The shared-services row records the connecting person in `created_by`; its
@@ -439,30 +581,77 @@ export async function saveOpenAiChatGptConnection(
     ...NO_USAGE_LIMIT,
   };
 
-  await db
-    .insert(openai_chatgpt_connections)
-    .values(values)
-    // Each owner shape upserts through its own partial unique index.
-    .onConflictDoUpdate({
-      ...shape.conflict,
-      // A reconnect replaces the credential and the connector with it: the
-      // shared-services row is the one place a conflict can change the person
-      // recorded on the row, and it must name the person who connected the
-      // credential it now holds. `created_by` follows the same person, so the
-      // row never names a connector who is no longer responsible for it.
-      set: {
-        kilo_user_id: values.kilo_user_id,
-        created_by: values.created_by,
-        encrypted_connection_envelope: columns.encrypted_connection_envelope,
-        is_enabled: true,
-        ...NO_USAGE_LIMIT,
-      },
+  const upsert = (executor: OpenAiChatGptDatabase) =>
+    executor
+      .insert(openai_chatgpt_connections)
+      .values(values)
+      // Each owner shape upserts through its own partial unique index.
+      .onConflictDoUpdate({
+        ...shape.conflict,
+        // A reconnect replaces the credential and the connector with it: the
+        // shared-services row is the one place a conflict can change the person
+        // recorded on the row, and it must name the person who connected the
+        // credential it now holds. `created_by` follows the same person, so the
+        // row never names a connector who is no longer responsible for it.
+        set: {
+          kilo_user_id: values.kilo_user_id,
+          created_by: values.created_by,
+          encrypted_connection_envelope: columns.encrypted_connection_envelope,
+          is_enabled: true,
+          ...NO_USAGE_LIMIT,
+        },
+      });
+
+  if (options.executor) {
+    if (options.assertAuthorized && !(await options.assertAuthorized(options.executor))) {
+      throw new OpenAiChatGptAuthorizationError();
+    }
+    await upsert(options.executor);
+  } else if (options.assertAuthorized) {
+    const assertAuthorized = options.assertAuthorized;
+    await db.transaction(async tx => {
+      if (!(await assertAuthorized(tx))) {
+        throw new OpenAiChatGptAuthorizationError();
+      }
+      await upsert(tx);
     });
+  } else {
+    await upsert(db);
+  }
+  invalidateOpenAiChatGptConnectionCaches(owner);
+  invalidateOpenAiChatGptConnectorCache(createdBy);
   return { credentialKeyId: sealingKey.keyId };
 }
 
-export async function clearOpenAiChatGptConnection(owner: OpenAiChatGptOwner): Promise<void> {
-  await db.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+export async function clearOpenAiChatGptConnection(
+  owner: OpenAiChatGptOwner,
+  executor: OpenAiChatGptDatabase = db
+): Promise<void> {
+  await executor.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
+}
+
+/**
+ * Deletes the owner's connection only while it still names `createdBy` as the
+ * person who connected it. Lets a former owner remove their own shared-services
+ * row atomically after losing organization access, without deleting a row a
+ * current owner has since reconnected. Returns whether a row was deleted.
+ */
+export async function clearOpenAiChatGptConnectionIfCreatedBy(
+  owner: OpenAiChatGptOwner,
+  createdBy: string,
+  executor: OpenAiChatGptDatabase = db
+): Promise<boolean> {
+  const rows = await executor
+    .delete(openai_chatgpt_connections)
+    .where(
+      and(openAiChatGptOwnerWhere(owner), eq(openai_chatgpt_connections.created_by, createdBy))
+    )
+    .returning({ id: openai_chatgpt_connections.id });
+  if (rows.length === 0) return false;
+  invalidateOpenAiChatGptConnectionCaches(owner);
+  invalidateOpenAiChatGptConnectorCache(createdBy);
+  return true;
 }
 
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
@@ -472,10 +661,10 @@ export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection
  * keeps its credential and connector, and routing skips it until it is turned
  * back on.
  *
- * Turning a row on requires a connected payload, checked under the row lock: a
- * terminal failure also disables the row, and re-enabling it would route
- * requests to a credential OpenAI already rejected. Turning a row off needs no
- * check, so it never waits on the KMS service.
+ * Turning a row on requires a connected payload, checked under the row lock: an
+ * errored payload holds no usable credential, so only a reconnect can make it
+ * serve again. Turning a row off needs no check, so it never waits on the KMS
+ * service.
  */
 export async function setOpenAiChatGptConnectionEnabled(
   owner: OpenAiChatGptOwner,
@@ -487,6 +676,7 @@ export async function setOpenAiChatGptConnectionEnabled(
       .set({ is_enabled: false })
       .where(openAiChatGptOwnerWhere(owner))
       .returning({ id: openai_chatgpt_connections.id });
+    invalidateOpenAiChatGptConnectionCaches(owner);
     return rows.length > 0 ? 'updated' : 'no_connection';
   }
 
@@ -499,6 +689,7 @@ export async function setOpenAiChatGptConnectionEnabled(
       .update(openai_chatgpt_connections)
       .set({ is_enabled: true })
       .where(openAiChatGptOwnerWhere(owner));
+    invalidateOpenAiChatGptConnectionCaches(owner);
     return 'updated';
   });
 }
@@ -672,21 +863,30 @@ export async function clearOpenAiChatGptUsageLimit(
 /**
  * Records a terminal connection failure and clears the stored token set: the
  * access and refresh tokens are dropped because OpenAI has already rejected
- * them, the row is disabled so no request retries the dead credential, and the
- * status fields tell the UI to show the reconnect message.
+ * them, and the status fields tell the UI to show the reconnect message.
+ *
+ * `is_enabled` is left alone. It is the owner's "Enabled" choice, and a
+ * connection the owner turned off does not count as configured for the
+ * Kilo-credits fallback setting. Disabling the row here would let every later
+ * request spend Kilo credits although the owner never chose that. The `error`
+ * status alone keeps routing from using the dead credential, and each request
+ * the connection would have served is reported as needing a reconnect.
  *
  * The caller passes the connection it decided on, and the database to write
  * through. The refresh path calls this inside the transaction that holds the
  * `SELECT ... FOR UPDATE` row lock, so a reconnect that lands between the
  * rejected token exchange and this write cannot be erased by a stale failure.
- * `sealingKey` is created before that lock is taken.
+ * `sealingKey` is created before that lock is taken. A refresh passes
+ * `terminalFailureForKeyId` so a concurrent successful rotation of that same
+ * credential can supersede this failure rather than being discarded.
  */
 export async function markOpenAiChatGptConnectionErrored(
   fromDb: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
   message: string,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  options: { terminalFailureForKeyId?: string } = {}
 ): Promise<void> {
   const { refresh_token: _refreshToken, ...withoutTokens } = connection;
   const errored: OpenAiChatGptConnection = {
@@ -700,8 +900,9 @@ export async function markOpenAiChatGptConnectionErrored(
 
   await fromDb
     .update(openai_chatgpt_connections)
-    .set({ ...sealOpenAiChatGptConnection(errored, sealingKey), is_enabled: false })
+    .set(sealOpenAiChatGptConnection(errored, sealingKey, options))
     .where(openAiChatGptOwnerWhere(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
 }
 
 /** A refusal by OpenAI of the account behind one stored credential. */
@@ -718,15 +919,18 @@ export type OpenAiChatGptRefusal = {
 };
 
 /**
- * Records OpenAI's refusal of the connected account. Only the credential that served the
- * refused request is marked: a reconnect or token refresh since then sealed a new one, which
- * can hold a different, eligible account and must not be erased by a stale refusal. A
- * missing row is a no-op.
+ * Records OpenAI's refusal of the connected account, or its revocation of the stored access
+ * token, under the given message. Only the credential that served the refused request is
+ * marked: a reconnect or token refresh since then sealed a new one, which can hold a different,
+ * eligible account and must not be erased by a stale refusal. A missing row is a no-op.
  *
  * OpenAI says the refused account fails every later request, so the refusal must take
  * effect even while the KMS service is unavailable. When the payload cannot be decrypted or
- * a data key cannot be created, a row still holding the refused credential is deleted: it
- * then reads as disconnected instead of showing the refusal reason, and holds no tokens.
+ * a data key cannot be created, the refused credential is cleared from a row still holding it:
+ * the row then holds no tokens and reads as disconnected instead of showing the refusal reason.
+ * The row itself is kept, enabled: deleting it would leave no configured route, and the request
+ * would then run on Kilo credits whatever the owner's fallback setting says. An enabled row
+ * without a payload is refused as not connected until the owner reconnects.
  */
 export async function markOpenAiChatGptNotEligible(
   owner: OpenAiChatGptOwner,
@@ -737,7 +941,7 @@ export async function markOpenAiChatGptNotEligible(
     OPENAI_CHATGPT_ELIGIBILITY_KMS_ACTOR
   ).catch((error: unknown) => {
     console.error(
-      '[openai-chatgpt] no data key for the refusal; deleting the refused credential: %s (%s)',
+      '[openai-chatgpt] no data key for the refusal; clearing the refused credential: %s (%s)',
       error instanceof Error ? error.name : 'UnknownError',
       openAiChatGptOwnerKey(owner)
     );
@@ -750,14 +954,17 @@ export async function markOpenAiChatGptNotEligible(
     const storedKeyId = row.encrypted_connection_envelope?.key_id ?? null;
     if (refusal.credentialKeyId !== null && storedKeyId !== refusal.credentialKeyId) return;
 
-    const deleteRefusedCredential = () =>
-      tx.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+    const clearRefusedCredential = () =>
+      tx
+        .update(openai_chatgpt_connections)
+        .set({ encrypted_connection_envelope: null })
+        .where(openAiChatGptOwnerWhere(owner));
 
     // The key id already names the refused credential, and without a data key the refusal
-    // cannot be sealed, so the row is deleted either way: decrypting it would only hold the
+    // cannot be sealed, so the credential is cleared either way: decrypting it would only hold the
     // row lock across another KMS round trip, which during an outage waits out its budget.
     if (!sealingKey && refusal.credentialKeyId !== null) {
-      await deleteRefusedCredential();
+      await clearRefusedCredential();
       return;
     }
 
@@ -767,21 +974,22 @@ export async function markOpenAiChatGptNotEligible(
       const matched = refusal.credentialKeyId !== null;
       console.error(
         matched
-          ? '[openai-chatgpt] refusal: stored connection unreadable; deleting the refused credential: %s (%s)'
+          ? '[openai-chatgpt] refusal: stored connection unreadable; clearing the refused credential: %s (%s)'
           : '[openai-chatgpt] refusal not applied: stored connection unreadable: %s (%s)',
         causeNameOf(read.cause),
         openAiChatGptOwnerKey(owner)
       );
-      if (matched) await deleteRefusedCredential();
+      if (matched) await clearRefusedCredential();
       return;
     }
     const { connection } = read;
     if (!connection || connection.access_token !== refusal.accessToken) return;
 
     if (!sealingKey) {
-      await deleteRefusedCredential();
+      await clearRefusedCredential();
       return;
     }
     await markOpenAiChatGptConnectionErrored(tx, owner, connection, refusal.message, sealingKey);
   });
+  invalidateOpenAiChatGptConnectionCaches(owner);
 }

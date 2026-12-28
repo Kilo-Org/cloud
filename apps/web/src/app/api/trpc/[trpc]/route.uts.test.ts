@@ -17,6 +17,11 @@ jest.mock('@/lib/cloud-agent-next/org-pending-interactions', () => ({
   queryOrgPendingInteractions: (...args: unknown[]) => mockOrgPendingRead(...args),
 }));
 
+// Keep review ownership, retry state and operation-key replay real. No fixture calls a review worker.
+jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
+  tryDispatchPendingReviews: jest.fn(),
+}));
+
 // The direct route calls below, and the UTS browser-session cookie read, use `headers()`; tRPC and
 // the REST wrapper otherwise pass their request.
 jest.mock('next/headers', () => ({
@@ -45,7 +50,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   ),
   browserSessionSetup: () => mockBrowserSessionSetup(),
+  existingBrowserSessionSetup: () => mockBrowserSessionSetup(),
   readBrowserSession: (...args: unknown[]) => mockReadBrowserSession(...args),
+  readBrowserSessionForRequest: (...args: unknown[]) => mockReadBrowserSession(...args),
   browserSessionSsoDecision: (...args: unknown[]) => mockSsoDecision(...args),
 }));
 
@@ -116,6 +123,38 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   };
 });
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
+  const actual = jest.requireActual<{
+    findUserWithSsoAuthority: (userId: string, connection?: typeof db) => Promise<unknown>;
+  }>('@kilocode/web-shared/lib/uts-bff/user-sso-authority');
+  const { and, eq, sql } = jest.requireActual<typeof DrizzleOrm>('drizzle-orm');
+  const { kilocode_users } = jest.requireActual<typeof DbSchema>('@kilocode/db/schema');
+  return {
+    ...actual,
+    findUserWithSsoAuthority: (userId: string, fromDb?: typeof db) => {
+      if (!mockFailingAccountReads.has(userId) || fromDb === undefined) {
+        return actual.findUserWithSsoAuthority(userId, fromDb);
+      }
+      return fromDb.query.kilocode_users.findFirst({
+        where: and(eq(kilocode_users.id, userId), sql`no_such_column = 1`),
+      });
+    },
+  };
+});
+
+// Counts server-side legacy token mints; the mint itself stays real.
+const mockGenerateApiToken = jest.fn();
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
+  return {
+    ...actual,
+    generateApiToken: (...args: Parameters<typeof actual.generateApiToken>) => {
+      mockGenerateApiToken(...args);
+      return actual.generateApiToken(...args);
+    },
+  };
+});
+
 const mockPage = jest.fn();
 jest.mock('@/lib/session-ingest-client', () => ({
   ...jest.requireActual('@/lib/session-ingest-client'),
@@ -134,6 +173,9 @@ import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
+import { getAgentConfig } from '@/lib/agent-config/db/agent-configs';
+import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
+import { widgetRetirementSession } from '@/lib/activity-token-store';
 import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';
 import type { HomeWidgetPrincipal } from '@/lib/auth/home-widget-uts-receiver';
 import {
@@ -167,7 +209,11 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
+  auto_top_up_configs,
   cli_sessions_v2,
+  cliSessions,
+  cloud_agent_code_reviews,
+  credit_transactions,
   organization_memberships,
   user_activity_tokens,
   user_push_tokens,
@@ -189,6 +235,7 @@ import type * as EventService from '@kilocode/event-service';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import jwt from 'jsonwebtoken';
 import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
@@ -196,6 +243,10 @@ import { UTS_SCOPE_SAMPLES } from '@/lib/trpc/first-party-uts-procedures.fixture
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
+import type Stripe from 'stripe';
+import { Client } from 'pg';
 
 let fixture: UtsFixture;
 let policyFixture: UtsFixture;
@@ -320,6 +371,31 @@ function useRegisteredPolicy(): void {
     prewarmFeedToken: () => {},
   });
 }
+function getSingle(path: string, token: string, input?: unknown) {
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  const url = new URL(`http://localhost:3000/api/trpc/${path}`);
+  if (input !== undefined) url.searchParams.set('input', JSON.stringify(input));
+  return trpcGet(new Request(url, { headers }));
+}
+
+function postSingle(
+  path: string,
+  input: unknown,
+  token: string,
+  headers: Record<string, string> = {}
+) {
+  return trpcPost(
+    new Request(`http://localhost:3000/api/trpc/${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+        ...headers,
+      },
+      body: JSON.stringify(input),
+    })
+  );
+}
 
 /** `httpBatchStreamLink`'s request: the JSONL adapter answers before any procedure settles. */
 const JSONL = { 'trpc-accept': 'application/jsonl' };
@@ -370,12 +446,136 @@ test.each(UTS_SCOPE_SAMPLES)(
   }
 );
 
+test.each([
+  'autoRouting.customRouterDecide',
+  'autoRouting.customRouterEvalPlan',
+  'autoRouting.customRouterEvalCase',
+  'autoRouting.customRouterEvalResult',
+])(
+  '%s refuses a mobile auto-routing write token at the gate and mints no Worker credential',
+  async path => {
+    useRegisteredPolicy();
+    const subject = crypto.randomUUID();
+    // An admitted token stops at the post-verification account lookup (503); the gate
+    // refusal (403) therefore precedes the handler that mints the Worker credential.
+    mockFailingAccountReads.add(subject);
+    mockGenerateApiToken.mockClear();
+    const scope = KILO_API_UTS_SCOPES.autoRoutingWrite;
+    const tokenFor = (clientId: string) =>
+      policyFixture.token({ sub: subject, client_id: clientId, sid: crypto.randomUUID(), scope });
+    const refused = await trpcPostBatch([path], [null], await tokenFor(KILO_MOBILE_CLIENT_ID));
+    expect(refused.status).toBe(403);
+    const [item] = (await refused.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    for (const clientId of [KILO_CLI_CLIENT_ID, 'kilo-web']) {
+      const admitted = await trpcPostBatch([path], [null], await tokenFor(clientId));
+      expect(admitted.status).toBe(503);
+    }
+    // A settings write in the same batch does not widen the proxy back to mobile.
+    const mixed = await trpcPostBatch(
+      ['autoRouting.createCustomRouter', path],
+      [null, null],
+      await tokenFor(KILO_MOBILE_CLIENT_ID)
+    );
+    expect(mixed.status).toBe(403);
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  }
+);
+
 test('an undeclared procedure refuses a signed UTS bearer without running it', async () => {
   const user = await insertTestUser();
   const token = await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.profileRead });
   const response = await trpcBatch(['user.getPaidCreditPolicy'], token);
   expect(response.status).toBe(401);
   expect(mockVerifierState).not.toHaveBeenCalled();
+});
+
+test('retired legacy KWF internal bot tRPC bearers are refused before account lookup', async () => {
+  useRegisteredPolicy();
+  const subject = 'bot-internal-kwf-factory-control';
+  const payer = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+  // If a retired KWF grant still admitted these routes, verification would pass and reach
+  // `findUserById`, returning 503 instead of refusing at the UTS bearer gate.
+  mockFailingAccountReads.add(subject);
+
+  const usageToken = await policyFixture.token({
+    sub: subject,
+    org: payer,
+    scope: KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
+    bot_user: true,
+    client_id: 'kwf-dashboard',
+    req: 'kwf-dashboard',
+  });
+  mockVerifierState.mockClear();
+  const usageUrl = new URL('http://localhost:3000/api/trpc/usageAnalytics.getTable');
+  usageUrl.searchParams.set('input', JSON.stringify({ organizationId: payer, viewAs: 'self' }));
+  const usageResponse = await trpcGet(
+    new Request(usageUrl, { headers: { authorization: `Bearer ${usageToken}` } })
+  );
+  expect(usageResponse.status).toBe(403);
+  const usageBody = (await usageResponse.json()) as BatchItem;
+  expect(usageBody?.error?.data?.bearerRefusal).toEqual({
+    error: 'insufficient_scope',
+    scope: KILO_API_UTS_SCOPES.billingRead,
+  });
+
+  const dispatchToken = await policyFixture.token({
+    sub: subject,
+    org: payer,
+    scope: KILO_API_UTS_SCOPES.codeReviewsDispatch,
+    bot_user: true,
+    client_id: 'kwf-drain-webhook',
+    req: 'kwf-drain-webhook',
+  });
+  const dispatchResponse = await trpcPost(
+    new Request('http://localhost:3000/api/trpc/codeReviews.retrigger', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${dispatchToken}`,
+      },
+      body: JSON.stringify({ reviewId: crypto.randomUUID() }),
+    })
+  );
+  expect(dispatchResponse.status).toBe(403);
+  const dispatchBody = (await dispatchResponse.json()) as BatchItem;
+  expect(dispatchBody?.error?.data?.bearerRefusal).toEqual({
+    error: 'insufficient_scope',
+    scope: KILO_API_UTS_SCOPES.codeReviewsWrite,
+  });
+});
+
+test('organization members list admits organizations.read and refuses another scope', async () => {
+  useRegisteredPolicy();
+  const member = await insertTestUser();
+  const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, member.id, 0);
+  const claims = { sub: member.id, client_id: KILO_MOBILE_CLIENT_ID, sid: crypto.randomUUID() };
+  const input = { organizationId: organization.id };
+
+  const allowed = await trpcBatch(
+    ['organizations.members.listPublic'],
+    await policyFixture.token({ ...claims, scope: KILO_API_UTS_SCOPES.organizationsRead }),
+    {},
+    { 0: input }
+  );
+  expect(allowed.status).toBe(200);
+  const [item] = (await allowed.json()) as BatchItem[];
+  expect(item?.error).toBeUndefined();
+  expect(JSON.stringify(item?.result?.data)).toContain(member.id);
+
+  const refused = await trpcBatch(
+    ['organizations.members.listPublic'],
+    await policyFixture.token({ ...claims, scope: KILO_API_UTS_SCOPES.profileRead }),
+    {},
+    { 0: input }
+  );
+  expect(refused.status).toBe(403);
+  const [refusedItem] = (await refused.json()) as BatchItem[];
+  expect(refusedItem?.error?.data?.bearerRefusal).toEqual({
+    error: 'insufficient_scope',
+    scope: KILO_API_UTS_SCOPES.organizationsRead,
+  });
 });
 
 test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {
@@ -471,6 +671,14 @@ describe('organization pending interactions with a scoped bearer', () => {
   );
 });
 
+const storedTool = {
+  kind: 'found',
+  source: { version: 'v1' },
+  revision: 1,
+  part: { output: 'complete stored output' },
+};
+const toolLookup = { messageId: 'msg_1', partId: 'prt_1', callId: 'call_1' };
+
 describe('/api/trpc managed personal history', () => {
   const origin = 'https://cloud-agent-next.kilosessions.ai';
   const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
@@ -502,10 +710,6 @@ describe('/api/trpc managed personal history', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       CLOUD_AGENT_NEXT_API_URL: origin,
-      CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: 'legacy',
-      CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER: 'uts',
-      CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER: 'uts',
-      CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER: 'uts',
     });
     upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const { pathname } = new URL(String(input));
@@ -527,6 +731,8 @@ describe('/api/trpc managed personal history', () => {
           return Response.json({ result: { data: [] } });
         case '/trpc/getSessionMessagesPage':
           return Response.json({ result: { data: null } });
+        case '/trpc/getSessionToolPartDetail':
+          return Response.json({ result: { data: storedTool } });
         default:
           throw new Error('Unexpected forwarding request');
       }
@@ -581,6 +787,76 @@ describe('/api/trpc managed personal history', () => {
     ]);
   });
 
+  test.each([
+    ['a mobile personal token', KILO_MOBILE_CLIENT_ID, false],
+    ['an org-bound extension token', KILO_EXTENSION_CLIENT_ID, true],
+  ] as const)(
+    'forwards %s for an organization session runtime state',
+    async (_label, clientId, bound) => {
+      const organization = await createTestOrganization(
+        `runtime-${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      const sessionId = `ses_uts_org_runtime_${crypto.randomUUID()}`;
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: owner.id,
+        organization_id: organization.id,
+        title: 'UTS organization runtime forwarding',
+        created_on_platform: 'cloud-agent',
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      });
+      try {
+        const token = await policyFixture.token({
+          sub: owner.id,
+          scope: readScope,
+          client_id: clientId,
+          sid: crypto.randomUUID(),
+          ...(bound && { org: organization.id }),
+        });
+        const response = await trpcBatch(
+          ['cliSessionsV2.getWithRuntimeState'],
+          token,
+          {},
+          { 0: { session_id: sessionId } }
+        );
+        expect(response.status).toBe(200);
+        const [item] = (await response.json()) as BatchItem[];
+        expect(item?.result?.data).toMatchObject({
+          organization_id: organization.id,
+          runtimeState: { sessionId: cloud },
+        });
+        expect(forwardedPaths(token)).toEqual([`${origin}/trpc/getSession`]);
+        for (const [input, init] of upstream.mock.calls) {
+          const request = new Request(input, init);
+          expect(request.headers.has('x-internal-api-key')).toBe(false);
+          expect(request.headers.get('x-kilocode-organizationid')).toBe(organization.id);
+        }
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      }
+    }
+  );
+
+  test('reads a personal tool part with the owning mobile hydration grant', async () => {
+    const path = 'cloudAgentNext.getSessionToolPartDetail';
+    const input = { sessionId: cloud, ...toolLookup };
+    const bearer = await historyToken(owner, hydrateScope);
+    const response = await trpcBatch([path], bearer, {}, { 0: input });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([{ result: { data: storedTool } }]);
+    expect(forwardedPaths(bearer)).toEqual([`${origin}/trpc/getSessionToolPartDetail`]);
+    upstream.mockClear();
+    const other = await historyToken(await insertTestUser(), hydrateScope);
+    expect((await trpcBatch([path], other, {}, { 0: input })).status).toBe(403);
+    expect(
+      (await trpcBatch([path], await historyToken(owner, readScope), {}, { 0: input })).status
+    ).toBe(403);
+    expect((await trpcBatch([path], null, {}, { 0: input })).status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   test('forwards the separately scoped mobile bearer for personal history hydration', async () => {
     const token = await historyToken(owner, hydrateScope);
     const response = await trpcBatch([hydratePath], token, {}, { 0: { sessionId: cloud } });
@@ -602,8 +878,7 @@ describe('/api/trpc managed personal history', () => {
 
   test.each([['uts', 403, 'FORBIDDEN']] as const)(
     'refuses non-owner runtime reads with the %s selector before forwarding',
-    async (mode, status, code) => {
-      process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = mode;
+    async (_mode, status, code) => {
       const otherUser = await insertTestUser();
       const token = await historyToken(otherUser, readScope);
       const response = await trpcBatch(
@@ -618,6 +893,294 @@ describe('/api/trpc managed personal history', () => {
       expect(upstream).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('/api/trpc managed organization history', () => {
+  const origin = 'https://cloud-agent-next.kilosessions.ai';
+  const cloud = 'workspace_00000000-0000-4000-8000-000000000003';
+  const kilo = 'ses_uts_route_org_history_01';
+  const path = 'organizations.cloudAgentNext.getSessionMessagesPage';
+  const readScope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+  const orgHydrateScope = KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate;
+  const offersPath = 'organizations.cloudAgentNext.getSandboxSelectionOptions';
+  const detailPath = 'organizations.cloudAgentNext.getSessionToolPartDetail';
+  const capabilities = {
+    enabled: true,
+    options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
+  };
+  let owner: User;
+  let organization: { id: string };
+  let upstream: jest.SpiedFunction<typeof fetch>;
+
+  beforeAll(async () => {
+    owner = await insertTestUser();
+    organization = await createTestOrganization(`org-history-${crypto.randomUUID()}`, owner.id, 0);
+    await db.insert(cli_sessions_v2).values({
+      session_id: kilo,
+      kilo_user_id: owner.id,
+      organization_id: organization.id,
+      title: 'UTS organization history forwarding',
+      created_on_platform: 'cloud-agent',
+      cloud_agent_session_id: cloud,
+    });
+  });
+
+  afterAll(async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, owner.id));
+  });
+
+  beforeEach(() => {
+    useRegisteredPolicy();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CLOUD_AGENT_NEXT_API_URL: origin,
+    });
+    upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/trpc/getSessionMessagesPage') {
+        return Response.json({ result: { data: null } });
+      }
+      if (pathname === '/trpc/getSessionToolPartDetail') {
+        return Response.json({ result: { data: storedTool } });
+      }
+      if (pathname === '/trpc/getSandboxSelectionOptions') {
+        return Response.json({ result: { data: capabilities } });
+      }
+      throw new Error('Unexpected forwarding request');
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function token(scope: KiloApiUtsScope, bound: boolean) {
+    return policyFixture.token({
+      sub: owner.id,
+      scope,
+      client_id: KILO_EXTENSION_CLIENT_ID,
+      sid: crypto.randomUUID(),
+      ...(bound && { org: organization.id }),
+    });
+  }
+
+  function mobileToken(scope: KiloApiUtsScope, org?: string, sub = owner.id) {
+    return policyFixture.token({
+      sub,
+      scope,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      sid: crypto.randomUUID(),
+      ...(org && { org }),
+    });
+  }
+
+  function expectForwarded(bearer: string, procedure: string, input: object) {
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [url, init] = upstream.mock.calls[0]!;
+    const request = new Request(url, init);
+    expect(request.headers.get('authorization') === `Bearer ${bearer}`).toBe(true);
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.redirect).toBe('error');
+    const target = new URL(request.url);
+    expect(target.origin + target.pathname).toBe(`${origin}/trpc/${procedure}`);
+    expect(JSON.parse(target.searchParams.get('input') ?? '{}')).toEqual(input);
+  }
+
+  test.each([
+    [detailPath, orgHydrateScope, { sessionId: cloud, ...toolLookup }, storedTool],
+    [offersPath, readScope, { capability: 'review', repositoryType: 'github' }, capabilities],
+    [
+      offersPath,
+      readScope,
+      { repositoryType: 'github', repositoryFullName: 'org/repo' },
+      capabilities,
+    ],
+  ] as const)(
+    'forwards only a tenant-bound mobile grant on %s',
+    async (procedure, scope, fields, data) => {
+      const organizationId = organization.id;
+      const input = { organizationId, ...fields };
+      for (const org of [undefined, crypto.randomUUID()]) {
+        const denied = await trpcBatch(
+          [procedure],
+          await mobileToken(scope, org),
+          {},
+          { 0: input }
+        );
+        expect(denied.status).toBe(403);
+      }
+      expect(upstream).not.toHaveBeenCalled();
+      const bearer = await mobileToken(scope, organizationId);
+      const response = await trpcBatch([procedure], bearer, {}, { 0: input });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([{ result: { data } }]);
+      if (procedure === detailPath) {
+        expectForwarded(bearer, 'getSessionToolPartDetail', input);
+      } else {
+        expectForwarded(bearer, 'getSandboxSelectionOptions', {
+          kilocodeOrganizationId: organizationId,
+          ...fields,
+        });
+      }
+    }
+  );
+
+  test('a personal mobile grant cannot read its own organization tool part', async () => {
+    const bearer = await mobileToken(KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate);
+    const response = await trpcBatch(
+      ['cloudAgentNext.getSessionToolPartDetail'],
+      bearer,
+      {},
+      { 0: { sessionId: cloud, ...toolLookup } }
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  test.each(['patchReviewConfig', 'saveReviewConfig'])(
+    'checks live review offers before a mobile %s',
+    async method => {
+      const { id: organizationId } = await createTestOrganization(
+        `review-${crypto.randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const member = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: organizationId,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+      const procedure = `organizations.reviewAgent.${method}`;
+      const input = {
+        organizationId,
+        platform: 'github',
+        ...(method === 'saveReviewConfig' && {
+          reviewStyle: 'balanced',
+          focusAreas: [],
+          modelSlug: 'anthropic/claude-sonnet-5',
+        }),
+        sandboxAllocation: 'aws-ec2-4g',
+      };
+      const scope = KILO_API_UTS_SCOPES.codeReviewsWrite;
+      const bearer = await mobileToken(scope, organizationId);
+      for (const org of [undefined, organization.id]) {
+        const denied = await trpcPostBatch([procedure], [input], await mobileToken(scope, org));
+        expect(denied.status).toBe(403);
+      }
+      const memberToken = await mobileToken(scope, organizationId, member.id);
+      expect((await trpcPostBatch([procedure], [input], memberToken)).status).toBe(401);
+      expect(await getAgentConfig(organizationId, 'code_review', 'github')).toBeNull();
+      expect(upstream).not.toHaveBeenCalled();
+      const result = await trpcPostBatch([procedure], [input], bearer);
+      expect(result.status).toBe(200);
+      expectForwarded(bearer, 'getSandboxSelectionOptions', {
+        kilocodeOrganizationId: organizationId,
+        repositoryType: 'github',
+        capability: 'review',
+      });
+      const refused = await trpcPostBatch(
+        [procedure],
+        [{ ...input, sandboxAllocation: 'aws-ec2-8g' }],
+        bearer
+      );
+      expect(refused.status).toBe(400);
+      const stored = async () =>
+        (await getAgentConfig(organizationId, 'code_review', 'github'))?.config;
+      const before = await stored();
+      expect(before).toMatchObject({ sandbox_allocation: 'aws-ec2-4g' });
+
+      upstream.mockClear();
+      const personal = await mobileToken(scope);
+      const clear = { ...input, sandboxAllocation: null };
+      expect((await trpcPostBatch([procedure], [clear], personal)).status).toBe(403);
+      expect(await stored()).toEqual(before);
+
+      const omitted = {
+        organizationId,
+        platform: 'github',
+        reviewStyle: 'strict',
+        focusAreas: [],
+        modelSlug: 'anthropic/claude-sonnet-5',
+      };
+      const response = await trpcPostBatch([procedure], [omitted], personal);
+      if (method === 'patchReviewConfig') {
+        expect(response.status).toBe(200);
+        expect(await stored()).toMatchObject({
+          review_style: 'strict',
+          sandbox_allocation: 'aws-ec2-4g',
+        });
+      } else {
+        expect(response.status).toBe(403);
+        expect(await stored()).toEqual(before);
+      }
+
+      expect((await trpcPostBatch([procedure], [clear], bearer)).status).toBe(200);
+      expect(await stored()).toMatchObject({ sandbox_allocation: null });
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
+
+  test('forwards an organization-bound extension grant under its organization hydration scope', async () => {
+    const bearer = await token(orgHydrateScope, true);
+    const response = await trpcBatch(
+      [path],
+      bearer,
+      {},
+      { 0: { organizationId: organization.id, sessionId: cloud } }
+    );
+    expect(response.status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [input, init] = upstream.mock.calls[0]!;
+    const request = new Request(input, init);
+    expect(request.headers.get('authorization')).toBe(`Bearer ${bearer}`);
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.redirect).toBe('error');
+    const url = new URL(request.url);
+    expect(url.origin + url.pathname).toBe(`${origin}/trpc/getSessionMessagesPage`);
+    const forwarded = JSON.parse(url.searchParams.get('input') ?? '{}') as Record<string, unknown>;
+    expect(forwarded).toMatchObject({
+      sessionId: cloud,
+      organizationId: organization.id,
+    });
+  });
+
+  test('refuses the passive read scope on the organization hydration procedure', async () => {
+    const bearer = await token(readScope, true);
+    const response = await trpcBatch(
+      [path],
+      bearer,
+      {},
+      { 0: { organizationId: organization.id, sessionId: cloud } }
+    );
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: orgHydrateScope,
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization grant whose signed organization differs from the request', async () => {
+    const bearer = await policyFixture.token({
+      sub: owner.id,
+      scope: orgHydrateScope,
+      client_id: KILO_EXTENSION_CLIENT_ID,
+      sid: crypto.randomUUID(),
+      org: '77777777-7777-4777-8777-777777777777',
+    });
+    const response = await trpcBatch(
+      [path],
+      bearer,
+      {},
+      { 0: { organizationId: organization.id, sessionId: cloud } }
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
 });
 
 describe('/api/trpc with a UTS token', () => {
@@ -647,6 +1210,190 @@ describe('/api/trpc with a UTS token', () => {
       { error: 'insufficient_scope' },
       { error: 'insufficient_scope' },
     ]);
+  });
+
+  test('returns the personal billing batch without unrelated ledger or configuration columns', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 8_000_000,
+      microdollars_used: 4_000_000,
+      auto_top_up_enabled: false,
+    });
+    const otherUser = await insertTestUser();
+    const organization = await createTestOrganization(
+      `billing-batch-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    const principalId = crypto.randomUUID();
+    const refundId = crypto.randomUUID();
+    const paymentMethodId = `pm_billing_batch_${crypto.randomUUID()}`;
+    await db.insert(credit_transactions).values([
+      {
+        id: principalId,
+        kilo_user_id: user.id,
+        amount_microdollars: 10_000_000,
+        expiration_baseline_microdollars_used: 3_000_000,
+        consumed_microdollars: 3_000_000,
+        retired_microdollars: 2_000_000,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        source_transaction_id: crypto.randomUUID(),
+        is_free: false,
+        description: 'Restored credits',
+        expiry_date: '2027-01-01T00:00:00.000Z',
+        created_at: '2026-01-01T10:00:00.000Z',
+      },
+      {
+        id: refundId,
+        kilo_user_id: user.id,
+        amount_microdollars: -2_000_000,
+        expiration_baseline_microdollars_used: 3_000_000,
+        is_free: false,
+        description: 'Refund adjustment',
+        expiry_date: '2027-01-01T00:00:00.000Z',
+        created_at: '2026-01-02T10:00:00.000Z',
+      },
+      {
+        id: crypto.randomUUID(),
+        kilo_user_id: user.id,
+        organization_id: organization.id,
+        amount_microdollars: 99_000_000,
+        is_free: false,
+        description: 'Organization credits',
+        created_at: '2026-01-03T10:00:00.000Z',
+      },
+      {
+        id: crypto.randomUUID(),
+        kilo_user_id: otherUser.id,
+        amount_microdollars: 88_000_000,
+        is_free: false,
+        description: 'Other user credits',
+        created_at: '2026-01-04T10:00:00.000Z',
+      },
+    ]);
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      stripe_payment_method_id: paymentMethodId,
+      amount_cents: 2000,
+    });
+
+    const client = await getStripeClient();
+    const retrievedPaymentMethod = {
+      id: paymentMethodId,
+      type: 'card',
+      card: { last4: '4242', brand: 'visa' },
+      link: null,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>;
+    const retrieveSpy = jest
+      .spyOn(client.paymentMethods, 'retrieve')
+      .mockResolvedValue(retrievedPaymentMethod);
+    const queries: string[] = [];
+    const originalQuery = Client.prototype.query as unknown as (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) => unknown;
+    const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) {
+      const [config] = args;
+      if (typeof config === 'string') queries.push(config);
+      else if (config && typeof config === 'object' && 'text' in config) {
+        if (typeof config.text === 'string') queries.push(config.text);
+      }
+      return originalQuery.apply(this, args);
+    } as unknown as typeof Client.prototype.query);
+
+    try {
+      const legacy = await generateApiToken(user, undefined, {
+        expiresIn: TOKEN_EXPIRY.thirtyDays,
+      });
+      const response = await trpcBatch(
+        ['user.getCreditBlocks', 'user.getAutoTopUpPaymentMethod'],
+        legacy,
+        {},
+        { 0: {}, 1: null }
+      );
+      expect(response.status).toBe(200);
+      const items = (await response.json()) as BatchItem[];
+      expect(items.map(item => item.result?.data)).toEqual([
+        {
+          creditBlocks: [
+            {
+              id: principalId,
+              effective_date: '2026-01-01 10:00:00+00',
+              expiry_date: '2027-01-01 00:00:00+00',
+              amount_mUsd: 10_000_000,
+              balance_mUsd: 4_000_000,
+              is_free: false,
+            },
+          ],
+          deductions: [
+            {
+              id: refundId,
+              date: '2026-01-02 10:00:00+00',
+              description: 'Refund adjustment',
+              amount_mUsd: -2_000_000,
+              kind: 'deduction',
+              expiry: null,
+              reason: 'usage',
+              planName: null,
+              purchase: null,
+            },
+          ],
+          totalBalance_mUsd: 4_000_000,
+          isFirstPurchase: true,
+          autoTopUpEnabled: false,
+        },
+        {
+          enabled: false,
+          amountCents: 2000,
+          paymentMethod: {
+            type: 'card',
+            last4: '4242',
+            brand: 'visa',
+            linkEmail: null,
+            stripePaymentMethodId: paymentMethodId,
+          },
+        },
+      ]);
+
+      const ledgerQueries = queries.filter(text => /credit_transactions/.test(text));
+      expect(ledgerQueries.length).toBeGreaterThan(0);
+      for (const text of ledgerQueries) {
+        expect(text).not.toContain('stripe_payment_id');
+        expect(text).not.toContain('coinbase_credit_block_id');
+        expect(text).not.toContain('refund_principal_microdollars');
+        expect(text).not.toContain('original_baseline_microdollars_used');
+        expect(text).not.toContain('check_category_uniqueness');
+      }
+      const configQueries = queries.filter(text => /auto_top_up_configs/.test(text));
+      expect(configQueries.length).toBeGreaterThan(0);
+      for (const text of configQueries) {
+        expect(text).not.toContain('threshold_cents');
+        expect(text).not.toContain('disabled_reason');
+        expect(text).not.toContain('last_auto_top_up_at');
+        expect(text).not.toContain('owned_by_organization_id');
+      }
+
+      const utsToken = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.billingRead,
+      });
+      const refused = await trpcBatch(
+        ['user.getCreditBlocks', 'user.getAutoTopUpPaymentMethod'],
+        utsToken,
+        {},
+        { 0: {}, 1: null }
+      );
+      expect(refused.status).not.toBe(200);
+      const refusedItems = (await refused.json()) as BatchItem[];
+      expect(refusedItems.every(item => item.result === undefined)).toBe(true);
+    } finally {
+      querySpy.mockRestore();
+      retrieveSpy.mockRestore();
+      invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
   });
 
   test('an organization-bound token on a personal procedure names org_mismatch', async () => {
@@ -711,6 +1458,58 @@ describe('/api/trpc with a UTS token', () => {
 
     const [item] = (await response.json()) as BatchItem[];
     expect(item?.error?.data?.bearerRefusal).not.toEqual({ error: 'org_mismatch' });
+  });
+
+  test('an org-bound extension token searches only its own organization sessions', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`bound-${crypto.randomUUID()}`, user.id, 0);
+    const other = await createTestOrganization(`bound-${crypto.randomUUID()}`, user.id, 0);
+    const title = `Bound search ${crypto.randomUUID()}`;
+    const organizationSession = `ses_uts_bound_org_${crypto.randomUUID()}`;
+    const personalSession = `ses_uts_bound_personal_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: organizationSession,
+        kilo_user_id: user.id,
+        organization_id: organization.id,
+        title,
+        created_on_platform: 'cli',
+      },
+      { session_id: personalSession, kilo_user_id: user.id, title, created_on_platform: 'cli' },
+    ]);
+    try {
+      const token = await fixture.token({
+        sub: user.id,
+        org: organization.id,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        sid: crypto.randomUUID(),
+      });
+
+      const own = await trpcBatch(
+        ['cliSessionsV2.search'],
+        token,
+        {},
+        { 0: { search_string: title } }
+      );
+      expect(own.status).toBe(200);
+      const body = await own.text();
+      expect(body).toContain(organizationSession);
+      expect(body).not.toContain(personalSession);
+
+      for (const organizationId of [other.id, null]) {
+        const refused = await trpcBatch(
+          ['cliSessionsV2.search'],
+          token,
+          {},
+          { 0: { search_string: title, organizationId } }
+        );
+        expect(refused.status).toBe(403);
+        expect(await refused.text()).not.toContain(personalSession);
+      }
+    } finally {
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    }
   });
 
   test('the extension picker returns only the repositories of its authorized owner', async () => {
@@ -854,10 +1653,13 @@ describe('/api/trpc with a UTS token', () => {
     async (scope, ticketPath) => {
       const user = await insertTestUser();
       const sid = crypto.randomUUID();
+      // Every UTS token minted from a grant carries `auth_time`; the mint must carry
+      // only the revocation fields into the relay claim.
       const token = await fixture.token({
         sub: user.id,
         scope,
         sid,
+        auth_time: Math.floor(Date.now() / 1000),
         client_id: KILO_EXTENSION_CLIENT_ID,
       });
       const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
@@ -885,7 +1687,11 @@ describe('/api/trpc with a UTS token', () => {
         expect(jwt.decode(bearer)).toMatchObject({
           aud: 'session-ingest',
           tokenPurpose: 'internal-service',
-          relayGrant: { sid, issuedAt: iat, expiresAt: exp },
+        });
+        expect((jwt.decode(bearer) as { relayGrant?: unknown }).relayGrant).toEqual({
+          sid,
+          issuedAt: iat,
+          expiresAt: exp,
         });
         // A ticket bound to another grant is never handed to the caller.
         expect((await trpcMutation('activeSessions.createWebTicket', token)).status).toBe(502);
@@ -1136,31 +1942,6 @@ describe('/api/trpc with an MCP invoke token', () => {
     });
   }
 
-  function getSingle(path: string, token: string, organizationId?: string) {
-    const headers = new Headers({ authorization: `Bearer ${token}` });
-    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
-    return trpcGet(new Request(`http://localhost:3000/api/trpc/${path}`, { headers }));
-  }
-
-  function postSingle(
-    path: string,
-    input: unknown,
-    token: string,
-    headers: Record<string, string> = {}
-  ) {
-    return trpcPost(
-      new Request(`http://localhost:3000/api/trpc/${path}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${token}`,
-          ...headers,
-        },
-        body: JSON.stringify(input),
-      })
-    );
-  }
-
   test('one ordinary query answers its signed target', async () => {
     const user = await insertTestUser();
     const response = await getSingle('user.getMe', await invokeToken(user, 'user.getMe'));
@@ -1214,12 +1995,156 @@ describe('/api/trpc with an MCP invoke token', () => {
     'debug.badInputError',
     'kiloChat.getToken',
     'organizations.seatPurchases',
-    'user.getAutocompleteMetrics',
-    'user.getNotificationHistory',
-  ])('a matching target cannot authorize unconsented %s', async path => {
+    'kiloclaw.getGoogleSetupCommand',
+    'organizations.kiloclaw.getGoogleSetupCommand',
+    'dolthub.getInstallationCredentials',
+    'kiloPass.getChurnkeyAuthHash',
+    'kiloclaw.readFile',
+    'organizations.kiloclaw.readFile',
+  ])('a matching target cannot authorize guarded %s', async path => {
     const response = await getSingle(path, await invokeToken(await insertTestUser(), path));
     expect(response.status).toBe(401);
   });
+
+  test.each([
+    'user.resetAPIKey',
+    'gitlab.regenerateWebhookSecret',
+    'organizations.reviewAgent.rotateGitLabWebhookSecret',
+    'kiloPass.getCustomerPortalUrl',
+    'kiloclaw.createBillingPortalSession',
+    'kiloclaw.getCustomerPortalUrl',
+    'organizations.subscription.getCustomerPortalUrl',
+    'kiloclaw.writeFile',
+    'kiloclaw.destroy',
+    'kiloPass.cancelSubscription',
+    'organizations.kiloclaw.writeFile',
+  ])('a matching target cannot authorize guarded %s', async path => {
+    const user = await insertTestUser();
+    const response = await postSingle(path, {}, await invokeToken(user, path));
+    expect(response.status).toBe(401);
+  });
+
+  test.each(['user.getNotificationHistory'])(
+    '%s accepts its signed target and refuses a different one',
+    async path => {
+      const user = await insertTestUser();
+      expect((await getSingle(path, await invokeToken(user, path), {})).status).toBe(200);
+      expect((await getSingle(path, await invokeToken(user, 'user.getMe'), {})).status).toBe(403);
+    }
+  );
+
+  test('a resource-keyed review reaches its resolver for either grant tenant', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const path = 'codeReviews.retrigger';
+    const input = { reviewId: crypto.randomUUID() };
+    for (const claims of [{}, { org }]) {
+      const response = await postSingle(path, input, await invokeToken(user, path, claims));
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'Code review not found' },
+      });
+    }
+  });
+
+  test('an organization grant reads only reviews owned by its organization', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const personalReview = crypto.randomUUID();
+    const organizationReview = crypto.randomUUID();
+    const common = {
+      repo_full_name: 'example/repo',
+      pr_number: 1,
+      pr_url: 'https://github.com/example/repo/pull/1',
+      pr_title: 'Review fixture',
+      pr_author: 'fixture',
+      base_ref: 'main',
+      head_ref: 'feature',
+      head_sha: 'test-sha',
+    };
+    await db.insert(cloud_agent_code_reviews).values([
+      { ...common, id: personalReview, owned_by_user_id: user.id },
+      { ...common, id: organizationReview, owned_by_organization_id: org },
+    ]);
+    const path = 'codeReviews.getSessionMessages';
+    const token = await invokeToken(user, path, { org });
+
+    const refused = await getSingle(path, token, { reviewId: personalReview });
+    expect(refused.status).toBe(403);
+    await expect(refused.json()).resolves.toMatchObject({
+      error: { message: 'Organization does not match the credential' },
+    });
+
+    const allowed = await getSingle(path, token, { reviewId: organizationReview });
+    expect(allowed.status).toBe(200);
+    await expect(allowed.json()).resolves.toMatchObject({
+      result: { data: { success: true, entries: [] } },
+    });
+  });
+
+  test('an organization grant cannot move a personal CLI session', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const sessionId = crypto.randomUUID();
+    await db.insert(cliSessions).values({
+      session_id: sessionId,
+      kilo_user_id: user.id,
+      title: 'Personal session',
+    });
+
+    const path = 'cliSessions.update';
+    const response = await postSingle(
+      path,
+      { session_id: sessionId, organization_id: org },
+      await invokeToken(user, path, { org })
+    );
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Organization does not match the credential' },
+    });
+    const [stored] = await db
+      .select({ organization_id: cliSessions.organization_id })
+      .from(cliSessions)
+      .where(eq(cliSessions.session_id, sessionId));
+    expect(stored).toEqual({ organization_id: null });
+  });
+
+  test.each(['cliSessions.create', 'cliSessions.createV2'])(
+    '%s cannot link an organization session to a personal parent',
+    async path => {
+      const user = await insertTestUser();
+      const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+      const sessionId = crypto.randomUUID();
+      await db.insert(cliSessions).values({
+        session_id: sessionId,
+        kilo_user_id: user.id,
+        title: 'Personal parent',
+      });
+
+      const response = await postSingle(
+        path,
+        { parent_session_id: sessionId, organization_id: org, created_on_platform: 'cli' },
+        await invokeToken(user, path, { org })
+      );
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'Organization does not match the credential' },
+      });
+    }
+  );
+
+  test.each(['user.updateProfile', 'user.markWelcomeFormCompleted', 'organizations.create'])(
+    'an organization grant cannot dispatch personal %s',
+    async path => {
+      const user = await insertTestUser();
+      const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+      const response = await postSingle(path, {}, await invokeToken(user, path, { org }));
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { data: { bearerRefusal: { error: 'org_mismatch' } } },
+      });
+    }
+  );
 
   test('a temporary account-check failure returns a typed refusal without dispatching the mutation', async () => {
     const user = await insertTestUser();
@@ -1918,7 +2843,9 @@ describe('Kilo API protected-resource metadata', () => {
     await expect(response.json()).resolves.toEqual({
       resource: UTS_FIXTURE_RESOURCE,
       authorization_servers: [UTS_FIXTURE_ISSUER],
-      scopes_supported: Object.values(KILO_API_UTS_SCOPES),
+      scopes_supported: Object.values(KILO_API_UTS_SCOPES).filter(
+        scope => utsScopeEntry(scope)?.issuance === 'grant'
+      ),
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo API',
     });
@@ -2324,7 +3251,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const user = await insertTestUser();
     const token = await mobileToken(user.id);
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await registerBoth(token, push, activity);
     expect(await data(await query('user.getMyPushTokens', undefined, token))).toEqual([
@@ -2378,7 +3305,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const ownerToken = await mobileToken(owner.id);
     const otherToken = await mobileToken(other.id);
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     await registerBoth(ownerToken, push, activity);
     const owned = (await data(
       await query(
@@ -2437,7 +3364,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const firstToken = await mobileToken(first.id);
     const secondToken = await mobileToken(second.id);
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await registerBoth(firstToken, push, activity);
     await registerBoth(firstToken, push, activity);
@@ -2538,7 +3465,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   test('refuses a token another account holds in a different session', async () => {
     const owner = await insertTestUser();
     const other = await insertTestUser();
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     await data(
       await mutate('user.registerActivityToken', deviceCard(activity), await mobileToken(owner.id))
     );
@@ -2554,10 +3481,34 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     expect(await activityOwners(activity)).toEqual([{ userId: owner.id }]);
   });
 
+  test('refuses a token another account holds under a legacy spelling', async () => {
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const activity = crypto.randomUUID().replaceAll('-', '');
+    await db.insert(user_activity_tokens).values({
+      user_id: owner.id,
+      token: activity.toUpperCase(),
+      kind: 'android_ongoing',
+      platform: 'android',
+      organization_id: null,
+    });
+
+    const response = await mutate(
+      'user.registerActivityToken',
+      sessionCard(activity, await ownSession(other.id)),
+      await mobileToken(other.id)
+    );
+
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.code).toBe('CONFLICT');
+    expect(await activityOwners(activity)).toEqual([]);
+    expect(await activityOwners(activity.toUpperCase())).toEqual([{ userId: owner.id }]);
+  });
+
   test('one account registers its token for the device and several sessions', async () => {
     const owner = await insertTestUser();
     const token = await mobileToken(owner.id);
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await data(await mutate('user.registerActivityToken', deviceCard(activity), token));
     for (const sessionId of [await ownSession(owner.id), await ownSession(owner.id)]) {
@@ -2576,7 +3527,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   test('a legacy bearer still registers a token another account holds in a different session', async () => {
     const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     const legacy = (user: typeof first) =>
       generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
@@ -2598,7 +3549,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     for (let round = 0; round < 8; round += 1) {
       const first = await insertTestUser();
       const second = await insertTestUser();
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
       const firstInput = deviceCard(activity);
       const secondInput = sessionCard(activity, await ownSession(second.id));
       const [firstToken, secondToken] = [await mobileToken(first.id), await mobileToken(second.id)];
@@ -2619,23 +3570,52 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   });
 
   describe('beside the home widget registration', () => {
-    const widgetRegister = (userId: string, widgetToken: string): Promise<Response> => {
+    const widgetRegister = (
+      userId: string,
+      widgetToken: string,
+      overrides: Record<string, unknown> = {},
+      principalOverrides: {
+        grantId?: string | null;
+        grantRevision?: number | null;
+        grantExpiresAt?: number | null;
+      } = {}
+    ): Promise<Response> => {
       mockWidgetPrincipal.mockResolvedValue({
         userId,
         organizationId: null,
         grantId: null,
         grantRevision: null,
         grantExpiresAt: null,
+        ...principalOverrides,
       });
       return widgetPushToken(
         new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
           method: 'POST',
           headers: { authorization: 'Bearer synthetic-widget-credential' },
-          body: JSON.stringify({ token: widgetToken, enabled: true }),
+          body: JSON.stringify({ token: widgetToken, enabled: true, ...overrides }),
         })
       );
     };
     const hexToken = () => crypto.randomUUID().replaceAll('-', '');
+    const rowState = (token: string) =>
+      db
+        .select({
+          userId: user_activity_tokens.user_id,
+          token: user_activity_tokens.token,
+          kind: user_activity_tokens.kind,
+          platform: user_activity_tokens.platform,
+          organizationId: user_activity_tokens.organization_id,
+          sessionId: user_activity_tokens.session_id,
+          utsSid: user_activity_tokens.uts_sid,
+          grantId: user_activity_tokens.grant_id,
+          grantRevision: user_activity_tokens.grant_revision,
+          grantExpiresAt: user_activity_tokens.grant_expires_at,
+          operationSequence: user_activity_tokens.operation_sequence,
+          retiredAt: user_activity_tokens.retired_at,
+          supersededAt: user_activity_tokens.superseded_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.token, token));
 
     test("a widget write refuses a token another account follows a session with, and the owner's renewal still succeeds", async () => {
       const owner = await insertTestUser();
@@ -2648,7 +3628,1152 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       expect((await widgetRegister(other.id, activity)).status).toBe(409);
 
       expect(await ownerIds(activity)).toEqual([owner.id]);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'android_session_ongoing',
+          platform: 'android',
+          organizationId: null,
+          sessionId: card.sessionId,
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 0,
+          retiredAt: null,
+          utsSid: SID,
+          supersededAt: null,
+        },
+      ]);
       await data(await mutate('user.registerActivityToken', card, ownerToken));
+    });
+
+    test('a widget write refuses a token another account holds under a legacy spelling', async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity.toUpperCase(),
+        kind: 'ios_activity',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      expect((await widgetRegister(other.id, activity)).status).toBe(409);
+      expect((await widgetRegister(other.id, activity, { sequence: 1 })).status).toBe(409);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([owner.id]);
+      expect(await ownerIds(activity)).toEqual([]);
+      expect(await rowState(activity.toUpperCase())).toEqual([
+        {
+          userId: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_activity',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 0,
+          retiredAt: null,
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a widget write stores a legacy uppercase spelling in canonical form', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+
+      expect((await widgetRegister(owner.id, activity.toUpperCase())).status).toBe(200);
+      expect(await ownerIds(activity)).toEqual([owner.id]);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([]);
+    });
+
+    test('a widget disable removes a row stored under a legacy spelling', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity.toUpperCase(),
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      expect((await widgetRegister(owner.id, activity, { enabled: false })).status).toBe(200);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([]);
+      expect(await ownerIds(activity)).toEqual([]);
+    });
+
+    test('a widget write folds duplicate legacy spellings for one installation', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect((await widgetRegister(owner.id, activity)).status).toBe(200);
+      const rows = await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([{ token: activity }]);
+    });
+
+    test('a sequenced widget write folds duplicate legacy spellings for one installation', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect((await widgetRegister(owner.id, activity, { sequence: 1 })).status).toBe(200);
+      const rows = await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([{ token: activity }]);
+    });
+
+    test('a sequenced widget disable folds duplicate legacy spellings into one tombstone', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect(
+        (await widgetRegister(owner.id, activity, { enabled: false, sequence: 1 })).status
+      ).toBe(200);
+      const rows = await db
+        .select({
+          token: user_activity_tokens.token,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([{ token: activity, retiredAt: expect.any(String) }]);
+    });
+
+    test('a grant-bound widget still retires when a legacy duplicate holds a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          operation_sequence: 50,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: grantId,
+          grant_revision: 3,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      const rows = await db
+        .select({
+          token: user_activity_tokens.token,
+          grantId: user_activity_tokens.grant_id,
+          operationSequence: user_activity_tokens.operation_sequence,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([
+        {
+          token: activity,
+          grantId,
+          operationSequence: 2,
+          retiredAt: expect.any(String),
+        },
+      ]);
+    });
+
+    test('a newer widget grant still claims when an older grant duplicate holds a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const olderGrantId = crypto.randomUUID();
+      const newerGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: olderGrantId,
+          grant_revision: 1,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 50,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: newerGrantId,
+          grant_revision: 3,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { enabled: true, sequence: 2 },
+            { grantId: newerGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      const rows = await db
+        .select({
+          token: user_activity_tokens.token,
+          grantId: user_activity_tokens.grant_id,
+          operationSequence: user_activity_tokens.operation_sequence,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([
+        {
+          token: activity,
+          grantId: newerGrantId,
+          operationSequence: 2,
+          retiredAt: null,
+        },
+      ]);
+    });
+
+    test('a legacy widget claim refuses a retired row owned by a grant even with a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 1,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect((await widgetRegister(owner.id, activity, { sequence: 5 })).status).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 1,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a stale widget grant claim refuses a retired row owned by another grant with a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const staleGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 1,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { sequence: 5 },
+            { grantId: staleGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 1,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a widget claim refuses a retired row from the same grant at the same sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 2,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(409);
+      const [row] = await rowState(activity);
+      expect(row).toMatchObject({
+        grantId,
+        operationSequence: 2,
+        retiredAt: expect.any(String),
+      });
+    });
+
+    test("a sequenced widget disable leaves another account's session activity untouched and records its retirement", async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const sessionId = await ownSession(owner.id);
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity.toUpperCase(),
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        organization_id: null,
+        session_id: sessionId,
+        uts_sid: SID,
+      });
+
+      expect(
+        (await widgetRegister(other.id, activity, { enabled: false, sequence: 1 })).status
+      ).toBe(200);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([owner.id]);
+      expect(await rowState(activity.toUpperCase())).toEqual([
+        {
+          userId: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_session_activity',
+          platform: 'ios',
+          organizationId: null,
+          sessionId,
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 0,
+          retiredAt: null,
+          utsSid: SID,
+          supersededAt: null,
+        },
+      ]);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: widgetRetirementSession(other.id),
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 1,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test("a widget disable beside another account's session keeps its ordering through another account's write and cleanup", async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const later = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        organization_id: null,
+        session_id: await ownSession(owner.id),
+      });
+
+      expect(
+        (await widgetRegister(other.id, activity, { enabled: false, sequence: 5 })).status
+      ).toBe(200);
+      await db.delete(user_activity_tokens).where(eq(user_activity_tokens.user_id, owner.id));
+      const laterGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      expect(
+        (
+          await widgetRegister(
+            later.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId: laterGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+
+      const before = await rowState(activity);
+      expect(before).toHaveLength(2);
+      expect(before).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            userId: other.id,
+            token: activity,
+            kind: 'ios_widget',
+            platform: 'ios',
+            organizationId: null,
+            sessionId: widgetRetirementSession(other.id),
+            grantId: null,
+            grantRevision: null,
+            grantExpiresAt: null,
+            operationSequence: 5,
+            retiredAt: expect.any(String),
+            utsSid: null,
+            supersededAt: null,
+          }),
+          expect.objectContaining({
+            userId: later.id,
+            token: activity,
+            kind: 'ios_widget',
+            platform: 'ios',
+            organizationId: null,
+            sessionId: null,
+            grantId: laterGrantId,
+            grantRevision: 3,
+            grantExpiresAt: expect.any(String),
+            operationSequence: 2,
+            retiredAt: expect.any(String),
+            utsSid: null,
+            supersededAt: null,
+          }),
+        ])
+      );
+
+      await db.delete(user_activity_tokens).where(eq(user_activity_tokens.user_id, later.id));
+      expect(
+        (await widgetRegister(other.id, activity, { enabled: true, sequence: 4 })).status
+      ).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 5,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test("a sequenced widget disable retires only its own widget row beside another account's Live Activity", async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const otherGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_activity',
+          platform: 'ios',
+          organization_id: null,
+          uts_sid: SID,
+        },
+        {
+          user_id: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: otherGrantId,
+          grant_revision: 3,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            other.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId: otherGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([owner.id]);
+      expect(await rowState(activity.toUpperCase())).toEqual([
+        {
+          userId: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_activity',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 0,
+          retiredAt: null,
+          utsSid: SID,
+          supersededAt: null,
+        },
+      ]);
+      const otherRows = await db
+        .select({
+          token: user_activity_tokens.token,
+          operationSequence: user_activity_tokens.operation_sequence,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, other.id));
+      expect(otherRows).toEqual([
+        { token: activity, operationSequence: 2, retiredAt: expect.any(String) },
+      ]);
+    });
+
+    test('a grant-bound widget disable folds a legacy duplicate beside another account activity', async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_session_activity',
+          platform: 'ios',
+          organization_id: null,
+          session_id: await ownSession(owner.id),
+        },
+        {
+          user_id: other.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          operation_sequence: 50,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: grantId,
+          grant_revision: 3,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            other.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      expect(await rowState(activity.toUpperCase())).toEqual([]);
+      const rows = await rowState(activity);
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          {
+            userId: owner.id,
+            token: activity,
+            kind: 'ios_session_activity',
+            platform: 'ios',
+            organizationId: null,
+            sessionId: expect.any(String),
+            grantId: null,
+            grantRevision: null,
+            grantExpiresAt: null,
+            operationSequence: 0,
+            retiredAt: null,
+            utsSid: null,
+            supersededAt: null,
+          },
+          {
+            userId: other.id,
+            token: activity,
+            kind: 'ios_widget',
+            platform: 'ios',
+            organizationId: null,
+            sessionId: null,
+            grantId,
+            grantRevision: 3,
+            grantExpiresAt: expect.any(String),
+            operationSequence: 2,
+            retiredAt: expect.any(String),
+            utsSid: null,
+            supersededAt: null,
+          },
+        ])
+      );
+    });
+
+    test('a sequenced widget disable keeps its retirement ordering when another account holds the token', async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_activity',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      expect(
+        (
+          await widgetRegister(
+            other.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      const rows = await rowState(activity);
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          {
+            userId: owner.id,
+            token: activity,
+            kind: 'ios_activity',
+            platform: 'ios',
+            organizationId: null,
+            sessionId: null,
+            grantId: null,
+            grantRevision: null,
+            grantExpiresAt: null,
+            operationSequence: 0,
+            retiredAt: null,
+            utsSid: null,
+            supersededAt: null,
+          },
+          {
+            userId: other.id,
+            token: activity,
+            kind: 'ios_widget',
+            platform: 'ios',
+            organizationId: null,
+            sessionId: expect.any(String),
+            grantId,
+            grantRevision: 3,
+            grantExpiresAt: expect.any(String),
+            operationSequence: 2,
+            retiredAt: expect.any(String),
+            utsSid: null,
+            supersededAt: null,
+          },
+        ])
+      );
+
+      await db.delete(user_activity_tokens).where(eq(user_activity_tokens.user_id, owner.id));
+      expect(
+        (
+          await widgetRegister(
+            other.id,
+            activity,
+            { enabled: true, sequence: 1 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 2,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('two accounts disabling the same token beside a session-null row both record their retirements', async () => {
+      const owner = await insertTestUser();
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const activity = hexToken();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      const firstGrantId = crypto.randomUUID();
+      const secondGrantId = crypto.randomUUID();
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_activity',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      const principal = (grantId: string) => ({
+        grantId,
+        grantRevision: 3,
+        grantExpiresAt,
+      });
+      expect(
+        (
+          await widgetRegister(
+            first.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            principal(firstGrantId)
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await widgetRegister(
+            second.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            principal(secondGrantId)
+          )
+        ).status
+      ).toBe(200);
+
+      const rows = await rowState(activity);
+      expect(rows.filter(row => row.kind !== 'ios_widget')).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'ios_activity',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 0,
+          retiredAt: null,
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+      const widgets = rows.filter(row => row.kind === 'ios_widget');
+      expect(widgets).toHaveLength(2);
+      expect(widgets).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            userId: first.id,
+            token: activity,
+            kind: 'ios_widget',
+            sessionId: expect.any(String),
+            grantId: firstGrantId,
+            grantRevision: 3,
+            operationSequence: 2,
+            retiredAt: expect.any(String),
+          }),
+          expect.objectContaining({
+            userId: second.id,
+            token: activity,
+            kind: 'ios_widget',
+            sessionId: expect.any(String),
+            grantId: secondGrantId,
+            grantRevision: 3,
+            operationSequence: 2,
+            retiredAt: expect.any(String),
+          }),
+        ])
+      );
+      expect(new Set(widgets.map(row => row.sessionId)).size).toBe(2);
+    });
+
+    test("another account's widget retirement session stays intact when a widget enables", async () => {
+      const owner = await insertTestUser();
+      const retired = await insertTestUser();
+      const enabled = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_activity',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      expect(
+        (await widgetRegister(retired.id, activity, { enabled: false, sequence: 5 })).status
+      ).toBe(200);
+      await db.delete(user_activity_tokens).where(eq(user_activity_tokens.user_id, owner.id));
+      expect((await widgetRegister(enabled.id, activity)).status).toBe(200);
+
+      expect(await rowState(activity)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            userId: retired.id,
+            token: activity,
+            kind: 'ios_widget',
+            sessionId: widgetRetirementSession(retired.id),
+            operationSequence: 5,
+            retiredAt: expect.any(String),
+          }),
+          expect.objectContaining({
+            userId: enabled.id,
+            token: activity,
+            kind: 'ios_widget',
+            sessionId: null,
+            operationSequence: 0,
+            retiredAt: null,
+          }),
+        ])
+      );
+      expect(await rowState(activity)).toHaveLength(2);
+    });
+
+    test("a widget operation keeps another account's active widget row and its own retirement ordering", async () => {
+      const owner = await insertTestUser();
+      const retiring = await insertTestUser();
+      const active = await insertTestUser();
+      const activity = hexToken();
+      const activeGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_activity',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      expect(
+        (await widgetRegister(retiring.id, activity, { enabled: false, sequence: 2 })).status
+      ).toBe(200);
+      await db.delete(user_activity_tokens).where(eq(user_activity_tokens.user_id, owner.id));
+      expect(
+        (
+          await widgetRegister(
+            active.id,
+            activity,
+            { enabled: true, sequence: 1 },
+            { grantId: activeGrantId, grantRevision: 5, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+
+      const before = await rowState(activity);
+      expect(before).toHaveLength(2);
+      const activeBefore = before.find(row => row.userId === active.id);
+      expect(activeBefore).toMatchObject({
+        token: activity,
+        kind: 'ios_widget',
+        sessionId: null,
+        grantId: activeGrantId,
+        grantRevision: 5,
+        operationSequence: 1,
+        retiredAt: null,
+      });
+      expect(before.find(row => row.userId === retiring.id)).toMatchObject({
+        token: activity,
+        kind: 'ios_widget',
+        sessionId: widgetRetirementSession(retiring.id),
+        grantId: null,
+        grantRevision: null,
+        operationSequence: 2,
+        retiredAt: expect.any(String),
+      });
+
+      expect(
+        (await widgetRegister(retiring.id, activity, { enabled: true, sequence: 3 })).status
+      ).toBe(409);
+      expect(await rowState(activity)).toEqual(before);
+
+      expect(
+        (await widgetRegister(retiring.id, activity, { enabled: false, sequence: 4 })).status
+      ).toBe(200);
+      const after = await rowState(activity);
+      expect(after).toHaveLength(2);
+      expect(after.find(row => row.userId === active.id)).toEqual(activeBefore);
+      expect(after.find(row => row.userId === retiring.id)).toMatchObject({
+        token: activity,
+        kind: 'ios_widget',
+        sessionId: widgetRetirementSession(retiring.id),
+        grantId: null,
+        grantRevision: null,
+        operationSequence: 4,
+        retiredAt: expect.any(String),
+      });
+    });
+
+    test('a grant-bound widget disable retires a legacy widget row beside another account activity', async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_activity',
+          platform: 'ios',
+          organization_id: null,
+        },
+        {
+          user_id: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            other.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      expect(await rowState(activity.toUpperCase())).toEqual([
+        {
+          userId: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_activity',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId: null,
+          grantRevision: null,
+          grantExpiresAt: null,
+          operationSequence: 0,
+          retiredAt: null,
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 2,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a newer grant disable supersedes its legacy retirement row and the active installation row', async () => {
+      const retiring = await insertTestUser();
+      const active = await insertTestUser();
+      const activity = hexToken();
+      const activeGrantId = crypto.randomUUID();
+      const retiringGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: retiring.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          session_id: widgetRetirementSession(retiring.id),
+          operation_sequence: 1,
+          retired_at: '2026-11-28T00:00:01.000Z',
+        },
+        {
+          user_id: active.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: activeGrantId,
+          grant_revision: 2,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            retiring.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId: retiringGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      expect(await rowState(activity.toUpperCase())).toEqual([]);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: retiring.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId: retiringGrantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 2,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
     });
 
     test("a scoped Live Activity registration refuses a token another account's widget holds", async () => {
@@ -2750,7 +4875,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       const user = await insertTestUser();
       const token = await mobileToken(user.id, { sid: SID_A });
       const push = `push-${crypto.randomUUID()}`;
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
 
       const pushVersion = await registration(
         await mutate('user.registerPushToken', pushInput(push), token)
@@ -2825,7 +4950,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       const firstToken = await mobileToken(first.id, { sid: SID_A });
       const secondToken = await mobileToken(second.id, { sid: SID_B });
       const push = `push-${crypto.randomUUID()}`;
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
       const firstSession = await ownSession(first.id);
       await data(await mutate('user.registerPushToken', pushInput(push), firstToken));
       await data(await mutate('user.registerActivityToken', deviceCard(activity), firstToken));
@@ -2863,7 +4988,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       const first = await insertTestUser();
       const second = await insertTestUser();
       const push = `push-${crypto.randomUUID()}`;
-      const activity = `activity-${crypto.randomUUID()}`;
+      const activity = crypto.randomUUID().replaceAll('-', '');
       const firstToken = await mobileToken(first.id, { sid: SID_A });
       await data(await mutate('user.registerPushToken', pushInput(push), firstToken));
       await data(await mutate('user.registerActivityToken', deviceCard(activity), firstToken));
@@ -3084,7 +5209,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       }
 
       test.each(['push', 'activity'] as const)(
-        'a %s takeover asks UTS once the lock is held, so a sign-out that lands while it waits is honored',
+        'a %s takeover reads the rows under the lock before asking UTS, so a sign-out that lands while it waits is honored',
         async kind => {
           const first = await insertTestUser();
           const second = await insertTestUser();
@@ -3113,7 +5238,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
           );
 
           await registration(response);
-          expect(lockHeldWhenAsked).toEqual([true]);
+          expect(lockHeldWhenAsked).toEqual([false]);
           const owners =
             kind === 'push'
               ? await pushRow(token)
@@ -3212,7 +5337,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   test("a legacy bearer still takes over another account's activity token", async () => {
     const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
     const input = {
       token: activity,
       kind: 'android_ongoing',
@@ -3236,7 +5361,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
     const push = `push-${crypto.randomUUID()}`;
-    const activity = `activity-${crypto.randomUUID()}`;
+    const activity = crypto.randomUUID().replaceAll('-', '');
 
     await registerBoth(token, push, activity);
     expect(await pushOwners(push)).toEqual([{ userId: user.id }]);

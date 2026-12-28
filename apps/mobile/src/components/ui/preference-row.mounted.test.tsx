@@ -6,6 +6,7 @@ import { type LucideIcon } from '@/components/ui/icons';
 import { formatList } from '@/lib/format';
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
 import { act, TestRenderer } from '@/test/renderer';
+import { contrastRatio } from '@/test/wcag-contrast.test-helpers';
 
 import { PreferenceRow } from './preference-row';
 
@@ -98,24 +99,6 @@ afterEach(() => {
   schemeState.current = 'light';
   platformState.os = 'ios';
 });
-
-/** WCAG relative luminance, for the switch's contrast floor. */
-function luminance(hex: string): number {
-  const channels = [1, 3, 5].map(at => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
-  const linear = channels.map(channel =>
-    channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-  );
-  const [r, g, b] = linear as [number, number, number];
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-function contrast(a: string, b: string): number {
-  const [high, low] = [luminance(a), luminance(b)].sort((left, right) => right - left) as [
-    number,
-    number,
-  ];
-  return (high + 0.05) / (low + 0.05);
-}
 
 describe('PreferenceRow', () => {
   it('takes the contract row anatomy without owning a card', () => {
@@ -454,8 +437,8 @@ describe('PreferenceRow', () => {
 
     expect(trackColor.false).toBe(lightColors.mutedForeground);
     expect(trackColor.true).toBe(lightColors.primary);
-    expect(contrast(trackColor.false, lightColors.secondary)).toBeGreaterThanOrEqual(3);
-    expect(contrast(thumbColor, trackColor.false)).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(trackColor.false, lightColors.secondary)).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(thumbColor, trackColor.false)).toBeGreaterThanOrEqual(3);
   });
 
   it('leaves the dark switch to the shared component, whose off grip is light', () => {
@@ -472,8 +455,10 @@ describe('PreferenceRow', () => {
     // The shared switch fills the dark on track with the muted olive, not the
     // brand yellow its accent token carries.
     expect(trackColor.true).toBe(darkColors.selection);
-    expect(contrast(toggle.props.thumbColor as string, trackColor.false)).toBeGreaterThanOrEqual(3);
-    expect(contrast(trackColor.false, darkColors.secondary)).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(toggle.props.thumbColor as string, trackColor.false)
+    ).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(trackColor.false, darkColors.secondary)).toBeGreaterThanOrEqual(3);
   });
 
   it('paints an unavailable row with the quiet pair instead of the accent', () => {

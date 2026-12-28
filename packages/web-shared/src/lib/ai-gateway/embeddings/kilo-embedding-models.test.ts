@@ -14,22 +14,25 @@ const newlyListedModels = [
   ['amazon/titan-embed-text-v2', 1024],
   ['nvidia/nemotron-3.5-embed-1b:free', 2048],
   ['nvidia/nemotron-3.5-embed-8b:free', 4096],
-  ['liquid/lfm-2.5-embedding-350m:free', 1024],
   ['mongodb/voyage-code-4', 1024],
   ['mongodb/voyage-multimodal-3.5', 1024],
   ['mongodb/voyage-4-lite', 1024],
   ['mongodb/voyage-4', 1024],
   ['mongodb/voyage-4-large', 1024],
-  ['nvidia/nemotron-3-embed-1b:free', 2048],
   ['google/gemini-embedding-2', 3072],
   ['google/gemini-embedding-2-preview', 3072],
-  ['nvidia/llama-nemotron-embed-vl-1b-v2:free', 2048],
+  ['cohere/embed-v4', 1536],
+  ['cohere/embed-english-v3.0', 1024],
+  ['cohere/embed-multilingual-v3.0', 1024],
+  ['nvidia/nemotron-3.5-embed-1b', 2048],
+  ['perplexity/pplx-embed-v2-context-9b', 2048],
+  ['perplexity/pplx-embed-v2-context-0.6b', 1024],
 ] as const;
 
 const newFixedDimensionModels = [
   ['amazon/titan-embed-text-v1', 1536],
-  ['liquid/lfm-2.5-embedding-350m:free', 1024],
-  ['nvidia/nemotron-3-embed-1b:free', 2048],
+  ['cohere/embed-english-v3.0', 1024],
+  ['cohere/embed-multilingual-v3.0', 1024],
 ] as const;
 
 describe('Kilo embedding model catalog', () => {
@@ -73,13 +76,7 @@ describe('Kilo embedding model catalog', () => {
     });
   });
 
-  it('notes listed retirements and the Voyage code model', () => {
-    expect(getKiloEmbeddingModel('liquid/lfm-2.5-embedding-350m:free')?.note).toBe(
-      'Retires 2026-11-13'
-    );
-    expect(getKiloEmbeddingModel('nvidia/llama-nemotron-embed-vl-1b-v2:free')?.note).toBe(
-      'Retires 2026-11-16'
-    );
+  it('notes the Voyage code model', () => {
     expect(getKiloEmbeddingModel('mongodb/voyage-code-4')?.note).toBe('code');
   });
 });

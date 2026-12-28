@@ -1,7 +1,8 @@
 /* eslint-disable max-lines, require-await, typescript-eslint/require-await -- fake extension APIs are async by contract; several record a call and resolve. */
 import { describe, expect, it, vi } from 'vitest';
+import { SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION } from './browser-agent-probes';
 import { createTabLeaseRegistry, AGENT_TAB_WAIT_MS } from './browser-tab-leases';
-import { createBrowserRuntime } from './browser-runtime';
+import { createBrowserRuntime, isAttachment } from './browser-runtime';
 import type { BrowserDownloadsApi, BrowserRuntime } from './browser-runtime';
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
@@ -36,6 +37,7 @@ interface FakeDebugger {
   readonly attachCalls: () => number;
   readonly commands: () => readonly string[];
   readonly detachCalls: () => number;
+  readonly emitEvent: (method: string, params?: Record<string, unknown>) => void;
   /** Holds the next command of the named method until the test releases it. */
   readonly holdNextCommand: (method: string) => void;
   readonly releaseHeldCommand: () => void;
@@ -43,7 +45,9 @@ interface FakeDebugger {
   readonly whenCommandHeld: () => Promise<void>;
 }
 
-const createFakeDebugger = (): FakeDebugger => {
+const createFakeDebugger = ({
+  frameTreeUrl = 'https://example.com/',
+}: { readonly frameTreeUrl?: string | undefined } = {}): FakeDebugger => {
   const commands: string[] = [];
   let attachCalls = 0;
   let detachCalls = 0;
@@ -85,11 +89,22 @@ const createFakeDebugger = (): FakeDebugger => {
         }
       },
     },
-    sendCommand: async (_target, method) => {
+    sendCommand: async (_target, method, params) => {
       commands.push(method);
 
+      // The gate asks this before an agent's page code runs: the fake page holds no protected field.
+      if (params?.['expression'] === SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION) {
+        return {
+          result: { type: 'string', value: JSON.stringify({ closed: false, present: false }) },
+        };
+      }
+
       if (method === 'Page.getFrameTree') {
-        return { frameTree: { frame: { id: 'main', url: 'https://example.com/' } } };
+        return { frameTree: { frame: { id: 'main', url: frameTreeUrl } } };
+      }
+
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 9 };
       }
 
       if (heldMethod === method) {
@@ -114,6 +129,11 @@ const createFakeDebugger = (): FakeDebugger => {
     attachCalls: () => attachCalls,
     commands: () => commands,
     detachCalls: () => detachCalls,
+    emitEvent: (method, params) => {
+      for (const listener of eventListeners) {
+        listener({ tabId: TAB_ID }, method, params);
+      }
+    },
     holdNextCommand: (method: string) => {
       heldMethod = method;
     },
@@ -131,10 +151,8 @@ const createFakeDebugger = (): FakeDebugger => {
   };
 };
 
-const createFakeTabsApi = (): BrowserTabsApi => {
-  const tabs = new Map<number, BrowserTabInfo>([
-    [TAB_ID, { id: TAB_ID, title: 'Example', url: 'https://example.com/' }],
-  ]);
+const createFakeTabsApi = (url = 'https://example.com/'): BrowserTabsApi => {
+  const tabs = new Map<number, BrowserTabInfo>([[TAB_ID, { id: TAB_ID, title: 'Example', url }]]);
 
   return {
     get: async tabId => {
@@ -158,15 +176,23 @@ const grantedDownloads = (): BrowserDownloadsApi => ({
   removeFile: async () => {},
 });
 
-const createHarness = async ({ inSession = true }: { readonly inSession?: boolean } = {}) => {
-  const debugger_ = createFakeDebugger();
+const createHarness = async ({
+  frameTreeUrl,
+  inSession = true,
+  tabUrl,
+}: {
+  readonly frameTreeUrl?: string;
+  readonly inSession?: boolean;
+  readonly tabUrl?: string;
+} = {}) => {
+  const debugger_ = createFakeDebugger({ frameTreeUrl });
   const leases = createTabLeaseRegistry({});
   const runtime = createBrowserRuntime({
     debuggerApi: debugger_.api,
     downloadsApi: grantedDownloads,
     leases,
     scriptingApi: undefined,
-    tabsApi: createFakeTabsApi(),
+    tabsApi: createFakeTabsApi(tabUrl),
   });
 
   // D9: an agent reaches only its session's group, so the suite's session owns the tab from the start.
@@ -194,12 +220,52 @@ const evaluateToolCall = (runtime: BrowserRuntime, caller: BrowserCaller) =>
     toolName: 'kilo_browser_evaluate',
   });
 
+describe('attachment detection', () => {
+  it('parses the disposition type so an inline filename containing "attachment" is not a download', () => {
+    expect(
+      isAttachment({
+        responseHeaders: { 'Content-Disposition': 'inline; filename="attachment-1234.pdf"' },
+      })
+    ).toBe(false);
+  });
+
+  it('recognizes attachment dispositions with case-insensitive names and optional whitespace', () => {
+    expect(isAttachment({ responseHeaders: { 'Content-Disposition': 'attachment' } })).toBe(true);
+    expect(
+      isAttachment({
+        responseHeaders: { 'content-disposition': 'ATTACHMENT ; filename="q4.pdf"' },
+      })
+    ).toBe(true);
+    expect(
+      isAttachment({
+        responseHeaders: { 'CONTENT-DISPOSITION': 'attachment; filename=x.pdf' },
+      })
+    ).toBe(true);
+  });
+
+  it('ignores non-Content-Disposition headers', () => {
+    expect(
+      isAttachment({
+        responseHeaders: {
+          'Content-Type': 'application/octet-stream',
+          'X-Note': 'attachment',
+        },
+      })
+    ).toBe(false);
+  });
+});
+
 describe('browser runtime', () => {
   it("shares the tab's one attachment between a workflow eval and a panel tool call", async () => {
     const { debugger_, runtime } = await createHarness({ inSession: false });
 
     await expect(
-      runtime.evalInTab({ caller: workflow('run-1'), code: 'return 1;', tabId: TAB_ID })
+      runtime.evalInTab({
+        caller: workflow('run-1'),
+        code: 'return 1;',
+        expectedOrigin: 'https://example.com',
+        tabId: TAB_ID,
+      })
     ).resolves.toStrictEqual({ ok: true, value: 1 });
 
     // The run ends its lease, and the next caller reuses the tab's attachment rather than attaching again.
@@ -214,6 +280,81 @@ describe('browser runtime', () => {
     expect(debugger_.attachCalls()).toBe(1);
     expect(debugger_.detachCalls()).toBe(0);
     expect(debugger_.commands().filter(method => method === 'Runtime.evaluate')).toHaveLength(2);
+  });
+
+  it('reuses the workflow isolated world until the top-level document navigates', async () => {
+    const { debugger_, runtime } = await createHarness({ inSession: false });
+    const caller = workflow('run-1');
+
+    await runtime.evalInTab({
+      caller,
+      code: 'return 1;',
+      expectedOrigin: 'https://example.com',
+      tabId: TAB_ID,
+    });
+    await runtime.evalInTab({
+      caller,
+      code: 'return 2;',
+      expectedOrigin: 'https://example.com',
+      tabId: TAB_ID,
+    });
+    expect(
+      debugger_.commands().filter(method => method === 'Page.createIsolatedWorld')
+    ).toHaveLength(1);
+
+    debugger_.emitEvent('Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://example.com',
+        url: 'https://example.com/next',
+      },
+    });
+    await runtime.evalInTab({
+      caller,
+      code: 'return 3;',
+      expectedOrigin: 'https://example.com',
+      tabId: TAB_ID,
+    });
+    expect(
+      debugger_.commands().filter(method => method === 'Page.createIsolatedWorld')
+    ).toHaveLength(2);
+  });
+
+  it('refuses a workflow eval when the tab origin no longer matches the expected origin', async () => {
+    const { debugger_, runtime } = await createHarness({
+      inSession: false,
+      tabUrl: 'https://other.example/',
+    });
+
+    await expect(
+      runtime.evalInTab({
+        caller: workflow('run-1'),
+        code: 'return 1;',
+        expectedOrigin: 'https://example.com',
+        tabId: TAB_ID,
+      })
+    ).resolves.toMatchObject({
+      error: 'Origin mismatch: expected https://example.com, got https://other.example.',
+      ok: false,
+    });
+    expect(debugger_.commands()).not.toContain('Runtime.evaluate');
+  });
+
+  it('refuses a workflow eval when the frame navigated cross-origin after the tab precheck', async () => {
+    const { debugger_, runtime } = await createHarness({
+      frameTreeUrl: 'https://other.example/',
+      inSession: false,
+    });
+
+    await expect(
+      runtime.evalInTab({
+        caller: workflow('run-1'),
+        code: 'return 1;',
+        expectedOrigin: 'https://example.com',
+        tabId: TAB_ID,
+      })
+    ).resolves.toMatchObject({ ok: false });
+    expect(debugger_.commands()).not.toContain('Runtime.evaluate');
   });
 
   it('ends an agent wait for a held tab with tab_busy after the agent window', async () => {
@@ -286,6 +427,33 @@ describe('browser runtime', () => {
       kind: 'result',
       result: { ok: true },
     });
+  });
+
+  it('ends the agent calls still waiting their turn when the panel takes the tab over', async () => {
+    const { debugger_, runtime } = await createHarness();
+    const agentCaller = agent('session-1');
+    const taken = { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+
+    debugger_.holdNextCommand('Runtime.evaluate');
+
+    const running = evaluateToolCall(runtime, agentCaller);
+
+    await debugger_.whenCommandHeld();
+
+    // The model sent two calls at once: the second one waits for the first.
+    const waiting = evaluateToolCall(runtime, agentCaller);
+    const panelCall = runtime.runTool({
+      arguments: { function: '() => 1' },
+      caller: panel('conversation-a'),
+      tabId: TAB_ID,
+      takeOver: true,
+      toolName: 'kilo_browser_evaluate',
+    });
+
+    await expect(running).resolves.toStrictEqual(taken);
+    debugger_.releaseHeldCommand();
+    await expect(panelCall).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await expect(waiting).resolves.toStrictEqual(taken);
   });
 
   it("asks the panel to confirm before it acts on a session's tab between the agent's calls", async () => {
@@ -551,6 +719,31 @@ describe('browser runtime', () => {
     vi.useRealTimers();
   });
 
+  it('refuses local file paths from a panel or workflow browser_drop without upload approval', async () => {
+    const { debugger_, runtime } = await createHarness({ inSession: false });
+
+    for (const caller of [panel('conversation-a'), workflow('run-1')]) {
+      // eslint-disable-next-line no-await-in-loop -- each caller's refusal is checked in turn
+      const outcome = await runtime.runTool({
+        arguments: { paths: ['/tmp/secret.txt'], target: '#zone' },
+        caller,
+        tabId: TAB_ID,
+        toolName: 'kilo_browser_drop',
+      });
+
+      expect(outcome).toMatchObject({
+        kind: 'result',
+        result: {
+          error: 'browser_drop: dropping local file paths requires upload approval.',
+          ok: false,
+        },
+      });
+      runtime.releaseCaller(caller);
+    }
+
+    expect(debugger_.commands()).not.toContain('Input.dispatchDragEvent');
+  });
+
   it('releases the tab lease and its attachment when the tab closes', async () => {
     const { debugger_, leases, runtime } = await createHarness({ inSession: false });
 
@@ -593,40 +786,43 @@ describe('opening a session tab', () => {
 });
 
 describe('a tool the browser cannot run', () => {
-  it('is answered as unsupported before any lease, grant or page script', async () => {
-    const executeScript = vi.fn(async () => []);
-    const leases = createTabLeaseRegistry({});
-    const runtime = createBrowserRuntime({
-      debuggerApi: undefined,
-      downloadsApi: grantedDownloads,
-      leases,
-      scriptingApi: { executeScript },
-      tabsApi: createFakeTabsApi(),
-    });
+  it.each(['browser_drag', 'kilo_browser_drag'])(
+    'answers %s as unsupported by that name, before any lease, grant or page script',
+    async toolName => {
+      const executeScript = vi.fn(async () => []);
+      const leases = createTabLeaseRegistry({});
+      const runtime = createBrowserRuntime({
+        debuggerApi: undefined,
+        downloadsApi: grantedDownloads,
+        leases,
+        scriptingApi: { executeScript },
+        tabsApi: createFakeTabsApi(),
+      });
 
-    await runtime.openSession({
-      controllerId: 'controller-1',
-      sessionHandle: 'session-1',
-      title: 'Work',
-    });
-    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+      await runtime.openSession({
+        controllerId: 'controller-1',
+        sessionHandle: 'session-1',
+        title: 'Work',
+      });
+      await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
 
-    const outcome = await runtime.runTool({
-      agent: { authorized: [] },
-      arguments: { endRef: 'e2', startRef: 'e1' },
-      caller: agent('session-1'),
-      tabId: TAB_ID,
-      toolName: 'browser_drag',
-    });
+      const outcome = await runtime.runTool({
+        agent: { authorized: [] },
+        arguments: { endRef: 'e2', startRef: 'e1' },
+        caller: agent('session-1'),
+        tabId: TAB_ID,
+        toolName,
+      });
 
-    expect(outcome).toStrictEqual({
-      kind: 'unsupported',
-      result: {
-        error: `browser_drag is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`,
-        ok: false,
-      },
-    });
-    expect(executeScript).not.toHaveBeenCalled();
-    expect(leases.holder(TAB_ID)).toBeUndefined();
-  });
+      expect(outcome).toStrictEqual({
+        kind: 'unsupported',
+        result: {
+          error: `${toolName} is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`,
+          ok: false,
+        },
+      });
+      expect(executeScript).not.toHaveBeenCalled();
+      expect(leases.holder(TAB_ID)).toBeUndefined();
+    }
+  );
 });

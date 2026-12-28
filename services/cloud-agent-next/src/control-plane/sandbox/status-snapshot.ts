@@ -1,5 +1,5 @@
 /**
- * B10 projection from the V2 allocation state into the public
+ * The projection from the V2 allocation state into the public
  * `SandboxStatusSnapshot` (spec "Sandbox Status"). It reads the V2
  * `AllocationView`, never the legacy allocation/health aggregate, so the old
  * model cannot leak back in through this path.

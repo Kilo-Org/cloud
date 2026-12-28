@@ -1,14 +1,21 @@
-import { SecretUnavailableError } from '@kilocode/secrets-client';
-
-type LegacySecretValue = string | { get(): Promise<string> };
+import {
+  SecretUnavailableError,
+  brokerProofFromEnv,
+  readLegacyBinding,
+  requireWorkerEnvironment,
+  secretsSource as sharedSecretsSource,
+  WORKER_ENV_ERROR_MESSAGE,
+  type BrokerProofEnv,
+  type LegacySecretValue,
+} from '@kilocode/secrets-client';
 
 /**
  * `WORKER_ENV` fixes how the balance alert authorizes. Production sends a
- * `web:compute-balance-alert.send` STS token (`productionWebInternalAuth`), not this legacy secret.
+ * `web:compute-balance-alert.send` STS token (`webInternalSender`), not this legacy secret.
  * `development` (local `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding
  * below. Any other value, an absent one included, reads neither and refuses.
  */
-export type ContainerUsageMeterSecretsEnv = {
+export type ContainerUsageMeterSecretsEnv = BrokerProofEnv & {
   WORKER_ENV?: string;
   /** The Secrets Store binding local development reads; production keeps it bound for rollback. */
   INTERNAL_API_SECRET_PROD?: LegacySecretValue;
@@ -16,13 +23,17 @@ export type ContainerUsageMeterSecretsEnv = {
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
+export function containerUsageMeterBrokerProof(
+  env: Pick<ContainerUsageMeterSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
+) {
+  return brokerProofFromEnv(env, 'container-usage-meter', requireWorkerEnvironment(env.WORKER_ENV));
+}
+
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
   env: Pick<ContainerUsageMeterSecretsEnv, 'WORKER_ENV'>
 ): SecretsSource | undefined {
-  if (env.WORKER_ENV === 'production') return 'sts';
-  if (env.WORKER_ENV === 'development') return 'secrets-store';
-  return undefined;
+  return sharedSecretsSource({ WORKER_ENV: env.WORKER_ENV });
 }
 
 /**
@@ -35,14 +46,10 @@ export async function readContainerUsageMeterSecret(
 ): Promise<string> {
   const source = secretsSource(env);
   if (source === undefined) {
-    throw new Error('WORKER_ENV must be either "production" or "development"');
+    throw new Error(WORKER_ENV_ERROR_MESSAGE);
   }
   if (source === 'sts') {
     throw new SecretUnavailableError('not_granted', { secretName: 'INTERNAL_API_SECRET' });
   }
-  const value = env.INTERNAL_API_SECRET_PROD;
-  if (value === undefined) {
-    throw new Error('INTERNAL_API_SECRET_PROD is not configured');
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, 'INTERNAL_API_SECRET_PROD');
 }

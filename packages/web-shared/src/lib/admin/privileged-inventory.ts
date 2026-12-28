@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto';
+import { INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS } from '@kilocode/sts-contracts';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import type {
+  AdminAccessSurface,
   PrivilegedActionClass,
   PrivilegedTargetKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
+import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
-export type PrivilegedSurface = 'rest' | 'trpc' | 'server-component' | 'worker';
+export type PrivilegedSurface = AdminAccessSurface | 'worker';
 
 export const PRIVILEGED_GUARD_TIER = Symbol.for('kilocode.privilegedGuardTier');
 
@@ -13,7 +18,8 @@ export type PrivilegedGuardTier =
   | 'superadmin'
   | 'credit_manager'
   | 'session_viewer'
-  | 'api_request_log_exporter';
+  | 'api_request_log_exporter'
+  | 'internal_read_proxy_user';
 
 type GuardTagged = { [PRIVILEGED_GUARD_TIER]?: PrivilegedGuardTier };
 
@@ -84,6 +90,8 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   blacklistDomains: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   botRequests: platform,
   bulkBlock: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  chatGptReservations: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
+  claudeBilling: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   bulkUserCredits: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   cloudAgentNext: support,
   cloudBillingSkus: platform,
@@ -105,6 +113,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   impactReferrals: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   maintenance: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   internalBotUsers: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  serviceAccounts: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   kiloclawCreditRenewals: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   kiloclawInstances: platform,
   kiloclawProviders: platform,
@@ -114,27 +123,36 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   kiloPass: sensitiveWrite,
   modelEvalIngest: platform,
   modelStats: platform,
-  modelTraffic: platform,
   ossSponsorship: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   preferredProviderOrder: platform,
   byokOnlyProviders: platform,
   requestLoggingOptIns: platform,
   salesDemo: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   serviceFeeRollback: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
+  secrets: { read: 'platform_read', write: 'worker_admin', target: 'service' },
+  readProxy: { read: 'platform_read', write: 'worker_admin', target: 'service' },
   securityAdvisorContent: support,
   sessionTraces: { read: 'support_read', write: 'support_write', target: 'user' },
   supportAccess: support,
   syncProviders: platform,
+  usageBackfill: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   userDataExports: { read: 'support_read', write: 'support_write', target: 'user' },
   userDeletionQueue: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   users: sensitiveWrite,
   utsAccount: sensitiveWrite,
+  utsRecovery: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  signingKeys: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   vercelModelIdOverrides: platform,
   webhookTriggers: platform,
 };
 
 const adminRootPolicies: Record<string, AdminAreaPolicy> = {
   getPermissions: { read: 'platform_read', write: 'platform_write', target: 'none' },
+  lookupSafetyIdentifier: {
+    read: 'platform_read',
+    write: 'platform_read',
+    target: 'none',
+  },
 };
 
 function adminEntry(id: string, route: string, policy: AdminAreaPolicy): PrivilegedInventoryEntry {
@@ -175,11 +193,60 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     adminEntry(`trpc.admin.${area}`, `admin.${area}.*`, policy)
   ),
   {
+    id: 'trpc.admin.chatGptReservations.lookup',
+    surface: 'trpc',
+    route: 'admin.chatGptReservations.lookup',
+    write: 'platform_read',
+    target: 'none',
+  },
+  {
+    id: 'trpc.admin.claudeBilling.lookup',
+    surface: 'trpc',
+    route: 'admin.claudeBilling.lookup',
+    write: 'platform_read',
+    target: 'none',
+  },
+  {
     id: 'trpc.admin.utsAccount.checkAccount',
     surface: 'trpc',
     route: 'admin.utsAccount.checkAccount',
     write: 'platform_read',
     target: 'user',
+  },
+  {
+    id: 'trpc.admin.secrets.approvalChallenge',
+    surface: 'trpc',
+    route: 'admin.secrets.approvalChallenge',
+    write: 'platform_read',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.approve',
+    surface: 'trpc',
+    route: 'admin.secrets.approve',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.reject',
+    surface: 'trpc',
+    route: 'admin.secrets.reject',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.devRead',
+    surface: 'trpc',
+    route: 'admin.secrets.devRead',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.devExport',
+    surface: 'trpc',
+    route: 'admin.secrets.devExport',
+    write: 'platform_write',
+    target: 'service',
   },
   {
     id: 'trpc.stepUp.getStatus',
@@ -189,6 +256,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   adminEntry('trpc.organizations', 'organizations.*', support),
+  {
+    id: 'trpc.usageAnalytics',
+    surface: 'trpc',
+    route: 'usageAnalytics.*',
+    read: 'support_read',
+    target: 'organization',
+  },
   adminEntry('trpc.organizations.admin', 'organizations.admin.*', support),
   adminEntry('trpc.organizations.sso', 'organizations.sso.*', support),
   {
@@ -389,6 +463,14 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'organization',
   }),
   {
+    // Not admin-only: the staff admission only adds the baseline model name.
+    id: 'trpc.autoRoutingAnalytics.getDailySavings',
+    surface: 'trpc',
+    route: 'autoRoutingAnalytics.getDailySavings',
+    read: 'platform_read',
+    target: 'none',
+  },
+  {
     id: 'trpc.organizations.securityAgent.getAuditReport',
     surface: 'trpc',
     route: 'organizations.securityAgent.getAuditReport',
@@ -563,6 +645,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'user',
   },
   {
+    id: 'rest.cliSessionBlobUpload',
+    surface: 'rest',
+    route: '/api/upload-cli-session-blob-v2',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.integrations',
     surface: 'rest',
     route: '/api/integrations*',
@@ -595,6 +684,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'organization',
   },
   {
+    id: 'rest.kiloclaw',
+    surface: 'rest',
+    route: '/api/kiloclaw*',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.internal',
     surface: 'rest',
     route: '/api/internal*',
@@ -606,6 +703,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     id: 'rest.appShell.handoffStart',
     surface: 'rest',
     route: '/app-shell/handoff/start',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
+    id: 'rest.cloudAgentFork.reviewFixSession',
+    surface: 'rest',
+    route: '/cloud-agent-fork/review/[reviewId]',
     read: 'support_read',
     write: 'support_write',
     target: 'organization',
@@ -737,13 +842,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
   },
   {
-    id: 'internal.app.organizations.customModes',
-    file: 'apps/web/src/app/(app)/organizations/[id]/custom-modes/page.tsx',
-    actionClass: 'support_read',
-    surface: 'server-component',
-    reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
-  },
-  {
     id: 'internal.app.organizations.welcome',
     file: 'apps/web/src/app/(app)/organizations/[id]/welcome/layout.tsx',
     actionClass: 'support_read',
@@ -765,7 +863,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/app/api/auth/passkey/register/route.ts',
     actionClass: 'sensitive_write',
     surface: 'rest',
-    reads: [{ snippet: 'if(!params.user.is_admin)', use: 'audit_metadata' }],
+    reads: [{ snippet: 'if(!user?.is_admin)', use: 'audit_metadata' }],
   },
   {
     id: 'internal.components.adminUserStatusBadge',
@@ -779,13 +877,20 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/components/organizations/OrganizationByPageLayout.tsx',
     actionClass: 'support_read',
     surface: 'server-component',
+    reads: [{ snippet: 'isGlobalAdmin:user.is_admin&&!isSupport', use: 'ui_hint' }],
+  },
+  {
+    id: 'internal.components.renderOrgAuthFailure',
+    file: 'apps/web/src/components/organizations/render-org-auth-failure.tsx',
+    actionClass: 'support_read',
+    surface: 'server-component',
     reads: [
       {
         snippet:
-          'if(denial!==undefined&&denial.isPlatformAdmin&&isSupportAccessEnabled()&&(denial.status===403||denial.status===503))',
+          'if(denial!==undefined&&denial.isPlatformAdmin&&(denial.status===403||denial.status===503))',
+
         use: 'ui_hint',
       },
-      { snippet: 'isGlobalAdmin:user.is_admin&&!isSupport', use: 'ui_hint' },
     ],
   },
   {
@@ -796,18 +901,28 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
   },
   {
-    id: 'internal.botUsers.provisionCiBots',
-    file: 'apps/web/src/lib/bot-users/bot-user-service.ts',
+    id: 'internal.abuse.bulkBlock',
+    file: 'apps/web/src/lib/abuse/bulkBlock.ts',
     actionClass: 'sensitive_write',
     surface: 'trpc',
-    reads: [{ snippet: 'if(user.is_admin||user.is_super_admin)', use: 'target_metadata' }],
+    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+  },
+  {
+    id: 'internal.botUsers.accountEligibility',
+    file: 'apps/web/src/lib/bot-users/eligibility.ts',
+    actionClass: 'sensitive_write',
+    surface: 'rest',
+    reads: [{ snippet: 'if(user.is_admin!==false)', use: 'target_metadata' }],
   },
   {
     id: 'internal.botUsers.ensureInternalBot',
     file: 'apps/web/src/routers/admin/internal-bot-users-router.ts',
     actionClass: 'sensitive_write',
     surface: 'trpc',
-    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+    reads: [
+      { snippet: 'isAdmin:kilocode_users.is_admin', use: 'target_metadata' },
+      { snippet: 'if(!user.isBot||user.isAdmin||user.isSuperAdmin)', use: 'target_metadata' },
+    ],
   },
   {
     id: 'internal.admin.actionAudit',
@@ -825,6 +940,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.is_super_admin;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
+      { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
     ],
   },
   {
@@ -873,6 +989,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'sensitive_write',
     surface: 'rest',
     reads: [
+      { snippet: 'is_admin:kilocode_users.is_admin', use: 'guard' },
       {
         snippet:
           'if(!currentUser||isBlockedAccount(currentUser)||!currentUser.is_admin||!isWebSessionCurrent(webSessionPepper,currentUser))',
@@ -1000,10 +1117,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       },
       { snippet: 'eq(kilocode_users.is_admin,true)', use: 'target_metadata' },
       { snippet: 'isAdmin:user.is_admin', use: 'target_metadata' },
-      {
-        snippet: 'if(!currentUser||isBlockedAccount(currentUser)||!currentUser.is_admin)',
-        use: 'prefilter',
-      },
       { snippet: 'eq(kilocode_users.is_admin,true)', use: 'target_metadata' },
       { snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' },
       { snippet: 'if(!input.isAdmin&&actorId===targetId)', use: 'target_metadata' },
@@ -1016,7 +1129,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'if(input.isAdmin)', use: 'target_metadata' },
       {
         snippet:
-          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
+          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_use_internal_read_proxy:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
         use: 'target_metadata',
       },
       { snippet: 'if(!input.isAdmin)', use: 'target_metadata' },
@@ -1034,34 +1147,20 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    id: 'internal.routers.codeIndexing',
-    file: 'apps/web/src/routers/code-indexing/code-indexing-router.ts',
-    actionClass: 'support_read',
+    // Daily savings show the baseline model name only to admitted staff;
+    // everyone else gets the same figures without it.
+    id: 'internal.routers.autoRoutingAnalytics',
+    file: 'apps/web/src/routers/auto-routing-analytics-router.ts',
+    actionClass: 'platform_read',
     surface: 'trpc',
     reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'grant', guard: 'requireStaffAuthority' }],
   },
   {
-    id: 'internal.routers.githubApps',
-    file: 'apps/web/src/routers/github-apps-router.ts',
-    actionClass: 'support_write',
+    id: 'internal.routers.codeIndexing',
+    file: 'apps/web/src/routers/code-indexing/code-indexing-router.ts',
+    actionClass: 'support_read',
     surface: 'trpc',
-    reads: [
-      {
-        snippet:
-          "canCancel=status==='pending'&&((ctx.user.is_admin&&!isSupportAccessEnabled())||role==='owner'||role==='admin'||integration.kilo_requester_user_id===ctx.user.id)",
-        use: 'ui_hint',
-      },
-      {
-        snippet:
-          "canUninstall:((ctx.user.is_admin&&!isSupportAccessEnabled())||role==='owner'||role==='admin')&&(await canUninstallGitHubInstallation(integration))",
-        use: 'ui_hint',
-      },
-      {
-        snippet: 'if(!input.organizationId||!ctx.user.is_admin||isSupportAccessEnabled())',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-    ],
+    reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'prefilter' }],
   },
   {
     id: 'internal.routers.organizationCodeReviews',
@@ -1069,43 +1168,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'support_read',
     surface: 'trpc',
     reads: [{ snippet: 'canTriggerManualReview:ctx.user.is_admin', use: 'ui_hint' }],
-  },
-  {
-    id: 'internal.routers.organizationMembers',
-    file: 'apps/web/src/routers/organizations/organization-members-router.ts',
-    actionClass: 'support_write',
-    surface: 'trpc',
-    reads: [
-      {
-        snippet: 'legacyStaff=user.is_admin&&!isSupportAccessEnabled()',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        snippet: 'if(isSelfRemoval&&(!user.is_admin||isSupportAccessEnabled()))',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        // Owner authority for staff below owner: the owner-role admission keeps
-        // its own kind, so only a real membership is an ordinary owner.
-        snippet: 'if(!ctx.user.is_admin||isSupportAccessEnabled())',
-        use: 'prefilter',
-      },
-    ],
-  },
-  {
-    id: 'internal.routers.organizationSubOrganizations',
-    file: 'apps/web/src/routers/organizations/organization-sub-organizations-router.ts',
-    actionClass: 'support_write',
-    surface: 'trpc',
-    reads: [
-      {
-        snippet:
-          'canCreateSubOrganizations=(ctx.user.is_admin&&!isSupportAccessEnabled())||Boolean((await db.select({id:organization_memberships.id}).from(organization_memberships).where(and(eq(organization_memberships.organization_id,input.organizationId),eq(organization_memberships.kilo_user_id,ctx.user.id),inArray(organization_memberships.role,ORGANIZATION_MANAGE_ROLES))).limit(1))[0])',
-        use: 'ui_hint',
-      },
-    ],
   },
   {
     id: 'internal.routers.user',
@@ -1167,6 +1229,15 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
+    // Invite acceptance decides from the inviter's current row: staff without a
+    // membership may still grant any role through an invitation they sent.
+    id: 'internal.webShared.organizationsInviteAuthority',
+    file: 'packages/web-shared/src/lib/organizations/organizations.ts',
+    actionClass: 'support_write',
+    surface: 'trpc',
+    reads: [{ snippet: 'isKiloAdmin:kilocode_users.is_admin', use: 'guard' }],
+  },
+  {
     id: 'internal.webShared.organizationsUtils',
     file: 'packages/web-shared/src/routers/organizations/utils.ts',
     actionClass: 'support_write',
@@ -1177,11 +1248,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         snippet: 'if(!ctx.user.is_admin)',
         use: 'grant',
         guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        snippet: 'if(isSupportAccessEnabled()||!ctx.user.is_admin||membershipAllowsAll)',
-        use: 'grant',
-        guard: 'requireStaffAuthority',
       },
     ],
   },
@@ -1214,6 +1280,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
 export const ADMIN_REST_WRITING_GET_ROUTES: readonly string[] = [
   '/admin/api/api-request-log/download',
   '/admin/api/provider-metadata/download',
+  '/admin/api/slack-bot/stats',
 ];
 
 export type OrganizationElevationAudit =
@@ -1289,6 +1356,15 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY_ORG_CONTEXT },
   },
   {
+    route: '/api/upload-cli-session-blob-v2',
+    method: 'POST',
+    audit: {
+      kind: 'skipped',
+      reason:
+        'session ownership requires cli_sessions.kilo_user_id to equal the caller; the organization guard validates live membership and SSO only',
+    },
+  },
+  {
     route: '/payments/topup',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY_ORG_CONTEXT },
@@ -1354,9 +1430,33 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
+    route: '/api/kiloclaw/google-credentials',
+    method: 'GET',
+    audit: { kind: 'skipped', reason: READ_ONLY_GET },
+  },
+  {
+    route: '/api/kiloclaw/google-credentials',
+    method: 'POST',
+    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
+  },
+  {
     route: '/api/internal/glanceable-agents-snapshot',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
+  },
+  {
+    route: '/cloud-agent-fork/review/[reviewId]',
+    method: 'GET',
+    audit: { kind: 'skipped', reason: 'redirects to the confirmation page; writes nothing' },
+  },
+  {
+    route: '/cloud-agent-fork/review/[reviewId]',
+    method: 'POST',
+    audit: {
+      kind: 'skipped',
+      reason:
+        'prepares a cloud agent session under the caller; writes no elevated organization record',
+    },
   },
   {
     route: '/organizations/[id]/integrations/linear/reinstall',
@@ -1486,13 +1586,30 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
   'admin.utsAccount.retireUtsOnlyAccount': 'userId',
+  'admin.utsRecovery.clear': 'userId',
+  'admin.signingKeys.revoke': 'kid',
+  'admin.chatGptReservations.release': 'reservationId',
+  'admin.claudeBilling.unlink': 'userProfileId',
+
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
+  'admin.internalBotUsers.remove': 'userId',
+  'admin.serviceAccounts.create': 'organizationId',
+  'admin.serviceAccounts.update': 'organizationId',
+  'admin.serviceAccounts.setStatus': 'organizationId',
+  'admin.serviceAccounts.delete': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
+  'admin.readProxy.revokeToken': 'tokenId',
+  'admin.readProxy.revokeAllForUser': 'targetUserId',
+  'admin.secrets.executeWrite': 'requestId',
+  'admin.secrets.executeDelete': 'requestId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
-  'admin.supportAccess.emergencyIssue': 'organizationId',
+  // `emergencyIssue` binds a derived target (organization + effective
+  // duration) below, so it names no single input field here.
+  'codingPlans.adminReplaceInventoryCredential': 'inventoryKeyId',
+  'codingPlans.adminReplaceRevocationCredential': 'inventoryKeyId',
   'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
   'organizations.sso.addSsoDomain': 'organizationId',
   'organizations.sso.createConfig': 'organizationId',
@@ -1512,6 +1629,273 @@ export function targetIdFieldForAdminProcedure(path: string): string | null {
 }
 
 /**
+ * Admin procedures whose operation is named by the scope the input grants, not by one record
+ * id. The binding id renders that scope canonically, so a proof confirmed for one scope never
+ * covers a request for another. A minted read-proxy token is named by its service (`db` when the
+ * input omits it, as the resolver's schema defaults), for R2 by the buckets it may read, and by
+ * its lifetime (7 days when omitted), so a proof for a 1-day token never mints a 30-day one.
+ */
+type DerivedTarget = { kind: PrivilegedTargetKind; id: (input: unknown) => string | null };
+
+const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
+  'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
+  'admin.bulkUserCredits.grantBulkCredits': { kind: 'none', id: bulkCreditsDigest },
+  'admin.supportAccess.emergencyIssue': { kind: 'organization', id: emergencyIssueScope },
+  'admin.secrets.executeWrite': { kind: 'none', id: secretWriteDigest },
+  'admin.users.setAdminPermissions': { kind: 'user', id: adminPermissionsDigest },
+  'admin.users.setPlatformAdminAccess': { kind: 'user', id: platformAdminAccessDigest },
+  'admin.users.setKFactoryAccess': { kind: 'user', id: kfactoryAccessDigest },
+  'admin.internalBotUsers.provisionCiBots': { kind: 'none', id: provisionCiBotsDigest },
+};
+
+function recordOf(input: unknown): Record<string, unknown> | null {
+  return typeof input === 'object' && input !== null && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null;
+}
+
+function payloadDigest(payload: unknown): string {
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+/**
+ * The input in canonical form for a payload digest: object keys sorted at
+ * every depth and `undefined` values dropped, so a proof confirmed for one
+ * payload never covers a reordered or altered one. FormData entries become
+ * sorted `[name, value]` pairs, with a file named by its metadata.
+ */
+function canonicalPayloadForDigest(value: unknown): unknown {
+  if (typeof FormData !== 'undefined' && value instanceof FormData) {
+    const entries = [...value.entries()].map(([name, entry]) => [
+      name,
+      typeof entry === 'string' ? entry : `<file:${entry.name}:${entry.size}:${entry.type}>`,
+    ]);
+    entries.sort((a, b) => `${a[0]}\0${a[1]}`.localeCompare(`${b[0]}\0${b[1]}`));
+    return entries;
+  }
+  if (Array.isArray(value)) return value.map(canonicalPayloadForDigest);
+  if (typeof value === 'object' && value !== null) {
+    const record = value as Record<string, unknown>;
+    const canonical: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      if (record[key] !== undefined) canonical[key] = canonicalPayloadForDigest(record[key]);
+    }
+    return canonical;
+  }
+  return value;
+}
+
+/**
+ * The digest target of the fallback binding below: a digest of the exact
+ * non-empty input, or null when the input names nothing (absent, null, an
+ * empty object, array or FormData), so an empty-input procedure keeps the
+ * unbound proof it had.
+ */
+function payloadInputDigest(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  if (typeof FormData !== 'undefined' && input instanceof FormData) {
+    if ([...input.entries()].length === 0) return null;
+  } else if (Array.isArray(input)) {
+    if (input.length === 0) return null;
+  } else if (typeof input === 'object') {
+    if (Object.keys(input).length === 0) return null;
+  }
+  return payloadDigest(canonicalPayloadForDigest(input));
+}
+
+/**
+ * The target a secret-write proof names: the change request and a digest of
+ * the exact value and duplicate acknowledgement the passkey confirmed, so a
+ * proof minted for one value never writes another. Only the digest is
+ * stored, never the secret itself.
+ */
+function secretWriteDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const { requestId, value, acknowledgeDuplicateOfShared } = record;
+  if (typeof requestId !== 'string' || requestId.length === 0) return null;
+  if (typeof value !== 'string' || typeof acknowledgeDuplicateOfShared !== 'boolean') return null;
+  return `${requestId}/value/${payloadDigest({ value, acknowledgeDuplicateOfShared })}`;
+}
+
+const ADMIN_PERMISSION_KEYS = [
+  'isSuperadmin',
+  'canViewSessions',
+  'canManageCredits',
+  'canExportApiRequestLogs',
+  'canUseInternalReadProxy',
+  'canAccessFactory',
+] as const;
+
+/**
+ * The target a permissions proof names: the account and a digest of the
+ * exact permission changes confirmed, in a fixed key order, so a proof for
+ * one grant set never applies another.
+ */
+function adminPermissionsDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const { userId } = record;
+  if (typeof userId !== 'string' || userId.length === 0) return null;
+  const permissions = recordOf(record.permissions);
+  if (permissions === null) return null;
+  const canonical: Record<string, boolean> = {};
+  for (const key of ADMIN_PERMISSION_KEYS) {
+    const value = permissions[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') return null;
+    canonical[key] = value;
+  }
+  if (Object.keys(canonical).length === 0) return null;
+  return `${userId}/permissions/${payloadDigest(canonical)}`;
+}
+
+const PLATFORM_ADMIN_INPUT_FIELD = 'isAdmin';
+
+/** The target a platform-admin grant/revoke proof names: the account and the direction. */
+function platformAdminAccessDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const userId = record.userId;
+  const targetGrant = record[PLATFORM_ADMIN_INPUT_FIELD];
+  if (typeof userId !== 'string' || userId.length === 0) return null;
+  if (typeof targetGrant !== 'boolean') return null;
+  return `${userId}/isAdmin/${payloadDigest({ [PLATFORM_ADMIN_INPUT_FIELD]: targetGrant })}`;
+}
+
+const KFACTORY_ACCESS_INPUT_FIELD = 'canAccessFactory';
+
+/** The target a KFactory grant/revoke proof names: the account and the direction. */
+function kfactoryAccessDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const userId = record.userId;
+  const targetGrant = record[KFACTORY_ACCESS_INPUT_FIELD];
+  if (typeof userId !== 'string' || userId.length === 0) return null;
+  if (typeof targetGrant !== 'boolean') return null;
+  return `${userId}/canAccessFactory/${payloadDigest({ [KFACTORY_ACCESS_INPUT_FIELD]: targetGrant })}`;
+}
+
+/**
+ * The target a CI-bot provisioning proof names: a digest of the requested
+ * per-bot limits (sorted by bot) and the overwrite flag the passkey
+ * confirmed, so a proof for one limit set never provisions another.
+ */
+function provisionCiBotsDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const { limits, overwriteLimits } = record;
+  if (overwriteLimits !== undefined && typeof overwriteLimits !== 'boolean') return null;
+  const canonicalLimits: { bot: string; dailyLimitUsd: number }[] = [];
+  if (limits !== undefined) {
+    if (!Array.isArray(limits)) return null;
+    for (const entry of limits) {
+      const limit = recordOf(entry);
+      if (limit === null) return null;
+      const { bot, dailyLimitUsd } = limit;
+      if (typeof bot !== 'string' || bot.length === 0) return null;
+      if (typeof dailyLimitUsd !== 'number' || !Number.isFinite(dailyLimitUsd)) return null;
+      canonicalLimits.push({ bot, dailyLimitUsd });
+    }
+    canonicalLimits.sort((a, b) => a.bot.localeCompare(b.bot));
+  }
+  return payloadDigest({ limits: canonicalLimits, overwriteLimits: overwriteLimits === true });
+}
+
+/**
+ * The target an emergency-issue proof names: the organization and the exact
+ * effective window the grant writes, formatted by the same shared helper the
+ * resolver's step-up port uses, so middleware-bound and resolver-bound proofs
+ * agree.
+ */
+function emergencyIssueScope(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const organizationId = record.organizationId;
+  if (typeof organizationId !== 'string' || organizationId.length === 0) return null;
+  const requested = record.durationSeconds;
+  if (
+    requested !== undefined &&
+    (typeof requested !== 'number' || !Number.isInteger(requested) || requested <= 0)
+  ) {
+    return null;
+  }
+  return supportEmergencyIssueTargetId(organizationId, requested);
+}
+
+/**
+ * Canonical digest of the exact validated bulk-credit fields: the normalized
+ * recipient set, the amount, and the expiry. A proof confirmed for one digest
+ * covers no other recipients, amount, or expiration.
+ */
+function bulkCreditsDigest(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const emails = record.emails;
+  const amountUsd = record.amountUsd;
+  if (!Array.isArray(emails) || typeof amountUsd !== 'number' || !Number.isFinite(amountUsd)) {
+    return null;
+  }
+  if (emails.some(email => typeof email !== 'string')) return null;
+  const expirationDate = typeof record.expirationDate === 'string' ? record.expirationDate : null;
+  const recipients = [...new Set(emails.map(email => (email as string).toLowerCase()))].sort();
+  return createHash('sha256')
+    .update(JSON.stringify({ emails: recipients, amountUsd, expirationDate }))
+    .digest('hex');
+}
+
+/**
+ * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
+ * valid scope.
+ */
+function readProxyMintScope(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const service = 'service' in input && input.service !== undefined ? input.service : 'db';
+  const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
+  const ttlDays =
+    'ttlDays' in input && input.ttlDays !== undefined
+      ? input.ttlDays
+      : INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS;
+  if (typeof service !== 'string' || service.length === 0) return null;
+  if (typeof ttlDays !== 'number' || !Number.isInteger(ttlDays) || ttlDays <= 0) return null;
+  const lifetime = `;ttl=${ttlDays}d`;
+  if (buckets === undefined) return `${service}${lifetime}`;
+  if (!Array.isArray(buckets) || buckets.length === 0) return null;
+  const names: string[] = [];
+  for (const bucket of buckets) {
+    if (typeof bucket !== 'string' || bucket.length === 0) return null;
+    if (!names.includes(bucket)) names.push(bucket);
+  }
+  return `${service}:${names.sort().join(',')}${lifetime}`;
+}
+
+/**
+ * The scope binding of a derived-scope procedure, or null when the procedure binds one input
+ * field instead ({@link targetIdFieldForAdminProcedure}).
+ *
+ * Total fallback: a fieldless operation-class write (`sensitive_write`,
+ * `support_write`, or `worker_admin` with no declared `targetIdField` and no
+ * explicit derived target) binds a digest of its exact payload under kind
+ * `none`, closing the gap where it would otherwise produce `{ kind, id: null }`
+ * and leave its confirmation proof unbound to the payload it acts on. An empty
+ * input still names no target. A procedure that declares a target-ID field
+ * intentionally continues to bind that entity target in the guard instead of
+ * this fallback.
+ */
+export function derivedTargetForAdminProcedure(path: string): DerivedTarget | null {
+  if (Object.hasOwn(DERIVED_TARGET_BY_ADMIN_PROCEDURE, path)) {
+    return DERIVED_TARGET_BY_ADMIN_PROCEDURE[path] ?? null;
+  }
+  if (targetIdFieldForAdminProcedure(path) !== null) return null;
+  const actionClass = actionClassForEntry(
+    findPrivilegedInventoryEntry({ surface: 'trpc', route: path, access: 'write' }),
+    'write'
+  );
+  if (!isOperationStepUpClass(actionClass)) return null;
+  return { kind: 'none', id: payloadInputDigest };
+}
+
+/**
  * The target kind each declared input field names. The binding records the
  * kind of the value it holds, so a field that names an organization is not
  * reported as an account. A note id names a record inside an account, not an
@@ -1519,10 +1903,17 @@ export function targetIdFieldForAdminProcedure(path: string): string | null {
  */
 const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   userId: 'user',
+  targetUserId: 'user',
   kilo_user_id: 'user',
   organizationId: 'organization',
   note_id: 'none',
+  inventoryKeyId: 'none',
+  requestId: 'none',
+  tokenId: 'none',
   bot: 'none',
+  kid: 'none',
+  reservationId: 'none',
+  userProfileId: 'none',
 };
 
 /**
@@ -1595,7 +1986,14 @@ export function actionClassForRoute(params: {
     access,
   });
   return {
-    actionClass: actionClassForEntry(entry, access),
+    // An unmatched privileged REST write fails closed to the operation
+    // policy (a single-use, target-bound proof) instead of the session
+    // policy: a route spelling that misses the inventory must never
+    // downgrade the proof a listed spelling of the same route requires.
+    actionClass:
+      entry === undefined && access === 'write'
+        ? 'sensitive_write'
+        : actionClassForEntry(entry, access),
     inventoryId: entry?.id ?? null,
     targetKind: targetKindForEntry(entry),
   };

@@ -1,4 +1,5 @@
 import { type FetchLike } from '@kilocode/harness-sdk';
+import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platforms';
 import { fetch as expoFetch } from 'expo/fetch';
 import { assertBackendTransport } from './backend-transport';
 
@@ -16,10 +17,8 @@ import { assertBackendTransport } from './backend-transport';
  * of Kilo's products is holding it.
  */
 
-const FEATURE_HEADER = 'X-KILOCODE-FEATURE';
-
 /** What the gateway files this surface's spending under. */
-const FEATURE = 'mobile-chat';
+const FEATURE: FeatureValue = 'mobile-chat';
 
 /**
  * Yields the body as text, in the pieces it arrives in. The reader is released
@@ -48,6 +47,7 @@ export const chatFetch: FetchLike = async (url, request) => {
     method: request.method,
     headers: { ...request.headers, [FEATURE_HEADER]: FEATURE },
     body: request.body,
+    ...(request.credentials === undefined ? {} : { credentials: request.credentials }),
     // The runtime's own signal type. Dropping it would leave a stopped answer
     // still arriving, and still being paid for, at the provider.
     signal: (request.signal ?? null) as AbortSignal | null,

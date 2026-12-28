@@ -6,7 +6,10 @@ import { githubAppsRouter } from '@/routers/github-apps-router';
 import { gitlabRouter } from '@/routers/gitlab-router';
 import { linearRouter } from '@/routers/linear-router';
 import { modelsRouter } from '@/routers/models-router';
-import { organizationsRouter } from '@/routers/organizations/organization-router';
+import {
+  appShellOrganizationTrialStatus,
+  organizationsRouter,
+} from '@/routers/organizations/organization-router';
 import { slackRouter } from '@/routers/slack-router';
 import { userRouter } from '@/routers/user-router';
 
@@ -28,9 +31,8 @@ import { userRouter } from '@/routers/user-router';
  *   credential (they need the account's browser session and an emailed code),
  *   so the shell page shows the list without those actions; they stay mounted
  *   because the shared cards name them.
- * - `organizations.withMembers`, `seats`,
- *   `subscription.getLatestSeatPurchaseStatus`: the SSO and data-collection
- *   cards, which load the organization row and its trial/read-only status.
+ * - `organizations.withMembers`, `seats`, and `trialStatus`: the SSO and
+ *   data-collection cards, which load the organization row and its read-only status.
  * - `organizations.sso.getConfig` and
  *   `organizations.settings.updateDataCollection`: the SSO and
  *   data-collection cards' own read and write. The card's
@@ -62,9 +64,7 @@ export const appShellProceduresRouter = createTRPCRouter({
   organizations: {
     withMembers: organizationsRouter.withMembers,
     seats: organizationsRouter.seats,
-    subscription: {
-      getLatestSeatPurchaseStatus: organizationsRouter.subscription.getLatestSeatPurchaseStatus,
-    },
+    trialStatus: appShellOrganizationTrialStatus,
     sso: {
       getConfig: organizationsRouter.sso.getConfig,
     },

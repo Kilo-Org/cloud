@@ -1,9 +1,5 @@
 import { resolveImagePreviewAspectRatio } from './tool-card-attachments';
 
-export function isSupportedScheme(src: string): boolean {
-  return src.startsWith('http://') || src.startsWith('https://') || src.startsWith('data:image/');
-}
-
 /**
  * width/height attributes → clamped preview aspect ratio, but only when both
  * parse as positive finite numbers; otherwise `undefined` so the renderer can

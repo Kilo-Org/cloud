@@ -2,6 +2,9 @@ const mockHeaders = jest.fn<Promise<Headers>, []>();
 const mockGetServerSession = jest.fn();
 const mockApproveDeviceAuthRequest = jest.fn();
 
+jest.mock('@vercel/firewall', () => ({
+  checkRateLimit: jest.fn(async () => ({ rateLimited: false })),
+}));
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),

@@ -1,16 +1,10 @@
+import { parsePreviewTargetId } from '@kilocode/uts-contracts';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../shared/preview-port.js';
 import type { PreviewTarget } from '../shared/preview-target.js';
 
 export { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN };
 
 const LABEL_PATTERN = /^([pw])([1-9][0-9]{3,4})-([0-9a-f]{32})$/;
-
-const UUID_HEX_PATTERN = '([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})';
-
-const TARGET_PATTERNS = {
-  p: new RegExp(`^workspace_${UUID_HEX_PATTERN}$`, 'i'),
-  w: new RegExp(`^worktree_${UUID_HEX_PATTERN}$`, 'i'),
-} as const;
 
 export type PreviewHostTarget = PreviewTarget;
 
@@ -25,12 +19,12 @@ type TargetHex = {
 };
 
 function hexFromTarget(targetId: string): TargetHex | null {
-  for (const prefix of ['p', 'w'] as const) {
-    const match = TARGET_PATTERNS[prefix].exec(targetId);
-    if (match === null) continue;
-    return { prefix, hex: match.slice(1).join('').toLowerCase() };
-  }
-  return null;
+  const parsed = parsePreviewTargetId(targetId);
+  if (parsed === null) return null;
+  return {
+    prefix: parsed.kind === 'workspace' ? 'p' : 'w',
+    hex: parsed.uuid.replaceAll('-', ''),
+  };
 }
 
 function labelFor(prefix: 'p' | 'w', port: string, hex: string): string {

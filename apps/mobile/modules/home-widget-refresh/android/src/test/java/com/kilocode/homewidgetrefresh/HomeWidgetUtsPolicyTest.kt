@@ -2,6 +2,7 @@ package com.kilocode.homewidgetrefresh
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,5 +95,54 @@ class HomeWidgetUtsPolicyTest {
     assertTrue(HomeWidgetUtsPolicy.canRefresh(now + 60_000, now - 1, now, renewalMargin))
     assertTrue(HomeWidgetUtsPolicy.canRefresh(now - 1, now + 1, now, renewalMargin))
     assertFalse(HomeWidgetUtsPolicy.canRefresh(0, 0, now, renewalMargin))
+  }
+
+  @Test
+  fun `a use_dpop_nonce refusal naming a nonce is answered with it`() {
+    assertEquals("nonce-1", HomeWidgetUtsPolicy.nonceRetry(400, "use_dpop_nonce", "nonce-1", false))
+  }
+
+  @Test
+  fun `a use_dpop_nonce refusal without a nonce is final`() {
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(400, "use_dpop_nonce", null, false))
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(400, "use_dpop_nonce", "", false))
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(400, "use_dpop_nonce", "  ", false))
+  }
+
+  @Test
+  fun `another status or error keeps its own handling`() {
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(401, "use_dpop_nonce", "nonce-1", false))
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(200, "", "nonce-1", false))
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(400, "invalid_grant", "nonce-1", false))
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(400, "", "nonce-1", false))
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(400, null, "nonce-1", false))
+  }
+
+  @Test
+  fun `a second use_dpop_nonce refusal is final`() {
+    assertNull(HomeWidgetUtsPolicy.nonceRetry(400, "use_dpop_nonce", "nonce-2", true))
+  }
+
+  @Test
+  fun `a response header names a nonce only when it is not blank`() {
+    assertEquals("nonce-1", HomeWidgetUtsPolicy.dpopNonce("nonce-1"))
+    assertNull(HomeWidgetUtsPolicy.dpopNonce(null))
+    assertNull(HomeWidgetUtsPolicy.dpopNonce(""))
+    assertNull(HomeWidgetUtsPolicy.dpopNonce(" \t"))
+  }
+
+  @Test
+  fun `a proof names the server nonce only when the issuer gave one`() {
+    val htu = "https://uts.kiloapps.io/token"
+    assertEquals(
+      mapOf("htm" to "POST", "htu" to htu, "iat" to 1_700L, "jti" to "jti-1", "nonce" to "nonce-1"),
+      HomeWidgetUtsPolicy.proofClaims(htu, 1_700L, "jti-1", "nonce-1"),
+    )
+    for (absent in listOf(null, "", " ")) {
+      assertEquals(
+        mapOf("htm" to "POST", "htu" to htu, "iat" to 1_700L, "jti" to "jti-2"),
+        HomeWidgetUtsPolicy.proofClaims(htu, 1_700L, "jti-2", absent),
+      )
+    }
   }
 }

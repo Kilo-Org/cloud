@@ -19,12 +19,16 @@ import {
   parseWorkspaceSessionCallbackTarget,
   WORKSPACE_SESSION_CALLBACK_PREFIX,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { SIDEBAR_PARENT_ADMISSION_HEADER } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
+import { matchesProviderReviewRef } from '../../shared/git-branch.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -45,6 +49,12 @@ import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { authorizeBotExecution } from './session-execution.js';
+import { WEBHOOK_WORKLOAD } from '../../internal-service-auth.js';
+import {
+  CODE_REVIEW_PLATFORM,
+  CODE_REVIEW_WORKLOAD,
+  isTrustedCodeReviewAllocationOrigin,
+} from '../../session-identity.js';
 
 type SessionPrepareHandlers = {
   prepareSession: typeof prepareSessionHandler;
@@ -98,7 +108,10 @@ async function validateCallbackTarget(
       message: 'A new-chat callback requires a worktree',
     });
   }
-  if (workspace.state !== 'active' || workspace.organizationId !== authority.organizationId) {
+  if (
+    workspace.state !== 'active' ||
+    !sameOrganizationId(workspace.organizationId, authority.organizationId)
+  ) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Callback workspace is not available' });
   }
   if (sessionId === undefined) return { url: target.url };
@@ -106,7 +119,7 @@ async function validateCallbackTarget(
     !targetSession ||
     targetSession.identity.sessionId !== sessionId ||
     targetSession.identity.userId !== authority.ownerId ||
-    (targetSession.identity.orgId ?? null) !== authority.organizationId ||
+    !sameOrganizationId(targetSession.identity.orgId, authority.organizationId) ||
     targetSession.allowSubagentSessions !== true
   ) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Callback session is not available' });
@@ -159,6 +172,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       ...(input.githubPullRequestNumber !== undefined
         ? { pullRequestNumber: input.githubPullRequestNumber }
         : {}),
+      ...(input.githubExpectedHeadSha === undefined
+        ? {}
+        : { expectedHeadSha: input.githubExpectedHeadSha }),
       branch: input.upstreamBranch,
     };
   } else {
@@ -207,6 +223,15 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
         branch: input.upstreamBranch,
       };
     }
+  }
+
+  if (
+    input.createdOnPlatform === CODE_REVIEW_PLATFORM &&
+    input.reviewBaseBranch &&
+    (repository.type === 'github' || repository.type === 'gitlab') &&
+    matchesProviderReviewRef(repository.type, repository.branch ?? '')
+  ) {
+    repository.reviewBaseBranch = input.reviewBaseBranch;
   }
 
   repository = {
@@ -275,6 +300,7 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
     },
     finalization: {
       autoCommit: input.autoCommit,
+      autoBranch: input.autoBranch,
       condenseOnComplete: input.condenseOnComplete,
       gateThreshold: input.gateThreshold,
     },
@@ -287,11 +313,34 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       kilocodeOrganizationId: input.kilocodeOrganizationId,
       createdOnPlatform: input.createdOnPlatform,
       clientProvenance: input.clientProvenance,
+      ...(input.workspaceContinuation ? { workspaceContinuation: true } : {}),
       shallow: input.shallow,
       operationKey: input.operationKey,
       kiloSessionId: 'kiloSessionId' in input ? input.kiloSessionId : undefined,
     },
   };
+}
+
+/** Origins that select a specialized sandbox or billing, and the one Worker that owns each. */
+const SERVICE_OWNED_ORIGINS: ReadonlyMap<string, string> = new Map([
+  [CODE_REVIEW_PLATFORM, CODE_REVIEW_WORKLOAD],
+  [SECURITY_AGENT_PLATFORM, 'security-auto-analysis'],
+  ['security-remediation', 'security-auto-analysis'],
+  ['webhook', WEBHOOK_WORKLOAD],
+  ['scheduled', WEBHOOK_WORKLOAD],
+]);
+
+/**
+ * The origin becomes the session's billing origin and selects its defaults, so a verified service
+ * may claim only an origin it owns. Web owns every other origin, such as `cloud-agent-web` and the
+ * chat platforms. A bot grant carries its own checked platform. The shared internal key and the
+ * local `dev-stack` token name no single service, so they keep every origin.
+ */
+function mayClaimOrigin(ctx: TRPCContext, origin: string | undefined): boolean {
+  const workload = ctx.internalServiceWorkload;
+  if (origin === undefined || ctx.botWorkGrant !== undefined) return true;
+  if (workload === undefined || workload === 'dev-stack') return true;
+  return (SERVICE_OWNED_ORIGINS.get(origin) ?? 'web') === workload;
 }
 
 export function createSessionPrepareHandlers(): SessionPrepareHandlers {
@@ -314,10 +363,21 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      if (
+        input.workspaceContinuation &&
+        (ctx.cloudAgentAuthority !== undefined ||
+          ctx.botId !== undefined ||
+          ctx.botWorkGrant !== undefined)
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Workspace continuation requires a user session',
+        });
+      }
       const utsPrepareBearer = ctx.utsPrepareBearer;
       if (
         utsPrepareBearer !== undefined &&
-        ctx.utsSessionReaderOrganizationId !== input.kilocodeOrganizationId
+        !sameOrganizationId(ctx.utsSessionReaderOrganizationId, input.kilocodeOrganizationId)
       ) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -327,7 +387,10 @@ const prepareSessionHandler = internalApiProtectedProcedure
       if (
         ctx.botWorkGrant &&
         (input.autoInitiate === true ||
-          (input.kilocodeOrganizationId ?? null) !== ctx.botWorkGrant.binding.organizationId ||
+          !sameOrganizationId(
+            input.kilocodeOrganizationId,
+            ctx.botWorkGrant.binding.organizationId
+          ) ||
           (input.createdOnPlatform !== undefined &&
             input.createdOnPlatform !== ctx.botWorkGrant.platform))
       )
@@ -343,12 +406,36 @@ const prepareSessionHandler = internalApiProtectedProcedure
       ) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
       }
+      if (!mayClaimOrigin(ctx, input.createdOnPlatform)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session origin denied' });
+      }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
       const request = prepareInputToSessionCreateRequest({
         ...input,
         callbackTarget,
         createdOnPlatform: ctx.botWorkGrant?.platform ?? input.createdOnPlatform,
       });
+      // The prepare schema accepts an allocation with any origin, so this is the
+      // one place that proves the caller may combine it with code review. A
+      // public request keeps the previous rejection; only the code-review
+      // Worker's service token or its `code-review` bot grant admits it.
+      if (
+        request.runtime?.sandboxAllocation !== undefined &&
+        request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM &&
+        !isTrustedCodeReviewAllocationOrigin({
+          ...(ctx.internalServiceWorkload === undefined
+            ? {}
+            : { internalServiceWorkload: ctx.internalServiceWorkload }),
+          ...(ctx.botWorkGrant === undefined
+            ? {}
+            : { botGrantPlatform: ctx.botWorkGrant.platform }),
+        })
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Sandbox allocation cannot be combined with code review',
+        });
+      }
       const grant = ctx.botWorkGrant;
       if (grant && 'scope' in grant.binding) {
         if (!grant.launch || request.clone || request.options?.kiloSessionId !== undefined)
@@ -397,6 +484,12 @@ const prepareSessionHandler = internalApiProtectedProcedure
         cloudAgentAuthority: ctx.cloudAgentAuthority,
         utsPrepareBearer,
         botWorkGrant: ctx.botWorkGrant,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
+        ...(ctx.internalServiceWorkload === undefined
+          ? {}
+          : { internalServiceWorkload: ctx.internalServiceWorkload }),
         ...(sidebarAdmission === null ? {} : { sidebarAdmission }),
       };
       const billingOrigin = {
@@ -404,17 +497,16 @@ const prepareSessionHandler = internalApiProtectedProcedure
           ? 'cloud-agent'
           : requestWithProfile.options?.createdOnPlatform,
       };
-      // Admit into the operation ledger only when the client supplied an
-      // `operationKey` AND the effective `autoInitiate` is true. Otherwise the
-      // key is ignored and the legacy split-flow behavior is preserved.
+      // Workspace continuation uses the ledger to register and clone without a turn.
+      const createImmediately = input.workspaceContinuation || input.autoInitiate === true;
       const result =
-        input.autoInitiate === true && operationKey
+        createImmediately && operationKey
           ? await createSessionWithLedger(requestWithProfile, registrationContext, {
               ...billingOrigin,
               operationKey,
               startedAt: Date.now(),
             })
-          : input.autoInitiate === true
+          : createImmediately
             ? await startNewSession(requestWithProfile, registrationContext, billingOrigin)
             : await registerNewSession(requestWithProfile, registrationContext, {
                 ...billingOrigin,
@@ -470,6 +562,14 @@ const updateSessionHandler = internalApiProtectedProcedure
       });
       logger.info('Updating session');
 
+      if (ctx.botWorkGrant === undefined) {
+        await requireCurrentSessionAccess({
+          env: ctx.env,
+          kiloUserId: ctx.userId,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedOrganizationId: expectedSessionOrganizationId(ctx),
+        });
+      }
       await authorizeBotExecution(ctx, input.cloudAgentSessionId, 'continue', undefined, true);
       const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId);
 

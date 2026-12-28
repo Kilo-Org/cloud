@@ -42,25 +42,26 @@ import { createWidget, type WidgetEnvironment } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
 
+import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
 import { withGlanceableCopy } from './layout-copy';
 import {
   buildGalleryPreviewProps,
-  type GlanceableWidgetAction,
+  buildWidgetPlaceholderProps,
   type GlanceableWidgetProps,
 } from './view-props';
 import { withWidgetLogo } from './widget-logo';
 
 export type WidgetProps = GlanceableWidgetProps;
+/**
+ * A press marker record keyed by the shared widget contract. When the press
+ * happened (ms since epoch) is stored alongside the action: the extension
+ * carries the marker across timeline rebuilds only while it is younger than the
+ * TTL, so a marker that outlives a rebuild keeps the time it was pressed with,
+ * and a fresh press always resets it.
+ */
 type WidgetPressPatch = {
-  pendingAction: GlanceableWidgetAction;
-  pendingApprovalKey?: string;
-  /**
-   * When the press happened (ms since epoch). The extension carries the marker
-   * across timeline rebuilds only while it is younger than the TTL, so the
-   * press records its own time: a marker that outlives a rebuild keeps the time
-   * it was pressed with, and a fresh press always resets it.
-   */
-  pendingActionAt: number;
+  pendingAction?: string;
+  [key: string]: string | number | undefined;
 };
 type WidgetButtonProps = Omit<ButtonProps, 'onPress'> & {
   onPress?: () => WidgetPressPatch;
@@ -85,6 +86,22 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  const pressMarker = {
+    actionKey: COPY.widgetPressActionKey ?? 'pendingAction',
+    approvalKey: COPY.widgetPressApprovalKey ?? 'pendingApprovalKey',
+    actionAtKey: COPY.widgetPressActionAtKey ?? 'pendingActionAt',
+    approve: COPY.widgetApproveAction ?? 'approve',
+    newAgent: COPY.widgetNewAgentAction ?? 'new-agent',
+  };
+  const approvePress = (approvalKey?: string | null) => ({
+    [pressMarker.actionKey]: pressMarker.approve,
+    [pressMarker.approvalKey]: approvalKey ?? undefined,
+    [pressMarker.actionAtKey]: Date.now(),
+  });
+  const createPress = () => ({
+    [pressMarker.actionKey]: pressMarker.newAgent,
+    [pressMarker.actionAtKey]: Date.now(),
+  });
   const digits = COPY.digits ?? '';
   const groupSeparator = COPY.group ?? ',';
   const count = (value: number) => {
@@ -134,13 +151,33 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const safeCount = (value: unknown): number =>
     // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process reads raw app-group JSON, not the typed props vitest renders
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
+  // layout cannot call imported helpers, so Hermes parsing semantics stay
+  // local. Backend timestamps may be PostgreSQL or date-only values.
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- the stringified 'widget' layout cannot hoist helpers to module scope
+  const parseTimestamp = (value: unknown): Date => {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process reads raw app-group JSON, not the typed props vitest renders
+    if (typeof value !== 'string' || value.length === 0) {
+      return new Date(Number.NaN);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(iso);
+  };
   // eslint-disable-next-line unicorn/consistent-function-scoping -- the stringified 'widget' layout cannot hoist helpers to module scope
   const validDate = (value: unknown): Date | null => {
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process reads raw app-group JSON, not the typed props vitest renders
-    if (typeof value !== 'string') {
-      return null;
-    }
-    const date = new Date(value);
+    const date = parseTimestamp(value);
     return Number.isFinite(date.getTime()) ? date : null;
   };
   // eslint-disable-next-line unicorn/consistent-function-scoping -- the stringified 'widget' layout cannot hoist helpers to module scope
@@ -150,7 +187,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       (row): row is Record<string, unknown> => row !== null && typeof row === 'object'
     );
   const localeModifier = environment({ key: 'locale', value: COPY.locale ?? 'en' });
-  const bodyURL = widgetURL('kiloapp:///cloud/sessions');
+  const bodyURL = widgetURL(COPY.sessionUrlPrefix ?? '');
   const genericA11y = [
     localeModifier,
     accessibilityElement('combine'),
@@ -189,7 +226,11 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const home =
     // eslint-disable-next-line anti-slop/no-runtime-typeof, typescript-eslint/no-unnecessary-condition -- the widget process reads raw app-group JSON, not the typed props vitest renders
     rawHome !== null && typeof rawHome === 'object' ? rawHome : undefined;
-  const homeStatus = safeText(home?.status);
+  // Props with no Home presentation are not proof of a sign-out: WidgetKit's
+  // placeholder, a cleared or empty timeline, and the native 401 blank all
+  // write no `home`. They draw the neutral locked state, and only the
+  // presentation's own `signed_out` asks the user to sign in.
+  const homeStatus = safeText(home?.status) ?? (home === undefined ? 'unavailable' : null);
   // The circular accessory has no room for a count line when nothing is counting.
   // A lone dash is near-invisible over a light wallpaper and says nothing, so the
   // no-count state draws the Kilo glyph over a state glyph instead — filled, so
@@ -211,7 +252,11 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   // Accessories deliberately ignore Home titles, feedback and retained work.
   const genericKind = kindOf(props.primaryKind);
   const genericCount = safeCount(props.primaryCount);
-  const genericStatus = safeText(props.statusLine) ?? COPY.signed_out ?? 'Sign in to see agents';
+  // A healthy count frame carries no status line, and an entry with no data
+  // cannot claim the user signed out: a missing line reads as the neutral,
+  // count-less state. The signed-out words come only from a `signed_out`
+  // presentation, whose writer supplies this line.
+  const genericStatus = safeText(props.statusLine) ?? COPY.privacy ?? 'Open Kilo to see agents';
   const genericLabel =
     safeText(props.primaryLabel) ?? (genericKind === null ? '' : labels[genericKind]);
   const white = foregroundStyle('#FFFFFF');
@@ -396,7 +441,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
 
   const primaryKind = home === undefined ? genericKind : kindOf(home.primaryKind);
   const primaryCount = home === undefined ? genericCount : safeCount(home.primaryCount);
-  const status = home?.status ?? (genericKind === null ? 'signed_out' : 'content');
+  const status = home?.status ?? (genericKind === null ? 'unavailable' : 'content');
   const content = status === 'content' && primaryKind !== null;
   const stale = home?.stale === true;
   const primaryLabel = primaryKind === null ? '' : labels[primaryKind];
@@ -583,11 +628,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const approveButton = (child: React.JSX.Element) => (
     <WidgetButton
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      onPress={() => ({
-        pendingAction: 'approve',
-        pendingApprovalKey: approvalKey ?? undefined,
-        pendingActionAt: Date.now(),
-      })}
+      onPress={() => approvePress(approvalKey)}
     >
       {child}
     </WidgetButton>
@@ -609,7 +650,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
     <WidgetButton
       openAppWhenRun
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.newAgent ?? 'New agent')]}
-      onPress={() => ({ pendingAction: 'new-agent', pendingActionAt: Date.now() })}
+      onPress={createPress}
     >
       {child}
     </WidgetButton>
@@ -1241,10 +1282,17 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   );
 };
 
-export const WIDGET_NAME = 'ActiveAgentsWidget';
+export const WIDGET_NAME = HOME_WIDGET_CONTRACT.widgetName;
 export const activeAgentsWidgetLayout = layout;
 const registerLayout = () =>
-  createWidget<WidgetProps>(WIDGET_NAME, withGlanceableCopy(withWidgetLogo(layout)), {});
+  createWidget<WidgetProps>(
+    WIDGET_NAME,
+    withGlanceableCopy(withWidgetLogo(layout)),
+    // WidgetKit draws these for its placeholder, an empty stored timeline and
+    // the first add before the app writes a frame; an empty object would leave
+    // the neutral state to the layout's defaults.
+    buildWidgetPlaceholderProps(key => i18n.t(key))
+  );
 export const ActiveAgentsWidget = registerLayout();
 
 /**

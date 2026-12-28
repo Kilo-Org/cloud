@@ -39,6 +39,13 @@ export type CredentialTransport =
   | 'host-proxy';
 
 /**
+ * How a provider proves that a signing request left the sandbox it names. The runtime proxy
+ * origin header exists only on providers whose egress stamps it; an AWS EC2 sandbox instead posts
+ * through the stack proxy, whose grant row is the proof.
+ */
+export type CommitSigningProof = 'runtime-proxy-origin' | 'aws-stack-proxy';
+
+/**
  * Per-provider facts that are not product features. Feature support is in
  * `SANDBOX_PROVIDER_CAPABILITIES` (worker-utils); adapter construction is in
  * `control-plane/sandbox/provider-adapters.ts`.
@@ -60,7 +67,10 @@ export type ProviderDescriptor = {
   /** The provider keeps stopped names, so each allocation pins a unique physical name. */
   uniqueAllocationName: boolean;
   credentialTransport: CredentialTransport;
-  addsRuntimeProxyOriginProof: boolean;
+  /** Absent when the provider cannot prove personal-signing egress at all. */
+  commitSigningProof: CommitSigningProof | null;
+  /** Builds and workspaces on this provider can hold contained repository authority. */
+  managedRepositories: boolean;
   /** The runtime is retired and starts no new compute. */
   retired: boolean;
 };
@@ -73,7 +83,8 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'host-proxy',
-    addsRuntimeProxyOriginProof: false,
+    commitSigningProof: 'aws-stack-proxy',
+    managedRepositories: true,
     retired: false,
   },
   cloudflare: {
@@ -85,24 +96,23 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
-    addsRuntimeProxyOriginProof: false,
+    commitSigningProof: null,
+    managedRepositories: false,
     retired: true,
   },
+  // Vercel BYOC compute is retired. Stored pins, locators and session metadata
+  // still decode; nothing starts new Vercel compute.
   vercel: {
     label: 'Vercel',
     // Vercel reserves 23456 for its runtime.
     reservedPreviewPorts: [23456],
-    // Only the bootstrap shell gets this PATH. The bootstrap starts the supervisor,
-    // and so Kilo, with `RUNTIME_PROCESS_PATH`, so the base snapshot links every
-    // base tool into /usr/local/bin.
-    launchEnv: {
-      PATH: '/usr/local/bin:/vercel/runtimes/node24/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin',
-    },
+    launchEnv: {},
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'network-policy',
-    addsRuntimeProxyOriginProof: true,
-    retired: false,
+    commitSigningProof: null,
+    managedRepositories: false,
+    retired: true,
   },
   'cloudflare-containers': {
     label: 'Cloudflare Containers',
@@ -113,11 +123,48 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
-    addsRuntimeProxyOriginProof: true,
+    commitSigningProof: 'runtime-proxy-origin',
+    managedRepositories: true,
     retired: false,
   },
 } as const satisfies Readonly<Record<AgentSandboxProvider, ProviderDescriptor>>;
 
+/** A provider whose runtime is retired: its stored state decodes, but it starts no compute. */
+export type RetiredSandboxProvider = {
+  [
+    Provider in AgentSandboxProvider
+  ]: (typeof PROVIDER_DESCRIPTORS)[Provider]['retired'] extends true ? Provider : never;
+}[AgentSandboxProvider];
+
+export function isRetiredSandboxProvider(
+  provider: AgentSandboxProvider
+): provider is RetiredSandboxProvider {
+  return PROVIDER_DESCRIPTORS[provider].retired;
+}
+
+/** A provider whose builds and workspaces can hold contained repository authority. */
+export type ManagedRepositoryProvider = {
+  [
+    Provider in AgentSandboxProvider
+  ]: (typeof PROVIDER_DESCRIPTORS)[Provider]['managedRepositories'] extends true ? Provider : never;
+}[AgentSandboxProvider];
+
+export function isManagedRepositoryProvider(
+  provider: AgentSandboxProvider
+): provider is ManagedRepositoryProvider {
+  return PROVIDER_DESCRIPTORS[provider].managedRepositories;
+}
+
+/** Derived from the provider descriptor facts so repository authority cannot drift. */
+export const MANAGED_REPOSITORY_PROVIDERS = AGENT_SANDBOX_PROVIDERS.filter(
+  isManagedRepositoryProvider
+) as unknown as readonly [ManagedRepositoryProvider, ...ManagedRepositoryProvider[]];
+
 export function providerUsesOutboundCredentialProxy(provider: AgentSandboxProvider): boolean {
   return PROVIDER_DESCRIPTORS[provider].credentialTransport === 'outbound-proxy';
+}
+
+/** Whether the runtime proxy's origin header is the provider's signing egress proof. */
+export function providerAddsRuntimeProxyOriginProof(provider: AgentSandboxProvider): boolean {
+  return PROVIDER_DESCRIPTORS[provider].commitSigningProof === 'runtime-proxy-origin';
 }

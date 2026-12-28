@@ -1,7 +1,9 @@
 import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   GITHUB_INSTALLATION_TOKEN_REJECTED,
   GITHUB_IP_ALLOW_LIST,
   githubBrokerRejectionProvenanceSchema,
+  githubRepositoryAuthorizationFailureReasonSchema,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
 import {
@@ -66,16 +68,13 @@ export const GRANT_COMPATIBILITY_REASONS = [
   'existing_grant_mismatch',
   'member_identity_mismatch',
   'backing_authorization_mismatch',
+  'workspace_scm_grant_unavailable',
 ] as const;
 
 /** GitHub authorization reasons the authorization schema already returned. */
 const GITHUB_AUTHORIZATION_REASONS = [
-  'database_not_configured',
-  'invalid_repo_format',
-  'no_installation_found',
-  'repository_not_installed',
-  'integration_mismatch',
-  'invalid_org_id',
+  ...githubRepositoryAuthorizationFailureReasonSchema.options,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   GITHUB_INSTALLATION_TOKEN_REJECTED,
   GITHUB_IP_ALLOW_LIST,
 ] as const;

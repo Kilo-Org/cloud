@@ -1,8 +1,27 @@
+import {
+  UserDeletionRequestStatus,
+  UserDeletionStepKey,
+  UserDeletionStepStatus,
+} from '@kilocode/db/schema-types';
 import { humanizeToken } from '@/lib/admin/queue-format';
+import { UserDeletionPhase } from '@/lib/user/deletion-queue/deletion-catalog';
+import {
+  deletionNotifyStepSkipped,
+  DELETION_QUEUE_TAB_VALUES,
+  type DeletionNotifyChannel,
+  type DeletionQueueTab,
+} from '@/lib/user/deletion-queue/deletion-types';
 
 export { formatTimestamp, formatAge, humanizeToken } from '@/lib/admin/queue-format';
+export {
+  deletionNotifyChannel,
+  deletionNotifyStepSkipped,
+  type DeletionNotifyChannel,
+} from '@/lib/user/deletion-queue/deletion-types';
+export { DELETION_QUEUE_TAB_VALUES };
+export type { DeletionQueueTab };
 
-const STEP_LABELS: Record<string, { label: string; description: string }> = {
+export const STEP_LABELS: Record<UserDeletionStepKey, { label: string; description: string }> = {
   kiloclaw_destroy: {
     label: 'KiloClaw',
     description: 'Destroy instances owned by this user',
@@ -31,6 +50,18 @@ const STEP_LABELS: Record<string, { label: string; description: string }> = {
     label: 'Substack',
     description: 'Remove the exact-match subscriber',
   },
+  iterable: {
+    label: 'Iterable',
+    description: 'Submit GDPR forget request (delete and suppress)',
+  },
+  api_request_logs: {
+    label: 'API request logs',
+    description: 'Delete API request log rows and stored bodies',
+  },
+  kfactory_data: {
+    label: 'KFactory',
+    description: 'Delete KFactory records and private blob objects',
+  },
   anonymize: {
     label: 'Cloud user',
     description: 'Anonymize the Cloud account',
@@ -57,8 +88,14 @@ const STEP_LABELS: Record<string, { label: string; description: string }> = {
   },
 };
 
+function lookupStepLabels(stepKey: string) {
+  return Object.hasOwn(STEP_LABELS, stepKey)
+    ? STEP_LABELS[stepKey as UserDeletionStepKey]
+    : undefined;
+}
+
 export function deletionStepLabel(stepKey: string): string {
-  return STEP_LABELS[stepKey]?.label ?? humanizeToken(stepKey);
+  return lookupStepLabels(stepKey)?.label ?? humanizeToken(stepKey);
 }
 
 export type DeletionProgressKind = 'finished' | 'stuck' | 'current' | 'idle';
@@ -67,60 +104,66 @@ export function deletionPreflightProgress(request: {
   status: string;
   preflightAttentionCode: string | null;
 }): DeletionProgressKind {
-  if (request.status === 'pending') {
+  if (request.status === UserDeletionRequestStatus.Pending) {
     return request.preflightAttentionCode ? 'stuck' : 'current';
   }
-  if (request.status === 'cancelled') return 'idle';
+  if (request.status === UserDeletionRequestStatus.Cancelled) return 'idle';
   return 'finished';
 }
 
 export function deletionStepDescription(stepKey: string): string {
-  return STEP_LABELS[stepKey]?.description ?? '';
+  return lookupStepLabels(stepKey)?.description ?? '';
 }
 
-export type DeletionNotifyChannel = 'pylon' | 'email' | 'none';
+export type DeletionProgressTask = {
+  stepKey: string;
+  phase: UserDeletionPhase;
+  status: string;
+  unlocked: boolean;
+};
 
-const USED_NOTIFY_STATUSES = new Set([
-  'succeeded',
-  'manually_verified',
-  'running',
-  'needs_attention',
-  'manual_action_required',
-  'retry_wait',
-]);
+export type DeletionProgressGroup<T extends DeletionProgressTask = DeletionProgressTask> = {
+  phase: UserDeletionPhase;
+  label: string;
+  hint: string;
+  tasks: T[];
+};
 
-export function deletionNotifyChannel(input: {
-  pylonTicket: string | null;
-  tasks: readonly { stepKey: string; status: string }[];
-}): DeletionNotifyChannel {
-  const reply = input.tasks.find(task => task.stepKey === 'pylon_reply');
-  const email = input.tasks.find(task => task.stepKey === 'completion_email');
-  if (!reply && !email) return 'none';
-  if (input.pylonTicket) return 'pylon';
-  if (email?.status === 'not_applicable' && reply) return 'pylon';
-  if (reply?.status === 'not_applicable' && email) return 'email';
-  if (reply && USED_NOTIFY_STATUSES.has(reply.status)) return 'pylon';
-  if (email && USED_NOTIFY_STATUSES.has(email.status)) return 'email';
-  return 'email';
-}
+const PROGRESS_PHASE_META: Record<UserDeletionPhase, { label: string; hint: string }> = {
+  [UserDeletionPhase.Teardown]: { label: 'Cleanup', hint: 'Can run together' },
+  [UserDeletionPhase.Anonymize]: { label: 'Cloud user', hint: 'After cleanup finishes' },
+  [UserDeletionPhase.Finalize]: {
+    label: 'Finalize',
+    hint: 'After cleanup and Cloud user',
+  },
+};
 
-export function deletionNotifyStepSkipped(
-  stepKey: string,
-  channel: DeletionNotifyChannel
-): boolean {
-  if (channel === 'pylon') return stepKey === 'completion_email';
-  if (channel === 'none' && stepKey === 'completion_email') return true;
-  return stepKey === 'pylon_reply' || stepKey === 'pylon_finalize';
+export function buildDeletionProgressGroups<T extends DeletionProgressTask>(
+  tasks: readonly T[],
+  notifyChannel: DeletionNotifyChannel
+): DeletionProgressGroup<T>[] {
+  const byPhase = new Map<UserDeletionPhase, T[]>();
+  for (const task of tasks) {
+    if (deletionNotifyStepSkipped(task.stepKey, notifyChannel)) continue;
+    const existing = byPhase.get(task.phase) ?? [];
+    existing.push(task);
+    byPhase.set(task.phase, existing);
+  }
+  return (Object.values(UserDeletionPhase) as UserDeletionPhase[]).flatMap(phase => {
+    const phaseTasks = byPhase.get(phase);
+    if (!phaseTasks?.length) return [];
+    return [{ phase, ...PROGRESS_PHASE_META[phase], tasks: phaseTasks }];
+  });
 }
 
 export function deletionStepCountLabel(stepKey: string, count: number): string {
   switch (stepKey) {
-    case 'usage_prompt_prefixes':
+    case UserDeletionStepKey.UsagePromptPrefixes:
       return `${count} scrubbed`;
-    case 'kiloclaw_destroy':
+    case UserDeletionStepKey.KiloclawDestroy:
       return `${count} destroyed`;
-    case 'customerio':
-    case 'substack':
+    case UserDeletionStepKey.Customerio:
+    case UserDeletionStepKey.Substack:
       return `${count} removed`;
     default:
       return `${count} deleted`;
@@ -169,47 +212,61 @@ export function shortId(id: string): string {
   return id.length > 8 ? `${id.slice(0, 8)}…` : id;
 }
 
+const DEFAULT_STATUS_BADGE_CLASS = 'border-border bg-secondary text-secondary-foreground';
+
+export const STATUS_BADGE_CLASSES: Record<
+  UserDeletionRequestStatus | UserDeletionStepStatus,
+  string
+> = {
+  pending: DEFAULT_STATUS_BADGE_CLASS,
+  [UserDeletionRequestStatus.InProgress]:
+    'border-status-info-border bg-status-info-surface text-status-info',
+  [UserDeletionRequestStatus.Finalizing]:
+    'border-status-info-border bg-status-info-surface text-status-info',
+  [UserDeletionRequestStatus.Completed]:
+    'border-status-success-border bg-status-success-surface text-status-success',
+  [UserDeletionRequestStatus.Cancelled]:
+    'border-status-destructive-border bg-status-destructive-surface text-status-destructive',
+  [UserDeletionStepStatus.Running]:
+    'border-status-info-border bg-status-info-surface text-status-info',
+  [UserDeletionStepStatus.RetryWait]:
+    'border-status-warning-border bg-status-warning-surface text-status-warning',
+  [UserDeletionStepStatus.NeedsAttention]:
+    'border-status-destructive-border bg-status-destructive-surface text-status-destructive',
+  [UserDeletionStepStatus.ManualActionRequired]:
+    'border-status-warning-border bg-status-warning-surface text-status-warning',
+  [UserDeletionStepStatus.Succeeded]:
+    'border-status-success-border bg-status-success-surface text-status-success',
+  [UserDeletionStepStatus.NotApplicable]:
+    'border-status-success-border bg-status-success-surface text-status-success',
+  [UserDeletionStepStatus.ManuallyVerified]:
+    'border-status-success-border bg-status-success-surface text-status-success',
+};
+
 export function statusBadgeClass(status: string): string {
-  if (status === 'needs_attention' || status === 'cancelled') {
-    return 'border-status-destructive-border bg-status-destructive-surface text-status-destructive';
-  }
-  if (status === 'manual_action_required' || status === 'retry_wait') {
-    return 'border-status-warning-border bg-status-warning-surface text-status-warning';
-  }
-  if (
-    status === 'completed' ||
-    status === 'succeeded' ||
-    status === 'not_applicable' ||
-    status === 'manually_verified'
-  ) {
-    return 'border-status-success-border bg-status-success-surface text-status-success';
-  }
-  if (status === 'in_progress' || status === 'running' || status === 'finalizing') {
-    return 'border-status-info-border bg-status-info-surface text-status-info';
-  }
-  return 'border-border bg-secondary text-secondary-foreground';
+  return Object.hasOwn(STATUS_BADGE_CLASSES, status)
+    ? STATUS_BADGE_CLASSES[status as keyof typeof STATUS_BADGE_CLASSES]
+    : DEFAULT_STATUS_BADGE_CLASS;
 }
 
-export type DeletionQueueTab =
-  | 'open'
-  | 'needs_attention'
-  | 'rate_limited'
-  | 'in_progress'
-  | 'completed'
-  | 'cancelled';
+export const DELETION_QUEUE_TAB_LABELS: Record<DeletionQueueTab, string> = {
+  open: 'Open',
+  needs_attention: 'Needs attention',
+  rate_limited: 'Rate limited',
+  in_progress: 'In progress',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
 
-export const DELETION_QUEUE_TABS: Array<{ value: DeletionQueueTab; label: string }> = [
-  { value: 'open', label: 'Open' },
-  { value: 'needs_attention', label: 'Needs attention' },
-  { value: 'rate_limited', label: 'Rate limited' },
-  { value: 'in_progress', label: 'In progress' },
-  { value: 'completed', label: 'Completed' },
-  { value: 'cancelled', label: 'Cancelled' },
-];
+export const DELETION_QUEUE_TABS: Array<{ value: DeletionQueueTab; label: string }> =
+  DELETION_QUEUE_TAB_VALUES.map(value => ({
+    value,
+    label: DELETION_QUEUE_TAB_LABELS[value],
+  }));
 
 export function parseDeletionQueueTab(value: string | null): DeletionQueueTab {
   if (value === 'manual_action') return 'needs_attention';
-  return DELETION_QUEUE_TABS.some(tab => tab.value === value)
+  return value !== null && (DELETION_QUEUE_TAB_VALUES as readonly string[]).includes(value)
     ? (value as DeletionQueueTab)
     : 'open';
 }

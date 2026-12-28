@@ -1,3 +1,4 @@
+import { parseCodeReviewAnalyticsPeriodDays } from '@kilocode/app-shared/code-review';
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams } from 'expo-router';
 import { type ReactNode } from 'react';
@@ -27,7 +28,11 @@ import { formatNumber } from '@/lib/format';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { PERSONAL_SCOPE, reviewerPlatformLabel } from '@/lib/code-reviewer-config';
+import {
+  parseReviewerScope,
+  PERSONAL_SCOPE,
+  reviewerPlatformLabel,
+} from '@/lib/code-reviewer-config';
 import { reviewerScopeTitle } from '@/lib/code-reviewer-scope-title';
 import { useReviewerScopeName } from '@/lib/hooks/use-reviewer-scope-title';
 import { classifyOrganizationScopeAccess } from '@/lib/organization-scope-access';
@@ -37,7 +42,8 @@ import { useTRPC } from '@/lib/trpc';
 import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 
 export default function CodeReviewerAnalyticsRoute() {
-  const { scope } = useLocalSearchParams<{ scope: string }>();
+  const { scope: rawScope } = useLocalSearchParams<{ scope: string }>();
+  const scope = parseReviewerScope(rawScope);
   if (!scope || scope === PERSONAL_SCOPE) {
     return <InvalidRouteState backTo={'/(app)/code-reviewer' as Href} />;
   }
@@ -125,9 +131,10 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
 
   const number = (value: number) => formatNumber(value, i18n.language);
 
-  // Cached metrics with a refresh that cannot run: the notice carries the
-  // action that refreshes them, and it stays mounted while that retry runs, so
-  // stale figures never pose as current without a way out.
+  // Cached metrics with a refresh that cannot run: the notice stays mounted
+  // while that retry runs and offers Retry only when the read is paused or the
+  // error is retryable (`isRetryableTrpcError`); terminal refetch errors omit
+  // the retry action.
   const stale = dashboard.data != null && (dashboard.isError || dashboard.fetchStatus === 'paused');
   const stalePaused = !dashboard.isError && dashboard.fetchStatus === 'paused';
 
@@ -292,8 +299,8 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
             value={String(period)}
             accessibilityLabel={t('usage.rangePicker')}
             onChange={value => {
-              const next = Number(value);
-              if (next === 7 || next === 30 || next === 90) {
+              const next = parseCodeReviewAnalyticsPeriodDays(value);
+              if (next !== undefined) {
                 setPeriod(next);
               }
             }}

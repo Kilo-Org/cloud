@@ -213,7 +213,8 @@
         "links": "Odkazy",
         "images": "Obrázky"
       }
-    }
+    },
+    "deleteTitle": "Odstrániť {{label}}?"
   },
   "language": {
     "restarting": "Aplikácia sa reštartuje na zmenu jazyka",
@@ -228,8 +229,8 @@
   },
   "login": {
     "welcome": "Vitajte",
+    "subtitle": "Prihlás sa a pokračuj do Kilo.",
     "logo": "Logo Kilo",
-    "openSignInPageInBrowser": "Otvoriť prihlasovaciu stránku v prehliadači",
     "organizationUsesSso": "Vaša organizácia používa jednotné prihlásenie.",
     "continueWithSso": "Pokračovať cez SSO",
     "useDifferentEmail": "Použiť iný e-mail",
@@ -243,11 +244,6 @@
     "codeArrivalHint": "Ak táto adresa spĺňa podmienky, kód príde do minúty.",
     "verifyCode": "Overiť kód",
     "resendCode": "Odoslať kód znova",
-    "termsPrefix": "Pokračovaním súhlasíte s našimi ",
-    "termsInSentence": "Podmienkami poskytovania služieb",
-    "terms": "Podmienkami",
-    "termsConnector": " a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Ďalšie možnosti prihlásenia",
     "passkeyCancelled": "Prihlásenie prístupovým kľúčom bolo zrušené. Skúste to znova.",
     "passkeyNotFound": "Pre toto zariadenie nie je uložený žiadny prístupový kľúč. Prihláste sa namiesto toho cez Apple, Google alebo svojím e-mailom.",
@@ -260,7 +256,8 @@
     "codeSent": "Kód odoslaný",
     "pleaseEnterEmail": "Zadajte svoju e-mailovú adresu.",
     "signInCodeField": "Prihlasovací kód",
-    "or": "alebo"
+    "or": "alebo",
+    "termsLeadIn": "Pokračovaním súhlasíte s:"
   },
   "pendingLink": {
     "description": "E-mail {{email}} už používa iný účet. Ak chcete pridať {{provider}}, prihláste sa jedným z jeho spôsobov prihlásenia.",
@@ -268,14 +265,7 @@
     "continueInBrowser": "Pokračovať v prehliadači",
     "startAgain": "Začať znova",
     "expired": "Platnosť tejto žiadosti o pridanie {{provider}} vypršala.",
-    "noMethods": "Tento účet nemá iný spôsob prihlásenia, preto nie je možné pridať {{provider}}.",
-    "linked": "{{provider}} bol pridaný do vášho účtu.",
-    "failedExpired": "{{provider}} nebol pridaný, pretože platnosť žiadosti vypršala.",
-    "failedWrongAccount": "{{provider}} nebol pridaný, pretože ste sa prihlásili do iného účtu.",
-    "failedAccountAlreadyLinked": "{{provider}} nebol pridaný, pretože je už prepojený s iným účtom.",
-    "failedProviderAlreadyLinked": "{{provider}} nebol pridaný, pretože váš účet už má iné prihlásenie cez {{provider}}.",
-    "failedLinking": "{{provider}} sa nepodarilo pridať do vášho účtu.",
-    "notAdded": "Ste prihlásený. {{provider}} nebol pridaný do vášho účtu."
+    "noMethods": "Tento účet nemá iný spôsob prihlásenia, preto nie je možné pridať {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Nákupy, doklady a pohyby kreditov",
@@ -379,13 +369,6 @@
     },
     "signInMethods": {
       "title": "Spôsoby prihlásenia",
-      "unlink": "Odpojiť",
-      "unlinkProvider": "Odpojiť {{provider}}",
-      "unlinkTitle": "Odpojiť {{provider}}?",
-      "unlinkMessage": "Cez {{provider}} sa už nebudeš môcť prihlásiť. Ostatné spôsoby zostanú nezmenené.",
-      "unlinked": "Účet {{provider}} bol odpojený",
-      "lastMethod": "Nemôžeš odpojiť svoj jediný spôsob prihlásenia. Najprv prepoj ďalší spôsob prihlásenia.",
-      "notLinked": "{{provider}} už nie je prepojený s tvojím účtom.",
       "linkAnother": "Prepojiť ďalšieho poskytovateľa",
       "linkAnotherSubtitle": "Otvorí stránku prepojených účtov na kilo.ai",
       "emptyTitle": "Žiadne spôsoby prihlásenia",
@@ -433,7 +416,6 @@
       "testIncomplete": "Poskytovateľ ukončil test skôr, než sa dokončil. Skús to znova.",
       "testUnsupportedProvider": "Tento poskytovateľ už nie je podporovaný. Odstráň kľúč.",
       "testUnreadableKey": "Uložený kľúč sa nepodarilo prečítať. Skús to znova neskôr.",
-      "testDeprecatedProvider": "Tento poskytovateľ je zastaraný, preto jeho kľúč nemožno otestovať.",
       "keyManagedByCodingPlan": "Kľúč tohto poskytovateľa spravuje plán pre kódovanie a tento kľúč je iba na čítanie. Ak chceš pridať vlastný kľúč, zruš plán pre kódovanie.",
       "providerUnavailable": "Tento poskytovateľ zatiaľ nie je dostupný, takže preňho nemôžeš pridať kľúč.",
       "testFailed": "Test kľúča zlyhal. Skús to znova.",
@@ -450,7 +432,6 @@
       "privateKeyBlockRequired": "Vlož celý blok kľúča, od riadku BEGIN po riadok END.",
       "privateKeyEncrypted": "Tento blok kľúča je chránený prístupovou frázou. Vlož kľúč účtu služby, ktorý nemá prístupovú frázu.",
       "names": {
-        "codestral": "Iba staršie Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prihlásiť sa cez ChatGPT)",
         "xiaomi": "Xiaomi (platba podľa spotreby)",
@@ -462,7 +443,17 @@
       "mappingGatewayModel": "Slug modelu brány",
       "mappingCustomModel": "Názov nasadenia",
       "addMapping": "Pridať mapovanie",
-      "removeMapping": "Odstrániť mapovanie {{number}}"
+      "removeMapping": "Odstrániť mapovanie {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Záložne použiť kredity Kilo",
+        "descriptionEnabled": "Požiadavky, ktoré kľúče BYOK organizácie, pripojenia ChatGPT členov alebo prepojenie Claude nedokážu obslúžiť (limit rýchlosti, vyčerpaná kvóta alebo zlyhanie), pokračujú u vlastných poskytovateľov Kilo a účtujú sa na kredity Kilo organizácie.",
+        "descriptionDisabled": "Požiadavky, ktoré kľúče BYOK organizácie, pripojenia ChatGPT členov alebo prepojenie Claude nedokážu obslúžiť (limit rýchlosti, vyčerpaná kvóta alebo zlyhanie), namiesto toho zlyhajú s chybou. Kredity Kilo organizácie sa na ne nikdy nepoužijú.",
+        "scopeNote": "Požiadavky na modely bez trasy BYOK alebo s odpojenými či úplne vypnutými kľúčmi a prepojeniami vždy používajú kredity Kilo. Automatické modely vždy prejdú na kredity Kilo.",
+        "readOnly": "Toto nastavenie môžu zmeniť iba vlastníci a správcovia organizácie.",
+        "loadFailed": "Toto nastavenie sa nepodarilo načítať.",
+        "personalDescriptionEnabled": "Požiadavky, ktoré tvoje kľúče BYOK, pripojenie ChatGPT alebo prepojenie Claude nedokážu obslúžiť (prekročený limit, vyčerpaná kvóta alebo zlyhanie), budú pokračovať cez vlastných poskytovateľov Kilo a účtujú sa z tvojich kreditov Kilo.",
+        "personalDescriptionDisabled": "Požiadavky, ktoré tvoje kľúče BYOK, pripojenie ChatGPT alebo prepojenie Claude nedokážu obslúžiť (prekročený limit, vyčerpaná kvóta alebo zlyhanie), zlyhajú s chybou. Tvoje kredity Kilo sa na ne nikdy nepoužijú."
+      }
     },
     "dataExport": {
       "title": "Tvoje údaje",
@@ -565,6 +556,10 @@
       "chat": "čet",
       "notifications": "upozornenia",
       "integrations": "integrácie"
+    },
+    "personalAccessTokens": {
+      "title": "Osobné prístupové tokeny",
+      "rowSubtitle": "Otvorí stránku osobných prístupových tokenov na kilo.ai"
     }
   },
   "preferences": {
@@ -1289,6 +1284,7 @@
       "replied": "Odpoveď odoslaná",
       "empty": "Napíšte odpoveď a potom ju odošlite.",
       "failed": "Odpovedať sa nepodarilo. Ťuknutím to skúste znova.",
+      "locked": "Otvor Kilo na odomknutie a odpoveď.",
       "unavailable": "Táto žiadosť už nečaká."
     }
   },
@@ -2479,9 +2475,6 @@
       "saveAsProfile": "Uložiť ako profil",
       "saveProfileDescription": "Uložte aktuálne premenné prostredia a príkazy nastavenia ako opätovne použiteľný profil.",
       "profileSaved": "Profil {{name}} bol uložený",
-      "organizationProfiles": "Profily organizácií",
-      "personalProfiles": "Osobné profily",
-      "yourProfiles": "Vaše profily",
       "nameTooLong": "Názov profilu je príliš dlhý",
       "descriptionTooLong": "Popis je príliš dlhý",
       "secretsEncrypted": "Tajomstvá sú pred uložením zašifrované.",
@@ -3164,7 +3157,12 @@
       "discardReviewTitle": "Zahodiť túto revíziu?",
       "discardReviewMessage": "Vaše komentáre sa stratia.",
       "readOnlyReason": "Táto relácia nemá Cloud Agent, preto sú komentáre k revízii vypnuté.",
-      "noAgentModelReason": "Táto relácia nemá agenta ani model, ktorý by revíziu prijal."
+      "noAgentModelReason": "Táto relácia nemá agenta ani model, ktorý by revíziu prijal.",
+      "commentVerifying": "Overuje sa tento komentár voči najnovšiemu diffu…",
+      "commentUnapplied": "Tento komentár už nezodpovedá najnovšiemu diffu. Pred odoslaním ho odstráň alebo aktualizuj.",
+      "commentUnverified": "Tento komentár sa nepodarilo overiť voči najnovšiemu diffu.",
+      "commentsNotApplied": "Pred odoslaním odstráň alebo aktualizuj komentáre, ktoré už nezodpovedajú najnovšiemu diffu.",
+      "commentsUnverified": "Všetky komentáre sa nepodarilo overiť voči najnovšiemu diffu. Pred odoslaním to skús znova."
     },
     "autoApprove": {
       "title": "Automatické schvaľovanie",
@@ -3212,6 +3210,9 @@
       "condensedLabel_other": "{{itemCount}} položiek; {{last}}",
       "condensedLabel_few": "{{itemCount}} položky; {{last}}",
       "condensedLabel_many": "{{itemCount}} položiek; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Výsledok bol skrátený."
     }
   },
   "bootstrap": {
@@ -3431,7 +3432,8 @@
     "couldNotConnectToPlay": "Nepodarilo sa pripojiť k Google Play. Skontrolujte pripojenie a skúste to znova.",
     "productsUnavailablePlay": "Produkty Google Play nie sú k dispozícii",
     "purchaseDifferentAccountPlay": "Tento nákup v Google Play nie je prepojený s vaším účtom Kilo. Prihláste sa do účtu Google použitého na nákup a skúste to znova.",
-    "purchaseMissingPurchaseToken": "Nákup v Google Play neobsahoval token nákupu."
+    "purchaseMissingPurchaseToken": "Nákup v Google Play neobsahoval token nákupu.",
+    "shareReferral": "Zdieľať odporúčanie"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3463,11 +3465,9 @@
     "aiProvidersTitle": "Poskytovatelia modelov AI",
     "gatewayTitle": "Kilo Gateway (naša serverová časť)",
     "crashReportingTitle": "Hlásenie pádov",
-    "crashReportingNote": "Hlásenia o pádoch obsahujú snímky obrazovky len pri zapnutom voliteľnom zdieľaní (pozri nižšie). Hierarchiu prvkov na obrazovke nikdy nezaznamenávame.",
+    "crashReportingNote": "Hlásenia o pádoch nikdy neobsahujú snímky obrazovky ani hierarchiu prvkov na obrazovke.",
     "productAnalyticsTitle": "Analytika používania",
     "productAnalyticsNote": "Obsah zadaní ani konverzácií sa nikdy neposiela do analytiky používania.",
-    "errorScreenshotsTitle": "Snímky obrazovky pri chybách a záznamy relácií",
-    "errorScreenshotsNote": "Pred odoslaním sa text a obrázky zakryjú priamo v tvojom zariadení.",
     "installAttributionTitle": "Zisťovanie zdroja inštalácie",
     "voiceTranscriptionTitle": "Prepis reči",
     "retentionPrefix": "Lehoty uchovávania údajov, svoje práva a kontaktné údaje nájdeš v texte",
@@ -3505,12 +3505,6 @@
     "productAnalyticsWhat": "Udalosti v aplikácii (spustenia, zobrazené obrazovky, používanie funkcií), typ zariadenia a verzia aplikácie.",
     "productAnalyticsWhy": "Merať výkon aplikácie a pochopiť, ako sa funkcie používajú.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Snímky obrazovky pri chybách a záznamy malej vzorky relácií so zakrytým obsahom.",
-    "errorScreenshotsWhy": "Zistiť, čo aplikácia zobrazovala pri chybe.",
-    "performanceProfilingTitle": "Profilovanie výkonu",
-    "performanceProfilingWhat": "Profily CPU z malej vzorky relácií, vrátane názvov funkcií a zásobníkov volaní.",
-    "performanceProfilingWhy": "Nájsť a opraviť kód, ktorý spomaľuje aplikáciu.",
-    "performanceProfilingNote": "Profily zachytávajú názvy funkcií a zásobníky volaní, nikdy obsah tvojich zadaní ani konverzácií.",
     "installAttributionWhat": "Zdroj inštalácie a identifikátory kampaní.",
     "installAttributionWhy": "Pochopiť, ktoré kanály privádzajú nových používateľov.",
     "installAttributionWho": "AppsFlyer.",
@@ -3682,7 +3676,7 @@
         "dataCollection": {
           "allowed": "Povolené",
           "denied": "Zamietnuté",
-          "followSetting": "Podľa nastavenia rozšírenia"
+          "followSetting": "Predvolené pre Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3815,7 +3809,8 @@
       "alreadyMember": "Táto osoba je už členom tejto organizácie.",
       "seatsFull": "Všetky miesta sú obsadené ({{used}}/{{total}}). Pred pozvaním ďalších členov požiadaj vlastníka organizácie o pridanie miest.",
       "seatsFullCanInviteBilling": "Všetky miesta sú obsadené ({{used}}/{{total}}). Stále môžeš pozvať správcov fakturácie, ktorí nezaberajú žiadne miesto.",
-      "noSeatsAvailable": "Všetky miesta sú obsadené. Pred pozvaním ďalších členov požiadaj vlastníka organizácie o pridanie miest."
+      "noSeatsAvailable": "Všetky miesta sú obsadené. Pred pozvaním ďalších členov požiadaj vlastníka organizácie o pridanie miest.",
+      "oneTimeLinkNote": "Zdieľaj alebo skopíruj tento odkaz na pozvánku pred zavretím."
     },
     "invoices": {
       "downloadA11y": "Stiahnuť faktúru {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3891,7 +3886,8 @@
       "ownerAuthority": "Iba vlastník organizácie môže spravovať vlastníkov.",
       "ownRoleChange": "Nemôžete si zmeniť vlastnú rolu.",
       "inviteExpired": "Tejto pozvánke vypršila platnosť.",
-      "inviteAccepted": "Táto pozvánka už bola prijatá."
+      "inviteAccepted": "Táto pozvánka už bola prijatá.",
+      "childTeamsSummary": "Podriadené tímy: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Nastavenia organizácie na webe",
@@ -4010,10 +4006,19 @@
       "retryHint": "Znova skúša načítať stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} platené miesta",
       "paidSeat_many": "{{displayCount}} plateného miesta"
+    },
+    "memberChildOrgs": {
+      "description": "Priraďte tohto nadradeného člena k podriadeným tímom.",
+      "emptyDescription": "Táto organizácia zatiaľ nemá žiadne podriadené tímy.",
+      "emptyTitle": "Žiadne podriadené tímy",
+      "permissionDenied": "Podriadené tímy môže spravovať iba vlastník, správca alebo správca fakturácie organizácie.",
+      "roleInChildTeam": "{{role}} v podriadenom tíme",
+      "title": "Podriadené tímy"
     }
   },
   "authErrors": {
     "differentOauth": "Účet s touto e-mailovou adresou už existuje a používa iný spôsob prihlásenia. Skús iný spôsob alebo použi „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Ak chceš dokončiť prenos účtu, prihlás sa e-mailom alebo v prehliadači a potvrď e-mailovú adresu účtu.",
     "ssoError": "Tvoja organizácia vyžaduje SSO. Použi „$t(login.moreSignInOptions)“.",
     "blocked": "Tento účet bol zablokovaný. Kontaktuj podporu.",
     "signupRateLimited": "Príliš veľa pokusov. Skús to neskôr.",
@@ -4033,7 +4038,10 @@
     "retryableAdmission": "Toto zariadenie sa nepodarilo overiť. Skús to znova.",
     "couldNotOpenBrowser": "Prehliadač sa nepodarilo otvoriť. Skús to znova.",
     "signInTimedOut": "Čas na prihlásenie vypršal. Skús to znova.",
-    "tooManySignInAttempts": "Príliš veľa pokusov o prihlásenie. Chvíľu počkaj a skús to znova."
+    "tooManySignInAttempts": "Príliš veľa pokusov o prihlásenie. Chvíľu počkaj a skús to znova.",
+    "emailLinkSent": "Poslali sme ti odkaz na prihlásenie na tvoj e-mail. Otvor ho a prihlás sa, alebo použi „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Prihlasovacie kódy sú pre tento e-mail dočasne nedostupné. Použi odkaz na prihlásenie v schránke alebo „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Príliš veľa aktívnych prihlásení. Odhlás sa zo zariadenia na app.kilo.ai/account/sessions a skús to znova približne o 20 minút."
   },
   "models": {
     "auto": {
@@ -5162,7 +5170,74 @@
     "historyPartialNotice": "Využitie pred {{date}} zatiaľ nie je k dispozícii, preto môžu byť tieto súčty neúplné.",
     "historyNotBuiltNotice": "História využitia zatiaľ nie je k dispozícii.",
     "viewDetails": "Zobraziť podrobnosti o využití",
-    "orgSelfEntryTitle": "Vaše využitie"
+    "orgSelfEntryTitle": "Vaše využitie",
+    "viewPicker": "Pohľad na využitie",
+    "compute": {
+      "title": "Poplatky za výpočet",
+      "groupPicker": "Zoskupiť poplatky za výpočet",
+      "byDay": "Po dňoch",
+      "bySession": "Po reláciách",
+      "payerPersonal": "Osobný účet",
+      "payerNotice": "Platí: {{payer}}. Poplatky za model sú uvedené samostatne. Dátumy sú v UTC.",
+      "emptyTitle": "V tomto období nie sú žiadne poplatky za výpočet.",
+      "truncated": "K dispozícii je viac poplatkov. Ak ich chcete zobraziť, zvoľte kratšie časové obdobie.",
+      "sharedSession": "Zdieľaný alebo nepriradený výpočet",
+      "unassignedMember": "Nepriradený",
+      "page": "Strana {{page}} · až 100 riadkov",
+      "previous": "Predchádzajúca",
+      "next": "Ďalšia",
+      "selectOneOrg": "Vyberte jednu organizáciu a zobrazte jej poplatky za výpočet."
+    },
+    "filters": {
+      "title": "Filtrovať využitie",
+      "open": "Pridať filter",
+      "dimensionPicker": "Rozmer filtra",
+      "directionPicker": "Smer filtra",
+      "exclude": "Vylúčiť",
+      "searchPlaceholder": "Hľadať hodnoty",
+      "emptyTitle": "Žiadne zodpovedajúce hodnoty",
+      "emptyDescription": "Skúste iné vyhľadávanie alebo rozmer.",
+      "activeFilters": "Aktívne filtre",
+      "removeFilter": "Odstrániť filter {{filter}}",
+      "chipInclude": "Zahrnúť {{dimension}}: {{value}}",
+      "chipExclude": "Vylúčiť {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcia"
+      }
+    },
+    "breakdown": {
+      "title": "Podrobný prehľad",
+      "entrySubtitle": "Zoraďovateľná tabuľka využitia s exportom do CSV",
+      "groupBy": "Zoskupiť podľa",
+      "groupByNone": "Bez zoskupenia",
+      "tableTitle": "Riadky využitia",
+      "exportSuccess": "CSV bolo exportované",
+      "exportFailed": "Nepodarilo sa exportovať CSV. Skúste to znova.",
+      "exportUnavailable": "Zdieľanie nie je na tomto zariadení dostupné.",
+      "exportA11y": "Exportovať tabuľku využitia ako CSV",
+      "sortBy": "Zoradiť podľa {{column}}",
+      "sortAscending": "Zoradiť podľa {{column}}, vzostupne",
+      "sortDescending": "Zoradiť podľa {{column}}, zostupne",
+      "columnDate": "Dátum",
+      "columnHour": "Hodina",
+      "columnWeek": "Týždeň",
+      "columnMonth": "Mesiac",
+      "csvCost": "Náklady (USD)",
+      "rowSummary": "{{requests}} požiadaviek · {{tokens}}",
+      "emptyTitle": "Žiadne údaje o využití"
+    },
+    "scope": {
+      "title": "Rozsah",
+      "allUsage": "Celkové využitie",
+      "myUsage": "Moje využitie",
+      "allOrganizations": "Všetky organizácie",
+      "myUsageNotice": "Zobrazujete Moje využitie v organizácii {{organization}}.",
+      "thisOrganization": "táto organizácia",
+      "viewOrgWide": "Zobraziť využitie celej organizácie"
+    },
+    "topProjects": "Najpoužívanejšie projekty",
+    "topUsers": "Najaktívnejší používatelia",
+    "unattributed": "Nepriradené"
   },
   "integrations": {
     "title": "Integrácie",
@@ -5200,7 +5275,9 @@
       "largeSandbox": "Veľký sandbox",
       "earlierActivity": "Staršia aktivita",
       "now": "teraz",
-      "loadFailed": "Poplatky za Compute sa nepodarilo načítať."
+      "loadFailed": "Poplatky za Compute sa nepodarilo načítať.",
+      "noCharge": "Bez poplatku",
+      "additionalUncharged": "Dodatočný výpočet prebehol bez poplatku."
     },
     "preview": {
       "title": "Otvoriť náhľad",
@@ -5346,137 +5423,41 @@
     "statusFailed": "Nepodarilo sa uložiť.",
     "inputTitle": "Vstupné ochranné mechanizmy",
     "inputDescription": "Skenuje každý vstup pomocou Enkrypt AI vrátane výsledkov nástrojov. Keď je Enkrypt nedostupný, požiadavky sa odosielajú bez skenovania namiesto toho, aby boli odmietnuté.",
-    "outputTitle": "Výstupné ochranné mechanizmy",
-    "outputDescription": "Skenuje odpovede pomocou Enkrypt AI predtým, než ich členovia dostanú. Predvolene vypnuté, kým ich nezapnete.",
     "detectorsHint": "Blokovanie odmietne označenú požiadavku. Voľba Iba zaznamenať ju len zaznamená bez zdržania požiadavky.",
-    "detectorsHintOutput": "Blokovanie spôsobí zlyhanie označenej odpovede. Voľba Iba zaznamenať ju len zaznamená bez zdržania odpovede.",
+    "blockingDelayNotice": "Enkrypt má obmedzenú rýchlosť a kapacitu, takže skenovanie s blokovaním môže zdržať veľké požiadavky alebo požiadavky odoslané v čase vysokého vyťaženia.",
     "choiceLog": "Iba zaznamenať",
     "applyTo": "Použiť na",
     "applyToAllMembers": "Všetci členovia",
-    "applyKiloDefault": "Použiť predvolené nastavenia Kilo",
-    "applyKiloDefaultEnglishNote": "Text predvolených zásad Kilo je v angličtine, pretože Kilo Gateway ich uplatňuje presne tak, ako sú napísané.",
-    "applyKiloDefaultReplaceMessage": "Predvolené zásady Kilo sú napísané v angličtine a nahradia to, čo ste nastavili v časti Porušenie zásad. Text, ktorý ste zadali do poľa textu zásad, sa nedá obnoviť.",
     "invalidSavedTitle": "Uložené nastavenia vstupných detektorov sa nedajú prečítať",
-    "invalidSavedBody": "Požiadavky sú blokované, kým sa vstupné detektory znova neuložia. Nižšie uvedené detektory vychádzajú z predvolených nastavení Kilo.",
-    "invalidSavedOutputTitle": "Uložené nastavenia výstupných detektorov sa nedajú prečítať",
-    "invalidSavedOutputBody": "Odpovede sa zadržiavajú, kým sa výstupné detektory znova neuložia. Nižšie vyberte výstupné detektory.",
-    "blockingOutputNote": "Blokujúci výstupný detektor zadrží odpoveď, kým ju Enkrypt celú neskontroluje. Ak sa chcete vyhnúť zdržaniu, použite Iba zaznamenať.",
+    "invalidSavedBody": "Požiadavky sú blokované, kým sa vstupné detektory znova neuložia.",
     "inputDetectorRequired": "Zapnite aspoň jeden vstupný detektor.",
-    "outputDetectorRequired": "Zapnite aspoň jeden výstupný detektor.",
-    "rulesTooMany": "Pridajte najviac {{max}} pravidiel.",
-    "ruleIdRequired": "Zadajte ID pravidla.",
-    "ruleIdInvalid": "ID pravidla môže obsahovať iba písmená, čísla, bodky, pomlčky a podčiarkniky.",
-    "ruleTextRequired": "Opíšte, čo pravidlo zakazuje alebo vyžaduje.",
-    "keywordTooLong": "Každé kľúčové slovo môže mať najviac {{max}} znakov.",
-    "topicTooLong": "Každá téma môže mať najviac {{max}} znakov.",
-    "keywordsTooMany": "Pridajte najviac {{max}} kľúčových slov.",
-    "topicsTooMany": "Pridajte najviac {{max}} tém.",
     "piiEntityRequired": "Vyberte aspoň jeden typ údajov na detekciu.",
-    "keywordRequired": "Pridajte aspoň jedno kľúčové slovo.",
-    "topicRequired": "Pridajte aspoň jednu tému.",
-    "policyTextRequired": "Zadajte text zásad.",
-    "ruleRequired": "Pridajte aspoň jedno pravidlo.",
-    "ruleIdDuplicate": "Každé pravidlo musí mať vlastné ID pravidla.",
     "piiEntities": "Údaje na detekciu",
-    "keywordsLabel": "Kľúčové slová",
-    "keywordsHint": "Jedno kľúčové slovo na riadok.",
-    "topicsHint": "Jedna téma na riadok.",
-    "policyFormat": "Formát zásad",
-    "policyFormatRules": "Štruktúrované pravidlá",
-    "policyFormatRulesDescription": "Jedno pravidlo na požiadavku s kategóriou a závažnosťou. Odporúčané.",
-    "policyFormatText": "Text zásad",
-    "policyFormatTextDescription": "Vložte existujúce zásady ako obyčajný text.",
-    "rulesEmpty": "Zatiaľ žiadne pravidlá. Každé pravidlo opisuje jednu vec, ktorú vstupy nesmú obsahovať ani sa na ňu pýtať.",
-    "addRule": "Pridať pravidlo",
-    "ruleNumber": "Pravidlo {{number}}",
-    "ruleRemove": "Odstrániť pravidlo {{number}}",
-    "ruleIdLabel": "ID pravidla",
-    "ruleNameLabel": "Názov (voliteľné)",
-    "ruleTextLabel": "Pravidlo",
-    "ruleRiskCategory": "Kategória rizika",
-    "ruleApplicability": "Rozsah",
-    "ruleFrameworks": "Rámce",
     "detector": {
       "promptInjection": {
         "label": "Injekcia pokynov",
         "description": "Detekuje pokusy prepísať pokyny alebo obísť bezpečnostné obmedzenia modelu."
       },
-      "policyViolation": {
-        "label": "Porušenie zásad",
-        "description": "Označuje vstupy, ktoré porušujú zásady vašej organizácie, zapísané ako text alebo pravidlá.",
-        "descriptionOutput": "Označuje odpovede, ktoré porušujú zásady vašej organizácie, zapísané ako text alebo pravidlá."
-      },
       "pii": {
         "label": "PII a tajomstvá",
-        "description": "Detekuje osobné údaje, prihlasovacie údaje, IP adresy a URL adresy."
-      },
-      "keywords": {
-        "label": "Zakázané kľúčové slová",
-        "descriptionOutput": "Detekuje odpovede, ktoré obsahujú akékoľvek kľúčové slovo, ktoré uvediete."
-      },
-      "topics": {
-        "label": "Témy",
-        "descriptionOutput": "Označuje odpovede na akúkoľvek tému, ktorú uvediete."
-      },
-      "toxicity": {
-        "label": "Toxicita",
-        "description": "Detekuje toxický, urážlivý, vyhrážajúci sa alebo nenávistný jazyk."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detekuje sexuálny alebo iný obsah nevhodný pre prácu."
-      },
-      "bias": {
-        "label": "Predpojatosť",
-        "description": "Detekuje predpojatý alebo diskriminačný jazyk."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API kľúče",
+      "contactInformation": "Kontaktné údaje",
       "personalData": {
         "label": "Osobné údaje",
         "description": "Mená, e-mailové adresy, telefónne čísla."
       },
       "secrets": {
         "label": "Tajomstvá",
-        "description": "API kľúče, tokeny, heslá."
-      },
-      "ipAddress": {
-        "label": "IP adresy",
-        "description": "Adresy IPv4 a IPv6."
-      },
-      "url": {
-        "label": "URL adresy",
-        "description": "Webové adresy."
+        "description": "API kľúče, tokeny."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bezpečnosť a podvody",
-      "safetyHarm": "Bezpečnosť a ujmy",
-      "privacyDataProtection": "Súkromie a ochrana údajov",
-      "brandReputationTrust": "Značka a reputácia",
-      "biasFairnessEthical": "Predpojatosť a spravodlivosť",
-      "legalIpLiability": "Právna zodpovednosť a zodpovednosť za duševné vlastníctvo",
-      "productMisuse": "Zneužitie produktu",
-      "performanceQuality": "Výkon a kvalita"
-    },
-    "applicability": {
-      "user": "Vstup používateľa",
-      "userAssistant": "Vstup používateľa a odpovede"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EÚ o AI",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Podniková funkcia",
-    "enterpriseOnly": "Poskytovatelia a modely sú dostupné v pláne Enterprise.",
     "readOnly": "Tieto nastavenia môžu meniť iba vlastníci organizácie a správcovia.",
     "loadError": "Poskytovateľov a modely nebolo možné načítať",
     "tabModels": "Modely",
@@ -5510,7 +5491,15 @@
       "eu": "Európska únia",
       "au": "Austrália",
       "jp": "Japonsko"
-    }
+    },
+    "autoRouting": "Automatické smerovanie",
+    "autoRoutingDescription": "Vyberte, ako Kilo vyberá modely pre Efficient a Frontier, a spravujte vlastné smerovače pre túto organizáciu.",
+    "autoRoutingReadOnly": "Nastavenia automatického smerovania môžu meniť iba vlastníci organizácie, správcovia a správcovia fakturácie. Tu si ich môžete zobraziť.",
+    "autoRoutingModeTitle": "Režim smerovania platformy",
+    "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
+    "customRoutersTitle": "Vlastné smerovače",
+    "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
+    "openAutoRouting": "Otvoriť Automatické smerovanie"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",
@@ -5525,5 +5514,397 @@
       "notifications": "upozornenia|oznámenia",
       "privacy": "analytika|sledovanie"
     }
+  },
+  "codingPlans": {
+    "title": "Plány kódovania",
+    "profileSubtitle": "Zobraziť vaše predplatné plánov kódovania",
+    "intro": "Plány poskytovateľov platené kreditmi Kilo Credits.",
+    "emptyTitle": "Žiadne plány kódovania",
+    "emptyDescription": "Plány kódovania, ktoré si predplatíte, sa zobrazia tu.",
+    "sectionLive": "Aktívne plány",
+    "sectionEnded": "Ukončené plány",
+    "statusCanceled": "Zrušené",
+    "priceMonthly": "{{amount}} mesačne",
+    "priceForDays": "{{amount}} každých {{days}} dní",
+    "billingDateEndedAt": "Skončilo dňa",
+    "billingDateGraceExpires": "Ochranná lehota vyprší",
+    "billingDateAccessEnds": "Prístup skončí",
+    "billingDateRenewsAt": "Obnoví sa dňa",
+    "attentionPastDue": "Pred {{date}} je potrebné obnoviť platbu.",
+    "attentionPendingCancellation": "Prístup zostáva aktívny do {{date}}.",
+    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Pripojte sa k svojim serverom.",
+    "storage": {
+      "lockedTitle": "Odomknite na používanie SSH",
+      "lockedMessage": "Odomknite zariadenie a skúste to znova.",
+      "unavailableTitle": "Úložisko nie je dostupné",
+      "unavailableMessage": "Úložisko aplikácie v zariadení sa nepodarilo otvoriť. Reštartujte Kilo a skúste to znova."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Možnosti SSH",
+      "emptyTitle": "Zatiaľ žiadni hostitelia",
+      "emptyDescription": "Uložení hostitelia otvoria terminál na vašom serveri.",
+      "addHost": "Pridať hostiteľa",
+      "importConfig": "Importovať z konfigurácie SSH",
+      "rowActions": "{{label}}, {{target}}. Otvorí terminál; dlhým stlačením upravíte alebo odstránite.",
+      "viaJump": "cez {{label}}",
+      "deleteMessage": "Jeho nastavenie a presmerovania portov sa odstránia spolu s ním. Toto sa nedá vrátiť.",
+      "deleteFailed": "Hostiteľa sa nepodarilo odstrániť."
+    },
+    "editor": {
+      "newTitle": "Nový hostiteľ",
+      "editTitle": "Upraviť hostiteľa",
+      "label": "Označenie",
+      "labelPlaceholder": "Domovský server",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Používateľské meno",
+      "password": "Heslo",
+      "key": "SSH kľúč",
+      "interactive": "Interaktívne",
+      "passwordPlaceholder": "Zadá sa pri pripájaní, ak nie je uložené",
+      "savePassword": "Uložiť heslo",
+      "savePasswordHint": "Ukladá sa v šifrovanom úložisku na tomto zariadení.",
+      "chooseKey": "Vybrať kľúč",
+      "privateKey": "Súkromný kľúč",
+      "noKeys": "Zatiaľ žiadne kľúče",
+      "jumpHost": "Prestupný hostiteľ",
+      "directConnection": "Priame pripojenie",
+      "tmuxAttach": "Pripojiť tmux",
+      "tmuxSession": "Názov relácie tmux",
+      "saved": "Hostiteľ uložený.",
+      "saveFailed": "Hostiteľa sa nepodarilo uložiť.",
+      "fieldRequired": "Toto pole je povinné"
+    },
+    "errors": {
+      "outputLimit": "Príkaz vytvoril viac výstupu, než aplikácia dokáže uchovať v pamäti. Presmerujte výstup do súboru alebo obmedzte rozsah príkazu",
+      "bindTaken": "Táto adresa je už presmerovaná iným presmerovaním na tomto hostiteľovi.",
+      "invalidPort": "Použite port od 1 do 65535",
+      "invalidCharacters": "Toto pole obsahuje znaky, ktoré sa nedajú použiť.",
+      "jumpCycle": "Tento hostiteľ už prechádza cez tohto."
+    },
+    "import": {
+      "title": "Importovať konfiguráciu SSH",
+      "description": "Vložte konfiguráciu SSH alebo vyberte súbor.",
+      "sourceLabel": "Konfigurácia SSH",
+      "chooseFile": "Vybrať súbor",
+      "preview": "Náhľad",
+      "apply": "Importovať hostiteľov",
+      "imported": "Hostitelia boli importovaní.",
+      "importFailed": "Nič sa neimportovalo.",
+      "nothingDescription": "Táto konfigurácia neobsahuje žiadneho hostiteľa, ktorého by táto aplikácia mohla importovať.",
+      "notImported": "Neimportované",
+      "needsKey": "Vyžaduje kľúč",
+      "warnNeedsKey": "Jeho súbor s kľúčom sa nedá importovať. Vyberte kľúč v editore.",
+      "warnJumpMissing": "{{target}} nie je v importe, takže sa tento hostiteľ pripája priamo.",
+      "warnJumpMultiHop": "Importuje sa iba prvý prestupný hostiteľ.",
+      "warnJumpCycle": "{{target}} prechádza späť cez tohto hostiteľa, preto bol jeho prestup vynechaný.",
+      "warnForward": "Riadok presmerovania v tomto hostiteľovi sa nepodarilo prečítať.",
+      "skippedNoUsername": "{{alias}} nemá riadok User.",
+      "skippedInvalidPort": "{{alias}} má port, ktorý nie je číslo od 1 do 65535.",
+      "unreadableFile": "Tento súbor sa nepodarilo prečítať."
+    },
+    "knownHosts": {
+      "title": "Známi hostitelia",
+      "emptyTitle": "Zatiaľ žiadni dôveryhodní hostitelia",
+      "emptyDescription": "Kľúč hostiteľa sa považuje za dôveryhodný pri prvom pripojení k nemu.",
+      "deleteTitle": "Zabudnúť {{pattern}}?",
+      "deleteMessage": "Pri ďalšom pripojení sa znova zobrazí výzva na dôveru v jeho kľúč.",
+      "deleteFailed": "Kľúč hostiteľa sa nepodarilo odstrániť.",
+      "deleteLabel": "Zabudnúť {{pattern}}",
+      "firstTrustedOn": "Dôveryhodný od {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Odomknite na použitie SSH kľúča",
+      "connectingStage": "Pripája sa k {{target}}…",
+      "reconnectingStage": "Pripája sa znova k {{target}}, pokus {{attempt}}…",
+      "reconnectingTitle": "Pripája sa znova, pokus {{attempt}}",
+      "retryNow": "Skúsiť teraz",
+      "backToHosts": "Späť k hostiteľom",
+      "closedTitle": "Relácia ukončená",
+      "closedDescription": "Tento shell už nie je otvorený. Spustite nový zo zoznamu hostiteľov.",
+      "disconnect": "Odpojiť",
+      "switcherTitle": "Relácie",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Vložiť",
+      "hideKeyboard": "Skryť klávesnicu",
+      "pasteTitle": "Vložiť niekoľko riadkov?",
+      "pasteMultiLine": "Tento text obsahuje niekoľko riadkov a odošle sa ako jeden príkaz.",
+      "hostKeyTitle": "Neznámy kľúč hostiteľa",
+      "hostKeyBody": "Prvé pripojenie k {{pattern}}. Porovnajte tento odtlačok s odtlačkom, ktorý hlási váš server, skôr než mu budete dôverovať.",
+      "hostKeyChangedTitle": "Kľúč hostiteľa sa zmenil",
+      "hostKeyChangedBody": "{{pattern}} ponúkol iný kľúč {{algorithm}}, než akému toto zariadenie dôveruje. Server mohol byť preinštalovaný alebo niečo môže odpočúvať spojenie.",
+      "hostKeyTrusted": "Dôveryhodný",
+      "hostKeyOffered": "Teraz ponúknutý",
+      "openKnownHosts": "Otvoriť známych hostiteľov",
+      "passwordBody": "{{label}} nemá pre tohto hostiteľa uložené heslo.",
+      "passphraseTitle": "Prístupová fráza ku kľúču",
+      "passphrase": "Prístupová fráza",
+      "passphraseBody": "Odomknite {{label}} pomocou prístupovej frázy.",
+      "unlock": "Odomknúť",
+      "promptsSubmit": "Odoslať",
+      "promptLabel": "Odpoveď {{index}}",
+      "promptTitle": "Prihlásenie na server",
+      "state": {
+        "connecting": "Pripája sa",
+        "hostKey": "Kontrola kľúča hostiteľa",
+        "reconnecting": "Pripája sa znova",
+        "prompt": "Čaká sa na vašu odpoveď"
+      },
+      "reason": {
+        "network": "Server sa nepodarilo dosiahnuť.",
+        "timeout": "Server neodpovedal včas.",
+        "channelClosed": "Server ukončil reláciu.",
+        "disconnected": "Spojenie sa prerušilo.",
+        "authFailed": "Server odmietol prihlásenie.",
+        "authCancelled": "Prihlásenie bolo zrušené.",
+        "hostKeyRejected": "Kľúč hostiteľa nebol označený ako dôveryhodný.",
+        "unsupportedAlgorithm": "Server a toto zariadenie nemajú spoločný podporovaný algoritmus.",
+        "keyParse": "Tento súkromný kľúč sa nepodarilo prečítať.",
+        "wrongPassphrase": "Touto prístupovou frázou sa kľúč nepodarilo odomknúť.",
+        "protocol": "Spojenie zlyhalo pred otvorením shellu.",
+        "keyGeneration": "Kľúč sa nepodarilo vygenerovať.",
+        "notFound": "Server na tejto ceste nič nemá.",
+        "cancelled": "Relácia bola zrušená.",
+        "forwarding": "Presmerovanie portu zlyhalo, takže relácia sa zatvorila.",
+        "localIo": "Toto zariadenie nevedelo zo spojenia čítať ani doň zapisovať.",
+        "keyMissing": "Kľúč, ktorý tento hostiteľ používa, už nie je uložený.",
+        "hostMissing": "Tento hostiteľ bol odstránený.",
+        "unavailable": "Táto verzia aplikácie nepodporuje SSH.",
+        "closed": "Shell sa ukončil."
+      },
+      "trustOnce": "Dôverovať raz",
+      "trustAndSave": "Dôverovať a uložiť",
+      "menuTitle": "Akcie s reláciou",
+      "notifyWhenIdle": "Upozorniť pri zastavení výstupu",
+      "notifyWhenIdleHint": "Odošle upozornenie, keď sa príkaz dokončí a aplikácia je na pozadí.",
+      "commandFinished": "Príkaz dokončený"
+    },
+    "keys": {
+      "generate": "Vygenerovať nový kľúč",
+      "name": "Názov kľúča",
+      "import": "Importovať kľúč",
+      "generateTitle": "Vygenerovať kľúč",
+      "generateDescription": "Kľúč sa vytvorí na tomto zariadení a nikdy ho neopustí. Pridajte verejný kľúč do zoznamu autorizovaných kľúčov na serveri.",
+      "importTitle": "Importovať kľúč",
+      "importDescription": "Vložte súkromný kľúč OpenSSH alebo PEM, prípadne vyberte jeho súbor.",
+      "fingerprint": "Odtlačok",
+      "publicKey": "Verejný kľúč",
+      "share": "Zdieľať kľúč",
+      "copied": "Verejný kľúč bol skopírovaný.",
+      "unreadable": "Tento kľúč sa nepodarilo prečítať.",
+      "unsupported": "Algoritmus tohto kľúča nie je podporovaný.",
+      "createdTitle": "Kľúč bol vytvorený",
+      "createdDescription": "Pridajte tento verejný kľúč do authorized_keys servera a potom sa pripojte pomocou tohto kľúča.",
+      "copyPublicKey": "Kopírovať kľúč"
+    },
+    "backup": {
+      "exportTitle": "Exportovať šifrovanú zálohu",
+      "importTitle": "Importovať šifrovanú zálohu",
+      "exportDescription": "Všetko nižšie je zašifrované vašou prístupovou frázou. Uchovajte ju oddelene; nedá sa obnoviť.",
+      "importDescription": "Otvorte zálohu Kilo SSH a pred importovaním si prezrite jej obsah.",
+      "noFile": "Nie je vybraný žiadny súbor zálohy",
+      "confirmPassphrase": "Potvrdiť prístupovú frázu",
+      "strengthShort": "Použite aspoň 8 znakov",
+      "strengthGood": "Dobrá dĺžka · 12 alebo viac znakov je bezpečnejších",
+      "strengthLong": "Dlhá prístupová fráza · uchovajte ju na bezpečnom mieste",
+      "mismatch": "Prístupové frázy sa nezhodujú.",
+      "share": "Zašifrovať a zdieľať",
+      "unlock": "Odomknúť zálohu",
+      "apply": "Importovať zálohu",
+      "mergeStrategy": "Preskočiť duplikáty",
+      "mergeDescription": "Zachovajú sa hostitelia s rovnakým označením, názvom hostiteľa, portom a používateľom, kľúče s rovnakým odtlačkom a známi hostitelia s rovnakým vzorom a algoritmom kľúča. Zodpovedajúce úryvky a väzby presmerovaní sa tiež zachovajú.",
+      "conflicts": "Zachované v tomto zariadení",
+      "outcomeTitle": "Výsledok importu",
+      "toSkip": "Na preskočenie",
+      "counts": {
+        "hosts": "SSH hostitelia",
+        "keys": "Súkromné kľúče",
+        "snippets": "Príkazové úryvky"
+      },
+      "wrongPassphrase": "Táto prístupová fráza neodomkla zálohu. Skúste to znova.",
+      "invalidExport": "Tento súbor nie je záloha Kilo SSH. Vyberte iný súbor.",
+      "fileError": "Súbor zálohy sa nepodarilo prečítať.",
+      "storageError": "Zálohu sa nepodarilo uložiť. Nič sa neimportovalo.",
+      "unavailable": "Operácia so šifrovanou zálohou zlyhala. Skúste to znova.",
+      "empty": "Nie je čo zálohovať",
+      "previewTitle": "Obsah zálohy",
+      "imported": "Záloha SSH bola importovaná.",
+      "nothingNew": "Všetko v tejto zálohe sa už nachádza v tomto zariadení."
+    },
+    "keyBar": {
+      "title": "Panel kľúčov",
+      "subtitle": "Potiahnutím kľúča ho presuniete alebo ho vypnutím skryjete.",
+      "editHint": "Dlhým podržaním vyberte a preusporiadajte kľúče",
+      "restoreDefault": "Obnoviť predvolené",
+      "moveUp": "Presunúť {{label}} nahor",
+      "moveDown": "Presunúť {{label}} nadol",
+      "show": "Zobraziť {{label}}",
+      "keepOne": "Na paneli zostane aspoň jeden kľúč.",
+      "loadFailed": "Panel kľúčov sa nepodarilo načítať."
+    },
+    "sandbox": {
+      "title": "Terminál",
+      "subtitle": "Cloudové pieskovisko",
+      "connectingTitle": "Otvára sa terminál",
+      "connectingMessage": "Pripája sa k shellu pieskoviska.",
+      "reconnectingMessage": "Pripojenie terminála sa prerušilo. Pieskovisko ďalej beží.",
+      "stoppedTitle": "Pieskovisko je zastavené",
+      "stoppedMessage": "Pošlite správu v relácii, aby sa prebudilo, a potom to skúste znova.",
+      "exitedMessage": "Shell skončil. Nový terminál spustí nový shell.",
+      "newTerminal": "Nový terminál",
+      "disconnectedTitle": "Terminál sa odpojil",
+      "disconnectedMessage": "Relácia zavrela terminál. Otvorte ho znova z relácie.",
+      "unavailableTitle": "Terminál nie je dostupný",
+      "unavailableMessage": "Pieskovisku sa nepodarilo otvoriť terminál. Skúste to znova z relácie.",
+      "forbiddenMessage": "Táto relácia neumožňuje interaktívny terminál.",
+      "notFoundMessage": "Táto relácia nemá pieskovisko, ktoré by tento účet mohol otvoriť."
+    },
+    "sandboxes": {
+      "title": "Pieskoviská Kilo",
+      "unnamed": "Pieskovisko bez názvu",
+      "open": "{{title}}, otvorí terminál v jeho pieskovisku"
+    },
+    "snippets": {
+      "title": "Úryvky",
+      "subtitle": "Príkazy na jedno klepnutie v termináli.",
+      "manage": "Spravovať úryvky",
+      "emptyTitle": "Zatiaľ žiadne úryvky",
+      "emptyDescription": "Uložte príkaz raz a potom ho odošlite z ľubovoľného terminála.",
+      "add": "Pridať úryvok",
+      "newTitle": "Nový úryvok",
+      "edit": "Upraviť úryvok",
+      "name": "Názov úryvku",
+      "namePlaceholder": "Nasaďte webovú aplikáciu",
+      "command": "Príkaz shellu",
+      "commandPlaceholder": "napr. docker compose up -d",
+      "host": "Dostupné na",
+      "everyHost": "Každý hostiteľ",
+      "appendNewline": "Spustiť hneď",
+      "appendNewlineHint": "Odošle za príkaz nový riadok, takže sa spustí namiesto toho, aby čakal na výzve.",
+      "send": "{{label}}, odošle tento úryvok",
+      "rowActions": "{{label}}, upraviť úryvok",
+      "moveUp": "Presunúť nahor",
+      "moveDown": "Presunúť nadol",
+      "deleteMessage": "Uložený príkaz sa odstráni z každého terminála, ktorý ho ponúkal."
+    },
+    "files": {
+      "title": "Vzdialené súbory",
+      "openAction": "Prehliadať súbory",
+      "openFolder": "Otvoriť priečinok",
+      "kindFolder": "Priečinok",
+      "openFolderHint": "Otvorí tento priečinok.",
+      "openFileHint": "Otvorí náhľad alebo jeho akcie.",
+      "currentFolder": "{{name}}, aktuálny priečinok",
+      "goUp": "O priečinok vyššie",
+      "emptyTitle": "Tento priečinok je prázdny",
+      "emptyDescription": "Sem sa ukladajú nahraté súbory.",
+      "errorTitle": "Tento priečinok sa nepodarilo načítať",
+      "waitingTitle": "Pripája sa k súborom",
+      "waitingDescription": "Súbory sa otvoria hneď, ako sa relácia pripojí.",
+      "newFolder": "Nový priečinok",
+      "upload": "Nahrať",
+      "fromFiles": "Vybrať súbory",
+      "fromPhotos": "Vybrať fotky",
+      "invalidFileName": "Neplatný názov súboru.",
+      "pickFailed": "Výber sa nepodarilo otvoriť.",
+      "share": "Zdieľať súbor",
+      "shareFailed": "Súbor sa nepodarilo zdieľať.",
+      "preview": "Náhľad súboru",
+      "previewLoading": "Načítava sa náhľad…",
+      "renameTitle": "Premenovať {{name}}",
+      "renameFailed": "Túto položku sa nepodarilo premenovať.",
+      "create": "Vytvoriť",
+      "newNameLabel": "Nový názov",
+      "nameHasSlash": "Názov nemôže obsahovať lomítko.",
+      "createFolderFailed": "Priečinok sa nepodarilo vytvoriť.",
+      "deleteTitle": "Odstrániť {{name}}?",
+      "deleteFolderMessage": "Priečinok a všetko v ňom sa odstráni zo servera.",
+      "deleteFileMessage": "Súbor sa odstráni zo servera.",
+      "deleteFailed": "Túto položku sa nepodarilo odstrániť.",
+      "transfers": {
+        "title": "Prenosy",
+        "clear": "Vymazať dokončené",
+        "cancel": "Zrušiť {{name}}",
+        "retry": "Skúsiť znova {{name}}",
+        "share": "Zdieľať {{name}}",
+        "done": "Uložené ({{size}})",
+        "active": "{{percent}} % · {{transferred}} z {{total}}",
+        "activeUnknown": "Prenesené {{size}}"
+      },
+      "errors": {
+        "network": "Spojenie so serverom sa prerušilo.",
+        "permission": "Server to nepovolil.",
+        "notFound": "Tento súbor už na serveri nie je.",
+        "local": "Súbor sa v tomto zariadení nepodarilo prečítať ani zapísať.",
+        "cancelled": "Prenos bol zrušený.",
+        "other": "Prenos sa zastavil pred dokončením."
+      }
+    },
+    "forwards": {
+      "title": "Presmerovania portov",
+      "add": "Pridať presmerovanie",
+      "addTitle": "Nové presmerovanie",
+      "editTitle": "Upraviť presmerovanie",
+      "editAction": "{{name}}, upraviť presmerovanie",
+      "direction": "Smer",
+      "local": "Lokálne presmerovanie",
+      "remote": "Vzdialené presmerovanie",
+      "localHint": "Načúva na tomto zariadení a dosiahne sieť servera.",
+      "remoteHint": "Načúva na serveri a doručuje na toto zariadenie.",
+      "localLine": "Lokálne",
+      "remoteLine": "Vzdialený",
+      "bindHost": "Adresa načúvania",
+      "bindPort": "Port načúvania",
+      "destinationHost": "Cieľový hostiteľ",
+      "destinationPort": "Cieľový port",
+      "labelPlaceholder": "Webová aplikácia",
+      "autoStart": "Spustiť pri pripojení relácie",
+      "autoStartShort": "Autoštart",
+      "hostRequired": "Zadajte adresu.",
+      "deleteTitle": "Odstrániť {{name}}?",
+      "deleteMessage": "Presmerovanie sa odstráni z tohto hostiteľa.",
+      "emptyTitle": "Zatiaľ žiadne presmerovania",
+      "emptyDescription": "Presmerovanie dosiahne port na serveri z tohto zariadenia.",
+      "saveHostFirst": "Ak chcete pridať presmerovania, najprv uložte hostiteľa.",
+      "loadFailed": "Presmerovania sa nepodarilo načítať.",
+      "listening": "Načúva na porte {{port}}",
+      "startAction": "Spustiť {{name}}",
+      "stopAction": "Zastaviť {{name}}",
+      "stopped": "Nebehží",
+      "openHint": "Otvorí toto presmerovanie v prehliadači.",
+      "manage": "Spravovať presmerovania",
+      "errors": {
+        "portUnavailable": "Server nepovolil tento port.",
+        "other": "Presmerovanie sa zastavilo."
+      }
+    },
+    "notification": {
+      "body": "Otvorené relácie: {{sessions}}",
+      "disconnectAll": "Odpojiť všetky",
+      "sessions": "SSH relácie"
+    }
+  },
+  "support": {
+    "title": "Podpora",
+    "helpDescription": "Potrebujete pomoc, máte nápad na novú funkciu alebo sa chcete porozprávať? Napíšte nám e-mail a ozveme sa vám.",
+    "email": "E-mailová podpora",
+    "emailAddress": "Kontaktujte nás na {{email}}",
+    "installTitle": "Nainštalovať Kilo",
+    "desktop": "Stiahnuť Kilo Desktop",
+    "desktopSubtitle": "Bezplatné stiahnutie pre macOS, Windows a Linux.",
+    "vscode": "Rozšírenie pre VS Code",
+    "vscodeSubtitle": "Nainštalujte rozšírenie Kilo Code z marketplace.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
+    "cliSubtitle": "Nainštalujte Kilo CLI.",
+    "allOptions": "Zobraziť všetky možnosti inštalácie"
   }
 }

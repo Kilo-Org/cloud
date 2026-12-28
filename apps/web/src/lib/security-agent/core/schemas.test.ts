@@ -1,9 +1,21 @@
 import { parseSecurityAgentConfig } from './constants';
 import {
+  AnalysisModeSchema,
+  AnalysisResponseSchema,
+  AnalysisStatusSchema,
+  AutoDismissConfidenceThresholdSchema,
   ListFindingsInputSchema,
+  RepositorySelectionModeSchema,
   SaveSecurityConfigInputSchema,
   SetEnabledInputSchema,
 } from './schemas';
+import {
+  AnalysisModeSchema as CanonicalAnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema as CanonicalAutoDismissConfidenceThresholdSchema,
+  RepositorySelectionModeSchema as CanonicalRepositorySelectionModeSchema,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { SECURITY_FINDING_ANALYSIS_STATUSES } from './types';
+import { SecurityFindingAnalysisSchema as CanonicalSecurityFindingAnalysisSchema } from '@kilocode/db/schema-types';
 
 const SLA_FIELDS = ['slaCriticalDays', 'slaHighDays', 'slaMediumDays', 'slaLowDays'] as const;
 
@@ -13,6 +25,71 @@ const STORED_SLA_FIELDS = {
   slaMediumDays: 'sla_medium_days',
   slaLowDays: 'sla_low_days',
 } as const;
+
+describe('canonical security-agent schema identity', () => {
+  it('reuses the canonical config enum schemas by reference', () => {
+    expect(RepositorySelectionModeSchema).toBe(CanonicalRepositorySelectionModeSchema);
+    expect(AutoDismissConfidenceThresholdSchema).toBe(
+      CanonicalAutoDismissConfidenceThresholdSchema
+    );
+    expect(AnalysisModeSchema).toBe(CanonicalAnalysisModeSchema);
+  });
+
+  it('reuses the canonical stored analysis schema by reference', () => {
+    expect(AnalysisResponseSchema).toBe(CanonicalSecurityFindingAnalysisSchema);
+  });
+
+  it('preserves optional stored analysis fields when parsing responses', () => {
+    const stored = {
+      triage: {
+        needsSandboxAnalysis: false,
+        needsSandboxReasoning: 'dev only',
+        suggestedAction: 'dismiss' as const,
+        confidence: 'high' as const,
+        triageAt: '2026-01-01T00:00:00.000Z',
+      },
+      sandboxAnalysis: {
+        isExploitable: false as const,
+        extractionStatus: 'succeeded' as const,
+        exploitabilityReasoning: 'unused',
+        usageLocations: [],
+        suggestedFix: 'remove',
+        suggestedAction: 'dismiss' as const,
+        summary: 'summary',
+        rawMarkdown: '# report',
+        analysisAt: '2026-01-01T00:00:00.000Z',
+        modelUsed: 'model',
+      },
+      findingDataSnapshot: {
+        schemaVersion: 1 as const,
+        source: 'dependabot',
+        sourceId: 'source-id',
+        sourceUpdatedAt: null,
+        repoFullName: 'org/repo',
+        status: 'open',
+        severity: 'low',
+        packageName: 'pkg',
+        packageEcosystem: 'npm',
+        dependencyScope: 'development',
+        cveId: null,
+        ghsaId: 'GHSA-1',
+        cweIds: [],
+        cvssScore: null,
+        title: 'title',
+        description: null,
+        vulnerableVersionRange: '<2.0.0',
+        patchedVersion: '2.0.0',
+        manifestPath: 'package.json',
+      },
+      analyzedAt: '2026-01-01T00:00:00.000Z',
+      manualTriageCommandId: 'command-id',
+      resultReadAuth: 'sts' as const,
+      correlationId: 'correlation-id',
+    };
+
+    expect(AnalysisResponseSchema.parse(stored)).toEqual(stored);
+  });
+});
 
 describe('SaveSecurityConfigInputSchema SLA days', () => {
   it.each(SLA_FIELDS)('rejects a fractional %s with the field path', field => {
@@ -32,6 +109,15 @@ describe('SaveSecurityConfigInputSchema SLA days', () => {
     });
 
     expect(parsed.success).toBe(true);
+  });
+
+  it.each(SLA_FIELDS)('rejects %s outside whole days 1 through 365', field => {
+    expect(
+      SaveSecurityConfigInputSchema.safeParse({ expectedRevision: 1, [field]: 0 }).success
+    ).toBe(false);
+    expect(
+      SaveSecurityConfigInputSchema.safeParse({ expectedRevision: 1, [field]: 366 }).success
+    ).toBe(false);
   });
 
   it('keeps every SLA day optional', () => {
@@ -59,6 +145,13 @@ describe('SaveSecurityConfigInputSchema SLA days', () => {
 
     expect(parsed.success).toBe(true);
     expect(parseSecurityAgentConfig({ sla_low_days: 365 }).sla_low_days).toBe(365);
+  });
+
+  it.each(SLA_FIELDS)('rejects the out-of-range %s before config parsing sees it', field => {
+    expect(
+      SaveSecurityConfigInputSchema.safeParse({ expectedRevision: 1, [field]: 366 }).success
+    ).toBe(false);
+    expect(() => parseSecurityAgentConfig({ [STORED_SLA_FIELDS[field]]: 366 })).toThrow();
   });
 });
 
@@ -140,5 +233,12 @@ describe('ListFindingsInputSchema page window', () => {
     expect(ListFindingsInputSchema.safeParse({ limit: 0 }).success).toBe(false);
     expect(ListFindingsInputSchema.safeParse({ limit: 101 }).success).toBe(false);
     expect(ListFindingsInputSchema.safeParse({ offset: -1 }).success).toBe(false);
+  });
+});
+
+describe('AnalysisStatusSchema', () => {
+  it('derives its literals from the canonical analysis status list', () => {
+    expect(AnalysisStatusSchema.options).toEqual([...SECURITY_FINDING_ANALYSIS_STATUSES]);
+    expect(AnalysisStatusSchema.safeParse('unknown').success).toBe(false);
   });
 });

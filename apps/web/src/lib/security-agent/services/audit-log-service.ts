@@ -10,12 +10,14 @@ import { security_audit_log } from '@kilocode/db/schema';
 import type { SecurityAuditLogEntry } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { eq, like, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { SecurityAuditLogAction } from '../core/enums';
 import type { SecurityReviewOwner } from '../core/types';
 import { captureException } from '@sentry/nextjs';
 import { REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS } from '@kilocode/worker-utils/security-finding-audit';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
-import { platformAdminDomains } from '@/lib/admin/platform-admin';
+import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
+import { escapeLikePattern } from '@/lib/sql-like';
 
 export { SecurityAuditLogAction };
 
@@ -141,12 +143,34 @@ export function canCallerReadStaffAuditActors(access: OrganizationAccess): boole
   return access.kind === 'legacy_admin';
 }
 
-const platformAdminEmailSuffixes = platformAdminDomains.map(domain => `@${domain}`);
+const platformAdminEmailSuffixes = CORPORATE_EMAIL_DOMAINS.map(domain => `@${domain}`);
+
+const MASKED_STAFF_ACTOR_EMAIL = 'admin@kilocode.ai';
 
 /** Whether the mailbox belongs to an eligible platform-admin domain. */
 function isPlatformAdminActorEmail(actorEmail: string | null): boolean {
   return (
     actorEmail !== null && platformAdminEmailSuffixes.some(suffix => actorEmail.endsWith(suffix))
+  );
+}
+
+/**
+ * The actor filter for a log whose staff actors `maskKiloAdminActors` hides. A match on a real
+ * staff address would confirm what the mask hides, so only the masked label selects staff rows.
+ */
+export function auditActorEmailFilter(
+  column: AnyColumn,
+  actorEmail: string,
+  callerReadsStaffActors: boolean
+): SQL {
+  if (callerReadsStaffActors || !isPlatformAdminActorEmail(actorEmail)) {
+    return eq(column, actorEmail);
+  }
+  if (actorEmail !== MASKED_STAFF_ACTOR_EMAIL) return sql`false`;
+  return (
+    or(
+      ...platformAdminEmailSuffixes.map(suffix => like(column, `%${escapeLikePattern(suffix)}`))
+    ) ?? sql`false`
   );
 }
 
@@ -160,7 +184,7 @@ export function maskKiloAdminActors<
       return {
         ...log,
         actor_id: '00000000-0000-0000-0000-000000000000',
-        actor_email: 'admin@kilocode.ai',
+        actor_email: MASKED_STAFF_ACTOR_EMAIL,
         actor_name: 'Kilo Admin',
       };
     }

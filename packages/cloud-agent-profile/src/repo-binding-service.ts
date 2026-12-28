@@ -2,13 +2,15 @@ import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types'
 import { TRPCError } from '@trpc/server';
 import { lockProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
+import { MAX_OWNER_REPO_BINDINGS } from './contracts/profiles';
+import { canonicalRepoFullName } from './profile-resolution';
 import {
   upsertBinding,
+  countBindings,
+  lockOwnerBindings,
   findBinding,
-  deleteBinding,
   deleteBindingForRepo,
   selectBindingsWithProfiles,
-  canonicalRepoFullName,
 } from './repo-binding-db';
 
 type RepoBinding = {
@@ -20,7 +22,9 @@ type RepoBinding = {
 
 /**
  * Bind an environment profile to a repository. Locks the profile row before the
- * insert so a concurrent profile delete cannot cascade the new binding.
+ * insert so a concurrent profile delete cannot cascade the new binding. A new
+ * binding past the owner's limit is refused; an existing one can always move to
+ * another profile.
  */
 export async function bindProfileToRepo(
   db: ProfileDatabase,
@@ -30,8 +34,19 @@ export async function bindProfileToRepo(
   profileId: string
 ): Promise<void> {
   await withProfileTransaction(db, async tx => {
+    const repo = canonicalRepoFullName(repoFullName);
     await lockProfileOwnership(tx, profileId, owner);
-    await upsertBinding(tx, owner, canonicalRepoFullName(repoFullName), platform, profileId);
+    await lockOwnerBindings(tx, owner);
+    if (
+      !(await findBinding(tx, owner, repo, platform)) &&
+      (await countBindings(tx, owner)) >= MAX_OWNER_REPO_BINDINGS
+    ) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: `Repository bindings are limited to ${MAX_OWNER_REPO_BINDINGS} per user or organization`,
+      });
+    }
+    await upsertBinding(tx, owner, repo, platform, profileId);
   });
 }
 
@@ -41,17 +56,19 @@ export async function unbindRepo(
   repoFullName: string,
   platform: RepositoryPlatform
 ): Promise<void> {
-  const repoLower = canonicalRepoFullName(repoFullName);
-  const binding = await findBinding(db, owner, repoLower, platform);
+  const deleted = await deleteBindingForRepo(
+    db,
+    owner,
+    canonicalRepoFullName(repoFullName),
+    platform
+  );
 
-  if (!binding) {
+  if (deleted.length === 0) {
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: 'Repo binding not found',
     });
   }
-
-  await deleteBinding(db, binding.bindingId);
 }
 
 /**
@@ -83,7 +100,8 @@ export async function getBindingForRepo(
 
 export async function listBindings(
   db: ProfileDatabase,
-  owner: ProfileOwner
+  owner: ProfileOwner,
+  profileId?: string
 ): Promise<RepoBinding[]> {
-  return selectBindingsWithProfiles(db, owner);
+  return selectBindingsWithProfiles(db, owner, profileId);
 }

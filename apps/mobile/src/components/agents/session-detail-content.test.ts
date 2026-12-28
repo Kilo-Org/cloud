@@ -7,7 +7,6 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
-  useEffect,
 } from 'react';
 import { createStore, Provider } from 'jotai';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -16,6 +15,7 @@ import { type Pressable } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  type AssistantMessage,
   type AssociatedPrData,
   type CloudAgentSessionId,
   type CloudStatus,
@@ -68,6 +68,7 @@ import {
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SESSION_TITLE_MAX_LENGTH } from '@/components/agents/session-detail-rename-state';
+import { SESSION_TITLE_MAX_LENGTH as SHARED_SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
 import { formatSessionCostBadge } from '@/components/agents/session-list-helpers';
 import { SessionGoalSection } from '@/components/agents/session-goal-section';
@@ -81,6 +82,7 @@ import { SESSION_SLOW_LOAD_MS } from '@/components/agents/session-slow-load';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import type * as SessionTranscript from '@/components/agents/session-transcript';
 import { type SessionTranscriptItem } from '@/components/agents/session-transcript';
+import type * as SessionListOpenSettle from '@/components/agents/use-session-list-open-settle';
 import type * as UseEffectiveAgentProfileModule from '@/components/agents/use-effective-agent-profile';
 import type * as UseEffectiveProfileCustomModesModule from '@/components/agents/use-effective-profile-custom-modes';
 import { createAndNavigateAgentSession } from '@/components/agents/create-and-navigate-agent-session';
@@ -113,10 +115,35 @@ import {
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const managerSlot = vi.hoisted(() => ({ current: null as SessionManager | null }));
-// The open gate's verdict the list mock publishes. `true` is the settled open
-// these cases describe; a test that needs the still-measuring window sets it to
-// `false`, and `null` models a list that never reports.
-const openSettledReport = vi.hoisted(() => ({ value: true as boolean | null }));
+// The open-settle verdict the mocked host hook reports for the transcript list.
+// `true` is the settled open these cases describe; a test that needs the
+// still-measuring window sets it to `false`. The hook owns the timing —
+// including the cap that reveals a list that never reports measurements — and
+// the list's mounted tests exercise that.
+const openSettledReport = vi.hoisted(() => {
+  let value = true;
+  const listeners = new Set<() => void>();
+  return {
+    get value() {
+      return value;
+    },
+    set value(next: boolean) {
+      value = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+});
+// The `visible` flag the screen hands the open-settle hook, so a case can
+// assert the hook stays settled while the body is not the mounted list.
+const openSettleVisible = vi.hoisted(() => ({ current: true }));
 // The props the host hands the transcript list, so the bottom inset it reserves
 // for the composer's growth is readable even though the stub renders nothing.
 const listPropsSlot = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -388,6 +415,9 @@ vi.mock('@/components/agents/tool-run-rows', () => ({
 vi.mock('@/components/agents/message-error-boundary', () => ({
   MessageErrorBoundary: 'MessageErrorBoundary',
 }));
+vi.mock('@/components/agents/child-session-callback-card', () => ({
+  ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
 vi.mock('@/components/agents/message-details-sheet', () => ({
   MessageDetailsSheet: 'MessageDetailsSheet',
 }));
@@ -457,20 +487,32 @@ vi.mock('@/components/agents/tool-cards', () => ({
   TodoToolCard: 'TodoToolCard',
 }));
 vi.mock('@/components/agents/suggest-tool-card', () => ({ SuggestToolCard: 'SuggestToolCard' }));
+vi.mock('@/components/agents/use-session-list-open-settle', async importOriginal => {
+  const { useSyncExternalStore } = await import('react');
+  const actual = await importOriginal<typeof SessionListOpenSettle>();
+  return {
+    ...actual,
+    // The screen under test only reads the verdict; the real timing lives in
+    // the hook and is exercised by the list's own mounted tests. Here the
+    // verdict follows the test-controlled report so the chrome assertions stay
+    // deterministic without waiting on the quiet window.
+    useSessionListOpenSettleState: ({ visible = true }: { visible?: boolean }) => {
+      openSettleVisible.current = visible;
+      const report = useSyncExternalStore(
+        listener => openSettledReport.subscribe(listener),
+        () => openSettledReport.value
+      );
+      return {
+        openSettled: !visible || report,
+        reportContentSizeChange: () => undefined,
+        reportListLayout: () => undefined,
+      };
+    },
+  };
+});
 vi.mock('@/components/agents/session-message-list', () => ({
   SessionMessageList: function MessageList<T>(props: ComponentProps<typeof SessionMessageList<T>>) {
-    // The real list publishes its open gate's verdict to the host. These cases
-    // describe an open that has settled, so the mock reports it; a test that
-    // needs the still-measuring window sets `openSettledReport.value = false`.
-    const { onOpenSettledChange, sessionId } = props;
     listPropsSlot.current = props as unknown as Record<string, unknown>;
-    useEffect(() => {
-      const report = openSettledReport.value;
-      if (report === null) {
-        return;
-      }
-      onOpenSettledChange?.(sessionId, report);
-    }, [onOpenSettledChange, sessionId]);
     return createElement(
       'MessageList',
       null,
@@ -621,7 +663,12 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 vi.mock('@/lib/hooks/use-model-preferences', () => ({
   useModelPreferences: (organizationId: string | undefined, options?: { enabled?: boolean }) => {
     scopeReads.preferences.push({ organizationId, enabled: options?.enabled });
-    return { setLastSelected: vi.fn() };
+    return {
+      lastSelected: null,
+      isLoading: false,
+      isSuccess: true,
+      setLastSelected: vi.fn(),
+    };
   },
 }));
 // Keep the real profile hook (the chip tests below assert its behavior) and
@@ -657,7 +704,8 @@ vi.mock('@/components/agents/use-effective-profile-custom-modes', async importOr
   };
 });
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ saveModel: vi.fn() }),
+  getStoredModelPreference: () => undefined,
+  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-reasoning-preference', () => ({
   useReasoningPreference: () => ({ defaultExpanded: false }),
@@ -681,7 +729,7 @@ vi.mock('@/lib/hooks/use-condense-tool-calls-preference', () => ({
 }));
 // The part→item-key map is only read back by the condensed build, so the
 // component must not walk the transcript for it while condensing is off.
-const transcriptKeyCollection = vi.hoisted(() => ({ calls: 0 }));
+const transcriptKeyCollection = vi.hoisted(() => ({ calls: 0, clears: 0 }));
 vi.mock('@/components/agents/session-transcript', async importOriginal => {
   const actual = await importOriginal<typeof SessionTranscript>();
   return {
@@ -691,6 +739,10 @@ vi.mock('@/components/agents/session-transcript', async importOriginal => {
     ) => {
       transcriptKeyCollection.calls += 1;
       return actual.collectTranscriptItemKeysByPart(...args);
+    },
+    clearCondenseTranscriptCache: () => {
+      transcriptKeyCollection.clears += 1;
+      actual.clearCondenseTranscriptCache();
     },
   };
 });
@@ -750,8 +802,10 @@ const sandboxTrpc = vi.hoisted(() => {
   const options = { queryOptions: () => ({}), queryKey: () => [] };
   return { getSandboxStatus: options, getWorkspaceSnapshotRecovery: options };
 });
+const directRuntimeStateQuery = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
+    cliSessionsV2: { getWithRuntimeState: { query: directRuntimeStateQuery } },
     cloudAgentNext: { removeWorkspaceSnapshot: { mutate: () => Promise.resolve({}) } },
     organizations: {
       cloudAgentNext: { removeWorkspaceSnapshot: { mutate: () => Promise.resolve({}) } },
@@ -1052,6 +1106,7 @@ beforeEach(() => {
   currentUserId.value = 'test-user';
   sessionConfigSync.currentModel = '';
   openSettledReport.value = true;
+  openSettleVisible.current = true;
   connectionHealth.isConnected = true;
   connectionHealth.reconnectExhausted = false;
   connectionHealth.retryConnection.mockClear();
@@ -1063,6 +1118,7 @@ beforeEach(() => {
   _resetNeedsInputReplyDraftForTests();
   vi.mocked(createAndNavigateAgentSession).mockReset();
   vi.mocked(restartAgentSession).mockReset();
+  directRuntimeStateQuery.mockReset();
 });
 
 type MountDetailsOptions = {
@@ -1085,6 +1141,10 @@ type MountDetailsOptions = {
    * route-keyed provider does.
    */
   keepInstanceOnSwitch?: boolean;
+  refreshSessionMetadata?: ComponentProps<typeof SessionDetailContent>['refreshSessionMetadata'];
+  subscribeSessionMetadata?: ComponentProps<
+    typeof SessionDetailContent
+  >['subscribeSessionMetadata'];
 };
 
 async function mountDetails(
@@ -1097,6 +1157,8 @@ async function mountDetails(
     cachedRows = null,
     cachedTitle,
     resumeAt,
+    refreshSessionMetadata,
+    subscribeSessionMetadata,
   } = options;
   const store = createStore();
   // `null` stalls the root page: the request never resolves, so the open never
@@ -1213,6 +1275,8 @@ async function mountDetails(
           ...(options.keepInstanceOnSwitch ? {} : { key: id }),
           sessionId: id,
           displayScope,
+          ...(refreshSessionMetadata === undefined ? {} : { refreshSessionMetadata }),
+          ...(subscribeSessionMetadata === undefined ? {} : { subscribeSessionMetadata }),
           ...(cachedTitle === undefined ? {} : { cachedTitle }),
           ...(at === undefined ? {} : { resumeAt: at }),
         })
@@ -2039,8 +2103,12 @@ describe('SessionDetailContent header title', () => {
     expect(modal?.props).toMatchObject({
       maxLength: SESSION_TITLE_MAX_LENGTH,
       initialValue: renameModalState.initialValue,
+      // The shared rename mutation toasts and announces the failure; the
+      // inline line stays visible without a second announcement.
+      announceError: false,
     });
     expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
+    expect(SESSION_TITLE_MAX_LENGTH).toBe(SHARED_SESSION_TITLE_MAX_LENGTH);
   });
 
   it('shows the localized unnamed name instead of the backend placeholder cached title', async () => {
@@ -3130,12 +3198,8 @@ describe('session detail slow load', () => {
       0
     );
 
-    const list = view.renderer.root.findByType(SessionMessageList);
     act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onOpenSettledChange?.(
-        ROOT_ID,
-        true
-      );
+      openSettledReport.value = true;
     });
     expect(view.renderer.root.findAllByType(SessionComposerSkeleton)).toHaveLength(0);
     expect(view.renderer.root.findAll(node => Object.is(node.type, 'ChatComposer'))).toHaveLength(
@@ -3540,6 +3604,315 @@ describe('session detail cached metadata refresh', () => {
   });
 });
 
+describe('session detail coordinated metadata refresh', () => {
+  const pendingPr: AssociatedPrData = {
+    ...ASSOCIATED_PR,
+    reviewDecisionPending: true,
+  };
+
+  function focusEffectsFrom(start: number) {
+    return [
+      ...new Set(
+        vi
+          .mocked(useFocusEffect)
+          .mock.calls.slice(start)
+          .map(([effect]) => effect)
+      ),
+    ];
+  }
+
+  function collectCleanups(effects: ReturnType<typeof focusEffectsFrom>) {
+    return effects.map(effect => {
+      const cleanup = effect();
+      return typeof cleanup === 'function' ? cleanup : undefined;
+    });
+  }
+
+  it('shares the route refresh on focus regain and keeps one delayed PR follow-up', async () => {
+    associatedPrMountOption = pendingPr;
+    const listeners = new Set<(result: { associatedPr: AssociatedPrData | null }) => void>();
+    const refreshResult = { associatedPr: pendingPr };
+    const refreshSessionMetadata = vi.fn(() => {
+      for (const listener of listeners) {
+        listener(refreshResult);
+      }
+      return Promise.resolve(refreshResult);
+    });
+    const subscribeSessionMetadata = vi.fn(
+      (listener: (result: { associatedPr: AssociatedPrData | null }) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      }
+    );
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      refreshSessionMetadata,
+      subscribeSessionMetadata,
+    });
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // First focus seeds the session and checks the landed metadata; it does
+      // not issue a second request because switchSession owned the first read.
+      let cleanups: ReturnType<typeof collectCleanups> = [];
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      expect(refreshSessionMetadata).not.toHaveBeenCalled();
+      expect(directRuntimeStateQuery).not.toHaveBeenCalled();
+      expect(subscribeSessionMetadata).toHaveBeenCalledTimes(1);
+
+      // The pending review decision schedules exactly one 4s follow-up.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+
+      // A focus regain after a blur uses the route coordinator again and gets
+      // its own single delayed follow-up.
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(2);
+      expect(directRuntimeStateQuery).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels the delayed PR follow-up on blur and ignores a late result', async () => {
+    associatedPrMountOption = pendingPr;
+    const latePr: AssociatedPrData = {
+      ...pendingPr,
+      number: 43,
+      url: 'https://github.com/acme/repo/pull/43',
+    };
+    const listeners = new Set<(result: { associatedPr: AssociatedPrData | null }) => void>();
+    const deferred = Promise.withResolvers<{ associatedPr: AssociatedPrData | null }>();
+    const refreshSessionMetadata = vi.fn(async () => {
+      const resolved = await deferred.promise;
+      return resolved;
+    });
+    const subscribeSessionMetadata = vi.fn(
+      (listener: (result: { associatedPr: AssociatedPrData | null }) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      }
+    );
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      refreshSessionMetadata,
+      subscribeSessionMetadata,
+    });
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const scheduleTimeout = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      let cleanups: ReturnType<typeof collectCleanups> = [];
+      let lateListener: ((result: { associatedPr: AssociatedPrData | null }) => void) | undefined =
+        undefined;
+      act(() => {
+        cleanups = collectCleanups(effects);
+        lateListener = [...listeners][0];
+      });
+      expect(lateListener).toBeTypeOf('function');
+      expect(listeners.size).toBe(1);
+      expect(scheduleTimeout).toHaveBeenCalledWith(expect.any(Function), 4000);
+
+      // The landed pending PR armed the one-shot follow-up; blurring before it
+      // fires must cancel it and unsubscribe the listener.
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      expect(listeners.size).toBe(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).not.toHaveBeenCalled();
+
+      // Regain focus so a refresh request is in flight, then blur it.
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      expect(listeners.size).toBe(0);
+
+      // A late listener call after blur must not apply the late PR or arm
+      // another follow-up.
+      act(() => {
+        lateListener?.({ associatedPr: latePr });
+      });
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+        pendingPr
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+
+      // A late direct refresh resolution must be ignored too.
+      await act(async () => {
+        deferred.resolve({ associatedPr: latePr });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+        pendingPr
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+    } finally {
+      scheduleTimeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a standalone focus refresh that resolves after blur', async () => {
+    associatedPrMountOption = null;
+    const deferred = Promise.withResolvers<{ associatedPr: AssociatedPrData | null }>();
+    directRuntimeStateQuery.mockReturnValue(deferred.promise);
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([]);
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // First focus seeds the session; blurring and regaining focus issues the
+      // standalone metadata read that stays in flight across the next blur.
+      let cleanups: ReturnType<typeof collectCleanups> = collectCleanups(effects);
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(directRuntimeStateQuery).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      await act(async () => {
+        deferred.resolve({ associatedPr: pendingPr });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // The late result must not reach the blurred session or arm a follow-up.
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(directRuntimeStateQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies a foreground listener result to the mounted PR and schedules one follow-up', async () => {
+    associatedPrMountOption = null;
+    let notify: ((result: { associatedPr: AssociatedPrData | null }) => void) | undefined =
+      undefined;
+    const subscribeSessionMetadata = vi.fn(
+      (listener: (result: { associatedPr: AssociatedPrData | null }) => void) => {
+        notify = listener;
+        return () => {
+          notify = undefined;
+        };
+      }
+    );
+    const refreshSessionMetadata = vi.fn(() => Promise.resolve({ associatedPr: null }));
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      refreshSessionMetadata,
+      subscribeSessionMetadata,
+    });
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        for (const effect of effects) {
+          effect();
+        }
+      });
+      act(() => {
+        notify?.({ associatedPr: pendingPr });
+      });
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+        pendingPr
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3999);
+      });
+      expect(refreshSessionMetadata).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+        await Promise.resolve();
+      });
+      // The delayed follow-up ran once through the shared route refresh.
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(notify).toBeTypeOf('function');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('session detail connection latch', () => {
   it('reads Connecting, not Reconnecting, when the app-wide leg is up but the session transport never came up', async () => {
     goalMountOptions = { resolvedType: 'remote' };
@@ -3707,6 +4080,49 @@ describe('session detail per-session auto-approve', () => {
     const contextSheet = view.renderer.root.findByType(SessionContextSheet);
     expect(contextSheet.props.info).toBeUndefined();
     expect(contextSheet.props.modelDisplay).toBe('DeepSeek V4.1 Flash 1017');
+    expect(contextSheet.props.providerDisplay).toBe('Kilo');
+  });
+
+  it('cleans an unmatched date-suffixed reported model id on the sheet', async () => {
+    goalMountOptions = { resolvedType: 'remote' };
+    const usageInfo: AssistantMessage = {
+      id: 'msg-usage',
+      sessionID: ROOT_ID,
+      role: 'assistant',
+      time: { created: 1_761_000_000_000 },
+      parentID: 'msg-usage-parent',
+      modelID: 'claude-sonnet-4-20260101',
+      providerID: 'kilo',
+      mode: 'code',
+      agent: 'build',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: {
+        total: 1024,
+        input: 1000,
+        output: 24,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    };
+    const usageMessage: StoredMessage = {
+      info: usageInfo,
+      parts: [],
+    };
+    const view = await mountDetails([usageMessage]);
+    await act(async () => {
+      view.store.set(view.manager.atoms.activeSessionType, 'remote');
+      view.store.set(view.manager.atoms.isReadOnly, false);
+      await Promise.resolve();
+    });
+    const metrics = view.renderer.root.findByProps({ testID: 'session-context-metrics' });
+    const metricsProps = metrics.props as { onPress: () => void };
+    await act(async () => {
+      metricsProps.onPress();
+      await Promise.resolve();
+    });
+    const contextSheet = view.renderer.root.findByType(SessionContextSheet);
+    expect(contextSheet.props.modelDisplay).toBe('claude-sonnet-4');
     expect(contextSheet.props.providerDisplay).toBe('Kilo');
   });
 
@@ -4513,6 +4929,23 @@ describe('session detail zero-render transcript guard (mobile-app e2-open)', () 
 });
 
 describe('SessionDetailContent condensed tool runs', () => {
+  it('clears the cached condensed prefix when the session changes or the screen unmounts', async () => {
+    condensePreference.value = true;
+    const view = await mountDetails([toolRunMessage(ROOT_ID, 'm2', ['t2'])], {
+      keepInstanceOnSwitch: true,
+    });
+    transcriptKeyCollection.clears = 0;
+
+    await view.switchRoot(NEXT_ROOT_ID);
+    expect(transcriptKeyCollection.clears).toBeGreaterThan(0);
+
+    transcriptKeyCollection.clears = 0;
+    act(() => {
+      view.renderer.unmount();
+    });
+    expect(transcriptKeyCollection.clears).toBeGreaterThan(0);
+  });
+
   it('wraps the condensed run row in MessageErrorBoundary like the per-part path', async () => {
     condensePreference.value = true;
     const view = await mountDetails([toolRunMessage(ROOT_ID, 'm-tool-run', ['t1', 't2'])]);
@@ -5414,6 +5847,39 @@ describe('SessionDetailContent transcript entrance', () => {
   });
 });
 
+describe('SessionDetailContent transcript open settle', () => {
+  it('keeps the host open-settle state unmeasuring until the list actually mounts', async () => {
+    // A running preparation attempt gives the transcript an item before the
+    // first page arrives, so the view resolves to `list` while the loading
+    // skeleton still owns the body. The hook must not see the list as visible
+    // there: its cap could otherwise fire before any list exists and reveal the
+    // rows immediately once the list does mount.
+    openSettledReport.value = false;
+    const view = await mountDetails(null);
+    const runningAttempt: PreparationAttempt = {
+      id: 'attempt-running-open',
+      triggerMessageId: 'msg-orphan-running',
+      status: 'running',
+      startedAt: 0,
+      revision: 1,
+      steps: [],
+    };
+    act(() => {
+      view.store.set<readonly PreparationAttempt[], [readonly PreparationAttempt[]], unknown>(
+        view.manager.atoms.preparationAttempts,
+        [runningAttempt]
+      );
+    });
+
+    expect(view.renderer.root.findAllByType(SessionSkeletonMessages)).toHaveLength(1);
+    expect(openSettleVisible.current).toBe(false);
+
+    await view.respond(ROOT_ID, [childMessage(ROOT_ID, 'shown row')]);
+    expect(view.renderer.root.findAllByType(SessionMessageList)).toHaveLength(1);
+    expect(openSettleVisible.current).toBe(true);
+  });
+});
+
 describe('SessionDetailContent last-opened record', () => {
   it('records the viewed session when the identity resolves after the first render', async () => {
     // A cold start: the session renders before `user.getMe` answers, so the
@@ -5989,30 +6455,14 @@ describe('session detail read-only composer', () => {
     ).toHaveLength(1);
 
     // The rows settle, and the footer is the same slot with the live control.
-    const list = view.renderer.root.findByType(SessionMessageList);
     act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onOpenSettledChange?.(
-        ROOT_ID,
-        true
-      );
+      openSettledReport.value = true;
     });
     expect(view.renderer.root.findAllByType(SessionReadOnlyFooterPlaceholder)).toHaveLength(0);
     expect(renderedTextOutsideSheet(view.renderer.root)).toContain(
       i18n.t('agentChat.session.readOnly')
     );
     expect(metrics.findAll(node => Object.is(node.type, 'Skeleton'))).toHaveLength(0);
-  });
-
-  it('keeps the footer live when the mounted list never reports its open state', async () => {
-    openSettledReport.value = null;
-    const view = await mountDetails([childMessage(ROOT_ID, 'shown row')]);
-
-    // A list that stays silent must not leave the bottom slot in its reserve:
-    // the session's own footer replaces the placeholder.
-    expect(view.renderer.root.findAllByType(SessionReadOnlyFooterPlaceholder)).toHaveLength(0);
-    expect(renderedTextOutsideSheet(view.renderer.root)).toContain(
-      i18n.t('agentChat.session.readOnly')
-    );
   });
 
   it('replaces the composer on an empty read-only transcript too', async () => {

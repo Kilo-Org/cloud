@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
@@ -225,4 +226,47 @@ test('the repo-wide SBOM runs on main only when its inputs change', () => {
   // and dispatch stays for manual runs; neither may inherit the paths filter.
   assert.deepEqual(trigger?.schedule, [{ cron: '0 4 * * 1' }], 'the weekly cron must stay');
   assert.ok('workflow_dispatch' in (trigger ?? {}), 'manual dispatch must stay');
+});
+
+test('the repo-wide SBOM signing job restricts execution to Kilo-Org/cloud main before GCP KMS auth', () => {
+  const workflow = readYaml(repoWideSbomPath);
+  assert.deepEqual(
+    workflow.permissions,
+    {},
+    'sbom.yml must grant no top-level write or OIDC permissions'
+  );
+  const job = workflow.jobs['source-sbom'];
+  assert.equal(
+    job.if,
+    "github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'",
+    'source-sbom must refuse non-main workflow_dispatch branches and forks'
+  );
+  assert.deepEqual(job.permissions, { contents: 'read', 'id-token': 'write' });
+
+  const verifyIdx = job.steps.findIndex(step => step.name === 'Verify main branch');
+  const checkoutIdx = job.steps.findIndex(step =>
+    String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+  );
+  const gcpAuthIdx = job.steps.findIndex(step =>
+    String(step.uses ?? '').startsWith('google-github-actions/auth@')
+  );
+  assert.ok(verifyIdx >= 0 && verifyIdx < checkoutIdx, 'Verify main branch must precede checkout');
+  assert.ok(checkoutIdx < gcpAuthIdx, 'checkout must precede GCP KMS auth');
+  assert.equal(job.steps[checkoutIdx].with?.['persist-credentials'], false);
+
+  const runVerify = (repo, ref) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', job.steps[verifyIdx].run], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, GITHUB_REPOSITORY: repo, GITHUB_REF: ref },
+    });
+  assert.equal(runVerify('Kilo-Org/cloud', 'refs/heads/main').status, 0);
+  for (const [repo, ref] of [
+    ['Kilo-Org/cloud', 'refs/heads/feature-branch'],
+    ['Kilo-Org/cloud', 'refs/tags/v1.0.0'],
+    ['attacker/cloud', 'refs/heads/main'],
+  ]) {
+    const res = runVerify(repo, ref);
+    assert.equal(res.status, 1, `must reject ${repo} @ ${ref}`);
+    assert.match(res.stderr, /SBOM signing must run on refs\/heads\/main/);
+  }
 });

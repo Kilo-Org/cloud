@@ -2063,7 +2063,9 @@ function runChildTask(args: string[], ctx: ScenarioContext, background: boolean)
     ctx.tools.find(candidate => candidate.name === 'subagent') ??
     ctx.tools.find(candidate => candidate.name === 'task');
   const properties = tool ? toolProperties(tool) : null;
-  if (background && (!properties || !('background' in properties))) {
+  // Native subagent is always backgrounded and no longer advertises `background`; the legacy task
+  // tool still needs the property to run its child in the background.
+  if (background && tool?.name !== 'subagent' && (!properties || !('background' in properties))) {
     writeJsonError(
       ctx.emit,
       422,

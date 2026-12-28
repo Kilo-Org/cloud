@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "trpc-error-http-status", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "trpc-error-http-status/require-standard-status-mapping": "error"
+  }
+}

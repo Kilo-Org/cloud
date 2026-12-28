@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import {
   useCustomLlms,
+  useProviderSlugs,
   useCopyCustomLlm,
   useUpsertCustomLlm,
   useDeleteCustomLlm,
@@ -47,24 +48,24 @@ import type { CustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/sch
 import { deepStrict } from '@/lib/zod/deep-strict';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 import { toast } from 'sonner';
-import { ChevronRight, Copy as CopyIcon, Globe, Handshake, Lock, Plus, Pencil } from 'lucide-react';
+import {
+  ChevronRight,
+  Copy as CopyIcon,
+  Globe,
+  Handshake,
+  Lock,
+  Plus,
+  Pencil,
+  TriangleAlert,
+} from 'lucide-react';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
-import Editor, { type EditorProps } from '@monaco-editor/react';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
+import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
 const StrictCustomLlmCredentialsSchema = deepStrict(CustomLlmCredentialsSchema);
-
-const JSON_EDITOR_OPTIONS = {
-  minimap: { enabled: false },
-  fontSize: 13,
-  lineNumbers: 'on',
-  scrollBeyondLastLine: false,
-  scrollbar: { alwaysConsumeMouseWheel: false },
-  automaticLayout: true,
-  tabSize: 2,
-  formatOnPaste: true,
-} satisfies EditorProps['options'];
 
 const CREDENTIAL_FORMATS: { title: string; description: ReactNode; example: string }[] = [
   {
@@ -201,6 +202,7 @@ const initialEditorState: EditorState = {
 
 export function CustomLlmsContent() {
   const { data, isLoading } = useCustomLlms();
+  const { data: providerSlugs } = useProviderSlugs();
   const upsertMutation = useUpsertCustomLlm();
   const copyMutation = useCopyCustomLlm();
   const deleteMutation = useDeleteCustomLlm();
@@ -208,6 +210,11 @@ export function CustomLlmsContent() {
   const [editor, setEditor] = useState<EditorState>(initialEditorState);
   const [copy, setCopy] = useState<CopyState | null>(null);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
+
+  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = checkDraftProviders(
+    editor.definitionJson,
+    providerSlugs
+  );
 
   const openCreate = useCallback(() => {
     setEditor({
@@ -569,7 +576,15 @@ export function CustomLlmsContent() {
           if (!open) closeEditor();
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]"
+          onEscapeKeyDown={event => {
+            // Escape closes Monaco's own popups, such as find, and must not discard the draft.
+            if (event.target instanceof Element && event.target.closest('.monaco-editor')) {
+              event.preventDefault();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {editor.mode === 'create' ? 'Add Custom LLM' : `Edit: ${editor.publicId}`}
@@ -604,22 +619,19 @@ export function CustomLlmsContent() {
                   </span>
                 )}
               </div>
-              <div className="border-input mt-1 overflow-hidden rounded-md border">
-                <Editor
-                  height="160px"
-                  defaultLanguage="json"
-                  value={editor.credentialsJson}
-                  onChange={(value: string | undefined) =>
-                    setEditor(prev => ({
-                      ...prev,
-                      credentialsJson: value ?? '',
-                      validationError: null,
-                    }))
-                  }
-                  theme="vs-dark"
-                  options={{ ...JSON_EDITOR_OPTIONS, ariaLabel: 'Custom LLM credentials JSON' }}
-                />
-              </div>
+              <JsonConfigEditor
+                value={editor.credentialsJson}
+                onChange={value =>
+                  setEditor(prev => ({
+                    ...prev,
+                    credentialsJson: value,
+                    validationError: null,
+                  }))
+                }
+                height="160px"
+                ariaLabel="Custom LLM credentials JSON"
+                className="mt-1"
+              />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                   <ChevronRight
@@ -644,22 +656,19 @@ export function CustomLlmsContent() {
 
             <div>
               <Label>Definition (JSON)</Label>
-              <div className="border-input mt-1 overflow-hidden rounded-md border">
-                <Editor
-                  height="340px"
-                  defaultLanguage="json"
-                  value={editor.definitionJson}
-                  onChange={(value: string | undefined) =>
-                    setEditor(prev => ({
-                      ...prev,
-                      definitionJson: value ?? '',
-                      validationError: null,
-                    }))
-                  }
-                  theme="vs-dark"
-                  options={{ ...JSON_EDITOR_OPTIONS, ariaLabel: 'Custom LLM definition JSON' }}
-                />
-              </div>
+              <JsonConfigEditor
+                value={editor.definitionJson}
+                onChange={value =>
+                  setEditor(prev => ({
+                    ...prev,
+                    definitionJson: value,
+                    validationError: null,
+                  }))
+                }
+                height="340px"
+                ariaLabel="Custom LLM definition JSON"
+                className="mt-1"
+              />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                   <ChevronRight
@@ -690,6 +699,13 @@ export function CustomLlmsContent() {
                     rejected.
                   </li>
                   <li>
+                    Free models strip client-supplied paid plugins, server tools, and{' '}
+                    <code>web_search_options</code> before applying <code>extra_body</code>. Other
+                    models forward these by default. Use <code>remove_from_body</code> to block
+                    fields. Removing <code>tools</code> also removes client functions. The upstream
+                    may charge the configured account for enabled features.
+                  </li>
+                  <li>
                     <code>reasoning_effort_map</code> replaces requested reasoning efforts before
                     they are sent upstream, such as{' '}
                     <code>{'{ "xhigh": "high", "max": "high" }'}</code>. Partners check the replaced
@@ -697,16 +713,21 @@ export function CustomLlmsContent() {
                   </li>
                   <li>
                     <code>api_kinds</code> lists the served APIs (<code>chat_completions</code>,{' '}
-                    <code>messages</code>, <code>responses</code>). It must include the one{' '}
-                    <code>opencode_settings.ai_sdk_provider</code> picks: Messages for{' '}
-                    <code>anthropic</code>, Responses for <code>openai</code>, otherwise Chat
-                    Completions, which is also the only API served without it.
+                    <code>messages</code>, <code>responses</code>, <code>generate_content</code>).
+                    It must include the one <code>opencode_settings.ai_sdk_provider</code> picks:
+                    Messages for <code>anthropic</code>, Responses for <code>openai</code>,
+                    otherwise Chat Completions, which is also the only API served without it.{' '}
+                    <code>generate_content</code> needs <code>internal_id</code> and no{' '}
+                    <code>disable_url_suffix</code>.
                   </li>
                   <li>
                     IDs ending in <code>-free</code> or starting with <code>stealth/</code> are free
                     and must not set <code>pricing</code>; public free models work signed out. Other
-                    models need <code>pricing</code> tiers in the custom pricing format, or users
-                    are billed only what the upstream reports.
+                    models without <code>pricing</code> bill only what the upstream reports. To set
+                    rates in USD per million tokens, start with{' '}
+                    <code>{'[{"start_context_length":0,"input":1,"output":4}]'}</code>. Optional{' '}
+                    <code>cache_read</code> and <code>cache_write</code> default to the input rate;{' '}
+                    <code>reasoning</code> defaults to the output rate.
                   </li>
                   <li>
                     With <code>pricing</code>, set{' '}
@@ -723,7 +744,7 @@ export function CustomLlmsContent() {
                     and uses the catalog model ID it serves as its public ID. It needs{' '}
                     <code>pricing</code> and must not set grants, <code>public</code>, or{' '}
                     <code>country_deny_list</code>. Kilo-paid requests try it first and fall back to
-                    the gateway on an error.
+                    the gateway on an error. The provider sync lists the model under that provider.
                   </li>
                   <li>
                     Grant access with <code>organization_ids</code> or <code>group_ids</code>, or
@@ -741,6 +762,14 @@ export function CustomLlmsContent() {
                     require sign-in. This also keeps it out of <code>kilo-auto/free</code>.
                   </li>
                   <li>
+                    Add <code>&quot;require_data_consent&quot;: true</code> to <code>public</code>{' '}
+                    to serve only signed-in users who accepted its data terms at{' '}
+                    <code>/consent/&lt;public_id&gt;</code>. Other users get an error that links
+                    there. The terms promise a free model, so this needs a free public ID and no{' '}
+                    <code>pricing</code>. It also keeps the model out of <code>kilo-auto/free</code>
+                    .
+                  </li>
+                  <li>
                     <code>&quot;is_enabled&quot;: false</code> treats the custom LLM as deleted
                     until it is enabled again; a disabled partner falls back to the gateway. Unset
                     means enabled.
@@ -752,6 +781,42 @@ export function CustomLlmsContent() {
                 </ul>
               </details>
             </div>
+
+            {byokOnlyProviders.length > 0 && (
+              <Alert variant="destructive">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>Custom LLMs cannot use BYOK-only providers</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    <code className="font-mono">{byokOnlyProviders.join(', ')}</code> serves only
+                    users&apos; own keys. Enter another provider slug.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {providersToCreate.length > 0 && (
+              <Alert variant="warning">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>
+                  {providersToCreate.length === 1
+                    ? 'This provider does not exist'
+                    : 'These providers do not exist'}
+                </AlertTitle>
+                <AlertDescription>
+                  <p>
+                    If the model is available, the next provider sync will create{' '}
+                    {providersToCreate.map((slug, index) => (
+                      <Fragment key={slug}>
+                        {index > 0 && ', '}
+                        <code className="font-mono">{slug}</code>
+                      </Fragment>
+                    ))}
+                    . To use an existing provider, check the slug for typos.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {editor.validationError && (
               <pre className="bg-destructive/10 text-destructive rounded-md p-3 text-sm whitespace-pre-wrap">

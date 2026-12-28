@@ -5,6 +5,10 @@ import { useMutation } from '@tanstack/react-query';
 import type { GitHubOrganizationInstallationLookupResult } from '@/lib/admin/github-installation-lookup';
 import { normalizeGitHubOrganizationLogin } from '@/lib/admin/github-installation-lookup-input';
 import { GitHubInstallationUninstallInputSchema } from '@/lib/admin/github-installation-uninstall-input';
+import {
+  isGitHubAppType,
+  type GitHubAppType,
+} from '@/lib/integrations/platforms/github/github-app-type';
 import { useTRPC } from '@/lib/trpc/utils';
 import Link from 'next/link';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -39,7 +43,7 @@ export type UninstallTarget = {
   integrationId: string;
   installationId: string;
   accountId: string;
-  appType: 'standard' | 'lite';
+  appType: GitHubAppType;
   owner: NonNullable<LookupRecord['owner']>;
   accountLogin: string;
 };
@@ -69,7 +73,7 @@ export function getUninstallTarget(
   }
 
   const appType = record.appType ?? 'standard';
-  if (appType !== 'standard' && appType !== 'lite') return null;
+  if (!isGitHubAppType(appType)) return null;
   if (
     result.records.filter(
       candidate =>

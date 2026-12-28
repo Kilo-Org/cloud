@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source scripts/local-postgres.env
+
 fixture=$(mktemp -d)
 checkout_home=$(mktemp -d "$PWD/.uts-migration-gate.XXXXXX")
 operator_home="$fixture/operator"
@@ -32,7 +34,20 @@ other_pooler=aws-1-eu-west-1.pooler.supabase.com
 pooler_user="postgres.$project"
 password=$(openssl rand -hex 24)
 
+holder=
+holder_backend=
+holder_fifo=
 cleanup() {
+  if [[ -n $holder_backend ]] && [[ $holder_backend =~ ^[0-9]+$ ]]; then
+    query "SELECT pg_terminate_backend($holder_backend)" >/dev/null 2>&1 || true
+  fi
+  if [[ -n $holder_fifo ]]; then
+    exec 9>&-
+  fi
+  if [[ -n $holder ]]; then
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+  fi
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker rm -f "$local_name" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
@@ -250,27 +265,82 @@ echo 'PASS drifted per-schema function defaults stop the whole pending legacy su
 # the lock stays held past the deadline, when the deadline has passed, when a file it would apply
 # changed on main, or when main inserted a migration before one of them. A newer migration on main
 # is allowed and waits for its own run.
+utc_at() {
+  date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
+}
 utc_in() {
-  date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ
+  utc_at $(( $(date -u +%s) + $1 ))
 }
 prefix_ledger_unchanged() {
   query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
   diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 }
-# The launcher takes several seconds to start under the fixture's namespace, so the holder keeps
-# the lock well past a deadline that is itself past that start-up time.
-docker exec "$name" psql -XAtq -U postgres -d postgres \
-  -c 'SELECT pg_advisory_lock(7420310551), pg_sleep(40)' >/dev/null &
+# The deadline is 8 seconds out, computed once as an epoch. The launcher gives up on the lock
+# only once its clock reaches the deadline (`takeLock` in scripts/migrator.ts throws when
+# `deadline - Date.now() <= 0`), so after the output checks the test asserts the launcher ended
+# at or after that epoch: a launcher that refused at once could pass only if its start-up alone
+# took the whole 8 seconds. The test owns the holder session: it proves the advisory lock is held
+# from a second session, then closes the pipe feeding the holder as soon as the refusal is checked
+# instead of waiting out a fixed sleep.
+holder_lock() {
+  query "SELECT CASE WHEN count(*) = 1 THEN min(pid)::text END FROM pg_locks
+    WHERE locktype = 'advisory' AND granted AND objsubid = 1
+      AND ((classid::bigint << 32) | objid::bigint) = 7420310551"
+}
+holder_fifo="$fixture/holder.fifo"
+mkfifo "$holder_fifo"
+exec 9<>"$holder_fifo"
+docker exec --interactive "$name" psql -XAtq -U postgres -d postgres \
+  <"$holder_fifo" >/dev/null 2>&1 9>&- &
 holder=$!
+printf 'SELECT pg_advisory_lock(7420310551);\n' >&9
 for ((attempt = 0; attempt < 50; attempt++)); do
-  [[ $(query "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted") == 1 ]] && break
+  holder_backend=$(holder_lock)
+  [[ -n $holder_backend ]] && break
   sleep 0.1
 done
-((attempt < 50))
-refuses 'migration lock held past the deadline' \
-  'The migration lock was not free before the deadline; nothing was applied.' /dev/null \
-  gate "--expect=$suffix" --apply "--deadline=$(utc_in 20)"
-wait "$holder"
+if [[ -z $holder_backend ]]; then
+  echo 'The migration lock holder did not take the advisory lock' >&2
+  exit 1
+fi
+refusal_status=0
+refusal_deadline=$(( $(date -u +%s) + 8 ))
+gate "--expect=$suffix" --apply "--deadline=$(utc_at "$refusal_deadline")" \
+  >"$fixture/stdout" 2>"$fixture/stderr" || refusal_status=$?
+refusal_ended=$(date -u +%s)
+if [[ $(holder_lock) != "$holder_backend" ]]; then
+  echo 'The migration lock was not held when the launcher gave up' >&2
+  exit 1
+fi
+if ((refusal_status == 0)); then
+  echo 'Expected refusal: migration lock held past the deadline' >&2
+  exit 1
+fi
+diff -u /dev/null "$fixture/stdout"
+diff -u <(printf '%s\n' 'The migration lock was not free before the deadline; nothing was applied.') \
+  "$fixture/stderr"
+if (( refusal_ended < refusal_deadline )); then
+  echo 'The launcher refused before its deadline instead of waiting for the lock' >&2
+  exit 1
+fi
+printf 'PASS %s\n' 'migration lock held past the deadline'
+exec 9>&-
+holder_fifo=
+for ((attempt = 0; attempt < 100; attempt++)); do
+  if ! kill -0 "$holder" 2>/dev/null && [[ -z $(holder_lock) ]]; then break; fi
+  sleep 0.05
+done
+if kill -0 "$holder" 2>/dev/null; then
+  echo 'The migration lock holder did not exit after release' >&2
+  exit 1
+fi
+if [[ -n $(holder_lock) ]]; then
+  echo 'The migration lock was still held after release' >&2
+  exit 1
+fi
+wait "$holder" 2>/dev/null || true
+holder=
+holder_backend=
 prefix_ledger_unchanged
 refuses 'deadline passed before the write' 'The migration window has ended; nothing was applied.' \
   "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--deadline=$(utc_in -1)"
@@ -372,7 +442,8 @@ local_cli() {
 local_query() {
   docker exec "$local_name" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d uts -c "$1"
 }
-local_url="postgres://uts_admin:uts-local-admin@$local_address/uts"
+local_userinfo="${LOCAL_ADMIN_USER}:${LOCAL_ADMIN_PASSWORD}"
+local_url="postgres://${local_userinfo}@$local_address/${LOCAL_ADMIN_DATABASE}"
 untouched="SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL"
 UTS_MIGRATION_DATABASE_URL="$local_url" refuses 'production launcher refuses --local alone' \
   "$policy_error" /dev/null scripts/migrate.sh --local

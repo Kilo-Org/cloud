@@ -1,3 +1,4 @@
+import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import {
   environmentOwnerSchema,
@@ -70,7 +71,7 @@ export const publishedSnapshotSchema = z.union([
     .extend({
       repository: environmentRepositoryIdentitySchema,
       sourceCommit: z.string().regex(/^[0-9a-f]{40}$/),
-      sourceBranch: z.string().min(1).max(256),
+      sourceBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH),
       repositories: z.undefined().optional(),
     })
     .strict(),

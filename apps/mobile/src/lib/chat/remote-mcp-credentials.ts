@@ -5,6 +5,9 @@ import {
   type RemoteMcpServer,
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import { listRemoteMcpServers, type StoredRemoteMcpServer } from './remote-mcp-store';
 import { sameRemoteMcpEndpoint } from './remote-mcp-url';
@@ -32,10 +35,17 @@ export function serverValue(server: StoredRemoteMcpServer): RemoteMcpServer {
  * and so is one whose saved endpoint no longer matches the endpoint this
  * discovery was started for.
  */
-function tokenOf(serverId: string, url: string): Effect.Effect<string, RemoteMcpError> {
-  const stored = listRemoteMcpServers().find(
-    entry => entry.id === serverId && sameRemoteMcpEndpoint(entry.url, url)
-  );
+function tokenOf(
+  serverId: string,
+  url: string,
+  epoch: number
+): Effect.Effect<string, RemoteMcpError> {
+  const stored =
+    currentAuthEpoch() === epoch && !isSignOutActive()
+      ? listRemoteMcpServers().find(
+          entry => entry.id === serverId && entry.enabled && sameRemoteMcpEndpoint(entry.url, url)
+        )
+      : undefined;
   const token = stored?.auth.type === 'bearer' ? stored.auth.token : undefined;
   if (token === undefined) {
     return Effect.fail(
@@ -54,7 +64,8 @@ export function credentialDeps(
   if (server.auth.type === 'bearer') {
     const { id } = server;
     const { url } = server;
-    return { token: () => tokenOf(id, url) };
+    const epoch = currentAuthEpoch();
+    return { token: () => tokenOf(id, url, epoch) };
   }
   return {};
 }

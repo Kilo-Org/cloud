@@ -4,7 +4,6 @@ import {
   memberHandleForSession,
   selectHandoffCandidate,
   setAllMemberHandles,
-  sharedCanonicalHandleSurvivesRelease,
   type HandoffMemberState,
 } from './scope-handle-rotation.js';
 
@@ -82,27 +81,5 @@ describe('setAllMemberHandles', () => {
     const grant = { kilo: {} } as unknown as SessionCredentialGrant;
     expect(setAllMemberHandles(grant, 'new')).toBe(grant);
     expect(memberHandleForSession(grant, 'a')).toBeNull();
-  });
-});
-
-describe('sharedCanonicalHandleSurvivesRelease', () => {
-  it('is true only while another member shares the released handle', () => {
-    const shared = grantWithMembers([
-      { sessionId: 'a', kiloSessionId: 'ka', handle: 'h' },
-      { sessionId: 'b', kiloSessionId: 'kb', handle: 'h' },
-    ]);
-    expect(sharedCanonicalHandleSurvivesRelease(shared, 'a')).toBe(true);
-    expect(sharedCanonicalHandleSurvivesRelease(shared, 'c')).toBe(false);
-    expect(sharedCanonicalHandleSurvivesRelease(null, 'a')).toBe(false);
-  });
-
-  it('is false for the last member and for distinct per-session handles', () => {
-    const last = grantWithMembers([{ sessionId: 'a', kiloSessionId: 'ka', handle: 'h' }]);
-    expect(sharedCanonicalHandleSurvivesRelease(last, 'a')).toBe(false);
-    const distinct = grantWithMembers([
-      { sessionId: 'a', kiloSessionId: 'ka', handle: 'ha' },
-      { sessionId: 'b', kiloSessionId: 'kb', handle: 'hb' },
-    ]);
-    expect(sharedCanonicalHandleSurvivesRelease(distinct, 'a')).toBe(false);
   });
 });

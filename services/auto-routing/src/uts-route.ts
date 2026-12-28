@@ -1,10 +1,9 @@
-import {
-  AUTO_ROUTING_UTS_AUDIENCE,
-  AUTO_ROUTING_UTS_SCOPES,
-  ProtectedResourceMetadataSchema,
-} from '@kilocode/uts-contracts';
+import { AUTO_ROUTING_UTS_AUDIENCE, AUTO_ROUTING_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
+  mergeProtectedResourceMetadata,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserRoute,
@@ -48,7 +47,7 @@ export const autoRoutingUserGate = createUtsUserGate({
 });
 
 /** The bindings the custom-router routes read for UTS. */
-export type AutoRoutingUtsEnv = {
+export type AutoRoutingUtsEnv = StsFeedEnv & {
   WORKER_ENV?: string;
   /**
    * The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name.
@@ -60,10 +59,12 @@ export type AutoRoutingUtsEnv = {
 
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: AutoRoutingUtsEnv): UserBearerEnv {
-  return { environment: env.WORKER_ENV, feed: env.UTS_FEED as UtsFeedBinding | undefined };
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED as UtsFeedBinding | undefined,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'auto-routing'),
+  };
 }
-
-const MetadataSchema = ProtectedResourceMetadataSchema.omit({ resource_name: true });
 
 /**
  * `GET /.well-known/oauth-protected-resource` for both credential families. The internal guard
@@ -76,27 +77,8 @@ export async function autoRoutingProtectedResourceMetadata(
   env: Env & AutoRoutingUtsEnv,
   sts: Response | null
 ): Promise<Response | null> {
-  const uts = autoRoutingUserGate.metadata(userBearerEnv(env));
-  if (!uts.ok) return sts;
-  if (sts === null) return uts;
-
-  const internal = MetadataSchema.safeParse(await sts.clone().json());
-  const user = MetadataSchema.safeParse(await uts.json());
-  // Two resources cannot share one document. `resource` is fixed per family and both derive it
-  // from this Worker's origin, so a difference is a configuration error: keep the STS answer.
-  if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
-    return sts;
-  }
-  return Response.json(
-    {
-      ...internal.data,
-      authorization_servers: [
-        ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
-      ],
-      scopes_supported: [
-        ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
-      ],
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
+  return await mergeProtectedResourceMetadata(
+    sts,
+    autoRoutingUserGate.metadata(userBearerEnv(env))
   );
 }

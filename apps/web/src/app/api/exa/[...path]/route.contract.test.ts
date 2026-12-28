@@ -61,6 +61,13 @@ async function exhaustFreeAllowance(userId: string) {
     request_count: 1,
     free_allowance_microdollars: FREE_ALLOWANCE_MICRODOLLARS,
   });
+  await db.insert(exa_usage_log).values({
+    id: crypto.randomUUID(),
+    kilo_user_id: userId,
+    path: '/__exhausted',
+    cost_microdollars: FREE_ALLOWANCE_MICRODOLLARS,
+    created_at: new Date().toISOString(),
+  });
 }
 
 async function callRoute(user: User, organizationId: string | undefined, path: string) {
@@ -101,7 +108,7 @@ async function readUsageLogRow(record: ExaUsageRecord) {
   const rows = await db
     .select()
     .from(exa_usage_log)
-    .where(eq(exa_usage_log.kilo_user_id, record.userId));
+    .where(and(eq(exa_usage_log.kilo_user_id, record.userId), eq(exa_usage_log.id, record.id)));
   expect(rows).toHaveLength(1);
   const [row] = rows;
   return {
@@ -335,7 +342,7 @@ describe('Exa usage record across route, contract and writer', () => {
     const rows = await db
       .select()
       .from(exa_usage_log)
-      .where(eq(exa_usage_log.kilo_user_id, user.id));
+      .where(and(eq(exa_usage_log.kilo_user_id, user.id), eq(exa_usage_log.id, record.id)));
     expect(rows).toHaveLength(1);
     expect(rows[0].type).toBeNull();
 

@@ -8,9 +8,20 @@ import type { useInvokeWebhookTrigger as UseInvokeWebhookTrigger } from './useWe
 const mutationFn = jest.fn();
 const mutationOptions = jest.fn((options: Record<string, unknown>) => ({ ...options, mutationFn }));
 const queryKey = jest.fn((input: unknown) => ['webhookTriggers', 'listRequests', input]);
+const summaryQueryKey = jest.fn((input: unknown) => [
+  'webhookTriggers',
+  'listRequestSummaries',
+  input,
+]);
 
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ webhookTriggers: { invoke: { mutationOptions }, listRequests: { queryKey } } }),
+  useTRPC: () => ({
+    webhookTriggers: {
+      invoke: { mutationOptions },
+      listRequests: { queryKey },
+      listRequestSummaries: { queryKey: summaryQueryKey },
+    },
+  }),
 }));
 jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 
@@ -72,6 +83,7 @@ describe('useInvokeWebhookTrigger', () => {
     mutationFn.mockReset();
     mutationOptions.mockClear();
     queryKey.mockClear();
+    summaryQueryKey.mockClear();
   });
 
   it('suppresses immediate repeats and resets after an error while invalidating every request-list limit', async () => {
@@ -123,6 +135,13 @@ describe('useInvokeWebhookTrigger', () => {
       queryKey: [
         'webhookTriggers',
         'listRequests',
+        { triggerId: 'saved-trigger-id', organizationId: '00000000-0000-4000-8000-000000000001' },
+      ],
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        'webhookTriggers',
+        'listRequestSummaries',
         { triggerId: 'saved-trigger-id', organizationId: '00000000-0000-4000-8000-000000000001' },
       ],
     });

@@ -2,7 +2,6 @@ import type { SlashCommand } from '@/lib/cloud-agent/slash-commands';
 import {
   acceptedSubmissionAttachmentIdsToRemove,
   getChatInputPresentationCommands,
-  hasSubmissionAttachmentPayload,
   isWorktreeNewChatCommand,
   shouldRejectAttachedSlashCommand,
 } from './chat-input-attachments';
@@ -116,16 +115,5 @@ describe('acceptedSubmissionAttachmentIdsToRemove', () => {
       failedAttachment,
       { id: 'added-during-send' },
     ]);
-  });
-});
-
-describe('hasSubmissionAttachmentPayload', () => {
-  it('requires an admission lock while a send includes an attachment payload', () => {
-    expect(hasSubmissionAttachmentPayload({ files: ['file.pdf'] })).toBe(true);
-  });
-
-  it('does not lock sends without an attachment payload', () => {
-    expect(hasSubmissionAttachmentPayload(undefined)).toBe(false);
-    expect(hasSubmissionAttachmentPayload({ files: [] })).toBe(false);
   });
 });

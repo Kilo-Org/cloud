@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createBotKeyString, createPatString } from '@kilocode/verify';
+import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';
 
 /**
  * The format of PATs and org bot keys (design 5.3):
@@ -19,8 +19,6 @@ import { createBotKeyString, createPatString } from '@kilocode/verify';
  * last four characters.
  */
 
-export const PAT_PREFIX = 'kilo_pat_';
-
 export type SecretKind = 'pat' | 'bot_key';
 
 /** A new secret from 32 bytes of `crypto.getRandomValues`. UTS shows it once. */
@@ -30,7 +28,7 @@ export function createSecret(kind: SecretKind): string {
 
 /** The SHA-256 of the whole value: what the identity store keeps and looks up. */
 export async function secretHash(value: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+  return hashOfHex(await hashSecret(value));
 }
 
 /** The raw hash a lowercase-hex lookup key names. */

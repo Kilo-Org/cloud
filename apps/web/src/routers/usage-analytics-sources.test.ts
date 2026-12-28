@@ -470,7 +470,7 @@ describe('reading usage_daily', () => {
     }
   });
 
-  test('keeps hour granularity on usage_hourly', async () => {
+  test('keeps statements that group by hour on usage_hourly, and reads usage_daily for the rest of an hourly view', async () => {
     for (const day of ['2026-11-10', '2026-11-11', '2026-11-12']) {
       for (const hour of [4, 10, 22]) {
         await insertUsageHourly({
@@ -485,7 +485,6 @@ describe('reading usage_daily', () => {
     }
     const window = { startDate: '2026-11-10T00:00:00.000Z', endDate: '2026-11-13T00:00:00.000Z' };
     const hourly = async () => ({
-      summary: await callerFor().getSummary({ ...window, granularity: 'hour' }),
       timeseries: await callerFor().getTimeseries({
         ...window,
         granularity: 'hour',
@@ -498,14 +497,32 @@ describe('reading usage_daily', () => {
         groupBy: ['model', 'feature'],
       }),
     });
+    const totals = async () => ({
+      summary: (await callerFor().getSummary({ ...window, granularity: 'hour' })).requestCount,
+      breakdown: (
+        await callerFor().getBreakdown({
+          ...window,
+          granularity: 'hour',
+          dimension: 'feature',
+          metric: 'requests',
+        })
+      ).totalValue,
+    });
     const expected = await hourly();
-    expect(expected.summary.requestCount).toBe(3 * (4 + 10 + 22));
     expect(expected.table.rows).toHaveLength(9);
+    await expect(totals()).resolves.toEqual({
+      summary: 3 * (4 + 10 + 22),
+      breakdown: 3 * (4 + 10 + 22),
+    });
 
     await buildDailyDays(['2026-11-10', '2026-11-11', '2026-11-12']);
     await tamperDaily();
 
     await expect(hourly()).resolves.toEqual(expected);
+    await expect(totals()).resolves.toEqual({
+      summary: 3 * (4 + 10 + 22) * 1_000,
+      breakdown: 3 * (4 + 10 + 22) * 1_000,
+    });
     await expect(requestCount({ granularity: 'day' })).resolves.toBe(3 * (4 + 10 + 22) * 1_000);
   });
 
@@ -744,7 +761,6 @@ async function insertRawUsage(raw: RawUsage): Promise<string> {
   await db.insert(microdollar_usage_metadata).values({
     id,
     created_at: raw.metadata === 'undated' ? null : raw.createdAt,
-    message_id: `message-${id}`,
     feature_id: await lookupId('feature', raw.feature),
     mode_id: await lookupId('mode', raw.mode),
     auto_model_id: await lookupId('autoModel', raw.autoModel),
@@ -764,6 +780,37 @@ async function makeDemo(organization: { id: string }): Promise<void> {
     .set({ settings: demoOrganizationSettings(new Date()) })
     .where(eq(organizations.id, organization.id));
 }
+
+test('routed model labels and filters agree across daily, hourly and live rows', async () => {
+  const model = 'deepseek/deepseek-v4.1-flash-1017';
+  const alias = '~deepseek/deepseek-flash-latest';
+  const free = 'z-ai/glm-5.3:free';
+  const fixtures = [
+    { requestedModel: alias, model: 'deepseek-v4-1-flash-1017' },
+    { requestedModel: 'typesafe/jev-router', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017' },
+    { requestedModel: model, model: 'provider/deployment' },
+    { requestedModel: '~z-ai/glm-latest:free', model: 'zai-org/GLM-5.3' },
+    { requestedModel: 'openrouter/free', model: 'z-ai/glm-5.3-20260816:free' },
+    { requestedModel: alias, model: 'unknown' },
+  ];
+  for (const createdAt of [
+    '2026-12-14T12:15:00Z',
+    '2026-12-15T11:15:00Z',
+    '2026-12-15T12:15:00Z',
+  ]) {
+    for (const fixture of fixtures) {
+      await insertRawUsage({ ...fixture, userId: user.id, organizationId: null, createdAt });
+    }
+  }
+  await rebuildUsageHourlyHour('2026-12-14T12:00:00.000Z', { db });
+  await rebuildUsageHourlyHour('2026-12-15T11:00:00.000Z', { db });
+  await buildDailyDays(['2026-12-14']);
+  await expect(breakdownOf('model', {})).resolves.toEqual({ [model]: 9, [free]: 6, [alias]: 3 });
+  await expect(requestCount({ models: [model] })).resolves.toBe(9);
+  await expect(requestCount({ models: [free] })).resolves.toBe(6);
+  await expect(requestCount({ excludedModels: [free, model] })).resolves.toBe(3);
+  await expect(requestCount({ models: ['z-ai/glm-5.3'] })).resolves.toBe(0);
+});
 
 const DEMO_USAGE_DAYS = ['2026-11-10', '2026-11-11', '2026-11-27', '2026-12-01', '2026-12-14'];
 

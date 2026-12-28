@@ -1,30 +1,33 @@
-import { and, eq, exists, inArray, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, count, eq, exists, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import {
+  BROWSER_SESSION_RETENTION_CLOCK,
+  GATE_PASS_PROVENANCE_TABLES,
   accountUserCodeFailures,
   browserSessions,
-  ciTrustPolicies,
   deviceCodes,
   gatePasses,
   networkUserCodeFailures,
-  orgBotKeys,
-  passkeyCredentials,
-  personalAccessTokens,
-  signInFlows,
-  signInMethods,
+  secretCrudConfirmations,
   stepUps,
-  thirdPartyConsents,
+  thirdPartyGrantFamilies,
   tickets,
   webauthnChallenges,
 } from '../db/schema';
+import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
+import { RATE_DAY_AGO, RATE_HOUR_AGO } from '../signin/rate-limits';
 
-const batch = 5000;
-const hourAgo = sql`now() - interval '1 hour'`;
-const sessionDue = sql`greatest(
-  least(${browserSessions.idleExpiresAt}, ${browserSessions.expiresAt}, coalesce(${browserSessions.revokedAt}, 'infinity')),
-  coalesce(${browserSessions.cleanupKeptAt}, '-infinity')
-) < now() - interval '1 day'`;
+const batch = ROW_MAINTENANCE_BATCH;
+const hourAgo = RATE_HOUR_AGO;
+// Keep this expression aligned with the browser_sessions_cleanup_idx expression
+// index and the guard_browser_session_retention trigger predicate so the scan
+// uses the index and never selects a session the database guard rejects.
+// The coalesce(cleanup_kept_at, '-infinity') term enforces the 24-hour backoff:
+// a session kept for gate-pass provenance is stamped with now(), which the
+// browser_sessions_guard_retention_clock trigger accepts, and is skipped until
+// the next day.
+const sessionDue = sql`${BROWSER_SESSION_RETENTION_CLOCK} < ${RATE_DAY_AGO}`;
 
 async function deleteStale(tx: UtsDb, table: PgTable, key: PgColumn, time: PgColumn, cutoff: SQL) {
   const due = lt(time, cutoff);
@@ -34,17 +37,38 @@ async function deleteStale(tx: UtsDb, table: PgTable, key: PgColumn, time: PgCol
   return result.rowCount ?? 0;
 }
 
+async function deleteStaleDeviceCodes(tx: UtsDb) {
+  const code = deviceCodes;
+  const family = thirdPartyGrantFamilies;
+  const due = lt(code.expiresAt, hourAgo);
+  const deleted = tx.$with('deleted_device_codes').as(
+    tx
+      .delete(code)
+      .where(
+        and(due, inArray(code.id, tx.select({ id: code.id }).from(code).where(due).limit(batch)))
+      )
+      .returning({ id: code.id, consumedAt: code.consumedAt })
+  );
+  const retired = tx.$with('retired_unredeemed_families').as(
+    tx
+      .update(family)
+      .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: 'session_ended' })
+      .where(
+        and(
+          eq(family.status, 'active'),
+          inArray(
+            family.id,
+            tx.select({ id: deleted.id }).from(deleted).where(isNull(deleted.consumedAt))
+          )
+        )
+      )
+      .returning({ id: family.id })
+  );
+  const [result] = await tx.with(deleted, retired).select({ count: count() }).from(deleted);
+  return result.count;
+}
+
 function hasGatedProvenance(tx: UtsDb) {
-  const references = [
-    [passkeyCredentials, passkeyCredentials.gatePassId],
-    [personalAccessTokens, personalAccessTokens.gatePassId],
-    [orgBotKeys, orgBotKeys.gatePassId],
-    [ciTrustPolicies, ciTrustPolicies.gatePassId],
-    [thirdPartyConsents, thirdPartyConsents.gatePassId],
-    [deviceCodes, deviceCodes.gatePassId],
-    [signInMethods, signInMethods.gatePassId],
-    [signInFlows, signInFlows.gatePassId],
-  ] satisfies [PgTable, SQLWrapper][];
   return exists(
     tx
       .select({ id: gatePasses.id })
@@ -53,7 +77,7 @@ function hasGatedProvenance(tx: UtsDb) {
         and(
           eq(gatePasses.browserSessionId, browserSessions.id),
           or(
-            ...references.map(([table, gatePassId]) =>
+            ...GATE_PASS_PROVENANCE_TABLES.map(([table, gatePassId]) =>
               exists(
                 tx
                   .select({ gatePassId: sql`1` })
@@ -80,6 +104,12 @@ export async function maintainSignInRows(tx: UtsDb) {
     ['tickets', tickets, tickets.ticketHash, tickets.expiresAt],
     ['step_ups', stepUps, stepUps.id, stepUps.expiresAt],
     [
+      'secret_crud_confirmations',
+      secretCrudConfirmations,
+      secretCrudConfirmations.id,
+      secretCrudConfirmations.expiresAt,
+    ],
+    [
       'account_user_code_failures',
       accountUserCodeFailures,
       accountUserCodeFailures.accountId,
@@ -92,7 +122,11 @@ export async function maintainSignInRows(tx: UtsDb) {
       networkUserCodeFailures.windowStartedAt,
     ],
   ] satisfies [string, PgTable, PgColumn, PgColumn][]) {
-    counts.push({ kind, deleted: await deleteStale(tx, table, key, time, hourAgo) });
+    const deleted =
+      kind === 'device_codes'
+        ? await deleteStaleDeviceCodes(tx)
+        : await deleteStale(tx, table, key, time, hourAgo);
+    counts.push({ kind, deleted });
   }
 
   const due = tx.$with('due_browser_sessions').as(

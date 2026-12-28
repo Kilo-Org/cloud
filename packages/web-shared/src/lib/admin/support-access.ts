@@ -2,13 +2,29 @@
  * Explicit support-organization access: vocabulary, the on/off switch, and the
  * exact allowlists a support grant can reach.
  *
- * Dependency-free on purpose. `apps/web`, `packages/web-shared`, and tests all
- * import it from any runtime boundary. Database resolution lives in
+ * Dependency-free at runtime on purpose: `apps/web`, `packages/web-shared`,
+ * and tests all import it from any runtime boundary, so its shared reason
+ * vocabulary comes from the leaf `@kilocode/app-shared/support` rather than
+ * the organizations barrel. Database resolution lives in
  * `support-access-resolver.ts` and grant lifecycle in `apps/web`.
  */
 
+import type { OrganizationRole } from '@kilocode/app-shared/organizations';
+import {
+  SUPPORT_GRANT_LOOKUP_FAILED_REASON,
+  type SupportAccessReason,
+} from '@kilocode/app-shared/support';
+import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/privileged-access';
+
+export {
+  SUPPORT_ACCESS_REASONS,
+  SUPPORT_GRANT_LOOKUP_FAILED_REASON,
+  isSupportAccessReason,
+  type SupportAccessReason,
+} from '@kilocode/app-shared/support';
+
 export type SupportActionClass = 'support_read' | 'support_write';
-export type SupportSurface = 'trpc' | 'rest' | 'server-component';
+export type SupportSurface = AdminAccessSurface;
 
 /**
  * Provisional policy values (coordinator decisions, pending product/security
@@ -20,6 +36,50 @@ export const SUPPORT_READ_MAX_DURATION_SECONDS = 60 * 60;
 export const SUPPORT_WRITE_MAX_DURATION_SECONDS = 15 * 60;
 export const SUPPORT_WRITE_REQUEST_TTL_SECONDS = 30 * 60;
 
+/** The longest window a grant of the given class may issue. */
+export function supportMaxDurationSeconds(actionClass: SupportActionClass): number {
+  return actionClass === 'support_read'
+    ? SUPPORT_READ_MAX_DURATION_SECONDS
+    : SUPPORT_WRITE_MAX_DURATION_SECONDS;
+}
+
+/**
+ * The effective window a support grant writes: an omitted duration defaults to
+ * the class maximum and a larger request clamps to it. Callers that accept
+ * untrusted input validate positivity before calling.
+ */
+export function clampSupportDuration(
+  actionClass: SupportActionClass,
+  requested: number | undefined
+): number {
+  const maximum = supportMaxDurationSeconds(actionClass);
+  return Math.min(requested ?? maximum, maximum);
+}
+
+/**
+ * The target id an approval proof names: the organization, the grant it approves, and the
+ * window it issues.
+ */
+export function supportApprovalTargetId(
+  organizationId: string,
+  approval: { grantId: string; durationSeconds: number }
+): string {
+  return `${organizationId}/grant/${approval.grantId}/${approval.durationSeconds}s`;
+}
+
+/**
+ * The target id an emergency-issue proof names: the organization and the exact
+ * effective window it issues (defaulted to and capped at the write maximum).
+ * Middleware-derived and resolver-minted proofs both use this formatter.
+ */
+export function supportEmergencyIssueTargetId(
+  organizationId: string,
+  durationSeconds?: number
+): string {
+  const effective = clampSupportDuration('support_write', durationSeconds);
+  return `${organizationId}/duration/${effective}s`;
+}
+
 export type SupportDecision =
   | 'member'
   | 'support_grant'
@@ -28,27 +88,6 @@ export type SupportDecision =
   | 'deny_action_class'
   | 'deny_never_list'
   | 'deny_actor_permission';
-
-export type SupportAccessReason =
-  | 'support_grant_required'
-  | 'support_grant_expired'
-  | 'support_grant_revoked'
-  | 'support_access_not_allowlisted'
-  | 'support_access_action_class'
-  | 'support_grant_lookup_failed';
-
-const SUPPORT_ACCESS_REASONS: readonly SupportAccessReason[] = [
-  'support_grant_required',
-  'support_grant_expired',
-  'support_grant_revoked',
-  'support_access_not_allowlisted',
-  'support_access_action_class',
-  'support_grant_lookup_failed',
-];
-
-export function isSupportAccessReason(value: unknown): value is SupportAccessReason {
-  return typeof value === 'string' && SUPPORT_ACCESS_REASONS.some(reason => reason === value);
-}
 
 export type SupportAccessDenialAction = 'request' | 'unavailable' | 'retry';
 
@@ -61,7 +100,7 @@ export function supportAccessDenialAction(
     case 'support_grant_expired':
     case 'support_grant_revoked':
       return 'request';
-    case 'support_grant_lookup_failed':
+    case SUPPORT_GRANT_LOOKUP_FAILED_REASON:
       return 'retry';
     default:
       return 'unavailable';
@@ -86,7 +125,7 @@ export type SupportContext = {
 
 export type MemberAccess = {
   kind: 'member';
-  role: 'owner' | 'admin' | 'billing_manager' | 'member';
+  role: OrganizationRole;
 };
 
 /**
@@ -165,15 +204,26 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
+  ['organizations.trialStatus'],
   ['organizations.usageStats'],
-  ['organizations.creditTransactions'],
-  ['organizations.creditTransactionsPage'],
+  ['usageAnalytics.getCoverage'],
+  ['usageAnalytics.getSummary', 'billing'],
+  ['usageAnalytics.getTimeseries', 'billing'],
+  ['usageAnalytics.getBreakdown', 'billing'],
+  ['usageAnalytics.getTable', 'billing'],
+  ['usageAnalytics.getDashboard', 'billing'],
+  ['usageAnalytics.getBenchmarkCharges', 'billing'],
+  ['usageAnalytics.resolveOrgUsers', 'billing'],
+  ['organizations.creditTransactions', 'billing'],
+  ['organizations.creditTransactionsPage', 'billing'],
   ['organizations.getCreditBlocks'],
+  ['organizations.getExpiringCredits'],
   ['organizations.seats'],
   ['organizations.subscription.get', 'billing'],
   ['organizations.subscription.getLatestSeatPurchaseStatus'],
   ['organizations.subscription.getBillingHistory', 'billing'],
   ['organizations.settings.listAvailableModels'],
+  ['organizations.settings.getProvidersAndModelsSummary'],
   ['organizations.auditLogs.list', 'billing'],
   ['organizations.auditLogs.getActionTypes', 'billing'],
   ['organizations.auditLogs.getSummary', 'billing'],
@@ -184,7 +234,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.mcpGuardrails.list', 'manage'],
   ['organizations.modes.list'],
   ['organizations.modes.getById'],
-  ['organizations.sso.getConfig'],
+  ['organizations.sso.getConfig', 'manage'],
   ['organizations.usageDetails.getFeatureAdoption'],
   ['organizations.usageDetails.getRecommendations'],
   ['organizations.usageDetails.getAIAdoptionTimeseries'],
@@ -198,8 +248,10 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.securityAgent.getPermissionStatus'],
   ['organizations.securityAgent.getConfig'],
   ['organizations.securityAgent.getRepositories'],
+  ['organizations.securityAgent.getRepositoryCount'],
   ['organizations.securityAgent.listFindings'],
   ['organizations.securityAgent.getFinding'],
+  ['organizations.securityAgent.getFindingStatuses'],
   ['organizations.securityAgent.getStats'],
   ['organizations.securityAgent.getDashboardStats'],
   ['organizations.securityAgent.getLastSyncTime'],
@@ -224,7 +276,10 @@ const REST_READS: readonly ReadEntry[] = [
   ['/api/organizations/[id]/browser-policy'],
 ];
 
-const SERVER_COMPONENT_READS: readonly ReadEntry[] = [['/organizations/[id]']];
+const SERVER_COMPONENT_READS: readonly ReadEntry[] = [
+  ['/organizations/[id]'],
+  ['/organizations/[id]/usage-details'],
+];
 
 const ORGANIZATION_WRITES: readonly WriteEntry[] = [
   ['organizations.settings.updateAllowLists', 'manage'],
@@ -300,8 +355,6 @@ export const SUPPORT_NEVER_KEYS: readonly string[] = [
   'byok.create',
   'byok.update',
   'byok.delete',
-  'organizations.vercelCompute.add',
-  'organizations.vercelCompute.remove',
   'organizations.cloudAgentNext.createWorktreeChat',
   'organizations.kiloclaw.createAgent',
   'organizations.kiloclaw.destroy',
@@ -355,14 +408,6 @@ export function supportEntrySatisfiesRoles(
 }
 
 /**
- * Support access is binary. Only the exact string `true` enables enforcement;
- * unset, `false`, or any other value is OFF.
- */
-export function isSupportAccessEnabled(): boolean {
-  return process.env.SUPPORT_ACCESS_ENABLED === 'true';
-}
-
-/**
  * Narrow step-up port. The implementation lives in `support-step-up.ts` and
  * delegates to PR2's session-bound guard.
  */
@@ -386,10 +431,50 @@ export type SupportStepUpPort = {
     actionClass: SupportActionClass;
     /** The organization the action acts on. A write proof is bound to it. */
     organizationId: string;
+    /**
+     * What a `support_approval` proof is bound to beside the organization: the grant it
+     * approves and the window it issues, so a proof confirmed for one grant or duration
+     * covers no other. Required for `support_approval`.
+     */
+    approval?: { grantId: string; durationSeconds: number };
+    /**
+     * The effective duration an emergency issue will write. Omitted defaults to
+     * and larger values clamp to the write maximum, so a proof confirmed for
+     * one duration issues no other.
+     */
+    durationSeconds?: number;
     credential?: SupportStepUpCredential;
     webSessionId?: string | null;
+    utsPasskeyVerifiedAt?: Date | null;
     route?: string | null;
     method?: string | null;
     surface?: SupportSurface;
   }): Promise<void>;
 };
+
+export const SUPPORT_REASON_MIN_LENGTH = 10;
+export const SUPPORT_REASON_MAX_LENGTH = 2000;
+
+const EMAIL_SHAPED = /[\w.+-]+@[\w-]+\.[\w.-]+/;
+
+export type SupportReasonValidationResult =
+  | { valid: true; trimmed: string }
+  | { valid: false; trimmed: string; error: 'too_short' | 'too_long' | 'email' };
+
+/**
+ * Single source of truth for support-access reason rules: trimmed 10–2000
+ * characters and no email addresses.
+ */
+export function validateSupportReason(reason: string): SupportReasonValidationResult {
+  const trimmed = reason.trim();
+  if (trimmed.length < SUPPORT_REASON_MIN_LENGTH) {
+    return { valid: false, trimmed, error: 'too_short' };
+  }
+  if (trimmed.length > SUPPORT_REASON_MAX_LENGTH) {
+    return { valid: false, trimmed, error: 'too_long' };
+  }
+  if (EMAIL_SHAPED.test(trimmed)) {
+    return { valid: false, trimmed, error: 'email' };
+  }
+  return { valid: true, trimmed };
+}

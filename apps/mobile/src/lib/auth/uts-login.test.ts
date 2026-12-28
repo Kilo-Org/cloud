@@ -50,7 +50,7 @@ vi.mock('./uts-protocol', () => ({
     safeParse: (value: string) => ({ success: value.startsWith('native:') }),
   },
   readScopedTokens: () => ({ subject: { userId: 'user', grantId: 'grant' }, tokens: new Map() }),
-  refreshGrantSchema: { parse: (value: string) => value },
+  refreshGrantSchema: { safeParse: (value: string) => ({ success: true, data: value }) },
   requestUtsTokens: mocks.requestTokens,
   revokeMobileGrant: mocks.revoke,
   tokenSelection: (scopes: readonly string[]) =>
@@ -115,6 +115,84 @@ describe('authorizeMobile and the optional widget signer', () => {
     const session = await authorizeMobile(signal());
     expect(session?.key).toBe('software-key');
     expect(requestedScopes()).not.toContain(KILO_API_HOME_WIDGET_SCOPE);
+  });
+
+  it('asks the browser page to start Google when the Google tile is tapped', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'provider', provider: 'google' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get('provider')).toBe('google');
+    expect(url.searchParams.has('sso')).toBe(false);
+    expect(url.searchParams.has('domain')).toBe(false);
+  });
+
+  it('passes the SSO recovery hint and its domain to the browser page', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'sso', domain: 'example.com' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get('sso')).toBe('true');
+    expect(url.searchParams.get('domain')).toBe('example.com');
+    expect(url.searchParams.has('provider')).toBe(false);
+  });
+
+  it('passes the SSO hint without a domain when the address names none', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'sso' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get('sso')).toBe('true');
+    expect(url.searchParams.has('domain')).toBe(false);
+  });
+
+  it('adds no sign-in hint when the caller names none', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal());
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.has('provider')).toBe(false);
+    expect(url.searchParams.has('sso')).toBe(false);
+    expect(url.searchParams.has('domain')).toBe(false);
+    expect(url.searchParams.has('login_hint')).toBe(false);
+  });
+
+  it('passes the SSO address as login_hint beside its domain', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), {
+      kind: 'sso',
+      domain: 'kilocode.ai',
+      loginHint: 'igor@kilocode.ai',
+    });
+
+    const raw = mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank';
+    expect(raw).toContain('sso=true&domain=kilocode.ai&login_hint=igor%40kilocode.ai');
+  });
+
+  it('passes a typed address as login_hint without starting SSO', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'email', loginHint: 'user@example.com' });
+
+    const raw = mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank';
+    expect(raw).toContain('login_hint=user%40example.com');
+    const url = new URL(raw);
+    expect(url.searchParams.has('sso')).toBe(false);
+    expect(url.searchParams.has('provider')).toBe(false);
+  });
+
+  it('omits a blank login_hint', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'email', loginHint: '  ' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.has('login_hint')).toBe(false);
   });
 
   it('discards the signing key and grant of a session the caller never persisted', async () => {

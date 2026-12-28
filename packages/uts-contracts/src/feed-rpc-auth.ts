@@ -1,0 +1,175 @@
+import { constantTimeEqual } from '@kilocode/sts-contracts';
+import { WorkloadNameSchema } from '@kilocode/sts-contracts/service-names';
+import { z } from 'zod';
+import { UtsEnvironmentSchema } from './environment';
+import {
+  UTS_FEED_READS_ENTRYPOINT,
+  UTS_WIDGET_GRANT_READS_ENTRYPOINT,
+  decodeBase64Url,
+  encodeBase64Url,
+} from './revocation';
+import {
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+} from './rpc-auth-bucket';
+import { UTS_SIGNER_KEYS_ENTRYPOINT } from './signer-keys';
+
+const FeedRpcOperationSchema = z.discriminatedUnion('entrypoint', [
+  z.object({ entrypoint: z.literal(UTS_SIGNER_KEYS_ENTRYPOINT), method: z.literal('jwks') }),
+  z.object({
+    entrypoint: z.literal(UTS_FEED_READS_ENTRYPOINT),
+    method: z.enum(['head', 'list', 'lists']),
+  }),
+  z.object({
+    entrypoint: z.literal(UTS_WIDGET_GRANT_READS_ENTRYPOINT),
+    method: z.literal('status'),
+  }),
+]);
+export type FeedRpcOperation = z.infer<typeof FeedRpcOperationSchema>;
+
+const FeedRpcIdentitySchema = z.object({
+  environment: UtsEnvironmentSchema,
+  caller: WorkloadNameSchema,
+});
+const FeedRpcTargetSchema = z.intersection(FeedRpcOperationSchema, FeedRpcIdentitySchema);
+export type FeedRpcTarget = z.infer<typeof FeedRpcTargetSchema>;
+
+export const FeedRpcKeySchema = z.string().trim().min(32).max(512).regex(/^\S+$/);
+
+const KEY_NAMES = ['UTS_FEED_RPC_HMAC_KEY', 'UTS_FEED_RPC_HMAC_KEY_PREVIOUS'] as const;
+export type FeedRpcSecretKeys =
+  | { status: 'absent' }
+  | { status: 'misconfigured'; name: string; length: number }
+  | { status: 'configured'; keys: readonly [string, ...string[]] };
+
+/** An explicitly set blank key is a misconfiguration, not legacy mode. */
+export function readFeedRpcSecretKeys(
+  env: Partial<Record<(typeof KEY_NAMES)[number], string | undefined>>
+): FeedRpcSecretKeys {
+  let keys: [string, ...string[]] | undefined;
+  for (const name of KEY_NAMES) {
+    const value = env[name];
+    if (value !== undefined) {
+      const parsed = FeedRpcKeySchema.safeParse(value);
+      if (!parsed.success) {
+        return {
+          status: 'misconfigured',
+          name,
+          length: typeof value === 'string' ? value.trim().length : 0,
+        };
+      }
+      if (keys === undefined) keys = [parsed.data];
+      else keys.push(parsed.data);
+    }
+  }
+  return keys === undefined ? { status: 'absent' } : { status: 'configured', keys };
+}
+
+const ProofSchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
+const KeysSchema = z.array(FeedRpcKeySchema).nonempty();
+const encoder = new TextEncoder();
+
+const MAX_IMPORTED_KEYS = 16;
+const CACHE_DIGEST_PREFIX = 'uts-feed-rpc-cache-v1\n';
+// Store only completed imports: a rejection cannot poison the cache or cross a request boundary.
+const importedKeys = new Map<string, CryptoKey>();
+
+/** Imports one validated feed RPC secret as a non-extractable HMAC-SHA-384 key. */
+export async function importFeedRpcKey(key: string): Promise<CryptoKey> {
+  const parsedKey = FeedRpcKeySchema.parse(key);
+  return crypto.subtle.importKey(
+    'raw',
+    encoder.encode(parsedKey),
+    { name: 'HMAC', hash: 'SHA-384' },
+    false,
+    ['sign']
+  );
+}
+
+async function importKey(key: string): Promise<CryptoKey> {
+  const digest = encodeBase64Url(
+    new Uint8Array(
+      await crypto.subtle.digest('SHA-256', encoder.encode(`${CACHE_DIGEST_PREFIX}v2:${key}`))
+    )
+  );
+  const imported =
+    importedKeys.get(digest) ??
+    (await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(key),
+      { name: 'HMAC', hash: 'SHA-384' },
+      false,
+      ['sign']
+    ));
+  importedKeys.delete(digest);
+  importedKeys.set(digest, imported);
+  if (importedKeys.size > MAX_IMPORTED_KEYS) {
+    const oldest = importedKeys.keys().next().value;
+    if (oldest !== undefined) importedKeys.delete(oldest);
+  }
+  return imported;
+}
+
+async function sign(
+  key: CryptoKey,
+  { entrypoint, method, environment, caller }: FeedRpcTarget,
+  bucket: number
+): Promise<Uint8Array<ArrayBuffer>> {
+  const message = encoder.encode(
+    `v2\nUtsFeedRpc\n${entrypoint}\n${method}\n${environment}\n${caller}\n${bucket}`
+  );
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
+}
+
+/** Mints a proof for a single RPC target using an already-imported non-extractable HMAC key. */
+export async function mintFeedRpcProofWithKey(
+  key: CryptoKey,
+  target: FeedRpcTarget,
+  nowMs = Date.now()
+): Promise<string> {
+  const parsedTarget = FeedRpcTargetSchema.parse(target);
+  if (!Number.isFinite(nowMs)) throw new RangeError('Invalid feed RPC proof time');
+  const tag = encodeBase64Url(await sign(key, parsedTarget, utsRpcAuthBucket(nowMs)));
+  return `v2.${tag}`;
+}
+
+/** Mints a proof for a single RPC target in the current time bucket. */
+export async function mintFeedRpcProof(
+  key: string,
+  target: FeedRpcTarget,
+  nowMs = Date.now()
+): Promise<string> {
+  const parsedKey = FeedRpcKeySchema.parse(key);
+  const imported = await importKey(parsedKey);
+  return mintFeedRpcProofWithKey(imported, target, nowMs);
+}
+
+/** Checks the current and adjacent buckets under the current key and, during rotation, the old key. */
+export async function verifyFeedRpcProof(
+  keys: readonly string[],
+  target: FeedRpcTarget,
+  presented: unknown,
+  nowMs = Date.now()
+): Promise<boolean> {
+  const proof = ProofSchema.safeParse(presented);
+  if (!proof.success || !Number.isFinite(nowMs)) return false;
+  const parsedTarget = FeedRpcTargetSchema.safeParse(target);
+  const parsedKeys = KeysSchema.safeParse(keys);
+  if (!parsedTarget.success || !parsedKeys.success) return false;
+  const bucket = utsRpcAuthBucket(nowMs);
+  try {
+    const supplied = decodeBase64Url(proof.data.slice(3));
+    for (const key of parsedKeys.data) {
+      const imported = await importKey(key);
+      for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
+        if (constantTimeEqual(await sign(imported, parsedTarget.data, bucket + offset), supplied)) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}

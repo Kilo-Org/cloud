@@ -1,4 +1,5 @@
 import { createCallerForUser } from '@/routers/test-utils';
+import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -6,41 +7,55 @@ import {
   mutateOrganizationSettings,
   getOrganizationById,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import type {
-  NormalizedOpenRouterResponse,
-  NormalizedProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { toStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
+import { buildOpenRouterSnapshot as buildCatalogSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 import {
   type User,
   type Organization,
-  ai_gateway_config,
   auto_routing_custom_routers,
   modelsByProvider,
   organization_audit_logs,
   organization_group_memberships,
+  organization_group_policy_settings,
   organization_groups,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 
 jest.setTimeout(30_000);
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { resolveByokOnlyProviders } = jest.requireActual<typeof ByokOnlyProvidersModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+  );
+  const { TEST_BYOK_ONLY_PROVIDERS_CONFIG } = jest.requireActual<typeof ByokOnlyProvidersHelper>(
+    '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+  );
+  return {
+    getByokOnlyProvidersConfig: async () => TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(TEST_BYOK_ONLY_PROVIDERS_CONFIG, modelId, isNonTrialEnterprise),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: jest.fn(async () => true),
 }));
 
 // The experimental-settings procedure only admits a fixed allowlist of organization
 // ids. Point that allowlist at a throwaway organization so the procedure is testable.
-jest.mock('@kilocode/web-shared/lib/organizations/constants', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/organizations/constants'),
+jest.mock('@kilocode/app-shared/organizations', () => ({
+  ...jest.requireActual('@kilocode/app-shared/organizations'),
   KILO_ORGANIZATION_ID: '3f1d8f7e-6a2b-4f0d-9a3c-0b6e5d4c2a10',
 }));
 
@@ -69,12 +84,16 @@ jest.mock(
         '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
       ),
       getProviderSlugsForModel: jest.fn(),
+      getProviderSlugsForModels: jest.fn(),
     };
   }
 );
 
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import {
+  getProviderSlugsForModel,
+  getProviderSlugsForModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { CLAUDE_SONNET_LATEST_MODEL_ALIAS } from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
@@ -83,39 +102,40 @@ import {
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
+import * as organizationAutoModelLib from '@kilocode/web-shared/lib/organizations/organization-auto-model';
+import type * as OrganizationAutoModelModule from '@kilocode/web-shared/lib/organizations/organization-auto-model';
 
-function buildCatalogSnapshot(
-  providers: Array<{ slug: string; models: string[]; byokOnly?: boolean }>
-): NormalizedOpenRouterResponse {
-  const mapped: NormalizedProvider[] = providers.map(({ slug, models, byokOnly }) => ({
-    name: slug,
-    displayName: slug,
-    slug,
-    ...(byokOnly ? { byokOnly } : {}),
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-    models: models.map(modelSlug => ({
-      slug: modelSlug,
-      name: modelSlug,
-      author: slug,
-      description: '',
-      context_length: 0,
-      input_modalities: [],
-      output_modalities: [],
-      group: 'other',
-      updated_at: '',
-      endpoint: {
-        provider_display_name: slug,
-        is_free: false,
-        pricing: { prompt: '0', completion: '0' },
-      },
-    })),
-  }));
+// SWC makes ESM exports non-configurable, so `jest.spyOn` on the named
+// exports fails; wrap them on the mocked modules instead.
+jest.mock('@kilocode/web-shared/lib/organizations/organization-auto-model', () => {
+  const actual = jest.requireActual<typeof OrganizationAutoModelModule>(
+    '@kilocode/web-shared/lib/organizations/organization-auto-model'
+  );
   return {
-    providers: mapped,
-    total_providers: mapped.length,
-    total_models: mapped.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: '2026-01-01T00:00:00Z',
+    ...actual,
+    validateOrganizationAutoTarget: jest.fn(actual.validateOrganizationAutoTarget),
   };
+});
+
+const actualOrganizationAutoModelLib = jest.requireActual<typeof OrganizationAutoModelModule>(
+  '@kilocode/web-shared/lib/organizations/organization-auto-model'
+);
+
+async function storeCatalogSnapshot() {
+  await db.insert(modelsByProvider).values({
+    data: toStoredModelsByProvider(
+      buildCatalogSnapshot([
+        { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
+        { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
+        { slug: 'byok-only', models: ['byok/only-model'], byokOnly: true },
+      ])
+    ),
+  });
+}
+
+async function clearCatalogSnapshots() {
+  // eslint-disable-next-line drizzle/enforce-delete-with-where
+  await db.delete(modelsByProvider);
 }
 
 function makeTestOpenRouterModel(id: string): OpenRouterCatalogModel {
@@ -142,20 +162,35 @@ const mockedGetEnhancedOpenRouterModels =
 const mockedGetProviderSlugsForModel = getProviderSlugsForModel as unknown as jest.MockedFunction<
   typeof getProviderSlugsForModel
 >;
+const mockedGetProviderSlugsForModels = getProviderSlugsForModels as unknown as jest.MockedFunction<
+  typeof getProviderSlugsForModels
+>;
+
+function providerSlugsForTestModel(modelId: string): Set<string> {
+  const provider = {
+    'anthropic/claude-3-opus': 'anthropic',
+    'gpt-3.5-turbo': 'openai',
+    'gpt-4': 'openai',
+    'openai/gpt-4o': 'openai',
+  }[normalizeModelId(modelId)];
+  return provider ? new Set([provider]) : new Set();
+}
 
 describe('organizations settings trpc router', () => {
   beforeEach(() => {
     mockedGetProviderSlugsForModel.mockReset();
     // The lookup receives exact ids (e.g. `openai/gpt-4o:free`); this fixture
     // serves every variant from the same provider.
-    mockedGetProviderSlugsForModel.mockImplementation(async modelId => {
-      const provider = {
-        'anthropic/claude-3-opus': 'anthropic',
-        'gpt-3.5-turbo': 'openai',
-        'gpt-4': 'openai',
-        'openai/gpt-4o': 'openai',
-      }[normalizeModelId(modelId)];
-      return provider ? new Set([provider]) : new Set();
+    mockedGetProviderSlugsForModel.mockImplementation(async modelId =>
+      providerSlugsForTestModel(modelId)
+    );
+    mockedGetProviderSlugsForModels.mockReset();
+    mockedGetProviderSlugsForModels.mockImplementation(async modelIds => {
+      const providers = new Map<string, ReadonlySet<string>>();
+      for (const modelId of modelIds) {
+        providers.set(modelId, providerSlugsForTestModel(modelId));
+      }
+      return providers;
     });
     mockedGetEnhancedOpenRouterModels.mockReset();
     mockedGetEnhancedOpenRouterModels.mockResolvedValue({
@@ -219,6 +254,192 @@ describe('organizations settings trpc router', () => {
     for (const organization of [testOrganization, orgWithSettings, orgWithModelDenyList]) {
       await db.delete(organizations).where(eq(organizations.id, organization.id));
     }
+  });
+
+  describe('updateLocalSessionSync', () => {
+    let organizationId: string;
+    const originalVercelEnv = process.env.VERCEL_ENV;
+    const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+
+    beforeEach(async () => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      organizationId = (
+        await createTestOrganization(
+          'Local session sync policy',
+          owner.id,
+          0,
+          { data_collection: 'deny' },
+          true
+        )
+      ).id;
+    });
+
+    afterEach(async () => {
+      if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = originalVercelEnv;
+      if (originalVercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
+      await db.delete(organizations).where(eq(organizations.id, organizationId));
+    });
+
+    function auditRows() {
+      return db
+        .select({
+          action: organization_audit_logs.action,
+          actor: organization_audit_logs.actor_id,
+          message: organization_audit_logs.message,
+          transactionId: sql<string>`xmin::text`,
+        })
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationId));
+    }
+
+    async function policyRow() {
+      const [row] = await db
+        .select({ settings: organizations.settings, transactionId: sql<string>`xmin::text` })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId));
+      return row;
+    }
+
+    it('treats absence as allow and audits concurrent owner requests exactly once in the settings transaction', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      const original = await policyRow();
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).resolves.toEqual({
+        localSessionSync: 'allow',
+      });
+      expect(await policyRow()).toEqual(original);
+      expect(await auditRows()).toEqual([]);
+
+      const disable = () => updateLocalSessionSync({ organizationId, localSessionSync: 'deny' });
+      await expect(Promise.all([disable(), disable()])).resolves.toEqual([
+        { localSessionSync: 'deny' },
+        { localSessionSync: 'deny' },
+      ]);
+      const disabled = await policyRow();
+      expect(disabled.settings).toEqual({ data_collection: 'deny', localSessionSync: 'deny' });
+      expect(await auditRows()).toEqual([
+        {
+          action: 'organization.settings.change',
+          actor: owner.id,
+          message: 'Local v2 session sync: denied',
+          transactionId: disabled.transactionId,
+        },
+      ]);
+
+      await addUserToOrganization(organizationId, member.id, 'admin');
+      const admin = await createCallerForUser(member.id);
+      await expect(
+        admin.organizations.settings.updateLocalSessionSync({
+          organizationId,
+          localSessionSync: 'allow',
+        })
+      ).resolves.toEqual({ localSessionSync: 'allow' });
+      const enabled = await policyRow();
+      expect(enabled.settings).toEqual({ data_collection: 'deny', localSessionSync: 'allow' });
+      expect(await auditRows()).toContainEqual({
+        action: 'organization.settings.change',
+        actor: member.id,
+        message: 'Local v2 session sync: allowed',
+        transactionId: enabled.transactionId,
+      });
+    });
+
+    it('refuses changes for an organization whose trial has expired', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      await db
+        .update(organizations)
+        .set({ free_trial_end_at: '2020-01-01T00:00:00Z' })
+        .where(eq(organizations.id, organizationId));
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+      expect(await auditRows()).toEqual([]);
+    });
+
+    it('rejects nonmembers, ordinary members and billing managers', async () => {
+      const caller = await createCallerForUser(member.id);
+      const disable = { organizationId, localSessionSync: 'deny' } as const;
+      await expect(
+        caller.organizations.settings.updateLocalSessionSync(disable)
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await addUserToOrganization(organizationId, member.id, 'member');
+      await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+      const billing = await createCallerForUser(billingManager.id);
+      for (const unauthorized of [caller, billing]) {
+        await expect(
+          unauthorized.organizations.settings.updateLocalSessionSync(disable)
+        ).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+      }
+      expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+      expect(await auditRows()).toEqual([]);
+    });
+
+    it('rejects unsupported values and refuses edits outside production', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      // Non-TypeScript callers can supply arbitrary policy values.
+      const unsupported = { organizationId, localSessionSync: 'off' } as unknown as Parameters<
+        typeof updateLocalSessionSync
+      >[0];
+      await expect(updateLocalSessionSync(unsupported)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'preview',
+      });
+      try {
+        await expect(
+          updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+        expect(await auditRows()).toEqual([]);
+      } finally {
+        env.restore();
+      }
+    });
+
+    it('allows edits by default on the production target', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
+      ).resolves.toEqual({ localSessionSync: 'deny' });
+      expect((await policyRow()).settings.localSessionSync).toBe('deny');
+    });
+
+    it('repairs an explicit JSON null stored in localSessionSync when saving allow', async () => {
+      await db.execute(
+        sql`UPDATE organizations SET settings = jsonb_set(settings, '{localSessionSync}', 'null'::jsonb) WHERE id = ${organizationId}`
+      );
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).resolves.toEqual({ localSessionSync: 'allow' });
+      const repaired = await policyRow();
+      expect(repaired.settings).toEqual({ data_collection: 'deny', localSessionSync: 'allow' });
+      expect(await auditRows()).toEqual([
+        {
+          action: 'organization.settings.change',
+          actor: owner.id,
+          message: 'Local v2 session sync: allowed',
+          transactionId: repaired.transactionId,
+        },
+      ]);
+    });
   });
 
   describe('updateAllowLists procedure', () => {
@@ -408,23 +629,133 @@ describe('organizations settings trpc router', () => {
         allowListOrg = await createTestOrganization('Allow List Org', owner.id, 0, {}, false);
       });
 
+      afterEach(clearCatalogSnapshots);
       afterEach(async () => {
-        // eslint-disable-next-line drizzle/enforce-delete-with-where
-        await db.delete(modelsByProvider);
         await db.delete(organizations).where(eq(organizations.id, allowListOrg.id));
       });
 
-      async function storeCatalogSnapshot() {
-        await db.insert(modelsByProvider).values({
-          data: buildCatalogSnapshot([
-            { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
-            { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
-            { slug: 'byok-only', models: ['byok/only-model'], byokOnly: true },
-          ]),
-        });
+      async function auditMessages() {
+        const rows = await db
+          .select({ message: organization_audit_logs.message })
+          .from(organization_audit_logs)
+          .where(eq(organization_audit_logs.organization_id, allowListOrg.id));
+        return rows.map(row => row.message);
       }
 
-      it('writes the catalog minus the new deny list together with the deny list', async () => {
+      it.each([
+        { model_changes: { enable: ['openai/gpt-4o:free', 'openai/gpt-4o'], disable: [] } },
+        { model_allow_list: ['openai/gpt-4o'] },
+      ])('only enables and audits explicit selections from deny-all: %j', async request => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({ model_allow_list: [] }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          ...request,
+        });
+
+        expect(result.settings).not.toHaveProperty('model_allow_list');
+        expect(result.settings.model_deny_list?.toSorted()).toEqual([
+          'anthropic/claude-3-opus',
+          'openai/gpt-4.1',
+        ]);
+        expect(await auditMessages()).toEqual(['Allowed models: openai/gpt-4o']);
+      });
+
+      it('audits only manual enables when pending models also become unrestricted', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['openai/gpt-4.1'],
+          provider_allow_list: ['openai'],
+          disable_openrouter: true,
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: { enable: ['openai/gpt-4o:free'], disable: [] },
+        });
+
+        expect(result.settings).toEqual({
+          model_deny_list: [],
+          provider_allow_list: ['openai'],
+          disable_openrouter: true,
+        });
+        expect((await getOrganizationById(allowListOrg.id))?.settings).toEqual(result.settings);
+        expect(await auditMessages()).toEqual(['Allowed models: openai/gpt-4o']);
+      });
+
+      it('audits normalized access changes despite stale denials and catalog churn', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          disable_new_models: true,
+          model_allow_list: ['openai/gpt-4o:free', 'openai/gpt-4.1:free', 'retired/model'],
+          model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: { enable: ['openai/gpt-4.1'], disable: ['openai/gpt-4o'] },
+        });
+
+        expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1', 'retired/model']);
+        expect(await auditMessages()).toEqual(['Denied models: openai/gpt-4o']);
+      });
+
+      it('audits explicit disables of retired models but not automatic removals', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['retired/disabled', 'retired/untouched', 'openai/gpt-4o'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: { enable: [], disable: ['retired/disabled:free'] },
+        });
+        expect(result.settings.model_deny_list).toEqual(['retired/disabled']);
+        expect(await auditMessages()).toEqual(['Denied models: retired/disabled']);
+      });
+
+      it('audits a pending model explicitly disabled before auto-enable', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['openai/gpt-4o'],
+          model_deny_list: ['anthropic/claude-3-opus'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: {
+            enable: [],
+            disable: ['openai/gpt-4.1:free', 'anthropic/claude-3-opus'],
+          },
+        });
+
+        expect(await auditMessages()).toEqual(['Denied models: openai/gpt-4.1']);
+      });
+
+      it('audits an explicit approval without materializing every other denial', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          disable_new_models: true,
+          model_allow_list: [],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_allow_list: ['openai/gpt-4o'],
+        });
+
+        expect(result.settings.model_allow_list).toEqual(['openai/gpt-4o']);
+        expect(result.settings).not.toHaveProperty('model_deny_list');
+        expect(await auditMessages()).toEqual(['Allowed models: openai/gpt-4o']);
+      });
+
+      it('stores only normalized denials and provider restrictions on a deny-list save', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['legacy/model'],
         }));
@@ -437,17 +768,18 @@ describe('organizations settings trpc router', () => {
           provider_allow_list: ['anthropic'],
         });
 
-        // Model level only: provider_allow_list does not narrow it.
-        const expected = ['anthropic/claude-3-opus', 'openai/gpt-4.1'];
-        expect(result.settings.model_deny_list).toEqual(['openai/gpt-4o', 'not/in-catalog']);
-        expect(result.settings.model_allow_list).toEqual(expected);
-        expect(result.settings.model_allow_list_version).toBe(1);
+        expect(result.settings).toEqual({
+          model_deny_list: ['openai/gpt-4o', 'not/in-catalog'],
+          provider_allow_list: ['anthropic'],
+        });
         const updatedOrg = await getOrganizationById(allowListOrg.id);
-        expect(updatedOrg?.settings.model_allow_list).toEqual(expected);
-        expect(updatedOrg?.settings.model_allow_list_version).toBe(1);
+        expect(updatedOrg?.settings).toEqual(result.settings);
+        expect(await auditMessages()).toEqual([
+          'Denied models: openai/gpt-4o; Allowed providers: anthropic',
+        ]);
       });
 
-      it('recomputes the allow list when models are removed from the deny list', async () => {
+      it('keeps inheriting the catalog when the last denials are cleared', async () => {
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
         await caller.organizations.settings.updateAllowLists({
@@ -460,18 +792,35 @@ describe('organizations settings trpc router', () => {
           model_deny_list: [],
         });
 
-        expect(result.settings.model_allow_list).toEqual([
-          'anthropic/claude-3-opus',
-          'openai/gpt-4.1',
-          'openai/gpt-4o',
-        ]);
+        expect(result.settings).not.toHaveProperty('model_allow_list');
+        expect((await getOrganizationById(allowListOrg.id))?.settings).toEqual({
+          model_deny_list: [],
+        });
+        expect(await auditMessages()).toContain(
+          'Allowed models: anthropic/claude-3-opus, openai/gpt-4o'
+        );
+      });
+
+      it('stores an explicit empty allow list as deny-all, including pending additions', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['openai/gpt-4o'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_allow_list: [],
+        });
+
+        expect(result.settings.model_allow_list).toEqual([]);
+        expect((await getOrganizationById(allowListOrg.id))?.settings.model_allow_list).toEqual([]);
       });
 
       it('leaves the allow list alone when only the provider allow list is written', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['openai/gpt-4o'],
           model_allow_list: ['openai/gpt-4.1'],
-          model_allow_list_version: 1,
+          provider_allow_list: ['anthropic'],
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -482,32 +831,14 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1']);
-        expect(result.settings.model_allow_list_version).toBe(1);
-      });
-
-      it('keeps the obsolete provider keys through a settings write', async () => {
-        await mutateOrganizationSettings(allowListOrg.id, () => ({
-          provider_deny_list: ['legacy-provider'],
-          provider_policy_mode: 'allow',
-        }));
-        await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
-
-        await caller.organizations.settings.updateAllowLists({
-          organizationId: allowListOrg.id,
-          model_deny_list: ['openai/gpt-4o'],
-        });
-
-        const updatedOrg = await getOrganizationById(allowListOrg.id);
-        expect(updatedOrg?.settings).toMatchObject({
-          provider_deny_list: ['legacy-provider'],
-          provider_policy_mode: 'allow',
-        });
+        expect(await auditMessages()).toEqual([
+          'Allowed providers: openai; Disallowed providers: anthropic',
+        ]);
       });
 
       it('takes an allow list sent alone and derives the deny list', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
-          model_deny_list: ['not/in-catalog', 'openai/gpt-4o'],
+          model_deny_list: ['not/in-catalog', 'openai/gpt-4o:free'],
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -517,11 +848,12 @@ describe('organizations settings trpc router', () => {
           model_allow_list: ['openai/gpt-4o:free', 'anthropic/claude-3-opus'],
         });
 
-        expect(result.settings).toMatchObject({
+        expect(result.settings).toEqual({
           model_deny_list: ['not/in-catalog', 'openai/gpt-4.1'],
-          model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
-          model_allow_list_version: 1,
         });
+        expect(await auditMessages()).toEqual([
+          'Denied models: openai/gpt-4.1; Allowed models: openai/gpt-4o',
+        ]);
       });
 
       describe('with disable_new_models', () => {
@@ -529,8 +861,26 @@ describe('organizations settings trpc router', () => {
           disable_new_models: true,
           model_deny_list: ['anthropic/claude-3-opus'],
           model_allow_list: ['openai/gpt-4o'],
-          model_allow_list_version: 1 as const,
         };
+
+        it.each([
+          { model_allow_list: ['openai/gpt-4o'] },
+          { model_deny_list: ['offline/model:free'] },
+        ])('audits revoking a temporarily unavailable approval via %j', async request => {
+          await mutateOrganizationSettings(allowListOrg.id, () => ({
+            disable_new_models: true,
+            model_allow_list: ['offline/model', 'openai/gpt-4o'],
+          }));
+          await storeCatalogSnapshot();
+          const caller = await createCallerForUser(owner.id);
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            ...request,
+          });
+          expect(result.settings.model_allow_list).toEqual(['openai/gpt-4o']);
+          expect(result.settings.model_deny_list).toEqual(['offline/model']);
+          expect(await auditMessages()).toEqual(['Denied models: offline/model']);
+        });
 
         it('applies only the changes a form made', async () => {
           await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
@@ -545,11 +895,13 @@ describe('organizations settings trpc router', () => {
             model_deny_list: ['openai/gpt-4o'],
           });
 
-          expect(result.settings).toMatchObject({
+          expect(result.settings).toEqual({
+            disable_new_models: true,
             model_allow_list: ['anthropic/claude-3-opus'],
-            model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
-            model_allow_list_version: 1,
           });
+          expect(await auditMessages()).toEqual([
+            'Denied models: openai/gpt-4o; Allowed models: anthropic/claude-3-opus',
+          ]);
         });
 
         it('does not let repeated saves from a stale form enable a model the policy disabled', async () => {
@@ -571,29 +923,34 @@ describe('organizations settings trpc router', () => {
             });
           }
 
-          expect((await getOrganizationById(allowListOrg.id))?.settings).toMatchObject({
+          expect((await getOrganizationById(allowListOrg.id))?.settings).toEqual({
+            disable_new_models: true,
+            provider_allow_list: ['openai'],
             model_allow_list: ['openai/gpt-4o'],
-            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
           });
         });
 
-        it('enables only the models a deny list sent alone no longer denies', async () => {
-          await mutateOrganizationSettings(allowListOrg.id, () => ({
-            ...policySettings,
-            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
-          }));
-          await storeCatalogSnapshot();
+        it('never approves a returning model omitted from a stale legacy deny save', async () => {
+          const publish = (...models: string[]) =>
+            applySnapshotChangesAndAudit({
+              providers: buildCatalogSnapshot([{ slug: 'openai', models }]),
+            });
+          const pinned = { disable_new_models: true, model_allow_list: ['openai/gpt-4o'] };
+          await mutateOrganizationSettings(allowListOrg.id, () => pinned);
+          await publish('openai/gpt-4o', 'openai/gpt-4.1');
+          await publish('openai/gpt-4o');
+          expect((await getOrganizationById(allowListOrg.id))?.settings.model_deny_list).toEqual([
+            'openai/gpt-4.1',
+          ]);
+          await publish('openai/gpt-4o', 'openai/gpt-4.1:free');
           const caller = await createCallerForUser(owner.id);
 
           const result = await caller.organizations.settings.updateAllowLists({
             organizationId: allowListOrg.id,
-            model_deny_list: ['openai/gpt-4.1'],
+            model_deny_list: [],
           });
 
-          expect(result.settings).toMatchObject({
-            model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
-            model_deny_list: ['openai/gpt-4.1'],
-          });
+          expect(result.settings).toEqual(pinned);
         });
 
         it('clears a default model that is no longer on the allow list', async () => {
@@ -618,7 +975,6 @@ describe('organizations settings trpc router', () => {
       it('rejects a default model that is not on the allow list, even when it is not denied', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['anthropic/claude-3-opus'],
-          model_allow_list_version: 1,
         }));
         mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
         const caller = await createCallerForUser(owner.id);
@@ -644,23 +1000,60 @@ describe('organizations settings trpc router', () => {
         ).rejects.toThrow('Model and provider catalog has not been synchronized.');
       });
 
-      it('clears the allow list and its marker when there is no snapshot', async () => {
+      it.each([
+        { model_allow_list: [] },
+        { model_allow_list: ['stale/model'] },
+        { disable_new_models: true },
+      ])('does not broaden %j when a model edit lacks a snapshot', async settings => {
+        await mutateOrganizationSettings(allowListOrg.id, () => settings);
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_deny_list: [],
+            provider_allow_list: ['openai'],
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect((await getOrganizationById(allowListOrg.id))?.settings).toEqual(settings);
+        expect(await auditMessages()).toEqual([]);
+      });
+
+      it('rejects a model edit when a snapshot has no routable models', async () => {
+        await db.insert(modelsByProvider).values({
+          data: toStoredModelsByProvider(
+            buildCatalogSnapshot([{ slug: 'byok-only', models: ['byok/model'], byokOnly: true }])
+          ),
+        });
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_deny_list: [],
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect((await getOrganizationById(allowListOrg.id))?.settings).toEqual({});
+        expect(await auditMessages()).toEqual([]);
+      });
+
+      it('can still update a deny-only baseline when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
-          model_allow_list: ['stale/model'],
-          model_allow_list_version: 1,
+          model_deny_list: ['openai/gpt-4.1:free', 'anthropic/claude-3-opus'],
         }));
         const caller = await createCallerForUser(owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
-          model_deny_list: ['openai/gpt-4o'],
+          model_deny_list: ['openai/gpt-4o:free', 'openai/gpt-4.1'],
         });
 
         expect(result.settings.model_allow_list).toBeUndefined();
-        expect(result.settings.model_allow_list_version).toBeUndefined();
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list');
-        expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list_version');
+        expect(await auditMessages()).toEqual([
+          'Denied models: openai/gpt-4o; Allowed models: anthropic/claude-3-opus',
+        ]);
       });
     });
   });
@@ -921,6 +1314,101 @@ describe('organizations settings trpc router', () => {
       expect(result.data.map(model => model.id)).toEqual(['openai/gpt-4o']);
     });
 
+    describe('member-scoped provider metadata', () => {
+      const modelId = 'anthropic/test-model';
+      let organizationId: string;
+
+      beforeEach(() => {
+        const providers = ['anthropic', 'amazon-bedrock'];
+        mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+          data: [{ ...makeOpenRouterModel(modelId), inference_provider_ids: providers }],
+        });
+        mockedGetProviderSlugsForModel.mockResolvedValue(new Set(providers));
+      });
+
+      afterEach(async () => {
+        await db.delete(organizations).where(eq(organizations.id, organizationId));
+      });
+
+      async function createOrganizationWithProviderGrant(
+        defaultMode: 'none' | 'all',
+        provider: string,
+        settings: Organization['settings'] = {}
+      ) {
+        const organization = await createTestOrganization(
+          'Member Provider Policy',
+          owner.id,
+          0,
+          settings,
+          false
+        );
+        organizationId = organization.id;
+        await addUserToOrganization(organizationId, member.id, 'member');
+        await db
+          .update(organization_group_policy_settings)
+          .set({ default_policies: [{ type: 'model_access', data: { mode: defaultMode } }] })
+          .where(eq(organization_group_policy_settings.organization_id, organizationId));
+        const [group] = await db
+          .insert(organization_groups)
+          .values({
+            organization_id: organizationId,
+            name: 'Provider Grant',
+            policies: [
+              {
+                type: 'model_access',
+                data: { mode: 'selected', model_allow_list: [], provider_allow_list: [provider] },
+              },
+            ],
+          })
+          .returning({ id: organization_groups.id });
+        await db.insert(organization_group_memberships).values({
+          organization_id: organizationId,
+          group_id: group.id,
+          kilo_user_id: member.id,
+        });
+      }
+
+      it('scopes providers to the group grant when default access is none', async () => {
+        await createOrganizationWithProviderGrant('none', 'anthropic');
+        const caller = await createCallerForUser(member.id);
+
+        const scoped = await caller.organizations.settings.listAvailableModels({
+          organizationId,
+          scopeProvidersToMember: true,
+        });
+        const unscoped = await caller.organizations.settings.listAvailableModels({
+          organizationId,
+        });
+
+        expect(scoped.data.find(model => model.id === modelId)?.inference_provider_ids).toEqual([
+          'anthropic',
+        ]);
+        expect(unscoped.data.find(model => model.id === modelId)?.inference_provider_ids).toEqual([
+          'anthropic',
+          'amazon-bedrock',
+        ]);
+      });
+
+      it('adds the group-granted provider to the organization baseline', async () => {
+        await createOrganizationWithProviderGrant('all', 'amazon-bedrock', {
+          provider_allow_list: ['anthropic'],
+        });
+        const memberCaller = await createCallerForUser(member.id);
+        const ownerCaller = await createCallerForUser(owner.id);
+        const input = { organizationId, scopeProvidersToMember: true };
+
+        const scopedMember = await memberCaller.organizations.settings.listAvailableModels(input);
+        const scopedOwner = await ownerCaller.organizations.settings.listAvailableModels(input);
+
+        expect(
+          scopedMember.data.find(model => model.id === modelId)?.inference_provider_ids?.toSorted()
+        ).toEqual(['amazon-bedrock', 'anthropic']);
+        expect(
+          scopedOwner.data.find(model => model.id === modelId)?.inference_provider_ids
+        ).toEqual(['anthropic']);
+      });
+    });
+
     it('should include Organization Auto only for enabled enterprise organizations', async () => {
       const openRouterModelsResponse = {
         data: [makeOpenRouterModel('openai/gpt-4o')],
@@ -1028,6 +1516,38 @@ describe('organizations settings trpc router', () => {
 
       const updatedOrg = await getOrganizationById(orgWithSettings.id);
       expect(updatedOrg?.settings?.default_model).toBe('gpt-4');
+    });
+
+    it('preloads only provider slugs when setting a default model', async () => {
+      const caller = await createCallerForUser(owner.id);
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetProviderSlugsForModels.mockClear();
+      mockedGetProviderSlugsForModel.mockClear();
+
+      await caller.organizations.settings.updateDefaultModel({
+        organizationId: orgWithSettings.id,
+        default_model: 'gpt-4',
+      });
+
+      expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
+      expect(mockedGetProviderSlugsForModels).toHaveBeenCalledTimes(1);
+      expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+    });
+
+    it('skips preloading catalog lookups when clearing the default model', async () => {
+      const caller = await createCallerForUser(owner.id);
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetProviderSlugsForModels.mockClear();
+      mockedGetProviderSlugsForModel.mockClear();
+
+      await caller.organizations.settings.updateDefaultModel({
+        organizationId: orgWithSettings.id,
+        default_model: null,
+      });
+
+      expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
+      expect(mockedGetProviderSlugsForModels).not.toHaveBeenCalled();
+      expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
     });
 
     it('preserves an exact catalog variant when setting the default model', async () => {
@@ -1258,6 +1778,102 @@ describe('organizations settings trpc router', () => {
       expect(auditLogs).toHaveLength(1);
     });
 
+    it('validates multiple active Organization Auto targets with one preloaded lookup', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Batched Auto Policy Org',
+        owner.id,
+        0,
+        {
+          default_model: 'kilo-auto/org',
+          org_auto_model: {
+            routes: { code: 'gpt-4', chat: 'openai/gpt-4o' },
+            fallback_model: 'gpt-3.5-turbo',
+          },
+        },
+        false
+      );
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetProviderSlugsForModels.mockClear();
+      mockedGetProviderSlugsForModel.mockClear();
+
+      await caller.organizations.settings.updateAllowLists({
+        organizationId: autoOrg.id,
+        provider_allow_list: ['openai'],
+      });
+
+      expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
+      expect(mockedGetProviderSlugsForModels).toHaveBeenCalledTimes(1);
+      expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+    });
+
+    it('reports the first invalid Organization Auto route in deterministic order', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Ordered Invalid Auto Policy Org',
+        owner.id,
+        0,
+        {
+          default_model: 'kilo-auto/org',
+          org_auto_model: {
+            routes: { first: 'missing/first', second: 'missing/second' },
+            fallback_model: 'kilo-auto/balanced',
+          },
+        },
+        false
+      );
+
+      await expect(
+        caller.organizations.settings.updateAllowLists({
+          organizationId: autoOrg.id,
+          provider_allow_list: ['openai'],
+        })
+      ).rejects.toThrow('active Organization Auto route "first" is invalid');
+    });
+
+    it('reports the first invalid Organization Auto route when a later validation rejects', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Rejected Later Auto Policy Org',
+        owner.id,
+        0,
+        {
+          default_model: 'kilo-auto/org',
+          org_auto_model: {
+            routes: { first: 'missing/first', second: 'missing/second' },
+            fallback_model: 'missing/fallback',
+          },
+        },
+        false
+      );
+      const actualValidate = actualOrganizationAutoModelLib.validateOrganizationAutoTarget;
+      const mockedValidate = jest.mocked(organizationAutoModelLib.validateOrganizationAutoTarget);
+      mockedValidate.mockImplementation(async (organization, targetModelId, options) => {
+        if (targetModelId === 'missing/first') {
+          return { kind: 'error', message: 'first route is invalid' };
+        }
+        if (targetModelId === 'missing/second' || targetModelId === 'missing/fallback') {
+          throw new Error(`later lookup failed for ${targetModelId}`);
+        }
+        return actualValidate(organization, targetModelId, options);
+      });
+
+      try {
+        await expect(
+          caller.organizations.settings.updateAllowLists({
+            organizationId: autoOrg.id,
+            provider_allow_list: ['openai'],
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message:
+            'Cannot update model policy because active Organization Auto route "first" is invalid: first route is invalid',
+        });
+      } finally {
+        mockedValidate.mockImplementation(actualValidate);
+      }
+    });
+
     it('validates stored routes before enabling Organization Auto', async () => {
       const caller = await createCallerForUser(owner.id);
       const autoOrg = await createTestOrganization(
@@ -1281,6 +1897,50 @@ describe('organizations settings trpc router', () => {
           fallback_model: 'kilo-auto/balanced',
         })
       ).rejects.toThrow('Cannot enable Organization Auto because route "code" is invalid');
+    });
+
+    it('reports the first invalid Organization Auto route when a later validation rejects while enabling', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Rejected Later Enable Auto Org',
+        owner.id,
+        0,
+        {
+          default_model: 'gpt-4',
+          org_auto_model: {
+            routes: { first: 'missing/first', second: 'missing/second' },
+            fallback_model: 'missing/fallback',
+          },
+        },
+        false
+      );
+      const actualValidate = actualOrganizationAutoModelLib.validateOrganizationAutoTarget;
+      const mockedValidate = jest.mocked(organizationAutoModelLib.validateOrganizationAutoTarget);
+      mockedValidate.mockImplementation(async (organization, targetModelId, options) => {
+        if (targetModelId === 'missing/first') {
+          return { kind: 'error', message: 'first route is invalid' };
+        }
+        if (targetModelId === 'missing/second' || targetModelId === 'missing/fallback') {
+          throw new Error(`later lookup failed for ${targetModelId}`);
+        }
+        return actualValidate(organization, targetModelId, options);
+      });
+
+      try {
+        await expect(
+          caller.organizations.settings.configureOrganizationDefaultBehavior({
+            organizationId: autoOrg.id,
+            behavior: 'auto',
+            fallback_model: 'missing/fallback',
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message:
+            'Cannot enable Organization Auto because route "first" is invalid: first route is invalid',
+        });
+      } finally {
+        mockedValidate.mockImplementation(actualValidate);
+      }
     });
 
     it('preserves non-auto specific default semantics when configuring a specific model', async () => {
@@ -1458,15 +2118,15 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 100,
-        minimum_balance_alert_email: ['alert@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email],
       });
 
       expect(result.settings.minimum_balance).toBe(100);
-      expect(result.settings.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(result.settings.minimum_balance_alert_email).toEqual([owner.google_user_email]);
 
       const updatedOrg = await getOrganizationById(testOrganization.id);
       expect(updatedOrg?.settings?.minimum_balance).toBe(100);
-      expect(updatedOrg?.settings?.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(updatedOrg?.settings?.minimum_balance_alert_email).toEqual([owner.google_user_email]);
     });
 
     it('should enable minimum balance alert with multiple emails', async () => {
@@ -1476,13 +2136,13 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 50,
-        minimum_balance_alert_email: ['alert1@example.com', 'alert2@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email, member.google_user_email],
       });
 
       expect(result.settings.minimum_balance).toBe(50);
       expect(result.settings.minimum_balance_alert_email).toEqual([
-        'alert1@example.com',
-        'alert2@example.com',
+        owner.google_user_email,
+        member.google_user_email,
       ]);
     });
 
@@ -1493,7 +2153,7 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 100,
-        minimum_balance_alert_email: ['alert@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email],
       });
 
       const result = await caller.organizations.settings.updateMinimumBalanceAlert({
@@ -1581,6 +2241,55 @@ describe('organizations settings trpc router', () => {
       ).rejects.toThrow();
     });
 
+    it('refuses alert recipients the organization cannot speak for', async () => {
+      const mailboxMember = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@mailbox-provider.test`,
+      });
+      await addUserToOrganization(testOrganization.id, mailboxMember.id, 'member');
+      await mutateOrganizationSettings(testOrganization.id, () => ({
+        minimum_balance: 5,
+        minimum_balance_alert_email: ['saved@outside.test'],
+      }));
+      const caller = await createCallerForUser(owner.id);
+      const save = (recipients: string[]) =>
+        caller.organizations.settings.updateMinimumBalanceAlert({
+          organizationId: testOrganization.id,
+          enabled: true,
+          minimum_balance: 100,
+          minimum_balance_alert_email: recipients,
+        });
+
+      for (const recipient of [
+        'victim@outside.test',
+        'stranger@mailbox-provider.test',
+        'stranger@example.com',
+      ]) {
+        await expect(save([recipient])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      const tooMany = Array.from({ length: 51 }, (_, index) => `alert${index}@example.com`);
+      await expect(save(tooMany)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(
+        (await getOrganizationById(testOrganization.id))?.settings.minimum_balance_alert_email
+      ).toEqual(['saved@outside.test']);
+
+      const verifiedDomain = `${crypto.randomUUID()}.balance-alerts.test`;
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: testOrganization.id, domain: verifiedDomain });
+      try {
+        const allowed = [
+          'saved@outside.test',
+          mailboxMember.google_user_email,
+          `ops@${verifiedDomain}`,
+        ];
+        expect((await save(allowed)).settings.minimum_balance_alert_email).toEqual(allowed);
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.domain, verifiedDomain));
+      }
+    });
+
     it('should throw UNAUTHORIZED error for non-owner users', async () => {
       const caller = await createCallerForUser(member.id);
 
@@ -1606,13 +2315,13 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 100,
-        minimum_balance_alert_email: ['alert@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email],
       });
 
       expect(result.settings.model_deny_list).toEqual(['gpt-4']);
       expect(result.settings.data_collection).toBe('allow');
       expect(result.settings.minimum_balance).toBe(100);
-      expect(result.settings.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(result.settings.minimum_balance_alert_email).toEqual([owner.google_user_email]);
     });
 
     it('should preserve other settings when disabling minimum balance alert', async () => {
@@ -1724,14 +2433,6 @@ describe('organizations settings trpc router', () => {
   });
 
   describe('gateway settings', () => {
-    async function enableGatewaySettings(organizationIds: string[]) {
-      const config = { organization_features: { gateway_settings: organizationIds } };
-      await db
-        .insert(ai_gateway_config)
-        .values({ config })
-        .onConflictDoUpdate({ target: ai_gateway_config.id, set: { config } });
-    }
-
     async function setPlan(organizationId: string, plan: 'teams' | 'enterprise') {
       await db.update(organizations).set({ plan }).where(eq(organizations.id, organizationId));
     }
@@ -1741,13 +2442,11 @@ describe('organizations settings trpc router', () => {
     });
 
     afterEach(async () => {
-      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
       await mutateOrganizationSettings(testOrganization.id, () => ({}));
       await setPlan(testOrganization.id, 'teams');
     });
 
-    it('reports whether gateway settings are available', async () => {
-      await enableGatewaySettings([testOrganization.id]);
+    it('makes gateway settings available to enterprise members by default', async () => {
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -1761,7 +2460,6 @@ describe('organizations settings trpc router', () => {
     });
 
     it('saves gateway settings and records an audit log', async () => {
-      await enableGatewaySettings([testOrganization.id]);
       const caller = await createCallerForUser(owner.id);
 
       const result = await caller.organizations.settings.updateGatewaySettings({
@@ -1787,46 +2485,7 @@ describe('organizations settings trpc router', () => {
       );
     });
 
-    it('reports gateway settings as unavailable for a non-enterprise organization', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(member.id);
-
-      await expect(
-        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-      ).resolves.toMatchObject({ available: false });
-    });
-
-    it('rejects gateway settings for a non-enterprise organization in the feature', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(owner.id);
-
-      await expect(
-        caller.organizations.settings.updateGatewaySettings({
-          organizationId: testOrganization.id,
-          disable_openrouter: true,
-        })
-      ).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        message: 'Advanced policies are not available for this organization.',
-      });
-      expect((await getOrganizationById(testOrganization.id))?.settings.disable_openrouter).toBe(
-        undefined
-      );
-    });
-
-    it('reports gateway settings as unavailable for an enterprise organization outside the feature', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
-      const caller = await createCallerForUser(member.id);
-
-      await expect(
-        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-      ).resolves.toMatchObject({ available: false });
-    });
-
-    it('reports model gateway availability while the feature is enabled', async () => {
-      await enableGatewaySettings([testOrganization.id]);
+    it('reports model gateway availability to enterprise members', async () => {
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -1837,48 +2496,66 @@ describe('organizations settings trpc router', () => {
       ).resolves.toEqual({ gateways: [] });
     });
 
-    it('rejects model gateway availability while the feature is not enabled', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
-      const caller = await createCallerForUser(member.id);
+    it.each([
+      ['a Teams owner after downgrade', 'teams', 'FORBIDDEN'],
+      ['an individual outside the organization', 'enterprise', 'UNAUTHORIZED'],
+    ] as const)('denies gateway details and policy updates to %s', async (_name, plan, code) => {
+      const organizationId = testOrganization.id;
+      const saved = { disable_openrouter: true, data_region: 'eu' } as const;
+      await mutateOrganizationSettings(organizationId, () => saved);
+      await setPlan(organizationId, plan);
+      const user = plan === 'teams' ? owner : await insertTestUser();
+      const { settings } = (await createCallerForUser(user.id)).organizations;
 
       await expect(
-        caller.organizations.settings.getModelGatewayAvailability({
-          organizationId: testOrganization.id,
-          modelId: 'acme/unknown-model',
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    });
-
-    it('rejects model gateway availability for a non-enterprise organization in the feature', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(member.id);
-
+        settings.getModelGatewayAvailability({ organizationId, modelId: 'acme/unknown-model' })
+      ).rejects.toMatchObject({ code });
       await expect(
-        caller.organizations.settings.getModelGatewayAvailability({
-          organizationId: testOrganization.id,
-          modelId: 'acme/unknown-model',
+        settings.updateGatewaySettings({
+          organizationId,
+          disable_openrouter: false,
+          data_region: 'us',
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({ code });
+      expect((await getOrganizationById(organizationId))?.settings).toMatchObject(saved);
     });
 
-    it('rejects gateway settings while the feature is not enabled', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
+    it('denies policy reads to an individual outside the organization', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+      await expect(
+        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
+
+    it('reports policies as unavailable and hides stored values after a Teams downgrade', async () => {
+      const organizationId = testOrganization.id;
+      const saved = {
+        data_region: 'eu',
+        disable_openrouter: true,
+        disable_new_models: true,
+      } as const;
+      await mutateOrganizationSettings(organizationId, () => saved);
+      await setPlan(organizationId, 'teams');
       const caller = await createCallerForUser(owner.id);
 
       await expect(
-        caller.organizations.settings.updateGatewaySettings({
-          organizationId: testOrganization.id,
-          disable_openrouter: true,
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect((await getOrganizationById(testOrganization.id))?.settings.disable_openrouter).toBe(
-        undefined
-      );
+        caller.organizations.settings.getGatewaySettings({ organizationId })
+      ).resolves.toEqual({
+        available: false,
+        data_region: null,
+        disable_openrouter: false,
+        disable_new_models: false,
+      });
+      const result = await caller.organizations.settings.updateDataCollection({
+        organizationId,
+        dataCollection: 'deny',
+      });
+      expect(result.settings).toEqual({ data_collection: 'deny' });
+      expect((await getOrganizationById(organizationId))?.settings).toMatchObject(saved);
     });
 
     it('rejects gateway settings changes by members', async () => {
-      await enableGatewaySettings([testOrganization.id]);
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -1886,7 +2563,7 @@ describe('organizations settings trpc router', () => {
           organizationId: testOrganization.id,
           data_region: 'us',
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     });
 
     describe('new models policy', () => {
@@ -1909,19 +2586,7 @@ describe('organizations settings trpc router', () => {
 
       beforeEach(clearAuditLogs);
       afterEach(clearAuditLogs);
-
-      it('reports new models as enabled by default', async () => {
-        const caller = await createCallerForUser(member.id);
-
-        await expect(
-          caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toEqual({
-          available: false,
-          disable_openrouter: false,
-          data_region: null,
-          disable_new_models: false,
-        });
-      });
+      afterEach(clearCatalogSnapshots);
 
       it('reports disable_new_models after it is set', async () => {
         await mutateOrganizationSettings(testOrganization.id, settings => ({
@@ -1932,11 +2597,90 @@ describe('organizations settings trpc router', () => {
 
         await expect(
           caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toMatchObject({ available: false, disable_new_models: true });
+        ).resolves.toMatchObject({ available: true, disable_new_models: true });
       });
 
-      it('saves the policy without the gateway_settings feature and records an audit log', async () => {
-        await enableGatewaySettings([orgWithSettings.id]);
+      it.each([true, false])(
+        'rejects enabling the policy with an active Auto tier (fallback: %s)',
+        async fallback => {
+          const caller = await createCallerForUser(owner.id);
+          await mutateOrganizationSettings(testOrganization.id, () => ({
+            default_model: 'kilo-auto/org',
+            org_auto_model: {
+              fallback_model: fallback ? 'kilo-auto/balanced' : 'openai/gpt-4o',
+              routes: fallback ? { code: 'openai/gpt-4o' } : { code: 'kilo-auto/frontier' },
+            },
+          }));
+          await expect(
+            caller.organizations.settings.updateNewModelsPolicy({
+              organizationId: testOrganization.id,
+              disable_new_models: true,
+            })
+          ).rejects.toThrow('Organization Auto tier');
+          expect(
+            (await getOrganizationById(testOrganization.id))?.settings.disable_new_models
+          ).toBeUndefined();
+          expect(await auditMessages(testOrganization.id)).toEqual([]);
+        }
+      );
+
+      it('allows disabling new models when an Auto tier is configured but inactive', async () => {
+        await storeCatalogSnapshot();
+        await mutateOrganizationSettings(testOrganization.id, () => ({
+          org_auto_model: { fallback_model: 'kilo-auto/balanced', routes: {} },
+        }));
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.settings.updateNewModelsPolicy({
+            organizationId: testOrganization.id,
+            disable_new_models: true,
+          })
+        ).resolves.toMatchObject({ settings: { disable_new_models: true } });
+      });
+
+      it.each([{}, { model_allow_list: ['openai/gpt-4o'] }])(
+        'requires a catalog to pin an unrestricted baseline: %j',
+        async settings => {
+          await mutateOrganizationSettings(testOrganization.id, () => settings);
+          const caller = await createCallerForUser(owner.id);
+
+          await expect(
+            caller.organizations.settings.updateNewModelsPolicy({
+              organizationId: testOrganization.id,
+              disable_new_models: true,
+            })
+          ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+          expect((await getOrganizationById(testOrganization.id))?.settings).toEqual(settings);
+          expect(await auditMessages(testOrganization.id)).toEqual([]);
+        }
+      );
+
+      it('pins the latest catalog while a redundant list awaits cleanup, but never repins on retry', async () => {
+        const caller = await createCallerForUser(owner.id);
+        await mutateOrganizationSettings(testOrganization.id, () => ({
+          model_allow_list: ['openai/gpt-4o', 'retired/model'],
+          model_deny_list: [],
+        }));
+        await storeCatalogSnapshot();
+        const input = { organizationId: testOrganization.id, disable_new_models: true };
+        const pinned = await caller.organizations.settings.updateNewModelsPolicy(input);
+        expect(pinned.settings.model_allow_list).toEqual([
+          'anthropic/claude-3-opus',
+          'openai/gpt-4.1',
+          'openai/gpt-4o',
+        ]);
+        await db.insert(modelsByProvider).values({
+          data: toStoredModelsByProvider(
+            buildCatalogSnapshot([{ slug: 'openai', models: ['openai/gpt-4o', 'openai/later'] }])
+          ),
+        });
+        const retry = await caller.organizations.settings.updateNewModelsPolicy(input);
+        expect(retry.settings).toEqual(pinned.settings);
+      });
+
+      it('pins the current catalog and records an audit log', async () => {
+        await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
 
         const result = await caller.organizations.settings.updateNewModelsPolicy({
@@ -1944,19 +2688,21 @@ describe('organizations settings trpc router', () => {
           disable_new_models: true,
         });
 
-        expect(result.settings.disable_new_models).toBe(true);
-        expect((await getOrganizationById(testOrganization.id))?.settings.disable_new_models).toBe(
-          true
-        );
+        expect(result.settings).toEqual({
+          disable_new_models: true,
+          model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1', 'openai/gpt-4o'],
+        });
+        expect((await getOrganizationById(testOrganization.id))?.settings).toEqual(result.settings);
         await expect(
           caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toMatchObject({ available: false, disable_new_models: true });
+        ).resolves.toMatchObject({ available: true, disable_new_models: true });
         expect(await auditMessages(testOrganization.id)).toEqual([
           'Updated advanced policies: New models disabled by default',
         ]);
       });
 
-      it('enables new models again and records an audit log', async () => {
+      it('removes the unrestricted baseline when enabling new models again', async () => {
+        await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
         await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
@@ -1968,16 +2714,21 @@ describe('organizations settings trpc router', () => {
           disable_new_models: false,
         });
 
-        expect(result.settings.disable_new_models).toBe(false);
+        expect(result.settings).toEqual({ disable_new_models: false });
+        expect((await getOrganizationById(testOrganization.id))?.settings).not.toHaveProperty(
+          'model_allow_list'
+        );
         expect(await auditMessages(testOrganization.id)).toEqual([
           'Updated advanced policies: New models disabled by default',
           'Updated advanced policies: New models enabled by default',
         ]);
       });
 
-      it('preserves other settings', async () => {
+      it('pins the catalog minus normalized denials and keeps provider settings', async () => {
+        await storeCatalogSnapshot();
         await mutateOrganizationSettings(testOrganization.id, () => ({
-          model_deny_list: ['gpt-3.5-turbo'],
+          model_deny_list: ['openai/gpt-4o:free'],
+          provider_allow_list: ['openai'],
           disable_openrouter: true,
         }));
         const caller = await createCallerForUser(owner.id);
@@ -1987,33 +2738,119 @@ describe('organizations settings trpc router', () => {
           disable_new_models: true,
         });
 
-        expect(result.settings).toMatchObject({
-          model_deny_list: ['gpt-3.5-turbo'],
+        expect(result.settings).toEqual({
+          model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
+          provider_allow_list: ['openai'],
           disable_openrouter: true,
           disable_new_models: true,
         });
       });
 
-      it('leaves the model lists alone in both directions', async () => {
-        const settings = {
-          model_deny_list: ['anthropic/claude-3-opus'],
-          model_allow_list: ['openai/gpt-4o'],
-          model_allow_list_version: 1 as const,
-        };
+      it('returns to inherited access minus denials when the pinned list is current', async () => {
+        await storeCatalogSnapshot();
+        const settings = { model_deny_list: ['anthropic/claude-3-opus:free', 'gone/model'] };
         await mutateOrganizationSettings(testOrganization.id, () => settings);
         const caller = await createCallerForUser(owner.id);
-
         const on = await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
           disable_new_models: true,
         });
+        expect(on.settings.model_allow_list).toEqual(['openai/gpt-4.1', 'openai/gpt-4o']);
+        expect(on.settings.model_deny_list).toEqual(['gone/model']);
         const off = await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
           disable_new_models: false,
         });
+        expect(off.settings).toEqual({
+          model_deny_list: ['anthropic/claude-3-opus', 'gone/model'],
+          disable_new_models: false,
+        });
+      });
 
-        expect(on.settings).toEqual({ ...settings, disable_new_models: true });
-        expect(off.settings).toEqual({ ...settings, disable_new_models: false });
+      it.each([
+        { model_allow_list: [] },
+        { model_allow_list: ['openai/gpt-4o'], model_deny_list: ['gone/model:free'] },
+      ])('can pin an existing restricted baseline without a snapshot: %j', async settings => {
+        await mutateOrganizationSettings(testOrganization.id, () => settings);
+        const caller = await createCallerForUser(owner.id);
+        const result = await caller.organizations.settings.updateNewModelsPolicy({
+          organizationId: testOrganization.id,
+          disable_new_models: true,
+        });
+        expect(result.settings).toEqual({ ...settings, disable_new_models: true });
+      });
+
+      it('rejects unpinning without a catalog instead of forgetting implicit denials', async () => {
+        const settings = { disable_new_models: true, model_allow_list: ['openai/gpt-4o'] };
+        await mutateOrganizationSettings(testOrganization.id, () => settings);
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.settings.updateNewModelsPolicy({
+            organizationId: testOrganization.id,
+            disable_new_models: false,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect((await getOrganizationById(testOrganization.id))?.settings).toEqual(settings);
+      });
+
+      it('keeps manually and automatically blocked models off across a toggle during a catalog gap', async () => {
+        const organizationId = testOrganization.id;
+        const caller = await createCallerForUser(owner.id);
+        const publish = (...models: string[]) =>
+          applySnapshotChangesAndAudit({
+            providers: buildCatalogSnapshot([{ slug: 'openai', models }]),
+          });
+        await publish('openai/approved', 'openai/denied:free');
+        await mutateOrganizationSettings(organizationId, () => ({
+          model_deny_list: ['openai/denied'],
+        }));
+        await caller.organizations.settings.updateNewModelsPolicy({
+          organizationId,
+          disable_new_models: true,
+        });
+        await publish('openai/approved', 'openai/denied', 'openai/new');
+        expect((await getOrganizationById(organizationId))?.settings).toEqual({
+          disable_new_models: true,
+          model_allow_list: ['openai/approved'],
+        });
+        await publish('openai/other');
+        await caller.organizations.settings.updateAllowLists({
+          organizationId,
+          model_changes: { enable: ['openai/other'], disable: [] },
+        });
+        const off = await caller.organizations.settings.updateNewModelsPolicy({
+          organizationId,
+          disable_new_models: false,
+        });
+        expect(off.settings).toEqual({
+          disable_new_models: false,
+          model_deny_list: ['openai/denied', 'openai/new'],
+        });
+        await publish(
+          'openai/approved',
+          'openai/denied',
+          'openai/new:free',
+          'openai/other',
+          'openai/future'
+        );
+        expect((await getOrganizationById(organizationId))?.settings).toEqual(off.settings);
+      });
+
+      it('derives denials from an empty pinned list when automatic admission resumes', async () => {
+        await storeCatalogSnapshot();
+        await mutateOrganizationSettings(testOrganization.id, () => ({
+          disable_new_models: true,
+          model_allow_list: [],
+        }));
+        const caller = await createCallerForUser(owner.id);
+        const result = await caller.organizations.settings.updateNewModelsPolicy({
+          organizationId: testOrganization.id,
+          disable_new_models: false,
+        });
+        expect(result.settings).toEqual({
+          disable_new_models: false,
+          model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1', 'openai/gpt-4o'],
+        });
       });
 
       it('records a no-change audit log when the policy already has the requested value', async () => {
@@ -2170,7 +3007,7 @@ describe('organizations settings trpc router', () => {
           organizationId: testOrganization.id,
           enabled: true,
           minimum_balance: 100,
-          minimum_balance_alert_email: ['alert@example.com'],
+          minimum_balance_alert_email: [owner.google_user_email],
         })
       );
 
@@ -2178,7 +3015,7 @@ describe('organizations settings trpc router', () => {
       expect(result.settings.provider_allow_list).toEqual(['anthropic']);
 
       const stored = await getOrganizationById(testOrganization.id);
-      expect(stored?.settings.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(stored?.settings.minimum_balance_alert_email).toEqual([owner.google_user_email]);
       expect(stored?.settings.provider_allow_list).toEqual(['anthropic']);
     });
 
@@ -2215,9 +3052,79 @@ describe('organizations settings trpc router', () => {
       expect(stored?.settings.provider_allow_list).toEqual(['anthropic']);
     });
 
+    it('rejects data collection policy changes by billing managers and members', async () => {
+      await resetSettings(testOrganization.id, { data_collection: 'allow' });
+
+      for (const user of [billingManager, member]) {
+        const caller = await createCallerForUser(user.id);
+        await expect(
+          caller.organizations.settings.updateDataCollection({
+            organizationId: testOrganization.id,
+            dataCollection: 'deny',
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+
+      expect((await getOrganizationById(testOrganization.id))?.settings.data_collection).toBe(
+        'allow'
+      );
+      const auditLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, testOrganization.id));
+      expect(auditLogs).toEqual([]);
+    });
+
+    it('rejects projects UI flag changes by billing managers and members', async () => {
+      const privilegedOrganizationId = KILO_ORGANIZATION_ID;
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, privilegedOrganizationId));
+      await db.delete(organizations).where(eq(organizations.id, privilegedOrganizationId));
+      await db.insert(organizations).values({
+        id: privilegedOrganizationId,
+        name: 'Privileged Settings Organization',
+        created_by_kilo_user_id: owner.id,
+        plan: 'enterprise',
+        require_seats: false,
+        settings: {},
+      });
+      await addUserToOrganization(privilegedOrganizationId, owner.id, 'owner');
+      await addUserToOrganization(privilegedOrganizationId, member.id, 'member');
+      await addUserToOrganization(privilegedOrganizationId, billingManager.id, 'billing_manager');
+      await db
+        .delete(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, privilegedOrganizationId));
+
+      for (const user of [billingManager, member]) {
+        const caller = await createCallerForUser(user.id);
+        await expect(
+          caller.organizations.settings.updateProjectsUIEnabled({
+            organizationId: privilegedOrganizationId,
+            projects_ui_enabled: true,
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+
+      expect(
+        (await getOrganizationById(privilegedOrganizationId))?.settings.projects_ui_enabled
+      ).toBeUndefined();
+      const auditLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, privilegedOrganizationId));
+      expect(auditLogs).toEqual([]);
+    });
+
     it('records a data collection policy change in the audit log', async () => {
       await resetSettings(testOrganization.id, {});
-      const caller = await createCallerForUser(billingManager.id);
+      const admin = await insertTestUser({
+        google_user_email: 'admin-settings@example.com',
+        google_user_name: 'Admin Settings User',
+        is_admin: false,
+      });
+      await addUserToOrganization(testOrganization.id, admin.id, 'admin');
+      const caller = await createCallerForUser(admin.id);
 
       const save = (dataCollection: 'allow' | 'deny' | null) =>
         caller.organizations.settings.updateDataCollection({
@@ -2238,12 +3145,12 @@ describe('organizations settings trpc router', () => {
 
       expect(auditLogs.map(log => log.message)).toEqual([
         'Data collection: denied',
-        'Data collection: follow extension setting',
+        'Data collection: Kilo default',
       ]);
       for (const log of auditLogs) {
         expect(log.action).toBe('organization.settings.change');
-        expect(log.actor_id).toBe(billingManager.id);
-        expect(log.actor_email).toBe('billing-settings@example.com');
+        expect(log.actor_id).toBe(admin.id);
+        expect(log.actor_email).toBe('admin-settings@example.com');
       }
     });
   });

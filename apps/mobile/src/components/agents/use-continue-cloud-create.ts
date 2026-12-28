@@ -17,6 +17,8 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import { useMutationOutbox } from '@/lib/persist/use-mutation-outbox';
 import { captureEvent, SESSION_CREATED_EVENT } from '@/lib/analytics/posthog';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { prepareAgentSession } from '@/lib/app-actions/prepare-agent-session';
 import { useTRPC } from '@/lib/trpc';
 
@@ -53,6 +55,11 @@ export function useContinueCloudCreate(
 
   return useCallback(
     async (sessionId: KiloSessionId, dest: ContinueCloudDestination, mode: string) => {
+      const authEpoch = currentAuthEpoch();
+      const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
+      if (isStale()) {
+        return;
+      }
       const outcome = await prepareAgentSession(
         {
           kind: 'continue',
@@ -73,14 +80,27 @@ export function useContinueCloudCreate(
           writeSafeRetry,
           removeOutboxRow,
           whenLoaded,
+          authEpoch,
           // Cache invalidation is React Query's; the core owns when it runs.
-          invalidate: async () => {
-            await invalidateAgentSessionQueries(queryClient, trpc);
+          // Fire-and-forget so the clone navigation does not wait on the
+          // background cache refetch round trips, and swallow a rejection so
+          // it never leaks or reports the completed clone as failed.
+          invalidate: () => {
+            void invalidateAgentSessionQueries(queryClient, trpc).catch(() => undefined);
+            return Promise.resolve();
           },
         }
       );
+      // The account that started this clone is gone: stay silent and never
+      // stage the prior account's fork text or navigate under the new account.
+      if (isStale()) {
+        return;
+      }
 
       if (!outcome.ok) {
+        if (outcome.reason === 'aborted') {
+          return;
+        }
         // The route reports the failure and keeps the form open: a retryable
         // rejection kept the operation key and the safe-retry row, so the next
         // Continue replays the same intent instead of minting a duplicate.

@@ -9,9 +9,7 @@ import { act, TestRenderer } from '@/test/renderer';
 
 // The mount reads three process-wide inputs: the auth session, the resolved
 // user id, and `AppState`. All three are stand-ins here, so a mounted render
-// drives the real effect without a device. The interval is the engine's value:
-// `artifact-mirror-sync-mount.test.ts` pins the policy against the real
-// constant, and this suite drives the mount's behaviour with the same number.
+// drives the real effect without a device.
 const appState = vi.hoisted(() => {
   const listeners = new Set<(state: string) => void>();
   return {
@@ -35,8 +33,6 @@ const appState = vi.hoisted(() => {
   };
 });
 
-const clock = vi.hoisted(() => ({ now: 0 }));
-
 const auth = vi.hoisted(() => ({
   value: {
     authEpoch: 0,
@@ -55,25 +51,36 @@ const user = vi.hoisted(() => ({
   },
 }));
 
+const unlock = vi.hoisted(() => ({
+  value: {
+    enabled: false,
+    status: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
+  },
+}));
+
 const mocks = vi.hoisted(() => ({
-  MIRROR_SYNC_MIN_INTERVAL_MS: 5 * 60 * 1000,
+  BACKGROUND_LOCK_MS: 300_000,
   registerArtifactsProviderDomain: vi.fn(),
+  setArtifactsProviderLock: vi.fn(),
+  setArtifactsProviderVisible: vi.fn(),
   syncArtifactMirror: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({ AppState: { addEventListener: appState.register } }));
 vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
-  MIRROR_SYNC_MIN_INTERVAL_MS: mocks.MIRROR_SYNC_MIN_INTERVAL_MS,
   syncArtifactMirror: mocks.syncArtifactMirror,
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   registerArtifactsProviderDomain: mocks.registerArtifactsProviderDomain,
+  setArtifactsProviderLock: mocks.setArtifactsProviderLock,
+  setArtifactsProviderVisible: mocks.setArtifactsProviderVisible,
+}));
+vi.mock('@/lib/app-unlock-context', () => ({
+  BACKGROUND_LOCK_MS: mocks.BACKGROUND_LOCK_MS,
+  useAppUnlock: () => unlock.value,
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth.value }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => user.value }));
-
-/** Mount time the policy's window is measured from. */
-const MOUNT_TIME = 1_700_000_000_000;
 
 /** Named so a renderer held across the `act` boundary reads as an owned contract. */
 type PendingRendererRef = { current: TestRenderer.ReactTestRenderer | undefined };
@@ -106,11 +113,17 @@ function unmountAll(): void {
   }
 }
 
+function currentRenderer(): TestRenderer.ReactTestRenderer {
+  const renderer = mounted.at(-1);
+  if (!renderer) {
+    throw new Error('ArtifactMirrorSyncMount is not mounted');
+  }
+  return renderer;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
-  clock.now = MOUNT_TIME;
-  vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
   appState.reset();
   auth.value = {
     authEpoch: 0,
@@ -120,6 +133,7 @@ beforeEach(() => {
     token: 'token-1',
   };
   user.value = { isError: false, isLoading: false, userId: 'user-1' };
+  unlock.value = { enabled: false, status: 'unlocked' };
 });
 
 afterEach(() => {
@@ -144,7 +158,9 @@ describe('ArtifactMirrorSyncMount', () => {
     await mount();
 
     expect(mocks.syncArtifactMirror).not.toHaveBeenCalled();
-    expect(appState.count()).toBe(0);
+    // The mirror sync listener stays unregistered until the signed-in scope
+    // resolves; the lock bridge still follows foreground transitions.
+    expect(appState.count()).toBe(1);
   });
 
   it('does not run while sign-out is in progress', async () => {
@@ -162,19 +178,18 @@ describe('ArtifactMirrorSyncMount', () => {
     expect(mocks.registerArtifactsProviderDomain).not.toHaveBeenCalled();
   });
 
-  it('re-runs on a foreground regain only after the interval, past the burst', async () => {
+  it('schedules an unforced foreground run past the burst even right after launch', async () => {
     await mount();
-
-    appState.emit('background');
-    appState.emit('active');
     expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
 
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS - 1;
-    appState.emit('active');
-    expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
-
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
-    appState.emit('active');
+    // The launch's own forced run already happened; the mount does not
+    // short-circuit the foreground trigger locally, leaving the engine's
+    // persisted `lastRunAt` to decide.
+    await act(async () => {
+      appState.emit('background');
+      appState.emit('active');
+      await Promise.resolve();
+    });
     // The transition is accepted, but the run waits out the transition's own
     // request burst so the mirror's session-list read does not join the app's
     // foreground refresh (device check p2).
@@ -192,9 +207,10 @@ describe('ArtifactMirrorSyncMount', () => {
   it('drops a scheduled foreground run when the app leaves the foreground', async () => {
     await mount();
 
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
-    appState.emit('active');
-    appState.emit('background');
+    await act(() => {
+      appState.emit('active');
+      appState.emit('background');
+    });
 
     await act(async () => {
       vi.advanceTimersByTime(MIRROR_BURST_SETTLE_MS);
@@ -208,10 +224,80 @@ describe('ArtifactMirrorSyncMount', () => {
 
   it('stops listening on unmount', async () => {
     await mount();
-    expect(appState.count()).toBe(1);
+    expect(appState.count()).toBe(2);
 
     unmountAll();
 
     expect(appState.count()).toBe(0);
+  });
+
+  it('mirrors the settled lock terms and unlocked visibility to the provider', async () => {
+    unlock.value = { enabled: true, status: 'unlocked' };
+
+    await mount();
+
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mocks.setArtifactsProviderLock).toHaveBeenCalledExactlyOnceWith(
+      true,
+      mocks.BACKGROUND_LOCK_MS
+    );
+  });
+
+  it('does not push lock terms while the preference is loading', async () => {
+    unlock.value = { enabled: false, status: 'preference-loading' };
+
+    await mount();
+
+    // Hiding is always safe while preferences load, but pushing the default
+    // `enabled: false` would overwrite a persisted enabled lock.
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledExactlyOnceWith(false);
+    expect(mocks.setArtifactsProviderLock).not.toHaveBeenCalled();
+  });
+
+  it('follows lock status transitions into and out of the unlock screen', async () => {
+    unlock.value = { enabled: true, status: 'locked' };
+    await mount();
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
+
+    await act(() => {
+      unlock.value = { enabled: true, status: 'unlocked' };
+      // Re-rendering the same component picks up the new provider status.
+      currentRenderer().update(createElement(ArtifactMirrorSyncMount));
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(true);
+
+    await act(() => {
+      unlock.value = { enabled: true, status: 'locked' };
+      currentRenderer().update(createElement(ArtifactMirrorSyncMount));
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
+  });
+
+  it('pushes lock terms once the preference settles even if enabled is unchanged', async () => {
+    unlock.value = { enabled: true, status: 'preference-loading' };
+    await mount();
+    expect(mocks.setArtifactsProviderLock).not.toHaveBeenCalled();
+
+    await act(() => {
+      unlock.value = { enabled: true, status: 'unlocked' };
+      currentRenderer().update(createElement(ArtifactMirrorSyncMount));
+    });
+    expect(mocks.setArtifactsProviderLock).toHaveBeenCalledExactlyOnceWith(
+      true,
+      mocks.BACKGROUND_LOCK_MS
+    );
+  });
+
+  it('re-pushes visibility on every foreground transition', async () => {
+    unlock.value = { enabled: true, status: 'unlocked' };
+    await mount();
+    mocks.setArtifactsProviderVisible.mockClear();
+
+    await act(async () => {
+      appState.emit('active');
+      await Promise.resolve();
+    });
+
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledExactlyOnceWith(true);
   });
 });

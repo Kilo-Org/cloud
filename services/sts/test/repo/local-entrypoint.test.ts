@@ -1,7 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
+import { policyIndex } from '../../src/policy';
+import {
+  LocalWorkloadOverridesSchema,
+  buildLocalWorkloads,
+  localPolicySources,
+  localScopeRegistry,
+} from '../../src/policy/local';
+import { loadPolicies } from '../../src/policy/load';
 import { repoRoot, serviceRoot } from './repo';
 import { parseWorkerConfig } from './worker-configs';
 
@@ -50,4 +62,79 @@ describe('local STS entrypoint', () => {
       .map(binding => `${binding.name} binds ${binding.class_name}`);
     expect(missing).toEqual([]);
   });
+});
+
+describe('local policies', () => {
+  const overrides: unknown = JSON.parse(
+    readFileSync(join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
+  );
+  const workloads = buildLocalWorkloads(policyIndex.all(), overrides);
+
+  // External OIDC policies (`github-oidc`, `gcp-oidc`) never run as local Workers, so the local
+  // sources must never carry them or emit unused `/workloads/*` fixtures.
+  it('serves no GitHub or GCP OIDC policy as a local workload', () => {
+    const external = policyIndex
+      .all()
+      .filter(
+        policy => policy.identity.kind === 'github-oidc' || policy.identity.kind === 'gcp-oidc'
+      )
+      .map(policy => policy.workload);
+    expect(Object.keys(workloads).filter(workload => external.includes(workload))).toEqual([]);
+  });
+  it('loads every local policy and grants the local cloud-agent-next sandbox scopes', () => {
+    const policies = loadPolicies(localPolicySources(workloads), {
+      scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),
+    });
+    expect(policies.all().map(policy => policy.workload)).toEqual(
+      Object.keys(workloads).sort((left, right) => left.localeCompare(right))
+    );
+    expect(workloads['cloud-agent-next']?.scopes).toEqual(
+      expect.arrayContaining(['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'])
+    );
+  });
+
+  it('grants local Factory mint and Cloud Agent verification to separate workloads', () => {
+    const policies = loadPolicies(localPolicySources(workloads), {
+      scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),
+    });
+    const factory = policies.get('development', 'factory');
+    const cloudAgent = policies.get('development', 'cloud-agent-next');
+    expect(factory?.audiences).toEqual(['uts']);
+    expect(factory?.scopes).toEqual([STS_UTS_WORKFLOW_TOKEN_MINT.scope]);
+    expect(factory?.secrets).toEqual([]);
+    expect(policies.get('production', 'factory')).toBeNull();
+    expect(cloudAgent?.audiences).toContain('uts');
+    expect(cloudAgent?.scopes).toContain(STS_UTS_WORKFLOW_GRANT_VERIFY.scope);
+    expect(cloudAgent?.scopes).not.toContain(STS_UTS_WORKFLOW_TOKEN_MINT.scope);
+  });
+
+  // The loopback policy unions every environment's grants into one development worker-binding
+  // identity, so the gateway's production-only auto-routing grants reach its local Worker too. The
+  // owner rule is that only the ai-gateway workload holds them: deployed in production, on loopback
+  // in development, and no other workload in either. The loopback check reads the effective
+  // development policies, so a development environment grant to another workload also fails it.
+  it.each(['auto-routing:decide', 'auto-routing:classify'])(
+    'grants %s to ai-gateway alone, deployed and on loopback',
+    scope => {
+      const deployed = policyIndex
+        .all()
+        .filter(
+          policy =>
+            policy.scopes.includes(scope) ||
+            Object.values(policy.environmentGrants).some(grant => grant?.scopes.includes(scope))
+        );
+      expect(deployed.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(deployed[0]?.environmentGrants.production?.scopes).toContain(scope);
+      expect(deployed[0]?.scopes).not.toContain(scope);
+
+      const loopback = loadPolicies(localPolicySources(workloads), {
+        scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),
+      })
+        .forEnvironment('development')
+        .filter(policy => policy.scopes.includes(scope));
+      expect(loopback.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(loopback[0]?.environments).toEqual(['development']);
+      expect(loopback[0]?.identity.kind).toBe('worker-binding');
+    }
+  );
 });

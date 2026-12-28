@@ -1,6 +1,6 @@
-import type { NextFetchEvent } from 'next/server';
+import type { NextFetchEvent, NextRequest } from 'next/server';
 import type { MiddlewareFactory } from '@/middleware/types';
-import type { NextRequestWithAuth } from 'next-auth/middleware';
+import type { NextMiddlewareWithAuth, NextRequestWithAuth } from 'next-auth/middleware';
 import { withAuth } from 'next-auth/middleware';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { installWebRuntimeSecrets } from '@/runtime-secrets';
@@ -23,6 +23,7 @@ export const ADMIN_API_ROUTES_WITH_OWN_ADMIN_CHECK = [
   '/admin/api/users/heuristic-analysis/grouped',
   '/admin/api/users/heuristic-analysis/raw',
   '/admin/api/users/payment-methods',
+  '/admin/api/users/search',
   '/admin/api/users/[id]/dev/insert-usage-record',
   '/admin/api/users/[id]/kill-balance-cache',
   '/admin/api/users/[id]/referrals',
@@ -57,12 +58,12 @@ export function hasOwnAdminCheck(pathname: string): boolean {
  * blocked and session state from the database on every request, through
  * `getUserFromAuth({ adminOnly: true })` or an admin tRPC procedure, and
  * `withAuthenticatedAdminApiRoutes.test.ts` fails when a handler stops doing
- * that. Where `UTS_BROWSER_SESSIONS` selects UTS, a staff browser holds a UTS
+ * that. Where this deployment serves UTS browser sessions, a staff browser holds a UTS
  * session that carries no NextAuth claim, so the handler's staff admission (the
  * same for either session family) is the only gate.
  */
 export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware => {
-  return async (request: NextRequestWithAuth, nextFetchEvent: NextFetchEvent) => {
+  return async (request: NextRequest, nextFetchEvent: NextFetchEvent) => {
     if (
       request.nextUrl.pathname.startsWith('/admin/api/') &&
       !hasOwnAdminCheck(request.nextUrl.pathname) &&
@@ -77,12 +78,13 @@ export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware
         'NEXTAUTH_SECRET',
         () => process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SECRET ?? ''
       );
-      return withAuth(nextMiddleware, {
+      // Narrow adapter for the retiring next-auth v4 `withAuth` wrapper until its Jan 13 removal.
+      return withAuth(nextMiddleware as NextMiddlewareWithAuth, {
         secret,
         callbacks: {
           authorized: ({ token }) => !!token?.isAdmin,
         },
-      })(request, nextFetchEvent);
+      })(request as NextRequestWithAuth, nextFetchEvent);
     } else {
       return await nextMiddleware(request, nextFetchEvent);
     }

@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { PREVIEW_MARKER_PREFIX } from '../../../src/shared/preview-headers.js';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../../../src/shared/preview-port.js';
 import { previewResponseHasNoBody } from '../../../src/shared/preview-tunnel-protocol.js';
@@ -18,6 +19,12 @@ export type PreviewForwarderDeps = {
   headTimeoutMs: number;
   /** Time to an open upstream WebSocket. */
   socketTimeoutMs: number;
+  /** How long a resolved loopback host stays cached. */
+  loopbackCacheTtlMs?: number;
+  /** Maximum number of ports kept in the loopback host cache. */
+  loopbackCacheMaxEntries?: number;
+  /** Clock used by the loopback host cache; tests may replace it. */
+  now?: () => number;
 };
 
 export type PreviewHttpRequest = {
@@ -107,20 +114,38 @@ export function downstreamHeaders(source: Headers): Headers {
 const LOOPBACK_HOSTS = ['127.0.0.1', '::1'] as const;
 type LoopbackHost = (typeof LOOPBACK_HOSTS)[number];
 
-async function accepts(hostname: LoopbackHost, port: number): Promise<boolean> {
-  try {
-    const socket = await Bun.connect({ hostname, port, socket: { data() {}, error() {} } });
-    socket.end();
-    return true;
-  } catch {
-    return false;
-  }
+/** Rejects and closes the pending connect when `signal` aborts. */
+function accepts(host: LoopbackHost, port: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host, port });
+    const finish = (): void => {
+      signal.removeEventListener('abort', onAbort);
+      socket.destroy();
+    };
+    const onAbort = (): void => {
+      finish();
+      reject(new PreviewDeadlineError());
+    };
+    // A connect can end with a close and no error; the first event settles the probe.
+    const onFailure = (): void => {
+      finish();
+      resolve(false);
+    };
+    socket.on('error', onFailure);
+    socket.once('close', onFailure);
+    socket.once('connect', () => {
+      finish();
+      resolve(true);
+    });
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
 }
 
 /** The loopback address that accepts on `port`. */
-async function listeningHost(port: number): Promise<LoopbackHost | null> {
+async function listeningHost(port: number, signal: AbortSignal): Promise<LoopbackHost | null> {
   for (const hostname of LOOPBACK_HOSTS) {
-    if (await accepts(hostname, port)) return hostname;
+    if (await accepts(hostname, port, signal)) return hostname;
   }
   return null;
 }
@@ -221,30 +246,135 @@ function failureOf(error: unknown): PreviewForwardFailure {
   return error instanceof PreviewDeadlineError ? 'timeout' : 'not_listening';
 }
 
+const CONNECTION_REFUSED_CODES = new Set([
+  'ECONNREFUSED',
+  'ConnectionRefused',
+  'FailedToOpenSocket',
+]);
+
+/** Bound on `cause` traversal, in case a chain is cyclic. */
+const MAX_CAUSE_DEPTH = 5;
+
+function isConnectionRefused(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
+    if (typeof current !== 'object' || current === null) return false;
+    const record = current as { code?: unknown; cause?: unknown };
+    if (typeof record.code === 'string' && CONNECTION_REFUSED_CODES.has(record.code)) return true;
+    current = record.cause;
+  }
+  return false;
+}
+
+const DEFAULT_LOOPBACK_CACHE_TTL_MS = 30_000;
+const DEFAULT_LOOPBACK_CACHE_MAX_ENTRIES = 64;
+
+type LoopbackHostCache = {
+  get(port: number): LoopbackHost | null;
+  set(port: number, host: LoopbackHost): void;
+  delete(port: number): void;
+};
+
+function createLoopbackHostCache(
+  ttlMs: number,
+  maxEntries: number,
+  now: () => number
+): LoopbackHostCache {
+  const entries = new Map<number, { host: LoopbackHost; expiresAt: number }>();
+  const limit = Math.max(1, Math.floor(maxEntries));
+  return {
+    get(port) {
+      const entry = entries.get(port);
+      if (entry === undefined) return null;
+      if (now() >= entry.expiresAt) {
+        entries.delete(port);
+        return null;
+      }
+      entries.delete(port);
+      entries.set(port, entry);
+      return entry.host;
+    },
+    set(port, host) {
+      entries.delete(port);
+      entries.set(port, { host, expiresAt: now() + ttlMs });
+      while (entries.size > limit) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    delete(port) {
+      entries.delete(port);
+    },
+  };
+}
+
 export function createPreviewForwarder(deps: PreviewForwarderDeps): PreviewForwarder {
+  const cache = createLoopbackHostCache(
+    deps.loopbackCacheTtlMs ?? DEFAULT_LOOPBACK_CACHE_TTL_MS,
+    deps.loopbackCacheMaxEntries ?? DEFAULT_LOOPBACK_CACHE_MAX_ENTRIES,
+    deps.now ?? Date.now
+  );
   const isRefused = (port: number): boolean =>
     !isPreviewPort(port) || deps.refusedPorts().includes(port);
 
   async function fetchLoopback(
     request: PreviewHttpRequest
   ): Promise<PreviewForwardResult<Response>> {
-    if (isRefused(request.port)) return { ok: false, reason: 'reserved' };
+    if (isRefused(request.port)) {
+      cache.delete(request.port);
+      return { ok: false, reason: 'reserved' };
+    }
     if (loopbackUrl('http', '127.0.0.1', request.port, request.path) === null) {
       return { ok: false, reason: 'invalid' };
     }
     const method = request.method.toUpperCase();
+    const streamsBody = method !== 'GET' && method !== 'HEAD' && request.body !== null;
+    const fetchHost = (host: LoopbackHost, signal: AbortSignal): Promise<Response> =>
+      fetch(loopbackUrl('http', host, request.port, request.path) ?? '', {
+        method: request.method,
+        headers: upstreamHeaders(request.headers, request.port),
+        ...(method === 'GET' || method === 'HEAD' ? {} : { body: request.body }),
+        redirect: 'manual',
+        decompress: false,
+        signal,
+      });
     try {
       const upstream = await withDeadline(deps.headTimeoutMs, async deadline => {
-        const host = await listeningHost(request.port);
-        if (host === null) return null;
-        return fetch(loopbackUrl('http', host, request.port, request.path) ?? '', {
-          method: request.method,
-          headers: upstreamHeaders(request.headers, request.port),
-          ...(method === 'GET' || method === 'HEAD' ? {} : { body: request.body }),
-          redirect: 'manual',
-          decompress: false,
-          signal: AbortSignal.any([request.signal, deadline]),
-        });
+        const signal = AbortSignal.any([request.signal, deadline]);
+        const cached = cache.get(request.port);
+        if (streamsBody) {
+          let host = cached;
+          if (host === null) {
+            host = await listeningHost(request.port, signal);
+            if (host === null) return null;
+            cache.set(request.port, host);
+          }
+          try {
+            return await fetchHost(host, signal);
+          } catch (error) {
+            if (!signal.aborted && isConnectionRefused(error)) cache.delete(request.port);
+            throw error;
+          }
+        }
+        const firstHost: LoopbackHost = cached ?? '127.0.0.1';
+        const fallbackHost: LoopbackHost = firstHost === '127.0.0.1' ? '::1' : '127.0.0.1';
+        try {
+          const response = await fetchHost(firstHost, signal);
+          cache.set(request.port, firstHost);
+          return response;
+        } catch (error) {
+          if (signal.aborted || !isConnectionRefused(error)) throw error;
+          cache.delete(request.port);
+        }
+        try {
+          const response = await fetchHost(fallbackHost, signal);
+          cache.set(request.port, fallbackHost);
+          return response;
+        } catch (error) {
+          if (!signal.aborted && isConnectionRefused(error)) cache.delete(request.port);
+          throw error;
+        }
       });
       if (upstream === null) return { ok: false, reason: 'not_listening' };
       const body = previewResponseHasNoBody(method, upstream.status) ? null : upstream.body;
@@ -265,22 +395,45 @@ export function createPreviewForwarder(deps: PreviewForwarderDeps): PreviewForwa
   async function openLoopbackSocket(
     request: PreviewSocketRequest
   ): Promise<PreviewForwardResult<WebSocket>> {
-    if (isRefused(request.port)) return { ok: false, reason: 'reserved' };
+    if (isRefused(request.port)) {
+      cache.delete(request.port);
+      return { ok: false, reason: 'reserved' };
+    }
     if (loopbackUrl('ws', '127.0.0.1', request.port, request.path) === null) {
       return { ok: false, reason: 'invalid' };
     }
+    const openHost = (host: LoopbackHost, signal: AbortSignal): Promise<WebSocket> =>
+      openUpstreamSocket(
+        loopbackUrl('ws', host, request.port, request.path) ?? '',
+        upstreamHeaders(request.headers, request.port),
+        request.protocols,
+        signal
+      );
     try {
       const socket = await withDeadline(deps.socketTimeoutMs, async deadline => {
-        const host = await listeningHost(request.port);
-        if (host === null) return null;
-        return openUpstreamSocket(
-          loopbackUrl('ws', host, request.port, request.path) ?? '',
-          upstreamHeaders(request.headers, request.port),
-          request.protocols,
-          deadline
-        );
+        const cached = cache.get(request.port);
+        const firstHost: LoopbackHost = cached ?? '127.0.0.1';
+        const fallbackHost: LoopbackHost = firstHost === '127.0.0.1' ? '::1' : '127.0.0.1';
+        try {
+          const socket = await openHost(firstHost, deadline);
+          cache.set(request.port, firstHost);
+          return socket;
+        } catch (error) {
+          if (error instanceof PreviewDeadlineError || deadline.aborted) throw error;
+          cache.delete(request.port);
+        }
+        try {
+          const socket = await openHost(fallbackHost, deadline);
+          cache.set(request.port, fallbackHost);
+          return socket;
+        } catch (error) {
+          if (!(error instanceof PreviewDeadlineError) && !deadline.aborted) {
+            cache.delete(request.port);
+          }
+          throw error;
+        }
       });
-      return socket === null ? { ok: false, reason: 'not_listening' } : { ok: true, value: socket };
+      return { ok: true, value: socket };
     } catch (error) {
       return { ok: false, reason: failureOf(error) };
     }

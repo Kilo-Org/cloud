@@ -1,12 +1,13 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -24,6 +25,7 @@ import { API_KIND_LABELS, isApiKind, type ApiKind } from '@/lib/api-kind-labels'
 import { byokKeyLabel } from '@/lib/byok/provider-names';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
+import { byokCardContentClass } from './ByokConnections';
 
 type ByokRoutingPreview = inferRouterOutputs<RootRouter>['byok']['previewRouting'];
 type RouteStep = Extract<ByokRoutingPreview, { kind: 'routes' }>['steps'][number];
@@ -31,6 +33,16 @@ type RouteStep = Extract<ByokRoutingPreview, { kind: 'routes' }>['steps'][number
 const API_KINDS = Object.keys(API_KIND_LABELS).filter(isApiKind);
 
 const GATEWAY_NAMES = { vercel: 'Vercel AI Gateway', openrouter: 'OpenRouter' } as const;
+
+const MODEL_CATALOG_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
+
+/** Whether picker intent has requested the routing preview's model catalog. */
+export function shouldLoadRoutingPreviewModelCatalog(requested: boolean) {
+  return requested;
+}
 
 // Provider model IDs such as `synthetic/...` route straight to their provider, not through this list.
 const DIRECT_BYOK_MODEL_PREFIXES = Object.keys(DIRECT_BYOK_PROVIDERS_META).map(id => `${id}/`);
@@ -59,9 +71,28 @@ export function describeRouteStep(
   isOrganization: boolean
 ): StepDescription {
   const description = describeStepReason(step, getProviderName, isOrganization);
-  return step.outcome === 'unreached'
+  // An allowed fallback is tried only when the routes above cannot serve, so its own detail stays.
+  const keepsDetail = step.route === 'kilo' && step.byokFallback === 'allowed';
+  return step.outcome === 'unreached' && !keepsDetail
     ? { title: description.title, detail: 'Not tried: a route above serves this model.' }
     : description;
+}
+
+const FALLBACK_OFF_DETAIL =
+  'Falling back to Kilo credits is off, so the request fails if the routes above cannot serve it.';
+
+/**
+ * Whether no route above step `index` serves the request, so a Kilo route that is refused or cannot
+ * serve the API is where it fails.
+ */
+export function failsAtStep(steps: readonly RouteStep[], index: number) {
+  const step = steps[index];
+  return (
+    step?.route === 'kilo' &&
+    (step.byokFallback === 'refused' || !step.servesApiKind) &&
+    step.outcome === 'skipped' &&
+    !steps.slice(0, index).some(earlier => earlier.outcome === 'used')
+  );
 }
 
 function describeStepReason(
@@ -95,6 +126,12 @@ function describeStepReason(
       break;
     }
     case 'chatgpt':
+      if (step.outcome === 'skipped') {
+        return {
+          title: 'Sign in with ChatGPT',
+          detail: 'Skipped: ChatGPT connections require the Responses API.',
+        };
+      }
       return {
         title: 'Sign in with ChatGPT',
         detail: isOrganization
@@ -120,22 +157,56 @@ function describeStepReason(
       }
       break;
     }
-    case 'unsupported-api-kind':
-      return {
-        title: 'Request fails',
-        detail: `The ${keyTitle(step.providerId, getProviderName)} serves this model over ${formatApiKinds(step.supportedApiKinds)} only. Requests for a model your keys serve never fall back to Kilo credits.`,
-      };
-    case 'kilo':
-      return {
-        title: `Kilo via ${GATEWAY_NAMES[step.gateway]}`,
-        detail: 'Paid with Kilo credits.',
-      };
+    case 'unsupported-api-kind': {
+      const served = `The ${keyTitle(step.providerId, getProviderName)} serves this model over ${formatApiKinds(step.supportedApiKinds)} only.`;
+      return step.outcome === 'skipped'
+        ? {
+            title: 'API not supported by the key',
+            detail: `${served} Falling back to Kilo credits is on, so the request continues on Kilo's route instead of failing.`,
+          }
+        : {
+            title: 'Request fails',
+            detail: step.kiloServesApiKind
+              ? `${served} Falling back to Kilo credits is off, so the request fails instead of using Kilo credits.`
+              : `${served} Kilo's gateways do not serve this API either, so the request fails.`,
+          };
+    }
+    case 'kilo': {
+      const gateway = GATEWAY_NAMES[step.gateway];
+      if (!step.servesApiKind) {
+        return {
+          title: 'Kilo credits not used',
+          detail: `${gateway} does not serve this API, so the request fails if the routes above cannot serve it.`,
+        };
+      }
+      switch (step.byokFallback) {
+        case 'none':
+          return { title: `Kilo via ${gateway}`, detail: 'Paid with Kilo credits.' };
+        case 'allowed':
+          return {
+            title: `Kilo via ${gateway}`,
+            detail:
+              'Used only when the BYOK routes above cannot serve the request, including when they fail or are rate limited. Paid with Kilo credits.',
+          };
+        case 'refused':
+          return step.outcome === 'used'
+            ? {
+                title: `Kilo via ${gateway}`,
+                detail:
+                  'Used when there is no ChatGPT connection, or it is turned off. A connection that is on but cannot serve the request fails it instead, because falling back to Kilo credits is off. Paid with Kilo credits.',
+              }
+            : { title: 'Kilo credits not used', detail: FALLBACK_OFF_DETAIL };
+      }
+    }
   }
 }
 
-function OutcomeBadge({ step }: { step: RouteStep }) {
-  if (step.route === 'unsupported-api-kind' && step.outcome === 'used') {
+function OutcomeBadge({ step, fails }: { step: RouteStep; fails: boolean }) {
+  if (fails || (step.route === 'unsupported-api-kind' && step.outcome === 'used')) {
     return <Badge variant="destructive">Fails</Badge>;
+  }
+  if (step.route === 'kilo' && step.byokFallback === 'allowed' && step.outcome === 'unreached') {
+    return <Badge variant="secondary">Fallback</Badge>;
   }
   switch (step.outcome) {
     case 'used':
@@ -190,7 +261,7 @@ function RouteList({
               </div>
               <p className="text-muted-foreground text-xs">{detail}</p>
             </div>
-            <OutcomeBadge step={step} />
+            <OutcomeBadge step={step} fails={failsAtStep(preview.steps, index)} />
           </li>
         );
       })}
@@ -208,11 +279,28 @@ export function BYOKRoutingPreview({
   const trpc = useTRPC();
   const [modelId, setModelId] = useState('');
   const [apiKind, setApiKind] = useState<ApiKind>('chat_completions');
+  const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
+  const cachedCatalogErrorRef = useRef<unknown>(undefined);
   const {
     data: models,
     isLoading: modelsLoading,
+    isFetching: modelsFetching,
     error: modelsError,
-  } = useModelSelectorList(organizationId);
+  } = useModelSelectorList(
+    organizationId,
+    shouldLoadRoutingPreviewModelCatalog(modelCatalogRequested),
+    'member',
+    MODEL_CATALOG_CACHE_OPTIONS
+  );
+  const requestModelCatalog = useCallback(() => {
+    if (modelCatalogRequested) return;
+    // The shared query entry can hold an error from another surface. Only show
+    // an error produced by an attempt made after picker intent.
+    cachedCatalogErrorRef.current = modelsError;
+    setModelCatalogRequested(true);
+  }, [modelCatalogRequested, modelsError]);
+  const catalogError =
+    modelCatalogRequested && modelsError !== cachedCatalogErrorRef.current ? modelsError : null;
 
   const modelOptions = useMemo<ModelOption[]>(
     () =>
@@ -243,23 +331,26 @@ export function BYOKRoutingPreview({
 
   return (
     <Card>
-      <CardHeader className="pb-4">
+      <CardHeader className="p-4 pb-3 sm:px-5">
         <CardTitle>Routing preview</CardTitle>
         <CardDescription>
           Pick a model to see which {organizationId ? 'organization ' : ''}keys serve it, in the
           order requests try them.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className={cn(byokCardContentClass, 'space-y-4')}>
         <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
           <ModelCombobox
             id="byok-routing-preview-model"
             models={modelOptions}
             value={modelId}
             onValueChange={setModelId}
-            isLoading={modelsLoading}
+            isLoading={modelCatalogRequested ? !models || modelsFetching : modelsLoading}
+            onLoadModels={requestModelCatalog}
             error={
-              modelsError ? 'Models could not be loaded. Reload the page to try again.' : undefined
+              !modelsFetching && catalogError
+                ? 'Models could not be loaded. Reload the page to try again.'
+                : undefined
             }
           />
           <div className="space-y-2">

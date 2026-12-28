@@ -4,7 +4,15 @@ import { inArray } from 'drizzle-orm';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough, type KvReadThroughMetadata } from './kv-read-through';
 import { getRoutingTable } from './routing-table';
-import { DEFAULT_AUTO_ROUTER, type AutoRouter } from '@kilocode/auto-routing-contracts';
+import {
+  DEFAULT_AUTO_ROUTER,
+  foldInputModalities,
+  MODEL_CAPABILITIES_KV_KEY,
+  ModelCapabilitiesCacheRowSchema,
+  type AutoRouter,
+  type ModelCapabilitiesCacheRow,
+  type RoutingTable,
+} from '@kilocode/auto-routing-contracts';
 
 // Capability snapshot for a single model. `inputModalities` is the synonym-
 // folded set (e.g. an `image_url` row is mapped to `image` so callers do not
@@ -23,30 +31,9 @@ export type ModelCapabilities = {
 // carries the same meaning for that model.
 export type ModelCapabilitiesMap = ReadonlyMap<string, ModelCapabilities>;
 
-// Modalities the worker actively enforces against `model_stats.input_modalities`.
-// Vocabulary evidence: `image` / `image_url` folding mirrors
-// `apps/web/src/lib/providers/model-capabilities.ts:34`; `file` is a
-// confirmed OpenRouter `architecture.input_modalities` value (documented enum:
-// `text | image | file | audio | video`), and `model_stats.inputModalities` copies
-// that field verbatim from the OpenRouter API
-// (`apps/web/src/lib/model-stats/sync-openrouter.ts:77,95,124`).
-const MODALITY_SYNONYMS: Readonly<Record<string, string>> = {
-  image: 'image',
-  image_url: 'image',
-  file: 'file',
-};
-
-function foldModalities(raw: ReadonlyArray<string> | null | undefined): Set<string> {
-  const out = new Set<string>();
-  if (!raw) return out;
-  for (const value of raw) {
-    const folded = MODALITY_SYNONYMS[value];
-    if (folded !== undefined) {
-      out.add(folded);
-    }
-  }
-  return out;
-}
+// Modality folding uses the shared INPUT_MODALITY_SYNONYMS map from
+// @kilocode/auto-routing-contracts so worker capability filtering, request
+// modality detection, and web coverage warnings share one vocabulary.
 
 // CACHE LAYOUT
 //
@@ -69,7 +56,6 @@ function foldModalities(raw: ReadonlyArray<string> | null | undefined): Set<stri
 // id is missing from the union forever and every request pays a Postgres
 // round trip inside the 500ms budget. Tombstones expire with the KV TTL, so
 // an id that later gains a row is picked up within the hour.
-const MODEL_CAPABILITIES_KV_KEY = 'model_capabilities_v2';
 const MODEL_CAPABILITIES_IN_MEMORY_TTL_MS = 60_000;
 const MODEL_CAPABILITIES_KV_TTL_SECONDS = 3_600;
 
@@ -81,13 +67,6 @@ const MODEL_CAPABILITIES_KV_TTL_SECONDS = 3_600;
 const MODEL_CAPABILITIES_LOOKUP_BUDGET_MS = 500;
 
 type ModelCapabilitiesEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'HYPERDRIVE' | 'BENCHMARK_SERVICE'>;
-
-type ModelCapabilitiesCacheRow = {
-  inputModalities: string[];
-  contextLength: number | null;
-  isActive: boolean | null;
-  absent?: boolean;
-};
 
 type ModelCapabilitiesCacheValue = Record<string, ModelCapabilitiesCacheRow>;
 
@@ -107,23 +86,10 @@ const TOMBSTONE: ModelCapabilitiesCacheRow = {
 };
 
 function isCacheValue(value: unknown): value is ModelCapabilitiesCacheValue {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof key !== 'string' || key.length === 0) return false;
-    if (typeof entry !== 'object' || entry === null) return false;
-    const row = entry as {
-      inputModalities?: unknown;
-      contextLength?: unknown;
-      isActive?: unknown;
-      absent?: unknown;
-    };
-    if (!Array.isArray(row.inputModalities)) return false;
-    if (row.contextLength !== null && typeof row.contextLength !== 'number') return false;
-    // Accept boolean, null, or absent (absent → null on merge).
-    if (row.isActive !== undefined && row.isActive !== null && typeof row.isActive !== 'boolean') {
-      return false;
-    }
-    if (row.absent !== undefined && typeof row.absent !== 'boolean') return false;
+    if (key.length === 0) return false;
+    if (!ModelCapabilitiesCacheRowSchema.safeParse(entry).success) return false;
   }
   return true;
 }
@@ -155,31 +121,116 @@ async function queryModelCapabilities(
   return out;
 }
 
-// `ctx` is the invocation that triggered the load; it reaches the routing-table read.
-const cache = ttlCached<
-  { env: ModelCapabilitiesEnv; router: AutoRouter; ctx?: SecretsExecutionContext },
-  ModelCapabilitiesCacheValue
->(MODEL_CAPABILITIES_IN_MEMORY_TTL_MS, async ({ env, router, ctx }) => loadAll(env, router, ctx));
+type ModelCapabilitiesCacheEntry = {
+  raw: ModelCapabilitiesCacheValue;
+  map: ModelCapabilitiesMap;
+  verifiedTables: Set<RoutingTable>;
+  writtenAt: number;
+};
+
+// A routing table is an immutable snapshot, so its deduplicated candidate ids
+// can be reused across requests in this isolate. Bounded and TTL'd so a stream
+// of table versions cannot grow the map without limit.
+const MODEL_IDS_CACHE_TTL_MS = 60_000;
+const MODEL_IDS_CACHE_MAX_SIZE = 8;
+const VERIFIED_TABLES_MAX_SIZE = 8;
+
+type ModelIdsCacheEntry = {
+  ids: ReadonlyArray<string>;
+  expiresAt: number;
+};
+
+const routingTableModelIdsCache = new Map<RoutingTable, ModelIdsCacheEntry>();
+
+function getRoutingTableModelIds(table: RoutingTable): ReadonlyArray<string> {
+  const now = Date.now();
+  const cached = routingTableModelIdsCache.get(table);
+  if (cached && cached.expiresAt > now) {
+    return cached.ids;
+  }
+  if (cached) routingTableModelIdsCache.delete(table);
+  const ids = new Set<string>();
+  const routes = table.routes;
+  for (const routeKey in routes) {
+    if (!Object.hasOwn(routes, routeKey)) continue;
+    const route = routes[routeKey];
+    if (!route) continue;
+    for (const candidate of route) {
+      ids.add(candidate.model);
+    }
+  }
+  const list = Array.from(ids);
+  if (routingTableModelIdsCache.size >= MODEL_IDS_CACHE_MAX_SIZE) {
+    const oldest = routingTableModelIdsCache.keys().next().value;
+    if (oldest !== undefined) routingTableModelIdsCache.delete(oldest);
+  }
+  routingTableModelIdsCache.set(table, { ids: list, expiresAt: now + MODEL_IDS_CACHE_TTL_MS });
+  return list;
+}
+
+function markTableVerified(entry: ModelCapabilitiesCacheEntry, table: RoutingTable): void {
+  if (entry.verifiedTables.has(table)) return;
+  if (entry.verifiedTables.size >= VERIFIED_TABLES_MAX_SIZE) {
+    const oldest = entry.verifiedTables.values().next().value;
+    if (oldest !== undefined) entry.verifiedTables.delete(oldest);
+  }
+  entry.verifiedTables.add(table);
+}
 
 // Tombstones are deliberately NOT merged: callers must see a tombstoned id
 // exactly as they see an unknown one (`caps === undefined`), which fails
 // required modalities closed and leaves context length unproven.
+function materializeRow(row: ModelCapabilitiesCacheRow): ModelCapabilities {
+  const inputModalities = foldInputModalities(row.inputModalities);
+  Object.freeze(inputModalities);
+  const capabilities: ModelCapabilities = {
+    inputModalities,
+    contextLength: row.contextLength,
+    isActive: row.isActive ?? null,
+  };
+  Object.freeze(capabilities);
+  return capabilities;
+}
+
 function mergeInto(
   target: Map<string, ModelCapabilities>,
   source: Readonly<ModelCapabilitiesCacheValue>
 ): void {
   for (const [modelId, row] of Object.entries(source)) {
     if (row.absent === true) continue;
-    target.set(modelId, {
-      inputModalities: foldModalities(row.inputModalities),
-      contextLength: row.contextLength,
-      isActive: row.isActive ?? null,
-    });
+    target.set(modelId, materializeRow(row));
   }
 }
 
+function materialize(
+  raw: ModelCapabilitiesCacheValue,
+  writtenAt: number
+): ModelCapabilitiesCacheEntry {
+  const map = new Map<string, ModelCapabilities>();
+  mergeInto(map, raw);
+  return { raw, map, verifiedTables: new Set(), writtenAt };
+}
+
+// `ctx` is the invocation that triggered the load; the already-resolved routing
+// table reaches the origin query so a cold miss never re-reads the table, and
+// the deduplicated model ids are resolved from the per-table cache only when
+// the entry is loaded or a newly seen table needs verification.
+const cache = ttlCached<
+  {
+    env: ModelCapabilitiesEnv;
+    router: AutoRouter;
+    ctx?: SecretsExecutionContext;
+    routingTable: RoutingTable | null;
+  },
+  ModelCapabilitiesCacheEntry
+>(MODEL_CAPABILITIES_IN_MEMORY_TTL_MS, async ({ env, ctx, routingTable }) => {
+  const { raw, writtenAt } = await loadAll(env, ctx, routingTable);
+  return materialize(raw, writtenAt);
+});
+
 export function clearModelCapabilitiesCache(): void {
   cache.clear();
+  routingTableModelIdsCache.clear();
 }
 
 // One-shot load that reads the full cached union of capability rows from
@@ -187,14 +238,16 @@ export function clearModelCapabilitiesCache(): void {
 // (as a plain object so it is JSON-serialisable for the in-memory cache).
 async function loadAll(
   env: ModelCapabilitiesEnv,
-  router: AutoRouter,
-  ctx?: SecretsExecutionContext
-): Promise<ModelCapabilitiesCacheValue> {
+  ctx: SecretsExecutionContext | undefined,
+  routingTable: RoutingTable | null
+): Promise<{ raw: ModelCapabilitiesCacheValue; writtenAt: number }> {
+  const modelIds = routingTable ? getRoutingTableModelIds(routingTable) : undefined;
   const fromKv = await kvReadThrough<ModelCapabilitiesCacheValue>({
     kv: env.AUTO_ROUTING_CONFIG,
     key: MODEL_CAPABILITIES_KV_KEY,
     ttlSeconds: MODEL_CAPABILITIES_KV_TTL_SECONDS,
-    fetchOrigin: () => queryAllIds(env, router, ctx),
+    fetchOrigin: () => queryAllIds(env, routingTable, modelIds),
+    waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
     parse: (raw: string) => {
       try {
         const parsed: unknown = JSON.parse(raw);
@@ -224,7 +277,9 @@ async function loadAll(
       }
     },
   });
-  return fromKv ?? {};
+  return fromKv
+    ? { raw: fromKv.value, writtenAt: fromKv.writtenAt }
+    : { raw: emptyUnion(), writtenAt: Date.now() };
 }
 
 // Ceiling on union size. Pool ids come from user configuration, so without a
@@ -246,18 +301,14 @@ const KV_MINIMUM_TTL_SECONDS = 60;
 // and stale rows and tombstones would then never be rebuilt.
 async function writeBack(
   env: ModelCapabilitiesEnv,
-  merged: ModelCapabilitiesCacheValue
+  merged: ModelCapabilitiesCacheValue,
+  writtenAt: number
 ): Promise<void> {
   if (Object.keys(merged).length > MODEL_CAPABILITIES_MAX_ENTRIES) {
     console.warn(JSON.stringify({ event: 'auto_routing_capabilities_union_too_large' }));
     return;
   }
   try {
-    const { metadata } =
-      await env.AUTO_ROUTING_CONFIG.getWithMetadata<KvReadThroughMetadata>(
-        MODEL_CAPABILITIES_KV_KEY
-      );
-    const writtenAt = typeof metadata?.writtenAt === 'number' ? metadata.writtenAt : Date.now();
     const remainingSeconds = Math.floor(
       (writtenAt + MODEL_CAPABILITIES_KV_TTL_SECONDS * 1_000 - Date.now()) / 1_000
     );
@@ -283,20 +334,13 @@ async function writeBack(
 
 async function queryAllIds(
   env: ModelCapabilitiesEnv,
-  router: AutoRouter,
-  ctx?: SecretsExecutionContext
+  routingTable: RoutingTable | null,
+  modelIds?: ReadonlyArray<string>
 ): Promise<ModelCapabilitiesCacheValue | null> {
-  const routingTable = await getRoutingTable(env, router, ctx);
   if (!routingTable) {
     return null;
   }
-  const ids = new Set<string>();
-  for (const route of Object.values(routingTable.routes)) {
-    for (const candidate of route) {
-      ids.add(candidate.model);
-    }
-  }
-  const idList = Array.from(ids);
+  const idList = modelIds ?? getRoutingTableModelIds(routingTable);
   return withTombstones(idList, await queryModelCapabilities(env, idList));
 }
 
@@ -316,71 +360,96 @@ function withTombstones(
 }
 
 // The lookup covers published routing-table models and custom pool entries.
-// On timeout or error, the empty map is treated as missing capability data.
+// Lookup errors and budget timeouts are logged and propagated so callers can
+// distinguish an outage from a successful lookup that found no capability rows.
 export async function getModelCapabilities(
   env: ModelCapabilitiesEnv,
   options: {
     router?: AutoRouter;
     additionalModelIds?: ReadonlyArray<string>;
     waitUntil?: (promise: Promise<unknown>) => void;
+    routingTable?: RoutingTable | null | Promise<RoutingTable | null>;
   } = {}
 ): Promise<ModelCapabilitiesMap> {
   const router = options.router ?? DEFAULT_AUTO_ROUTER;
-  const load = async (): Promise<Map<string, ModelCapabilities>> => {
-    // We derive the id set inside the module so the caller (decide.ts) does
-    // not have to wait on the routing-table fetch before kicking off the
-    // capability lookup. Keeping the fetch inside this closure means the
-    // 500ms sub-budget covers the routing-table read as well as the cache/DB
-    // lookups. `routing-table.ts`'s `ttlCached` serves a table that an earlier
-    // request resolved; a concurrent request still reads its own, because a
-    // pending load belongs to the request that started it.
+  const load = async (): Promise<ModelCapabilitiesMap> => {
+    // The routing table is read at most once per request. Callers that already
+    // started the fetch (decide.ts) pass it in so the capability lookup shares
+    // the same KV read, JSON parse, and Zod validation. Keeping the await
+    // inside this closure means the 500ms sub-budget still covers it.
     const { waitUntil } = options;
     const ctx = waitUntil ? { waitUntil } : undefined;
-    const routingTable = await getRoutingTable(env, router, ctx);
-    const ids = new Set<string>();
+    const routingTable =
+      options.routingTable !== undefined
+        ? await options.routingTable
+        : await getRoutingTable(env, router, ctx);
+    let cached: ModelCapabilitiesCacheEntry | undefined;
+    let missing: Set<string> | undefined;
     if (routingTable) {
-      for (const route of Object.values(routingTable.routes)) {
-        for (const candidate of route) {
-          ids.add(candidate.model);
+      cached = await cache.get({ env, router, ctx, routingTable });
+      if (!cached.verifiedTables.has(routingTable)) {
+        let tableComplete = true;
+        for (const id of getRoutingTableModelIds(routingTable)) {
+          if (!Object.hasOwn(cached.raw, id)) {
+            tableComplete = false;
+            (missing ??= new Set()).add(id);
+          }
+        }
+        if (tableComplete) {
+          markTableVerified(cached, routingTable);
         }
       }
     }
-    if (options.additionalModelIds) {
+    if (options.additionalModelIds && options.additionalModelIds.length > 0) {
+      if (!cached) {
+        cached = await cache.get({ env, router, ctx, routingTable });
+      }
       for (const id of options.additionalModelIds) {
-        ids.add(id);
+        if (!Object.hasOwn(cached.raw, id)) {
+          (missing ??= new Set()).add(id);
+        }
       }
     }
-    const idList = Array.from(ids);
-    if (idList.length === 0) {
+    if (!cached) {
       return new Map();
     }
+    // Warm hits reuse the pre-materialized map directly. No candidate was
+    // missing, so nothing below allocates or re-folds cached rows.
+    if (!missing) {
+      return cached.map;
+    }
 
-    const result = new Map<string, ModelCapabilities>();
-    const all = await cache.get({ env, router, ctx });
-    mergeInto(result, all);
     // The cache stores the union of all ids ever resolved; fill the remainder
     // from the DB and write it back so the next request serves the id from
-    // KV. Resolve against the union keys rather than `result` so a tombstoned
+    // KV. Resolve against the union keys rather than the map so a tombstoned
     // id counts as resolved and does not re-query.
-    const missing = idList.filter(id => !Object.hasOwn(all, id));
-    if (missing.length > 0) {
-      const fromDb = await queryModelCapabilities(env, missing);
-      mergeInto(result, fromDb);
-      // Only publish when the routing table was available. Without it the id
-      // set is not the real one, and caching that union would hide the
-      // table's own ids for a full KV TTL.
-      if (routingTable) {
-        const merged: ModelCapabilitiesCacheValue = { ...all, ...withTombstones(missing, fromDb) };
-        // Hand the put to waitUntil so it survives the 500ms budget firing
-        // and stays off the request's critical path. Without a context
-        // (tests) it is awaited, because an unawaited put can be cancelled
-        // at request end.
-        const written = writeBack(env, merged);
-        if (options.waitUntil) {
-          options.waitUntil(written);
-        } else {
-          await written;
-        }
+    const missingIds = Array.from(missing);
+    const fromDb = await queryModelCapabilities(env, missingIds);
+    let result: ModelCapabilitiesMap = cached.map;
+    if (Object.keys(fromDb).length > 0) {
+      // Never mutate the cached map: shallow-copy it so existing rows keep
+      // their pre-materialized references, then fold only freshly fetched rows.
+      const next = new Map(cached.map);
+      mergeInto(next, fromDb);
+      result = next;
+    }
+    // Only publish when the routing table was available. Without it the id
+    // set is not the real one, and caching that union would hide the
+    // table's own ids for a full KV TTL.
+    if (routingTable) {
+      const merged: ModelCapabilitiesCacheValue = {
+        ...cached.raw,
+        ...withTombstones(missingIds, fromDb),
+      };
+      // Hand the put to waitUntil so it survives the 500ms budget firing
+      // and stays off the request's critical path. Without a context
+      // (tests) it is awaited, because an unawaited put can be cancelled
+      // at request end.
+      const written = writeBack(env, merged, cached.writtenAt);
+      if (options.waitUntil) {
+        options.waitUntil(written);
+      } else {
+        await written;
       }
     }
     return result;
@@ -395,7 +464,7 @@ export async function getModelCapabilities(
         ...formatError(error),
       })
     );
-    return new Map();
+    throw error;
   }
 }
 

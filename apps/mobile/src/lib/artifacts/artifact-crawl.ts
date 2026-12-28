@@ -1,9 +1,9 @@
 /* eslint-disable max-lines -- the crawl reads the session tree, bounds and materializes bytes, and assembles the mirror entries as one cohesive module */
+import { shouldEmitToolAttachment } from '@kilocode/cloud-agent-sdk';
 import { type File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 
 import { parseCloudAgentAttachmentUrl } from '@/components/agents/file-part-preview';
-import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
 import {
   type ArtifactMirrorFile,
   type ArtifactMirrorSession,
@@ -11,20 +11,22 @@ import {
   safeArtifactSessionName,
   uniqueArtifactDisplayNames,
 } from '@/lib/artifacts/artifact-mirror-manifest';
+import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { trpcClient } from '@/lib/trpc';
-import { parseHttpUrlAuthority } from '@/lib/url-authority';
+import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from '@/lib/url-authority';
 
 /**
  * Reads the signed-in user's cloud-agent sessions and turns them into mirror
  * entries: the session rows, the file artifacts each session produced, and the
  * bytes those artifacts hold.
  *
- * The artifact predicate is the app's live chat sink, copied here so the mirror
- * shows exactly the files the chat shows: a top-level `file` part with a URL,
- * and a completed `tool` part's attachment when it is an image or came from
- * `send_file`. Everything else about the session (ordering, paging, byte
- * eviction) is the caller's; this module only reads and materializes.
+ * The artifact predicate mirrors the live chat sink via the shared
+ * `shouldEmitToolAttachment` rule so the mirror shows exactly the files the chat
+ * shows: a top-level `file` part with a URL, and a completed `tool` part's
+ * attachment when it is an image or came from `send_file`. Everything else
+ * about the session (ordering, paging, byte eviction) is the caller's; this
+ * module only reads and materializes.
  */
 
 /** Sessions read in one list page. Matches the mobile history page size. */
@@ -32,14 +34,6 @@ export const MIRROR_SESSION_LIMIT = 50;
 
 /** Largest artifact the mirror will hold; a bigger one is reported, not kept. */
 export const MAX_ARTIFACT_BYTES = 25 * 1024 * 1024;
-
-/**
- * How long the declared-length probe may take. The probe reads one response's
- * headers, so it is a round trip, not a transfer: fifteen seconds covers a slow
- * mobile handshake and still ends a dead request long before a foreground
- * session would notice.
- */
-export const ARTIFACT_PROBE_TIMEOUT_MS = 15_000;
 
 /**
  * One total budget per artifact transfer, not a per-chunk idle timeout: the
@@ -50,20 +44,7 @@ export const ARTIFACT_PROBE_TIMEOUT_MS = 15_000;
  */
 export const ARTIFACT_DOWNLOAD_TIMEOUT_MS = 300_000;
 
-/**
- * The only network origin family a stored artifact URL may name: R2's S3 API
- * host, which is what every Kilo presign client mints
- * (`https://<account id>.r2.cloudflarestorage.com/<bucket>/<key>`). A stored URL
- * names a hosted artifact only on that family; a URL on any other origin is
- * reported as a terminal `missing` cause, so the mirror skips it and makes no
- * request for it.
- */
-const ARTIFACT_HOST_SUFFIX = '.r2.cloudflarestorage.com';
-
-/** An R2 account id is the endpoint's only host label: 32 lowercase hex digits. */
-const R2_ACCOUNT_LABEL = /^[0-9a-f]{32}$/;
-
-/** Redirect hops a probe or a download follows before the artifact fails. */
+/** Redirect hops a download follows before the artifact fails. */
 const MAX_ARTIFACT_REDIRECTS = 5;
 
 /** One artifact discovered in a session's stored messages. */
@@ -217,12 +198,6 @@ export type ArtifactCrawlDeps = {
     filename: string;
     messageUuid: string;
   }) => Promise<{ signedUrl: string }>;
-  /**
-   * The byte length a URL declares before its body is downloaded, or null when
-   * it does not say (or the probe fails). Used to reject an oversized artifact
-   * before the whole response reaches device storage.
-   */
-  probeContentLength: (url: string) => Promise<number | null>;
 };
 
 /* eslint-disable @typescript-eslint/promise-function-async -- production passthroughs hand the tRPC/File promise back untouched */
@@ -232,7 +207,6 @@ const DEFAULT_DEPS: ArtifactCrawlDeps = {
   listSessions: input => trpcClient.cliSessionsV2.list.query(input),
   presignAttachmentDownload: input =>
     trpcClient.cloudAgentNext.getAttachmentDownloadUrl.mutate(input),
-  probeContentLength: url => probeContentLength(url),
 };
 /* eslint-enable @typescript-eslint/promise-function-async */
 
@@ -295,158 +269,11 @@ async function raceAgainstAbort<T>(
 }
 
 /**
- * The full byte length declared by a URL, or null when unknown.
- *
- * Attachment URLs are signed for GET, so HEAD would fail signature validation.
- * Request one byte and read the total from Content-Range, not the partial body's
- * Content-Length. Expo's streaming fetch lets us abort at the headers even if a
- * server ignores Range and sends a full response. Unknown lengths still get the
- * post-download size check below. A probe whose redirect chain leaves the
- * allowed origins reports nothing, and the probe itself is bounded by
- * {@link ARTIFACT_PROBE_TIMEOUT_MS}: a server that never answers makes the probe
- * report nothing rather than hold the artifact.
- */
-async function probeContentLength(url: string): Promise<number | null> {
-  const controller = new AbortController();
-  const clearDeadline = abortAfter(controller, ARTIFACT_PROBE_TIMEOUT_MS);
-  try {
-    const response = await raceAgainstAbort(
-      fetchAllowedArtifact(url, {
-        method: 'GET',
-        headers: { Range: 'bytes=0-0' },
-        signal: controller.signal,
-      }),
-      controller.signal,
-      'Artifact length probe timed out'
-    );
-    if (response === null || !response.ok) {
-      return null;
-    }
-    const header =
-      response.status === 206
-        ? /^bytes \d+-\d+\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1]
-        : response.headers.get('content-length');
-    if (header == null || !/^\d+$/.test(header)) {
-      return null;
-    }
-    const declared = Number(header);
-    return Number.isSafeInteger(declared) && declared >= 0 ? declared : null;
-  } catch {
-    return null;
-  } finally {
-    clearDeadline();
-    // The deadline is the timer now, not this call: aborting here can only end a
-    // probe that already has its headers. It is still needed, because a server
-    // that ignores Range may be sending a body the probe never reads, and the
-    // abort releases that stream.
-    controller.abort();
-  }
-}
-
-/** True only for an `https` URL on the artifact storage origin family. */
-function isAllowedArtifactUrl(url: string): boolean {
-  const authority = parseHttpUrlAuthority(url);
-  if (authority?.protocol !== 'https' || authority.hasUserInfo) {
-    return false;
-  }
-  // A non-default port would reach a service this allowlist says nothing about.
-  if (authority.port !== '' && authority.port !== '443') {
-    return false;
-  }
-  if (!authority.hostname.endsWith(ARTIFACT_HOST_SUFFIX)) {
-    return false;
-  }
-  const accountLabel = authority.hostname.slice(
-    0,
-    authority.hostname.length - ARTIFACT_HOST_SUFFIX.length
-  );
-  return R2_ACCOUNT_LABEL.test(accountLabel);
-}
-
-/** The path and query of an `http(s)` URL, with the authority removed. */
-function urlPathOf(url: string): string {
-  const schemeEnd = url.indexOf('://');
-  const remainder = url.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
-  return authorityEnd === -1 ? '/' : remainder.slice(authorityEnd);
-}
-
-/** The path of an `http(s)` URL with its query and fragment removed. */
-function basePathOf(path: string): string {
-  const queryIndex = path.search(/[?#]/);
-  return queryIndex === -1 ? path : path.slice(0, queryIndex);
-}
-
-/**
- * Resolve a relative reference against the path it answered for, per RFC 3986:
- * a leading `/` replaces the path, a leading `?` keeps it and replaces the
- * query, and anything else replaces the last segment. Dot segments resolve
- * against the origin root, so the result never climbs above it.
- */
-function resolveRelativePath(from: string, target: string): string {
-  const basePath = basePathOf(urlPathOf(from));
-  const directory = basePath.endsWith('/')
-    ? basePath
-    : basePath.slice(0, basePath.lastIndexOf('/') + 1);
-  let resolved = target;
-  if (target.startsWith('?')) {
-    resolved = `${basePath}${target}`;
-  } else if (!target.startsWith('/')) {
-    resolved = `${directory}${target}`;
-  }
-  const queryIndex = resolved.search(/[?#]/);
-  const resolvedPath = queryIndex === -1 ? resolved : resolved.slice(0, queryIndex);
-  const suffix = queryIndex === -1 ? '' : resolved.slice(queryIndex);
-  const segments: string[] = [];
-  for (const segment of resolvedPath.split('/')) {
-    if (segment === '..') {
-      segments.pop();
-    } else if (segment !== '.') {
-      segments.push(segment);
-    }
-  }
-  const path = segments.join('/');
-  return `${path.startsWith('/') ? path : `/${path}`}${suffix}`;
-}
-
-/**
- * The URL a redirect's `Location` points at, or null when it must not be
- * followed.
- *
- * An absolute target is adjudicated on its own. A relative one is resolved
- * against the URL it answered for, while the origin stays the one already
- * validated, so a hop can be followed without leaving that origin.
- */
-function allowedRedirectTarget(from: string, location: string | null): string | null {
-  if (location === null) {
-    return null;
-  }
-  const target = location.trim().replaceAll('\\', '/');
-  if (target === '') {
-    return null;
-  }
-  // A scheme-relative reference names its own host, so it is adjudicated like
-  // an absolute one.
-  if (target.startsWith('//')) {
-    const absolute = `https:${target}`;
-    return isAllowedArtifactUrl(absolute) ? absolute : null;
-  }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
-    return isAllowedArtifactUrl(target) ? target : null;
-  }
-  const origin = parseHttpUrlAuthority(from);
-  if (origin === null) {
-    return null;
-  }
-  const authority = origin.port === '' ? origin.hostname : `${origin.hostname}:${origin.port}`;
-  return `https://${authority}${resolveRelativePath(from, target)}`;
-}
-
-/**
  * Issue a GET to the origin the artifact came from: `url` is either one
  * {@link isAllowedArtifactUrl} accepted or the signed URL the presign call just
  * returned for the caller's own message, and each redirect the response answers
- * with is adjudicated by {@link allowedRedirectTarget} before it is followed.
+ * with is adjudicated by {@link resolveAllowedRedirectTarget} before it is
+ * followed.
  * Null means the artifact is not fetched; every request in the chain then names
  * a host the allowlist covers.
  */
@@ -467,7 +294,7 @@ async function fetchAllowedArtifact(
   }
   const next =
     hop < MAX_ARTIFACT_REDIRECTS
-      ? allowedRedirectTarget(url, response.headers.get('location'))
+      ? resolveAllowedRedirectTarget(url, response.headers.get('location'))
       : null;
   await response.body?.cancel();
   return next === null ? null : fetchAllowedArtifact(next, init, hop + 1);
@@ -503,6 +330,9 @@ function releaseQuietly(release: Promise<unknown>): void {
  * deadline open, so the teardown promises are started and their rejections
  * swallowed. Both locks are dropped afterwards, so a later attempt can reuse the
  * streams and no release outlives the transfer.
+ *
+ * The declared length is the origin's claim, so the received bytes are counted
+ * here: the chunk that passes {@link MAX_ARTIFACT_BYTES} is never written.
  */
 async function pumpArtifactBody(
   body: ReadableStream<Uint8Array>,
@@ -511,6 +341,7 @@ async function pumpArtifactBody(
 ): Promise<void> {
   const reader = body.getReader();
   const writer = destination.getWriter();
+  let received = 0;
   try {
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
@@ -522,7 +353,11 @@ async function pumpArtifactBody(
       if (done) {
         break;
       }
-      // eslint-disable-next-line no-await-in-loop -- each chunk is written before the next is read, so the body never sits in memory whole
+      received += value.byteLength;
+      if (received > MAX_ARTIFACT_BYTES) {
+        throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
+      }
+      // eslint-disable-next-line no-await-in-loop -- a chunk is written only after it fits the cap, so an oversized body never reaches disk
       await raceAgainstAbort(writer.write(value), signal, 'Artifact download timed out');
     }
     await raceAgainstAbort(writer.close(), signal, 'Artifact download timed out');
@@ -598,6 +433,13 @@ async function downloadAllowedArtifact(url: string, target: File): Promise<File>
     }
     const body = response.body ?? new Blob([]).stream();
     unattachedBody = body;
+    const declaredHeader = response.headers.get('content-length');
+    if (declaredHeader !== null && /^\d+$/.test(declaredHeader)) {
+      const declared = Number(declaredHeader);
+      if (Number.isSafeInteger(declared) && declared > MAX_ARTIFACT_BYTES) {
+        throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
+      }
+    }
     // `writableStream()` opens a write-only handle: iOS throws when the file does
     // not exist, and neither platform truncates there. Creating it first makes
     // the staging path a fresh empty file, so a leftover of the same name cannot
@@ -617,6 +459,7 @@ async function downloadAllowedArtifact(url: string, target: File): Promise<File>
     if (unattachedBody !== null) {
       releaseQuietly(unattachedBody.cancel());
     }
+    controller.abort();
     deleteQuietly(target);
     throw error;
   } finally {
@@ -643,8 +486,7 @@ type LooseMessage = { parts?: LoosePart[] };
 
 /**
  * Walk stored session messages and collect the artifacts the mirror should
- * show. Mirrors the live sink's predicate exactly
- * (`packages/cloud-agent-sdk/src/chat-processor.ts`).
+ * show. Mirrors the live sink's predicate via `shouldEmitToolAttachment`.
  */
 export function extractSessionArtifacts(messages: unknown[]): CrawledArtifact[] {
   const artifacts: CrawledArtifact[] = [];
@@ -671,7 +513,8 @@ function loosePartsOf(message: unknown): LoosePart[] {
 /**
  * Write one artifact's bytes into `target` and report its size. An artifact
  * over {@link MAX_ARTIFACT_BYTES} is rejected from its declared length before
- * the transfer, and from the received size when the length was not declared.
+ * the target is created, and from the received bytes while streaming. A
+ * custom `downloadFile` that returns an oversized file is still rejected here.
  * Never throws: one unreachable artifact must not end the run, and a temporary
  * failure is retried by the next run.
  */
@@ -688,11 +531,6 @@ export async function materializeArtifact(
   const downloadUrl = await resolveDownloadUrl(artifact.url, resolved);
   if ('failure' in downloadUrl) {
     return { ok: false, reason: downloadUrl.failure };
-  }
-
-  const declaredSize = await resolved.probeContentLength(downloadUrl.url);
-  if (declaredSize !== null && declaredSize > MAX_ARTIFACT_BYTES) {
-    return { ok: false, reason: { cause: 'too-large', kind: 'terminal', status: null } };
   }
 
   try {
@@ -872,7 +710,7 @@ function collectPartArtifacts(part: LoosePart, artifacts: CrawledArtifact[]): vo
 }
 
 function keepsAttachment(part: LoosePart, attachment: LooseAttachment): boolean {
-  return attachment.mime.startsWith('image/') || part.tool === 'send_file';
+  return shouldEmitToolAttachment(part.tool ?? '', attachment.mime);
 }
 
 async function writeDataUrlArtifact(
@@ -908,17 +746,6 @@ function toMirrorFile(artifact: MaterializedArtifact): ArtifactMirrorFile {
     mime: artifact.mime,
     size: artifact.size,
   };
-}
-
-/** Decoded byte count of a base64 payload, from its length and padding. */
-function base64DecodedByteLength(payload: string): number {
-  let padding = 0;
-  if (payload.endsWith('==')) {
-    padding = 2;
-  } else if (payload.endsWith('=')) {
-    padding = 1;
-  }
-  return Math.floor((payload.length * 3) / 4) - padding;
 }
 
 function deleteQuietly(file: File): void {

@@ -88,13 +88,19 @@ function branchesState(overrides: Partial<RepositoryBranchesState> = {}): Reposi
 function mountSelector(
   repository: NewSessionRepository | null,
   state: RepositoryBranchesState = branchesState(),
-  disabled = false
+  options: { disabled?: boolean; visible?: boolean } = {}
 ) {
+  const { disabled = false, visible = true } = options;
   vi.mocked(useRepositoryBranches).mockReturnValue(state);
   const renderer: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
   act(() => {
     renderer.current = TestRenderer.create(
-      createElement(RepositoryBranchSelector, { repository, organizationId: undefined, disabled })
+      createElement(RepositoryBranchSelector, {
+        repository,
+        organizationId: undefined,
+        disabled,
+        visible,
+      })
     );
   });
   const created = renderer.current;
@@ -176,6 +182,13 @@ describe('RepositoryBranchSelector', () => {
   it('renders nothing until a repository is selected', () => {
     const renderer = mountSelector(null);
 
+    expect(renderer.toJSON()).toBeNull();
+  });
+
+  it('starts the branch query while hidden and renders no height', () => {
+    const renderer = mountSelector(githubRow, branchesState(), { visible: false });
+
+    expect(useRepositoryBranches).toHaveBeenCalledWith(githubRow, undefined);
     expect(renderer.toJSON()).toBeNull();
   });
 
@@ -471,7 +484,7 @@ describe('RepositoryBranchSelector', () => {
   });
 
   it('marks the row disabled while the session is being created', () => {
-    const renderer = mountSelector(githubRow, branchesState(), true);
+    const renderer = mountSelector(githubRow, branchesState(), { disabled: true });
     const trigger = pressableWithLabel(renderer, branchLabel('main'));
 
     // RN blocks the press itself; the row has to say so to VoiceOver too.

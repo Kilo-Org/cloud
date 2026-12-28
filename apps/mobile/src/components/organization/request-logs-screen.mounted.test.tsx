@@ -8,6 +8,11 @@
 // mocked so each state is driven directly through the screen JSX, the same way
 // the audit-log suite does it.
 
+import {
+  REQUEST_LOGS_LIMIT,
+  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
+  REQUEST_LOGS_WINDOW_HOURS,
+} from '@kilocode/app-shared/organizations';
 import { createElement, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,10 +24,12 @@ import { i18n } from '@/i18n';
 // above; the screen reaches this adapter through `use-manual-refresh`, and
 // importing the mocked module here is how the test reads its spy.
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { canStepOlderTo, HISTORY_DAYS } from './request-log-window';
+import { canStepOlderTo, HOUR_MS, WINDOW_MS } from './request-log-window';
 import { OrganizationRequestLogsScreen } from './request-logs-screen';
 
-const HOUR_MS = 60 * 60 * 1000;
+const STEPS_TO_HISTORY_BOUND = Math.ceil(
+  (REQUEST_LOGS_START_TIME_MAX_AGE_DAYS * 24 - 1) / REQUEST_LOGS_WINDOW_HOURS
+);
 
 const logsQuery = vi.hoisted(() => ({
   startTimes: [] as string[],
@@ -364,27 +371,18 @@ describe('OrganizationRequestLogsScreen', () => {
     const buttons = renderer.root.findAllByType('Button');
     const older = buttons.find(node => node.props.accessibilityLabel === 'Older hour');
     expect(older).toBeDefined();
-    // Drive the window to the bound one step at a time: the oldest reachable
-    // window end is one hour inside the age bound, so the loop needs the
-    // full history of hours. Each act flushes one batch of updates through
-    // React's scheduler.
-    const BATCH = 1000;
-    const maxSteps = HISTORY_DAYS * 24;
-    for (let steps = 0; steps < maxSteps; steps += BATCH) {
-      if (older?.props.disabled) {
-        break;
+    // The oldest reachable window end is one hour inside the age bound, so the
+    // older control stays enabled until the shared window reaches it.
+    // Driving those presses inside one act keeps the test focused on the state
+    // transition instead of paying one render per step.
+    expect(older?.props.disabled).toBe(false);
+    const pressOlder = older ? handlerOf(older, 'onPress') : undefined;
+    expect(pressOlder).toBeDefined();
+    act(() => {
+      for (let step = 0; step < STEPS_TO_HISTORY_BOUND; step += 1) {
+        pressOlder?.();
       }
-      for (let step = 0; step < BATCH && steps + step < maxSteps; step += 1) {
-        if (older?.props.disabled) {
-          break;
-        }
-        act(() => {
-          if (older) {
-            handlerOf(older, 'onPress')?.();
-          }
-        });
-      }
-    }
+    });
     expect(older?.props.disabled).toBe(true);
 
     const [empty] = renderer.root.findAllByType('EmptyState');
@@ -419,7 +417,7 @@ describe('OrganizationRequestLogsScreen', () => {
   });
 
   it('marks a window whose rows hit the server cap as truncated', async () => {
-    logsQuery.data = entries(100);
+    logsQuery.data = entries(REQUEST_LOGS_LIMIT);
     const { renderer, unmount } = await mount();
 
     expect(texts(renderer)).toContain('This hour has more requests than the list shows.');
@@ -428,10 +426,10 @@ describe('OrganizationRequestLogsScreen', () => {
 
   it('stops the stepper inside the oldest start time the server accepts', () => {
     const anchor = Date.parse('2026-11-17T12:00:00.000Z');
-    const maxAgeMs = 365 * 24 * HOUR_MS;
+    const maxAgeMs = REQUEST_LOGS_START_TIME_MAX_AGE_DAYS * 24 * HOUR_MS;
     // The procedure measures the window end against its own clock, which runs
-    // later than the mount-time anchor, so the exact 365-day edge is refused
-    // and the step one hour inside it is the oldest one offered.
+    // later than the mount-time anchor, so the exact maximum-age edge is
+    // refused and the step one hour inside it is the oldest one offered.
     expect(canStepOlderTo(anchor - maxAgeMs, anchor)).toBe(false);
     expect(canStepOlderTo(anchor - maxAgeMs + HOUR_MS, anchor)).toBe(true);
     expect(canStepOlderTo(anchor, anchor)).toBe(true);
@@ -455,7 +453,7 @@ describe('OrganizationRequestLogsScreen', () => {
       }
     });
     const previous = Date.parse(logsQuery.startTimes.at(-1) ?? '');
-    expect(anchor - previous).toBe(HOUR_MS);
+    expect(anchor - previous).toBe(WINDOW_MS);
     // The header names the window the rows belong to. Each clock is a
     // first-strong isolate, so the AM/PM marker stays beside its own clock and
     // the catalog's join keeps the pair in the language's order.

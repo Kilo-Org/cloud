@@ -9,7 +9,7 @@ GRANT UPDATE (marker) ON TABLE public.browser_acl_upgrade_control TO uts_reader;
 GRANT UPDATE (binding_hash) ON TABLE public.web_browser_authorities, public.web_browser_continuations TO uts_reader;
 \endif
 
-CREATE FUNCTION pg_temp.assert_browser_acl_upgrade(expected boolean) RETURNS void LANGUAGE plpgsql AS $$
+CREATE FUNCTION pg_temp.assert_browser_acl_upgrade(expected boolean) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
   probe record;
   relation regclass;

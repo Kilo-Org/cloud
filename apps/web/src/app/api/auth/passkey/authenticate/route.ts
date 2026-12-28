@@ -7,10 +7,13 @@ import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import {
   createAuthenticationOptions,
+  passkeyCredentialExists,
   verifyAuthentication,
   verifyAuthenticationOwner,
+  verifyAuthenticationOwnerCredential,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
 import {
   auditAuthRoute,
@@ -25,10 +28,15 @@ import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address'
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { randomBytes } from 'node:crypto';
+import {
+  browserSessionPepperBinding,
+  isBrowserSessionBindingCurrent,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   consumeBrowserContinuation,
   hasBrowserBinding,
@@ -36,6 +44,7 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
+  staleBrowserAuthorityCookies,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
@@ -59,11 +68,12 @@ const OPTIONS_RATE_LIMIT_ID = 'passkey-authentication-options';
 const VERIFY_RATE_LIMIT_ID = 'passkey-authentication-verify';
 
 /**
- * The unmarked request uses the native one-time ticket flow. With `UTS_BROWSER_SESSIONS` on,
- * browser passkeys can only confirm an existing UTS session; new browser sign-ins start at UTS.
- * With it off, a browser an earlier UTS sign-in bound keeps today's answers: a signed-out (ended)
- * binding reauthenticates with its passkey into a NextAuth session, and an unconfirmed request on
- * a never-used (initial) binding keeps the native ticket.
+ * The unmarked request uses the native one-time ticket flow. On deployments serving UTS browser
+ * sessions (production and local development), browser passkeys can only confirm an existing UTS
+ * session; new browser sign-ins start at UTS. On unregistered deployments, a browser an earlier
+ * UTS sign-in bound keeps today's answers: a signed-out (ended) binding reauthenticates with its
+ * passkey into a NextAuth session, and an unconfirmed request on a never-used (initial) binding
+ * keeps the native ticket.
  *
  * Error contract: 400 invalid request, 401 `{ error }` with a stable
  * `PasskeyVerificationError` code on refusal, 429 when the client exceeds the
@@ -72,7 +82,11 @@ const VERIFY_RATE_LIMIT_ID = 'passkey-authentication-verify';
  */
 const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('options') }),
-  z.object({ action: z.literal('continue'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+  z.object({
+    action: z.literal('continue'),
+    receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    callbackUrl: z.string().optional(),
+  }),
   z.object({
     action: z.literal('verify'),
     challengeId: z.string().uuid(),
@@ -124,7 +138,7 @@ async function scopedPasskeyRequest(
     });
   try {
     if (mode === 'refuse') return refuse('browser_session_refused');
-    const setup = bff.browserSessionSetup(undefined, undefined, 'existing');
+    const setup = bff.existingBrowserSessionSetup();
     if (setup === null) return refuse('browser_session_unavailable');
     const fetchSite = request.headers.get('sec-fetch-site');
     if (
@@ -151,7 +165,13 @@ async function scopedPasskeyRequest(
           kind: 'passkey_start',
           facts: 'passkey_reauth',
         });
-        return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
+        // The ceremony starts on the selected authority, so the answer also expires the
+        // predecessor generations this browser still sends; no binding preflight is needed.
+        return bff.browserSessionResponse({
+          status: 200,
+          json: { challengeId, options },
+          setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
+        });
       }
       if (body.action === 'verify') {
         const claimed = await consumeBrowserContinuation(
@@ -161,16 +181,26 @@ async function scopedPasskeyRequest(
           null
         );
         if (claimed?.facts !== 'passkey_reauth') return refuse('browser_session_ended');
-        const owner = await verifyAuthenticationOwner(
+        const { userId: owner, credentialId } = await verifyAuthenticationOwnerCredential(
           body.challengeId,
           body.response,
           setup.appOrigin
         );
+        // The account's current pepper binding travels with the receipt too: continue
+        // compares it against a fresh primary read, so a rotation between verify and
+        // continue refuses instead of publishing under the old generation.
+        const ownerUser = await findUserById(owner, db);
         const receipt = randomBytes(32).toString('base64url');
         await storeBrowserContinuation(receipt, authority, {
           kind: 'legacy_sign_in',
           user_id: owner,
-          facts: 'passkey_reauth',
+          // The credential that verified travels with the parked proof: the
+          // finish below refuses when it no longer belongs to the owner.
+          facts: {
+            kind: 'passkey_reauth',
+            credentialId,
+            pepperBinding: browserSessionPepperBinding(ownerUser?.web_session_pepper ?? null),
+          },
         });
         return bff.browserSessionResponse({
           status: 200,
@@ -178,10 +208,16 @@ async function scopedPasskeyRequest(
         });
       }
       const proof = await readBrowserContinuation(body.receipt, 'legacy_sign_in');
+      // A receipt parked before the credential was bound into the facts (the
+      // bare 'passkey_reauth' string) names no credential to recheck, so it
+      // cannot finish: continuations are short-lived and the ceremony restarts.
+      const reauthFacts = z
+        .object({ kind: z.literal('passkey_reauth'), credentialId: z.string().min(1) })
+        .safeParse(proof?.facts);
       if (
         proof?.binding_hash !== authority.binding_hash ||
         proof.generation !== authority.generation ||
-        proof.facts !== 'passkey_reauth' ||
+        !reauthFacts.success ||
         proof.user_id === null
       )
         return refuse('browser_session_ended');
@@ -205,13 +241,39 @@ async function scopedPasskeyRequest(
       if (!(await consumeBrowserContinuation(body.receipt, authority, 'legacy_sign_in', 'issue'))) {
         return refuse('browser_session_ended');
       }
+      // Compare the pepper binding captured at verify time against a fresh primary
+      // read, after the receipt is consumed and before anything publishes. A
+      // rotation in between, or a receipt carrying no binding, refuses and
+      // releases the authority.
+      const pepperBinding = z.object({ pepperBinding: z.string().min(1) }).safeParse(proof.facts);
+      const freshUser = pepperBinding.success ? await findUserById(proof.user_id, db) : null;
+      if (
+        !pepperBinding.success ||
+        !freshUser ||
+        !isBrowserSessionBindingCurrent(
+          pepperBinding.data.pepperBinding,
+          freshUser.web_session_pepper ?? null
+        )
+      ) {
+        await releaseBrowserAuthority(authority, body.receipt);
+        return refuse('browser_session_refused');
+      }
+      if (!(await passkeyCredentialExists(user.id, reauthFacts.data.credentialId))) {
+        await releaseBrowserAuthority(authority, body.receipt);
+        return refuse('browser_session_refused');
+      }
       let published = false;
       try {
         const response = await publishLegacyBrowserSignIn(
           request,
           authority,
           body.receipt,
-          { user, method: 'passkey', isNewUser: false },
+          {
+            user: freshUser,
+            method: 'passkey',
+            isNewUser: false,
+            returnPath: legacyBrowserReturnPath(body.callbackUrl, setup.appOrigin),
+          },
           secure
         );
         published = response.ok;
@@ -238,7 +300,11 @@ async function scopedPasskeyRequest(
         kind: 'passkey_start',
         user_id: subject,
       });
-      return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
+      return bff.browserSessionResponse({
+        status: 200,
+        json: { challengeId, options },
+        setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
+      });
     }
     let verifiedOwner: string | null = null;
     if (body.action === 'verify') {
@@ -310,7 +376,13 @@ async function authenticate(
   web: WebPasskeyRequest | null,
   audit: AuthAuditRequest
 ): Promise<Response> {
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
   const parsed = requestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });

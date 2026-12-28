@@ -92,6 +92,14 @@ export async function proxySandboxEgress(
         { status: 503 }
       );
     }
+    // A sandbox can supply these headers on a binding call; Session Sync's limiter and logs
+    // must key the sandbox path by the platform-stamped origin proof instead.
+    if (request.headers.has('CF-Connecting-IP') || request.headers.has('X-Forwarded-For')) {
+      const headers = new Headers(request.headers);
+      headers.delete('CF-Connecting-IP');
+      headers.delete('X-Forwarded-For');
+      request = new Request(request, { headers });
+    }
     return env.SESSION_SYNC.fetch(request);
   }
   return networkSecret?.type === 'rewritten' ? fetch(request) : next(request);

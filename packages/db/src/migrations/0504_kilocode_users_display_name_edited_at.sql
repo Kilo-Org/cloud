@@ -1,0 +1,1 @@
+ALTER TABLE "kilocode_users" ADD COLUMN "display_name_edited_at" timestamp with time zone;

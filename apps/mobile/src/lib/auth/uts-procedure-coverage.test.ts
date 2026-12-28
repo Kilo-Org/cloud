@@ -1,11 +1,28 @@
+/* oxlint-disable max-lines -- one cohesive coverage scanner and mobile UTS routing contract suite */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { KILO_MOBILE_CLIENT_ID, UTS_SCOPE_REGISTRY } from '@kilocode/uts-contracts';
+import {
+  KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_MOBILE_CLIENT_ID,
+  UTS_SCOPE_REGISTRY,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 
-import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-procedures';
+import {
+  ACCOUNT_SECURITY_WRITE_SCOPE,
+  CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  EXA_SCOPE,
+  MOBILE_SCOPES,
+  ORGANIZATIONS_SCOPE,
+} from './uts-config';
+import {
+  MOBILE_UTS_ORG_BOUND_PROCEDURES,
+  MOBILE_UTS_PROCEDURE_SCOPES,
+  mobileUtsRoutedProcedures,
+} from './uts-procedures';
 
 /**
  * The link opts into selected Web procedures whose scope the sign-in grant holds. This suite fails
@@ -260,6 +277,20 @@ describe('mobile UTS procedure coverage', () => {
     expect(uncovered).toEqual([]);
   });
 
+  it('does not report router namespace aliases as called procedures', () => {
+    const namespacePrefixes = new Set<string>();
+    for (const path of ROUTED) {
+      const segments = path.split('.');
+      for (let length = 2; length < segments.length; length += 1) {
+        namespacePrefixes.add(segments.slice(0, length).join('.'));
+      }
+    }
+    const calledNamespaces = [...calledProcedurePaths()]
+      .filter(path => !ROUTED.has(path) && namespacePrefixes.has(path))
+      .sort();
+    expect(calledNamespaces).toEqual([]);
+  });
+
   it('resolves every assignment made from a client handle', () => {
     expect(unresolvedAssignments()).toEqual([]);
   });
@@ -268,7 +299,7 @@ describe('mobile UTS procedure coverage', () => {
     // The receiver metadata is authoritative; both of these drifted from it before.
     expect(MOBILE_UTS_PROCEDURE_SCOPES['agentBriefing.read']).toBe('kilo-api:agent-briefing.write');
     expect(MOBILE_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']).toBe(
-      'kilo-api:cloud-agent.sessions.read'
+      'kilo-api:cloud-agent.org-session-history.hydrate'
     );
   });
 
@@ -279,5 +310,51 @@ describe('mobile UTS procedure coverage', () => {
         scope => !UTS_SCOPE_REGISTRY[scope]?.allowedClients.includes(KILO_MOBILE_CLIENT_ID)
       )
     ).toEqual([]);
+  });
+
+  it('derives exported mobile scopes from canonical UTS constants', () => {
+    expect(ORGANIZATIONS_SCOPE).toBe(KILO_API_UTS_SCOPES.organizationsRead);
+    expect(ACCOUNT_SECURITY_WRITE_SCOPE).toBe(KILO_API_UTS_SCOPES.accountSecurityWrite);
+    expect(EXA_SCOPE).toBe(KILO_API_UTS_SCOPES.exaSearch);
+    expect(CLOUD_AGENT_SESSIONS_READ_SCOPE).toBe(KILO_API_UTS_SCOPES.cloudAgentSessionsRead);
+    const canonical = new Set<string>(Object.values(KILO_API_UTS_SCOPES));
+    expect(
+      [...new Set(Object.values(MOBILE_UTS_PROCEDURE_SCOPES))].filter(
+        scope => !canonical.has(scope)
+      )
+    ).toEqual([]);
+  });
+
+  it('no production source hardcodes a Kilo API or gateway scope literal', () => {
+    const offenders = sourceFiles(SOURCE_ROOT)
+      .filter(file => !/\.test\.tsx?$/u.test(file))
+      .filter(file => /['"]kilo-(?:api|gateway):[^'"]*['"]/u.test(readFileSync(file, 'utf8')))
+      .map(file => file.slice(SOURCE_ROOT.length + 1));
+    expect(offenders).toEqual([]);
+  });
+
+  it('asks only for scopes a personal grant carries, so no sign-in needs an organization', () => {
+    // The app signs in without an organization (`org` omitted): every scope it requests must be
+    // personal, or `/signin/native/token` and `/authorize` refuse the whole request as
+    // `invalid_scope`.
+    const requested = [...MOBILE_SCOPES, KILO_API_HOME_WIDGET_SCOPE];
+    expect(
+      requested.filter(scope => UTS_SCOPE_REGISTRY[scope]?.requiresOrgClaim !== false)
+    ).toEqual([]);
+  });
+
+  it('keeps every org-bound procedure mapped to a mobile silent-org scope that is not account-only', () => {
+    const mobileSilentOrgScopes = new Set<string>([
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      KILO_API_UTS_SCOPES.codeReviewsWrite,
+    ]);
+    for (const path of MOBILE_UTS_ORG_BOUND_PROCEDURES) {
+      const scope = (MOBILE_UTS_PROCEDURE_SCOPES as Record<string, string | undefined>)[path];
+      expect(scope).toBeDefined();
+      expect(mobileSilentOrgScopes.has(scope ?? '')).toBe(true);
+      expect(UTS_SCOPE_REGISTRY[scope ?? '']?.accountOnly).not.toBe(true);
+      expect(UTS_SCOPE_REGISTRY[scope ?? '']?.allowedClients).toContain(KILO_MOBILE_CLIENT_ID);
+    }
   });
 });

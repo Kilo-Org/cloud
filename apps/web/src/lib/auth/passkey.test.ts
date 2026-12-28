@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createHash, randomBytes, randomUUID } from 'crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
   buildAuthenticationResponse,
@@ -16,6 +16,9 @@ import {
   passkey_challenges,
   passkey_credentials,
   passkey_management_authorizations,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
   passkey_sign_in_tickets,
   uts_account_import_outbox,
   uts_web_authority_outbox,
@@ -23,7 +26,9 @@ import {
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 
 import {
@@ -47,6 +52,7 @@ import {
   deletePasskey,
   listPasskeysForUser,
   readSignInTicket,
+  readSignInTicketWithUserAndSsoAuthority,
   renamePasskey,
   verifyAuthentication,
   verifyNativeRegistration,
@@ -174,6 +180,10 @@ describe('passkey', () => {
       expect(options.challenge).toHaveLength(43);
       expect(options.rp).toEqual({ id: rpId, name: 'Kilo Code' });
       expect(options.user.name).toBe(userEmail);
+      expect(options.pubKeyCredParams).toEqual([
+        { type: 'public-key', alg: -35 },
+        { type: 'public-key', alg: -7 },
+      ]);
       expect(options.user.id).toBe(
         isoBase64URL.fromBuffer(createHash('sha256').update(userId).digest())
       );
@@ -221,7 +231,7 @@ describe('passkey', () => {
     it('captures enrollment and exact removal without keeping an aborted removal', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       try {
         const authenticator = createTestAuthenticator();
@@ -283,6 +293,27 @@ describe('passkey', () => {
       expect(credential.transports).toEqual(['internal']);
       expect(credential.device_type).toBe('singleDevice');
       expect(credential.backed_up).toBe(false);
+      // A zeroed AAGUID names no authenticator, so the passkey stays unnamed.
+      expect(credential.name).toBeNull();
+    });
+
+    it('names a new passkey after the authenticator its AAGUID lists', async () => {
+      const authenticator = createTestAuthenticator();
+      const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+
+      const credential = await verifyRegistration(
+        userId,
+        challengeId,
+        buildRegistrationResponse(authenticator, {
+          challenge: options.challenge,
+          aaguid: Buffer.from('cb69481e8ff7403993ec0a2729a154a8', 'hex'),
+        }),
+        SESSION_PEPPER,
+        await enrollmentCode()
+      );
+
+      expect(credential.aaguid).toBe('cb69481e-8ff7-4039-93ec-0a2729a154a8');
+      expect(credential.name).toBe('YubiKey 5 Series');
     });
 
     it('refuses a response signed for a different challenge', async () => {
@@ -524,6 +555,30 @@ describe('passkey', () => {
   });
 
   describe('verifyAuthentication', () => {
+    it('signs in with a newly registered ES384 passkey', async () => {
+      const authenticator = createTestAuthenticator(rpId, 'ES384');
+      const registration = await createRegistrationOptions(userId, userEmail);
+      const enrolled = await verifyRegistration(
+        userId,
+        registration.challengeId,
+        buildRegistrationResponse(authenticator, { challenge: registration.options.challenge }),
+        SESSION_PEPPER,
+        await enrollmentCode()
+      );
+      expect(enrolled.credential_id).toBe(authenticator.credentialId);
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const { ticket } = await verifyAuthentication(
+        challengeId,
+        buildAuthenticationResponse(authenticator, {
+          challenge: options.challenge,
+          counter: 1,
+          userHandle: isoBase64URL.toBuffer(registration.options.user.id),
+        })
+      );
+      expect((await consumeSignInTicket(ticket))?.kilo_user_id).toBe(userId);
+    });
+
     it('returns a ticket and advances the stored counter', async () => {
       const authenticator = createTestAuthenticator();
       await insertCredential(authenticator, { signCount: 1 });
@@ -554,6 +609,70 @@ describe('passkey', () => {
       expect(ticketRow).toBeDefined();
       expect(ticketRow.kilo_user_id).toBe(userId);
       expect(ticketRow.consumed_at).toBeNull();
+    });
+
+    it('accepts an assertion presenting an empty userHandle', async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator, { signCount: 1 });
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const { ticket } = await verifyAuthentication(
+        challengeId,
+        buildAuthenticationResponse(authenticator, {
+          challenge: options.challenge,
+          counter: 2,
+          userHandle: new Uint8Array(),
+        })
+      );
+
+      expect((await consumeSignInTicket(ticket))?.kilo_user_id).toBe(userId);
+    });
+
+    it("refuses an assertion presenting another user's userHandle", async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator, { signCount: 1 });
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      await expectRefusal(
+        verifyAuthentication(
+          challengeId,
+          buildAuthenticationResponse(authenticator, {
+            challenge: options.challenge,
+            counter: 2,
+            userHandle: createHash('sha256').update(otherUserId).digest(),
+          })
+        ),
+        'VERIFICATION_FAILED'
+      );
+
+      const [credential] = await db
+        .select()
+        .from(passkey_credentials)
+        .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+      expect(credential.sign_count).toBe(1);
+      const tickets = await db
+        .select()
+        .from(passkey_sign_in_tickets)
+        .where(eq(passkey_sign_in_tickets.kilo_user_id, userId));
+      expect(tickets).toHaveLength(0);
+    });
+
+    it('refuses a malformed non-empty userHandle', async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator);
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const response = buildAuthenticationResponse(authenticator, {
+        challenge: options.challenge,
+        counter: 1,
+      });
+      await expectRefusal(
+        verifyAuthentication(challengeId, {
+          ...response,
+          response: { ...response.response, userHandle: 'not-a-valid-user-handle' },
+        }),
+        'VERIFICATION_FAILED'
+      );
     });
 
     it('mints only one ticket when concurrent assertions race with a nonzero counter', async () => {
@@ -592,6 +711,97 @@ describe('passkey', () => {
         .from(passkey_credentials)
         .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
       expect(credential.sign_count).toBe(2);
+    });
+
+    it('waits for revokeWebSessions to release its kilocode_users lock before minting a ticket', async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator, { signCount: 1 });
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const response = buildAuthenticationResponse(authenticator, {
+        challenge: options.challenge,
+        counter: 2,
+        userHandle: createHash('sha256').update(userId).digest(),
+      });
+
+      const revocationGate = Promise.withResolvers<void>();
+      const lockAcquired = Promise.withResolvers<number>();
+      let revocationTx: Promise<void> | undefined;
+      let verificationPromise: ReturnType<typeof verifyAuthentication> | undefined;
+      try {
+        // Hold revokeWebSessions's kilocode_users row lock in an uncommitted
+        // transaction after it rotates the pepper and deletes unconsumed tickets.
+        revocationTx = db.transaction(async tx => {
+          const pidResult = await tx.execute<{ pid: number | string }>(
+            sql`SELECT pg_backend_pid() AS pid`
+          );
+          const pid = Number(pidResult.rows[0]?.pid);
+          await revokeWebSessions(userId, tx);
+          lockAcquired.resolve(pid);
+          await revocationGate.promise;
+        });
+
+        const revocationPid = await lockAcquired.promise;
+        let verificationSettled = false;
+        verificationPromise = verifyAuthentication(challengeId, response).finally(() => {
+          verificationSettled = true;
+        });
+
+        // Wait deterministically on Postgres lock telemetry until
+        // verifyAuthentication is blocked by revocationTx's kilocode_users lock
+        // (or settles early when the lock is missing).
+        const deadline = Date.now() + 5_000;
+        let blockedByRevocation = false;
+        while (!verificationSettled && !blockedByRevocation && Date.now() < deadline) {
+          const waiters = await db.execute(
+            sql`SELECT 1 FROM pg_stat_activity WHERE ${revocationPid} = ANY(pg_blocking_pids(pid))`
+          );
+          blockedByRevocation = waiters.rows.length > 0;
+          if (!blockedByRevocation && !verificationSettled) {
+            const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+            setTimeout(resume, 10);
+            await backoff;
+          }
+        }
+
+        expect(blockedByRevocation).toBe(true);
+        expect(verificationSettled).toBe(false);
+
+        const ticketsWhileBlocked = await db
+          .select()
+          .from(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.kilo_user_id, userId));
+        expect(ticketsWhileBlocked).toHaveLength(0);
+        const [credentialWhileBlocked] = await db
+          .select()
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+        expect(credentialWhileBlocked.sign_count).toBe(1);
+
+        revocationGate.resolve();
+        await revocationTx;
+
+        const { ticket } = await verificationPromise;
+        expect(ticket).toHaveLength(64);
+
+        const consumed = await consumeSignInTicket(ticket);
+        expect(consumed?.kilo_user_id).toBe(userId);
+        const [currentUser] = await db
+          .select({ web_session_pepper: kilocode_users.web_session_pepper })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, userId));
+        expect(consumed?.webSessionPepperAtConsume).toBe(currentUser?.web_session_pepper);
+
+        const [credentialAfter] = await db
+          .select()
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+        expect(credentialAfter.sign_count).toBe(2);
+      } finally {
+        revocationGate.resolve();
+        await revocationTx?.catch(() => undefined);
+        await verificationPromise?.catch(() => undefined);
+      }
     });
 
     it('refuses an unknown credential', async () => {
@@ -807,6 +1017,16 @@ describe('passkey', () => {
       expect(remaining).toHaveLength(1);
     });
 
+    it('retires live sign-in tickets when a passkey is deleted', async () => {
+      const mine = createTestAuthenticator();
+      await insertCredential(mine, { kiloUserId: userId });
+      const ticket = await createSignInTicket(userId);
+
+      await deletePasskey(userId, mine.credentialId);
+
+      expect(await consumeSignInTicket(ticket)).toBeNull();
+    });
+
     it('renames only a credential that belongs to the user', async () => {
       const mine = createTestAuthenticator();
       const theirs = createTestAuthenticator();
@@ -862,6 +1082,94 @@ describe('passkey', () => {
       expect(await readSignInTicket(ticket)).toBeNull();
     });
 
+    it('reads the ticket, its user, and live SSO authority in one joined read', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `passkey-sso@${domain}`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      await db
+        .update(kilocode_users)
+        .set({ google_user_email: email })
+        .where(eq(kilocode_users.id, userId));
+      const organization = await createTestOrganization(`Passkey SSO ${domain}`, userId, 0);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain,
+      });
+      try {
+        const ticket = await createSignInTicket(userId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.ticket.kilo_user_id).toBe(userId);
+        expect(resolved?.user?.id).toBe(userId);
+        expect(resolved?.user?.google_user_email).toBe(email);
+        expect(resolved?.ssoAuthority).toEqual({
+          status: 'required',
+          domain,
+          sourceOrganizationId: organization.id,
+          workosOrganizationId: null,
+        });
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, organization.id));
+        await db.delete(organizations).where(eq(organizations.id, organization.id));
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
+          .where(eq(kilocode_users.id, userId));
+      }
+    });
+
+    it('reads a ticket whose user row was deleted with a null user', async () => {
+      const missingUserId = `missing-${randomUUID()}`;
+      try {
+        const ticket = await createSignInTicket(missingUserId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.ticket.kilo_user_id).toBe(missingUserId);
+        expect(resolved?.user).toBeNull();
+        expect(resolved?.ssoAuthority).toBeUndefined();
+        expect(await consumeSignInTicket(ticket)).not.toBeNull();
+      } finally {
+        await db
+          .delete(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.kilo_user_id, missingUserId));
+      }
+    });
+
+    it('leaves gmail tickets to the live resolver without a preloaded authority', async () => {
+      const email = `passkey-${randomUUID()}@gmail.com`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      await db
+        .update(kilocode_users)
+        .set({ google_user_email: email })
+        .where(eq(kilocode_users.id, userId));
+      try {
+        const ticket = await createSignInTicket(userId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.user?.google_user_email).toBe(email);
+        expect(resolved?.ssoAuthority).toBeUndefined();
+      } finally {
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
+          .where(eq(kilocode_users.id, userId));
+      }
+    });
+
     it('refuses an expired ticket', async () => {
       const ticket = await createSignInTicket(userId);
       await db
@@ -872,8 +1180,203 @@ describe('passkey', () => {
       expect(await consumeSignInTicket(ticket)).toBeNull();
     });
 
+    it('refuses a ticket that expires in wall-clock time inside an open transaction', async () => {
+      const ticket = await createSignInTicket(userId);
+      const ticketHash = sha256Hex(ticket);
+
+      const consumed = await db.transaction(async tx => {
+        await tx
+          .update(passkey_sign_in_tickets)
+          .set({ expires_at: sql`clock_timestamp() + interval '200 milliseconds'` })
+          .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+        await tx.execute(sql`SELECT pg_sleep(0.3)`);
+        return consumeSignInTicket(ticket, tx);
+      });
+
+      expect(consumed).toBeNull();
+      const [row] = await db
+        .select({ consumed_at: passkey_sign_in_tickets.consumed_at })
+        .from(passkey_sign_in_tickets)
+        .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+      expect(row?.consumed_at).toBeNull();
+    });
+
+    it('refuses a ticket that expires while redemption waits on the account lock', async () => {
+      const ticket = await createSignInTicket(userId);
+      const ticketHash = sha256Hex(ticket);
+      const blockerReady = Promise.withResolvers<void>();
+      const blockerGate = Promise.withResolvers<void>();
+      let blockerTx: Promise<void> | undefined;
+      let consumePromise: Promise<unknown> | undefined;
+
+      try {
+        let blockerPid = 0;
+        blockerTx = db.transaction(async tx => {
+          const pidResult = await tx.execute<{ pid: number | string }>(
+            sql`SELECT pg_backend_pid() AS pid`
+          );
+          blockerPid = Number(pidResult.rows[0]?.pid);
+          await tx
+            .update(kilocode_users)
+            .set({ web_session_pepper: 'blocked-redemption-pepper' })
+            .where(eq(kilocode_users.id, userId));
+          blockerReady.resolve();
+          await blockerGate.promise;
+          // Expire the ticket after the waiting redemption started (so its
+          // transaction-start NOW() still precedes expiry) but before release.
+          await tx
+            .update(passkey_sign_in_tickets)
+            .set({ expires_at: sql`clock_timestamp() + interval '500 milliseconds'` })
+            .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+          await tx.execute(sql`SELECT pg_sleep(0.6)`);
+        });
+
+        await blockerReady.promise;
+        let consumeSettled = false;
+        consumePromise = consumeSignInTicket(ticket).finally(() => {
+          consumeSettled = true;
+        });
+
+        const deadline = Date.now() + 5_000;
+        let blockedByBlocker = false;
+        while (!consumeSettled && !blockedByBlocker && Date.now() < deadline) {
+          const waiters = await db.execute(
+            sql`SELECT 1 FROM pg_stat_activity WHERE ${blockerPid} = ANY(pg_blocking_pids(pid))`
+          );
+          blockedByBlocker = waiters.rows.length > 0;
+          if (!blockedByBlocker && !consumeSettled) {
+            const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+            setTimeout(resume, 10);
+            await backoff;
+          }
+        }
+        expect(blockedByBlocker).toBe(true);
+        expect(consumeSettled).toBe(false);
+
+        blockerGate.resolve();
+        await blockerTx;
+        blockerTx = undefined;
+
+        expect(await consumePromise).toBeNull();
+        const [row] = await db
+          .select({ consumed_at: passkey_sign_in_tickets.consumed_at })
+          .from(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+        expect(row?.consumed_at).toBeNull();
+      } finally {
+        blockerGate.resolve();
+        await blockerTx?.catch(() => undefined);
+        await consumePromise?.catch(() => undefined);
+      }
+    });
+
     it('refuses an unknown ticket', async () => {
       expect(await consumeSignInTicket('a'.repeat(64))).toBeNull();
+    });
+
+    it('captures the web_session_pepper in force at consume and preserves it across later rotation', async () => {
+      const [previousUser] = await db
+        .select({ web_session_pepper: kilocode_users.web_session_pepper })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      try {
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'passkey-pepper-at-consume' })
+          .where(eq(kilocode_users.id, userId));
+        const ticket = await createSignInTicket(userId);
+
+        const consumed = await consumeSignInTicket(ticket);
+        expect(consumed?.kilo_user_id).toBe(userId);
+        expect(consumed?.webSessionPepperAtConsume).toBe('passkey-pepper-at-consume');
+
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'passkey-pepper-after-recovery' })
+          .where(eq(kilocode_users.id, userId));
+        expect(consumed?.webSessionPepperAtConsume).toBe('passkey-pepper-at-consume');
+      } finally {
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: previousUser?.web_session_pepper ?? null })
+          .where(eq(kilocode_users.id, userId));
+      }
+    });
+
+    it('serializes cleanly with account recovery locking kilocode_users before deleting tickets', async () => {
+      const [previousUser] = await db
+        .select({ web_session_pepper: kilocode_users.web_session_pepper })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      const recoveryGate = Promise.withResolvers<void>();
+      let recoveryTx: Promise<void> | undefined;
+      let consumePromise: Promise<unknown> | undefined;
+      try {
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'pre-concurrent-recovery-pepper' })
+          .where(eq(kilocode_users.id, userId));
+        const ticket = await createSignInTicket(userId);
+
+        const userLockAcquired = Promise.withResolvers<number>();
+
+        // Mirror resetAccountToMagicLink's exact lock order: lock kilocode_users
+        // (rotate pepper), then delete unconsumed passkey_sign_in_tickets.
+        recoveryTx = db.transaction(async tx => {
+          const pidResult = await tx.execute<{ pid: number | string }>(
+            sql`SELECT pg_backend_pid() AS pid`
+          );
+          const pid = Number(pidResult.rows[0]?.pid);
+          await tx
+            .update(kilocode_users)
+            .set({ web_session_pepper: 'post-concurrent-recovery-pepper' })
+            .where(eq(kilocode_users.id, userId));
+          userLockAcquired.resolve(pid);
+          await recoveryGate.promise;
+          await tx
+            .delete(passkey_sign_in_tickets)
+            .where(eq(passkey_sign_in_tickets.kilo_user_id, userId));
+        });
+
+        const recoveryPid = await userLockAcquired.promise;
+        let consumeSettled = false;
+        consumePromise = consumeSignInTicket(ticket).finally(() => {
+          consumeSettled = true;
+        });
+
+        // Wait deterministically on Postgres lock telemetry until consumeSignInTicket
+        // is blocked by recoveryTx's row lock on kilocode_users (or settles early).
+        const deadline = Date.now() + 5_000;
+        let blockedByRecovery = false;
+        while (!consumeSettled && !blockedByRecovery && Date.now() < deadline) {
+          const waiters = await db.execute(
+            sql`SELECT 1 FROM pg_stat_activity WHERE ${recoveryPid} = ANY(pg_blocking_pids(pid))`
+          );
+          blockedByRecovery = waiters.rows.length > 0;
+          if (!blockedByRecovery && !consumeSettled) {
+            // Brief backoff between real Postgres lock-table polls so CI does not busy-spin.
+            const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+            setTimeout(resume, 10);
+            await backoff;
+          }
+        }
+        expect(blockedByRecovery).toBe(true);
+        expect(consumeSettled).toBe(false);
+
+        recoveryGate.resolve();
+        await recoveryTx;
+
+        // Recovery committed first and deleted the ticket, so redemption returns null without deadlocking.
+        await expect(consumePromise).resolves.toBeNull();
+      } finally {
+        recoveryGate.resolve();
+        await recoveryTx?.catch(() => undefined);
+        await consumePromise?.catch(() => undefined);
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: previousUser?.web_session_pepper ?? null })
+          .where(eq(kilocode_users.id, userId));
+      }
     });
 
     it('deletes expired tickets and keeps still-valid ones', async () => {

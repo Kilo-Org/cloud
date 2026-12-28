@@ -16,16 +16,65 @@ const PROOF_TTL_SECONDS = 8 * 60 * 60;
  */
 const PROOF_PURPOSE = 'pages-member-search';
 
-type PagesMemberSearchProof = {
-  userId: string;
-  audience: string;
+export type PagesMemberSearchBrowserSso = {
+  ssoOrganizationId?: string;
+  workosOrganizationId?: string;
+  /**
+   * The interactive credential's `amr`, carried as an SSO fallback when a UTS
+   * access token predates the `sso_org` claim.
+   */
+  amr?: readonly string[];
 };
 
-function parseProof(payload: Record<string, unknown>): PagesMemberSearchProof | null {
+export type PagesMemberSearchProof = {
+  userId: string;
+  audience: string;
+  browserSso?: PagesMemberSearchBrowserSso;
+};
+
+export type VerifiedPagesMemberSearchProof = {
+  userId: string;
+  audience: string;
+  browserSso: PagesMemberSearchBrowserSso;
+};
+
+function parseBrowserSso(value: unknown): PagesMemberSearchBrowserSso | null {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  for (const field of ['ssoOrganizationId', 'workosOrganizationId'] as const) {
+    const fieldValue = record[field];
+    if (fieldValue !== undefined && (typeof fieldValue !== 'string' || fieldValue.length === 0)) {
+      return null;
+    }
+  }
+  const amr = record.amr;
+  if (
+    amr !== undefined &&
+    (!Array.isArray(amr) ||
+      amr.length === 0 ||
+      !amr.every(method => typeof method === 'string' && method.length > 0))
+  ) {
+    return null;
+  }
+  return {
+    ...(record.ssoOrganizationId === undefined
+      ? {}
+      : { ssoOrganizationId: record.ssoOrganizationId as string }),
+    ...(record.workosOrganizationId === undefined
+      ? {}
+      : { workosOrganizationId: record.workosOrganizationId as string }),
+    ...(amr === undefined ? {} : { amr: amr as string[] }),
+  };
+}
+
+function parseProof(payload: Record<string, unknown>): VerifiedPagesMemberSearchProof | null {
   if (payload.purpose !== PROOF_PURPOSE) return null;
   if (typeof payload.userId !== 'string' || payload.userId.length === 0) return null;
   if (typeof payload.audience !== 'string' || payload.audience.length === 0) return null;
-  return { userId: payload.userId, audience: payload.audience };
+  const browserSso = parseBrowserSso(payload.browserSso);
+  if (browserSso === null) return null;
+  return { userId: payload.userId, audience: payload.audience, browserSso };
 }
 
 /**
@@ -36,7 +85,32 @@ function parseProof(payload: Record<string, unknown>): PagesMemberSearchProof | 
  * It vouches for identity only. Membership is checked live on every search.
  */
 export async function createPagesMemberSearchProof(proof: PagesMemberSearchProof): Promise<string> {
-  return await createSignedToken({ purpose: PROOF_PURPOSE, ...proof });
+  return await createSignedToken({
+    purpose: PROOF_PURPOSE,
+    userId: proof.userId,
+    audience: proof.audience,
+    browserSso: proof.browserSso ?? {},
+  });
+}
+
+/**
+ * The verified proof for `userId` on the deployment `audience` names, with any
+ * SSO provenance it carries, or null when it is forged, stale, or minted for
+ * someone else. Proofs minted before provenance existed answer with
+ * `browserSso: {}`.
+ */
+export async function verifyPagesMemberSearchProof(
+  proof: string,
+  { userId, audience }: Pick<PagesMemberSearchProof, 'userId' | 'audience'>
+): Promise<VerifiedPagesMemberSearchProof | null> {
+  const verified = await verifySignedToken(proof, {
+    ttlSeconds: PROOF_TTL_SECONDS,
+    parse: parseProof,
+  });
+  if (verified === null || verified.userId !== userId || verified.audience !== audience) {
+    return null;
+  }
+  return verified;
 }
 
 /**
@@ -45,11 +119,7 @@ export async function createPagesMemberSearchProof(proof: PagesMemberSearchProof
  */
 export async function isPagesMemberSearchProofFor(
   proof: string,
-  { userId, audience }: PagesMemberSearchProof
+  subject: Pick<PagesMemberSearchProof, 'userId' | 'audience'>
 ): Promise<boolean> {
-  const verified = await verifySignedToken(proof, {
-    ttlSeconds: PROOF_TTL_SECONDS,
-    parse: parseProof,
-  });
-  return verified !== null && verified.userId === userId && verified.audience === audience;
+  return (await verifyPagesMemberSearchProof(proof, subject)) !== null;
 }

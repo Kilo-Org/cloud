@@ -101,7 +101,7 @@ export function NewModeForm({
           roleDefinition: data.roleDefinition,
           description: data.description,
           whenToUse: data.whenToUse,
-          groups: data.groups as ('read' | 'edit' | 'browser' | 'command' | 'mcp')[],
+          groups: data.groups,
           customInstructions: data.customInstructions,
         },
         ...(nextRouteModel === routeModel ? {} : { route_model: nextRouteModel ?? null }),

@@ -14,12 +14,13 @@ import { CLAUDE_BILLING_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-ga
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import {
   createPRComment,
   hasPRCommentWithMarker,
   updateCheckRun,
+  type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveReviewProviderIntegration, reviewOwnerScope } from './provider-integration';
 import {
   createMRNote,
   hasMRNoteWithMarker,
@@ -30,6 +31,7 @@ import {
   getGitLabInstanceUrl,
   resolveGitLabAccessToken,
 } from './platform/gitlab-access';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 
 /** Identifies the billing notice comment Kilo posts on a pull request. */
 export const CODE_REVIEW_BILLING_NOTICE_MARKER = '<!-- kilo-billing-notice -->';
@@ -77,30 +79,65 @@ type BillingNoticeReview = Pick<
 export async function postCodeReviewBillingNotice(
   review: BillingNoticeReview,
   integration: PlatformIntegration,
-  options: { gitlabAccessToken?: string } = {}
+  options: {
+    gitlabAccessToken?: string;
+    clientScope?: GitHubInstallationClientScope;
+  } = {}
 ): Promise<boolean> {
   if (review.platform === PLATFORM.GITHUB) {
     if (!integration.platform_installation_id) return false;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     const appType = integration.github_app_type ?? 'standard';
-    const alreadyPosted = await hasPRCommentWithMarker(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.pr_number,
-      CODE_REVIEW_BILLING_NOTICE_MARKER,
-      appType
-    );
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
+    const alreadyPosted = options.clientScope
+      ? await hasPRCommentWithMarker(
+          integration.platform_installation_id,
+          repoOwner,
+          repoName,
+          review.pr_number,
+          CODE_REVIEW_BILLING_NOTICE_MARKER,
+          appType,
+          integration.id,
+          purpose,
+          options.clientScope
+        )
+      : await hasPRCommentWithMarker(
+          integration.platform_installation_id,
+          repoOwner,
+          repoName,
+          review.pr_number,
+          CODE_REVIEW_BILLING_NOTICE_MARKER,
+          appType,
+          integration.id,
+          purpose
+        );
     if (alreadyPosted) return false;
 
-    await createPRComment(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.pr_number,
-      CODE_REVIEW_BILLING_NOTICE_BODY,
-      appType
-    );
+    if (options.clientScope) {
+      await createPRComment(
+        integration.platform_installation_id,
+        repoOwner,
+        repoName,
+        review.pr_number,
+        CODE_REVIEW_BILLING_NOTICE_BODY,
+        appType,
+        integration.id,
+        purpose,
+        options.clientScope
+      );
+    } else {
+      await createPRComment(
+        integration.platform_installation_id,
+        repoOwner,
+        repoName,
+        review.pr_number,
+        CODE_REVIEW_BILLING_NOTICE_BODY,
+        appType,
+        integration.id,
+        purpose
+      );
+    }
     logExceptInTest(
       `[code-review-billing] Posted billing notice on ${review.repo_full_name}#${review.pr_number}`
     );
@@ -164,6 +201,8 @@ async function closeProviderGate(
   if (review.platform === PLATFORM.GITHUB) {
     if (!review.check_run_id || !integration.platform_installation_id) return;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
     await updateCheckRun(
       integration.platform_installation_id,
       repoOwner,
@@ -178,7 +217,9 @@ async function closeProviderGate(
           summary: gate.summary,
         },
       },
-      integration.github_app_type ?? 'standard'
+      integration.github_app_type ?? 'standard',
+      integration.id,
+      purpose
     );
     return;
   }
@@ -189,13 +230,22 @@ async function closeProviderGate(
       review.platform_project_id,
       review.gitlab_instance_url
     );
+    const instanceUrl = getGitLabInstanceUrl(integration);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'failed',
-      { targetUrl: detailsUrl, description: gate.title },
-      getGitLabInstanceUrl(integration)
+      { targetUrl: detailsUrl, description: gate.title, ref },
+      instanceUrl
     );
   }
 }
@@ -214,9 +264,12 @@ async function finalizeProviderFailure(
 ): Promise<void> {
   if (!review.platform_integration_id) return;
 
+  const owner = reviewOwnerScope(review);
+  if (!owner) return;
+
   let integration: PlatformIntegration | null = null;
   try {
-    integration = await getIntegrationById(review.platform_integration_id);
+    integration = await resolveReviewProviderIntegration(review, owner);
   } catch (error) {
     errorExceptInTest(`[${tag}] Failed to load integration`, {
       reviewId: review.id,

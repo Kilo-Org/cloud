@@ -12,12 +12,17 @@ import {
   CODE_REVIEW_TERMINAL_REASONS,
   type CodeReviewTerminalReason as CloudAgentTerminalReason,
 } from '@kilocode/db/schema-types';
-import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import type { CodeReviewSessionInput } from '@kilocode/app-shared/code-review';
+export type { RuntimeAgentInput } from '@kilocode/app-shared/cloud-agent';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
-import type { SandboxAllocationInput } from './sandbox-allocation.js';
+import {
+  sandboxAllocationSchema,
+  type SandboxAllocation,
+  type SandboxAllocationInput,
+} from './sandbox-allocation';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput,
@@ -25,6 +30,12 @@ import {
 } from './egress-audit';
 
 export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+export {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  meetsCloudAgentMinimumBalance,
+} from '@kilocode/app-shared/cloud-agent';
 
 const UnconfirmedSessionRegistrationResponseSchema = z.object({
   error: z.object({
@@ -80,51 +91,19 @@ export type CallbackTarget = {
   headers?: Record<string, string>;
 };
 
-/**
- * One runtime (inline) agent for a single session, aligned with cloud-agent-next's
- * `RuntimeAgentSchema`. Used to pin a distinct model/effort per sub-agent in ONE session
- * (e.g. council specialists). `slug` must not collide with a built-in agent mode; if
- * `config.variant` is set, `config.model` must be set too.
- */
-export type RuntimeAgentInput = {
-  slug: string;
-  name: string;
-  config: {
-    mode?: 'subagent' | 'primary' | 'all';
-    model?: string | null;
-    variant?: string;
-    prompt?: string;
-    description?: string;
-  };
-};
-
-export type CloudAgentPrepareSessionInput = {
-  prompt: string;
+export type CloudAgentPrepareSessionInput = Omit<
+  CodeReviewSessionInput,
+  'mode' | 'upstreamBranch' | 'mcpServers' | 'sandboxAllocation'
+> & {
+  // The Agent prepare API accepts non-review sessions too, so its mode is wider
+  // than a review session's literal 'code'. These fields intentionally override
+  // the canonical review fields with their wider prepare-input types.
   mode: string;
-  model: string;
-  variant?: string;
-  githubRepo?: string;
-  githubToken?: string;
-  gitUrl?: string;
-  gitToken?: string;
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  bitbucketWorkspaceUuid?: string;
-  bitbucketWorkspaceSlug?: string;
-  bitbucketRepositoryUuid?: string;
-  bitbucketRepositorySlug?: string;
-  bitbucketIntegrationId?: string;
-  bitbucketPullRequestId?: number;
-  bitbucketExpectedHeadSha?: string;
-  githubPullRequestNumber?: number;
-  gitlabMergeRequestIid?: number;
-  kilocodeOrganizationId?: string;
-  envVars?: Record<string, string>;
-  mcpServers?: Record<string, unknown>;
   upstreamBranch?: string;
+  mcpServers?: Record<string, unknown>;
+  sandboxAllocation?: SandboxAllocationInput;
   callbackTarget?: CallbackTarget;
   createdOnPlatform?: string;
-  gateThreshold?: GateThreshold;
-  sandboxAllocation?: SandboxAllocationInput;
   egressMode?: EgressMode;
   egressAllowlist?: string[];
   egressAudit?: boolean;
@@ -133,29 +112,38 @@ export type CloudAgentPrepareSessionInput = {
     rawMarkdown: string;
     files?: Record<string, string>;
   }>;
-  // Inline per-session agents. For council runs, one subagent per specialist, each pinned
-  // to its own model/effort; cloud-agent-next materializes these into KILO_CONFIG agents.
-  runtimeAgents?: RuntimeAgentInput[];
   /** Stable per-user-intent UUID; with `autoInitiate`, dedupes retries in the operation ledger. */
   operationKey?: string;
 };
 
-export type CloudAgentPrepareSessionOutput = {
-  cloudAgentSessionId: string;
-  kiloSessionId: string;
-  worktreeId?: CloudAgentWorktreeId;
+export const CloudAgentPrepareSessionOutputSchema = z.object({
+  cloudAgentSessionId: z.string(),
+  kiloSessionId: z.string(),
+  worktreeId: cloudAgentWorktreeIdSchema.optional(),
   /** `true` when the response replays an already-settled create for the same `operationKey`. */
-  replayed?: boolean;
-};
+  replayed: z.boolean().optional(),
+});
+
+export type CloudAgentPrepareSessionOutput = z.infer<typeof CloudAgentPrepareSessionOutputSchema>;
+
+export const CloudAgentPrepareSessionResponseSchema = z.object({
+  result: z.object({ data: CloudAgentPrepareSessionOutputSchema }),
+});
 
 export type CloudAgentInitiateInput = {
   cloudAgentSessionId: string;
 };
 
-export type CloudAgentInitiateOutput = {
-  executionId: string;
-  status?: string;
-};
+export const CloudAgentInitiateOutputSchema = z.object({
+  executionId: z.string(),
+  status: z.string().optional(),
+});
+
+export type CloudAgentInitiateOutput = z.infer<typeof CloudAgentInitiateOutputSchema>;
+
+export const CloudAgentInitiateResponseSchema = z.object({
+  result: z.object({ data: CloudAgentInitiateOutputSchema }),
+});
 
 export type CloudAgentUpdateSessionInput = {
   cloudAgentSessionId: string;
@@ -204,6 +192,14 @@ export type CloudAgentSessionHealthOutput = {
   executionHealth: CloudAgentSessionExecutionHealth;
   activeExecutionStatus?: CloudAgentActiveExecutionStatus;
   activeExecutionId?: string;
+  /** The compute allocation the session's stored metadata pins, when it has one. */
+  sandboxAllocation?: SandboxAllocation;
+  /**
+   * Code review only: whether the stored allocation is still offered to the
+   * owner for review work. Absent from an older Worker; the caller then reuses
+   * only the default placement.
+   */
+  sandboxAllocationAuthorized?: boolean;
 };
 
 export type CloudAgentInterruptInput = {
@@ -215,6 +211,15 @@ export type CloudAgentInterruptOutput = {
   message: string;
   processesFound: boolean;
 };
+
+/** Shared wire contract for `getAnalysisCreditAdmission`. */
+export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('admitted') }),
+  z.object({ outcome: z.literal('insufficient_credits'), message: z.string() }),
+  z.object({ outcome: z.literal('unavailable'), message: z.string() }),
+]);
+
+export type AnalysisCreditAdmissionResult = z.infer<typeof analysisCreditAdmissionResultSchema>;
 
 // ---------------------------------------------------------------------------
 // tRPC HTTP helpers
@@ -401,12 +406,13 @@ export function createCloudAgentNextFetchClient(
         input,
         'prepareSession'
       );
-      if (typeof data.cloudAgentSessionId !== 'string' || typeof data.kiloSessionId !== 'string') {
+      const parsed = CloudAgentPrepareSessionOutputSchema.safeParse(data);
+      if (!parsed.success) {
         throw new Error(
           `Unexpected prepareSession response shape: ${JSON.stringify(data).slice(0, 500)}`
         );
       }
-      return data as unknown as CloudAgentPrepareSessionOutput;
+      return parsed.data;
     },
 
     async initiateFromPreparedSession(headers, input) {
@@ -417,12 +423,13 @@ export function createCloudAgentNextFetchClient(
         input,
         'initiateFromKilocodeSessionV2'
       );
-      if (typeof data.executionId !== 'string') {
+      const parsed = CloudAgentInitiateOutputSchema.safeParse(data);
+      if (!parsed.success) {
         throw new Error(
           `Unexpected initiateFromKilocodeSessionV2 response shape: ${JSON.stringify(data).slice(0, 500)}`
         );
       }
-      return data as unknown as CloudAgentInitiateOutput;
+      return parsed.data;
     },
 
     async updateSession(headers, input) {
@@ -461,7 +468,11 @@ export function createCloudAgentNextFetchClient(
         (data.sandboxId !== undefined && typeof data.sandboxId !== 'string') ||
         (data.activeExecutionId !== undefined && typeof data.activeExecutionId !== 'string') ||
         (data.activeExecutionStatus !== undefined &&
-          !isCloudAgentActiveExecutionStatus(data.activeExecutionStatus))
+          !isCloudAgentActiveExecutionStatus(data.activeExecutionStatus)) ||
+        (data.sandboxAllocation !== undefined &&
+          !sandboxAllocationSchema.safeParse(data.sandboxAllocation).success) ||
+        (data.sandboxAllocationAuthorized !== undefined &&
+          typeof data.sandboxAllocationAuthorized !== 'boolean')
       ) {
         throw new Error(
           `Unexpected getSessionHealth response shape: ${JSON.stringify(data).slice(0, 500)}`
@@ -477,6 +488,12 @@ export function createCloudAgentNextFetchClient(
       if (data.activeExecutionId !== undefined) health.activeExecutionId = data.activeExecutionId;
       if (data.activeExecutionStatus !== undefined) {
         health.activeExecutionStatus = data.activeExecutionStatus;
+      }
+      if (data.sandboxAllocation !== undefined) {
+        health.sandboxAllocation = sandboxAllocationSchema.parse(data.sandboxAllocation);
+      }
+      if (data.sandboxAllocationAuthorized !== undefined) {
+        health.sandboxAllocationAuthorized = data.sandboxAllocationAuthorized;
       }
       return health;
     },

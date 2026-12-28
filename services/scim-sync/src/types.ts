@@ -38,7 +38,7 @@ export type PollResult = {
   eventCount: number;
   /** Events whose every call applied, and whose cursor was committed. */
   eventsApplied: number;
-  /** Events stepped over: a terminal outcome, or a conflict out of budget. */
+  /** Events stepped over: a terminal outcome, a conflict out of budget, or persistent unavailable failures. */
   eventsParked: number;
   /** ID of the last event seen, applied or not. */
   lastEventId: string | null;

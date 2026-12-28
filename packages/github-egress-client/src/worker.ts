@@ -1,5 +1,6 @@
 import {
-  createWorkerServiceTokens,
+  workerServiceTokensFor,
+  type BrokerProofOptions,
   type MintBinding,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
@@ -25,17 +26,19 @@ export type GitHubEgressWorkerExecutionContext = { waitUntil(promise: Promise<un
 export type GitHubEgressWorkerOptions = {
   /** Keeps an STS renewal alive after the request ends. */
   ctx?: GitHubEgressWorkerExecutionContext;
-  /** Mints the STS service token; defaults to the `STS` binding. Tests pass a fake. */
-  serviceTokens?: ServiceTokens;
   /** The network transport under the client; tests pass a fake. */
   transport?: GitHubEgressTransport;
-};
+} & (
+  | { brokerProof: BrokerProofOptions | (() => BrokerProofOptions); serviceTokens?: never }
+  /** Mints the STS service token in place of the `STS` binding. Tests pass a fake. */
+  | { serviceTokens: ServiceTokens; brokerProof?: never }
+);
 
-/**
- * One STS service-token client per binding, shared by every request in the isolate. The client
- * holds the token cache; nothing request-local is stored here.
- */
-const serviceTokensByBinding = new WeakMap<MintBinding, ServiceTokens>();
+function resolveBrokerProof(
+  brokerProof: BrokerProofOptions | (() => BrokerProofOptions)
+): BrokerProofOptions {
+  return typeof brokerProof === 'function' ? brokerProof() : brokerProof;
+}
 
 function canMint(binding: Partial<MintBinding> | undefined): binding is MintBinding {
   return typeof binding?.mintTokens === 'function';
@@ -47,11 +50,9 @@ function serviceTokensFor(
 ): ServiceTokens {
   if (options.serviceTokens !== undefined) return options.serviceTokens;
   if (!canMint(env.STS)) throw new Error('The STS service binding is missing');
-  const existing = serviceTokensByBinding.get(env.STS);
-  if (existing !== undefined) return existing;
-  const created = createWorkerServiceTokens(env.STS);
-  serviceTokensByBinding.set(env.STS, created);
-  return created;
+  return workerServiceTokensFor(env.STS, {
+    brokerProof: resolveBrokerProof(options.brokerProof),
+  });
 }
 
 /**
@@ -64,7 +65,7 @@ export function createWorkerGitHubEgressFetch(
   env: GitHubEgressWorkerBindings,
   caller: string,
   organizationId: string,
-  options: GitHubEgressWorkerOptions = {}
+  options: GitHubEgressWorkerOptions
 ): GitHubEgressFetch {
   const ctx = options.ctx;
   if (options.serviceTokens === undefined && !canMint(env.STS)) {

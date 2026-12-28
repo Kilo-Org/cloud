@@ -20,7 +20,7 @@
   "internal": {
     "lowBalance": {
       "title": "Alèt balans ba",
-      "body": "{{organizationName}} balans tonbe anba ${{minimumBalanceUsd}}"
+      "body": "Balans {{organizationName}} tonbe anba ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
       "title": "Alèt depans",

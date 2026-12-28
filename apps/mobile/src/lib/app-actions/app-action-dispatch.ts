@@ -9,6 +9,7 @@
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 
 import { i18n } from '@/i18n';
+import { isAppUnlocked, whenAppUnlocked } from '@/lib/app-lock-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
@@ -22,6 +23,9 @@ import { preflightStartAgent } from './start-agent-preflight';
 
 /** The `StartAgent` request without its discriminant: what `start-agent.ts` takes. */
 type StartAgentInput = Omit<Extract<AppActionRequest, { action: 'StartAgent' }>, 'action'>;
+
+/** How long a `StartAgent` request waits for the person to unlock the app. */
+const START_UNLOCK_TIMEOUT_MS = 30_000;
 
 /**
  * The headless create, the native bridge, Sentry, and the confirmation surface
@@ -172,6 +176,9 @@ async function runStartAgent(
   request: Extract<AppActionRequest, { action: 'StartAgent' }>,
   deps: AppActionDispatcherDeps
 ): Promise<AppActionResult> {
+  if (!(await whenAppUnlocked(START_UNLOCK_TIMEOUT_MS))) {
+    return startCancelledResult();
+  }
   const input: StartAgentInput = {
     prompt: request.prompt,
     ...(request.repository === undefined ? {} : { repository: request.repository }),
@@ -215,7 +222,7 @@ async function runStartAgent(
       message: i18n.t('agentChat.session.serviceUnavailable'),
     };
   }
-  if (!confirmed) {
+  if (!confirmed || !isAppUnlocked()) {
     return startCancelledResult();
   }
   try {

@@ -1,6 +1,7 @@
 import type { CloudAgentChildSessionLineage } from '@kilocode/session-ingest-contracts';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { isKilocodeRow } from './event-queries.js';
 import { events } from './sqlite-schema.js';
 import { childSessionLineage } from '../../sandbox-session/control-plane-ingest.js';
 
@@ -27,7 +28,9 @@ export function readWorktreeChildSessions(input: {
     .where(
       and(
         eq(events.session_id, input.sessionId),
-        eq(events.stream_event_type, 'kilocode'),
+        isKilocodeRow,
+        gte(events.entity_id, 'session/'),
+        lt(events.entity_id, 'session0'),
         inArray(sql<string>`json_extract(${events.payload}, '$.type')`, [
           'session.created',
           'session.updated',

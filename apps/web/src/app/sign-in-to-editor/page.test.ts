@@ -81,7 +81,7 @@ describe('RedirectPage', () => {
     );
   });
 
-  it('shows keyless web instructions and mints no credential', async () => {
+  it('shows keyless web instructions to a signed-out reader without touching the session', async () => {
     mockGetExtensionUrl.mockReturnValue({
       extensionUrl: 'https://app.kilo.ai',
       ideName: 'Web',
@@ -89,7 +89,7 @@ describe('RedirectPage', () => {
       logoSrc: undefined,
       editor: { source: 'web', scheme: 'web' },
     });
-    mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: true });
+    mockGetUserForCredentialIssuance.mockRejectedValue(new Error('NEXT_REDIRECT'));
     const { default: RedirectPage } = await import('./page');
 
     const page = await RedirectPage({ searchParams: Promise.resolve({}) });
@@ -97,6 +97,27 @@ describe('RedirectPage', () => {
     expect(findElementProps(page, mockManualSetupSteps)).not.toBeNull();
     expect(findElementProps(page, mockManualSetupSteps)?.kiloToken).toBeUndefined();
     expect(findElementProps(page, mockOpenIdeAutomatically)).toBeNull();
+    // The static instructions render before the session gate.
+    expect(mockGetUserForCredentialIssuance).not.toHaveBeenCalled();
+  });
+
+  it('shows JetBrains instructions to a signed-out reader without touching the session', async () => {
+    mockGetExtensionUrl.mockReturnValue({
+      extensionUrl: 'https://www.jetbrains.com/idea/',
+      ideName: 'IntelliJ IDEA',
+      urlScheme: 'jetbrains',
+      logoSrc: '/idea.svg',
+      editor: { source: 'jetbrains', scheme: 'jetbrains' },
+    });
+    mockGetUserForCredentialIssuance.mockRejectedValue(new Error('NEXT_REDIRECT'));
+    const { default: RedirectPage } = await import('./page');
+
+    const page = await RedirectPage({ searchParams: Promise.resolve({}) });
+
+    expect(findElementProps(page, mockManualSetupSteps)).toMatchObject({
+      ideDescription: 'IntelliJ IDEA',
+    });
+    expect(mockGetUserForCredentialIssuance).not.toHaveBeenCalled();
   });
 
   it('preserves editor selection props for native IDEs', async () => {

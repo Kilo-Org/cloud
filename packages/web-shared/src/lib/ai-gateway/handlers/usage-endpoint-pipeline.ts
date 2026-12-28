@@ -1,26 +1,32 @@
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import { primeBouncerDecide, type DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
 import type {
+  JustTheCostsUsageStats,
   MicrodollarUsageContext,
   MicrodollarUsageStats,
-  PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type { ReadResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
+import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import type {
   OrganizationPlan,
   OrganizationSettings,
@@ -36,12 +42,14 @@ import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/up
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { modelDoesNotExistResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
-  extractHeaderAndLimitLength,
-  makeErrorReadable,
-  modelDoesNotExistResponse,
   credentialUnreadableResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+  byokKiloCreditsFallbackRefusedResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import {
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
@@ -51,9 +59,9 @@ import {
   paidUsageRejection,
   readGatewayBalance,
   resolveGatewayCaller,
-  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import {
+  getOrganizationGatewaySettings,
   getRouteInferenceRegion,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
@@ -73,12 +81,15 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   responseUsageContext,
+  rewriteBilledResponse_UsageEndpoint,
   rewriteModelResponse_UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 
-type RequestProviderPrivacy = Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr'>;
+type RequestProviderPrivacy = Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr' | 'ignore'>;
 
 export type ParsedUsageRequest<Body> = {
   kind: 'parsed';
@@ -87,7 +98,6 @@ export type ParsedUsageRequest<Body> = {
   model: string;
   /** The request's validated provider preferences. */
   requestProvider: RequestProviderPrivacy | undefined;
-  promptInfo: PromptInfo;
 };
 
 type UsageEndpointUpstreamBodyInput<Body> = {
@@ -98,8 +108,8 @@ type UsageEndpointUpstreamBodyInput<Body> = {
   userByok: BYOKResult[] | null;
   safetyIdentifier: string;
   requestProvider: RequestProviderPrivacy | undefined;
-  /** The organization's provider preferences, merged with the request's privacy. */
-  organizationProvider: OpenRouterProviderConfig | undefined;
+  /** Provider overrides after organization restrictions and the selected gateway's policy. */
+  providerOverrides: OpenRouterProviderConfig | undefined;
   organizationSettings: OrganizationSettings | undefined;
   /** The region to pin the route's inference to: set only for Kilo's Vercel AI Gateway route. */
   dataRegion: OrganizationDataRegion | null;
@@ -108,6 +118,8 @@ type UsageEndpointUpstreamBodyInput<Body> = {
 type UsageEndpointUpstreamResponse = {
   response: Response;
   usageContext: MicrodollarUsageContext;
+  /** The `microdollar_usage.id` the request records, which the response reports as its id. */
+  usageId: string;
   requestSpan: Span;
   provider: Provider;
   userByok: BYOKResult[] | null;
@@ -144,9 +156,18 @@ export type UsageEndpoint<Body> = {
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
+    /** The owner's `resolveByokKiloCreditsFallback` setting. */
+    kiloCreditsFallback: boolean;
   }): Promise<
-    { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
+    | { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }
+    | ByokKeysUnreadable
+    | NonChatKiloCreditsFallbackRefused
   >;
+  /**
+   * Whether bouncer decides may start before organization policy and upstream body preparation.
+   * Only set when {@link buildUpstreamBody} cannot reject.
+   */
+  startBouncerBeforeBody?: boolean;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
   buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<
@@ -173,6 +194,7 @@ export async function handleUsageEndpointRequest<Body>(
   const requestStartedAt = performance.now();
   const requestStartedAtMs = Date.now();
 
+  primeBouncerDecide();
   const ipAddress = rawClientIp(request);
   // Like chat, cap the account before reading the body or resolving the account.
   const gatewayBearer = await resolveGatewayBearer(request.headers);
@@ -236,25 +258,28 @@ export async function handleUsageEndpointRequest<Body>(
 
   const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt });
 
-  let organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined;
-  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
-  const principalKiloUserId =
-    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
-  const organizationDecision = () =>
-    (organizationDecisionPromise ??=
-      caller.kind === 'signed-in' && organizationId
-        ? organizationBot
-          ? resolveOrganizationDefaultModelDecision({
-              organizationId,
-              modelId: requestedModelLowerCased,
-            })
-          : resolveOrganizationMemberModelDecision({
-              organizationId,
-              kiloUserId: user.id,
-              modelId: requestedModelLowerCased,
-              fromDb: readDb,
-            }).then(({ decision }) => decision)
-        : Promise.resolve(undefined));
+  const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
+  const organizationBot = isOrganizationBot(botId);
+  const principalKiloUserId = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
+  // Start the organization model-policy read alongside the balance read instead of waiting for it
+  // to finish first. Keep a handled branch so an early rejection return cannot surface a later
+  // policy failure as an unhandled rejection.
+  const organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined =
+    caller.kind === 'signed-in' && organizationId
+      ? organizationBot
+        ? resolveOrganizationDefaultModelDecision({
+            organizationId,
+            modelId: requestedModelLowerCased,
+          })
+        : resolveOrganizationMemberModelDecision({
+            organizationId,
+            kiloUserId: user.id,
+            modelId: requestedModelLowerCased,
+            fromDb: readDb,
+          }).then(({ decision }) => decision)
+      : undefined;
+  organizationDecisionPromise?.catch(() => {});
+  const organizationDecision = () => organizationDecisionPromise ?? Promise.resolve(undefined);
 
   // Anonymous callers can only use free models, so they have no balance or organization to check.
   const account =
@@ -263,8 +288,8 @@ export async function handleUsageEndpointRequest<Body>(
           organizationBot: isOrganizationBot(caller.botId),
         })
       : undefined;
-  const gatewaySettings = await resolveOrganizationGatewaySettings({
-    organizationId,
+  const gatewaySettings = getOrganizationGatewaySettings({
+    id: organizationId,
     plan: account?.plan,
     settings: account?.settings,
   });
@@ -275,8 +300,19 @@ export async function handleUsageEndpointRequest<Body>(
     organizationId,
     organizationDecision,
     gatewaySettings,
+    kiloCreditsFallback:
+      caller.kind === 'signed-in' &&
+      resolveByokKiloCreditsFallback(
+        organizationId
+          ? { kind: 'organization', settings: account?.settings }
+          : { kind: 'user', user: caller.user }
+      ),
   });
-  if ('kind' in resolved) return credentialUnreadableResponse('byok');
+  if ('kind' in resolved) {
+    return resolved.kind === 'unreadable'
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
+      : byokKiloCreditsFallbackRefusedResponse(resolved.reasons, organizationId);
+  }
   const { provider, userByok, isFree } = resolved;
 
   const bouncerIp = bareIpLiteral(ipAddress);
@@ -292,13 +328,16 @@ export async function handleUsageEndpointRequest<Body>(
         })
       : anonymousBouncerRequest({ ip: bouncerIp, ja4Digest });
 
+  // The one usage row of this request: a request that never reaches accounting returns before
+  // `accountAndRespond`, and the accounting writes a single row for its context.
+  const usageId = createUsageId();
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
+    usageId,
     api_kind: endpoint.apiKind,
     provider: provider.type,
     requested_model: requestedModelLowerCased,
     is_free: isFree,
-    promptInfo: parsed.promptInfo,
     isStreaming: false,
     user_byok: !!userByok,
     has_tools: false,
@@ -322,6 +361,18 @@ export async function handleUsageEndpointRequest<Body>(
   let accountPayer: BalancePayer | undefined;
   let dataRegion: OrganizationDataRegion | null = null;
 
+  // The one decide for this request, awaited just before the upstream call within its 500 ms
+  // budget. Only an enforced verdict rejects; every other outcome sends the request.
+  let bouncerVerdictPromise: Promise<DecideResponse | null> | undefined;
+  const getBouncerVerdict = () =>
+    (bouncerVerdictPromise ??=
+      bouncer.kind === 'signed-in'
+        ? bouncer.decide({
+            tier: bouncerDecideTier(organizationId, accountPlan, accountBalance),
+            payer: accountPayer,
+          })
+        : bouncer.decide());
+
   if (caller.kind === 'signed-in' && account) {
     const { balance, settings, plan, payer } = account;
     accountBalance = balance;
@@ -343,6 +394,10 @@ export async function handleUsageEndpointRequest<Body>(
     });
     if (creditsBlocked) return await creditsBlocked();
 
+    // Endpoints whose body preparation cannot reject can overlap the bouncer decision with the
+    // organization policy lookup, training-policy lookup, and body preparation.
+    if (endpoint.startBouncerBeforeBody) void getBouncerVerdict().catch(() => {});
+
     const preferences = organizationProviderPreferences({
       decision: await organizationDecision(),
       settings,
@@ -352,8 +407,7 @@ export async function handleUsageEndpointRequest<Body>(
     organizationProvider = preferences.provider;
   }
 
-  // The usage row reports the payer the balance check resolved: the root organization for an
-  // organization member.
+  // Bouncer uses the root payer; the usage row keeps the requesting organization.
   usageContext.bouncer = await (bouncer.kind === 'signed-in'
     ? bouncer.usage(bouncerUsageFields, accountPayer)
     : bouncer.usage(bouncerUsageFields));
@@ -377,33 +431,29 @@ export async function handleUsageEndpointRequest<Body>(
     // Always set the hashed identifier for upstream abuse attribution / safety scoping.
     safetyIdentifier: generateProviderSpecificHash(principalKiloUserId, provider),
     requestProvider: parsed.requestProvider,
-    organizationProvider,
+    providerOverrides: await withOpenRouterTrainingPolicy(
+      provider.type,
+      requestedModelLowerCased,
+      organizationProvider,
+      parsed.requestProvider
+    ),
     organizationSettings,
     dataRegion,
   });
   if ('rejection' in upstreamBody) return upstreamBody.rejection;
   usageContext.inference_region = upstreamBody.inferenceRegion ?? null;
 
-  // The one decide for this request, awaited just before the upstream call within its 500 ms
-  // budget. Only an enforced verdict rejects; every other outcome sends the request.
-  const bouncerVerdictPromise =
-    bouncer.kind === 'signed-in'
-      ? bouncer.decide({
-          tier: bouncerDecideTier(organizationId, accountPlan, accountBalance),
-          payer: accountPayer,
-        })
-      : bouncer.decide();
-
   const requestSpan = startInactiveSpan({
     name: `${endpoint.spanPrefix}-request-start`,
     op: 'http.client',
   });
 
-  const bouncerVerdict = await bouncerVerdictPromise;
+  const bouncerVerdict = await getBouncerVerdict();
   const bouncerRejection = bouncer.apply(bouncerVerdict, usageContext.bouncer);
   if (bouncerRejection) return bouncerRejection;
 
   const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
+  const traceContext = parseTraceContext(request.headers);
   const upstream = await fetchUpstream({
     provider,
     path: endpoint.path,
@@ -411,6 +461,7 @@ export async function handleUsageEndpointRequest<Body>(
     body: upstreamBody.body,
     signal: request.signal,
     vercelRequestId,
+    ...(traceContext ? { traceContext } : {}),
     durationBudgetMs: endpoint.durationBudgetMs,
   });
 
@@ -457,6 +508,7 @@ export async function handleUsageEndpointRequest<Body>(
   return await endpoint.accountAndRespond({
     response,
     usageContext,
+    usageId,
     requestSpan,
     provider,
     userByok,
@@ -467,45 +519,111 @@ export async function handleUsageEndpointRequest<Body>(
   });
 }
 
+type UsageAccountingStats = {
+  statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider' | 'messageId'> | null>;
+};
+
+type UsageEndpointAccounting =
+  | {
+      /** Accounts a clone so the original response remains readable. */
+      mode: 'clone';
+      countAndStoreUsage: (
+        response: Response,
+        usageContext: MicrodollarUsageContext,
+        requestSpan: Span,
+        provider: Provider
+      ) => UsageAccountingStats;
+    }
+  | {
+      /** Accounts the response body in place, for responses whose body is also the rewritten one. */
+      mode: 'single-read';
+      countAndStoreUsage: (
+        response: Response,
+        usageContext: MicrodollarUsageContext,
+        requestSpan: Span,
+        provider: Provider
+      ) => UsageAccountingStats & {
+        bodyPromise: Promise<ReadResponseBody | null>;
+        pricedStatsPromise: Promise<Pick<JustTheCostsUsageStats, 'cost_mUsd'> | null>;
+      };
+    };
+
 /**
- * Starts usage accounting on a clone of the response, then answers with a readable upstream
- * error or the rewritten response.
+ * Starts usage accounting on the response, then answers with a readable upstream error or the
+ * rewritten response. Clone mode keeps the original body available for the ordinary rewrite;
+ * single-read mode hands the accounting body to the billed response rewrite.
  */
 export async function accountAndRewriteUsageResponse(
   upstream: UsageEndpointUpstreamResponse,
-  countAndStoreUsage: (
-    response: Response,
-    usageContext: MicrodollarUsageContext,
-    requestSpan: Span,
-    provider: Provider
-  ) => { statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null> }
+  accounting: UsageEndpointAccounting
 ): Promise<NextResponseType<unknown>> {
   const { response, usageContext, provider, userByok } = upstream;
-  // Reading the body is side-effectful, so accounting reads a clone.
-  const accounting = countAndStoreUsage(
-    response.clone(),
-    usageContext,
-    upstream.requestSpan,
-    provider
+  // Reading the body is side-effectful, so clone mode accounting reads a clone, and a
+  // single-read error response is cloned before accounting so makeErrorReadable can read it.
+  const errorResponse =
+    accounting.mode === 'single-read'
+      ? response.status >= 400
+        ? response.clone()
+        : null
+      : response;
+  const accounted =
+    accounting.mode === 'clone'
+      ? {
+          mode: 'clone' as const,
+          statsPromise: accounting.countAndStoreUsage(
+            response.clone(),
+            usageContext,
+            upstream.requestSpan,
+            provider
+          ).statsPromise,
+        }
+      : {
+          mode: 'single-read' as const,
+          ...accounting.countAndStoreUsage(response, usageContext, upstream.requestSpan, provider),
+        };
+  const responseIds = archivedResponseIds(
+    upstream.usageId,
+    upstream.vercelRequestId,
+    accounted.statsPromise.then(stats => stats?.messageId)
   );
   emitApiMetricsForResponse(
     upstream.metricsParams,
-    accounting.statsPromise,
+    accounted.statsPromise,
     upstream.requestStartedAt
   );
 
-  const readableError = await makeErrorReadable({
-    provider: provider.type,
-    requestedModel: upstream.requestedModelLowerCased,
-    request: null,
-    response,
-    userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
-  });
-  if (readableError) return readableError;
+  if (errorResponse) {
+    const readableError = await makeErrorReadable({
+      provider: provider.type,
+      requestedModel: upstream.requestedModelLowerCased,
+      request: null,
+      response: errorResponse,
+      userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+      responseIds,
+    });
+    if (readableError) {
+      // The replacement can come from a bounded prefix, so release the rest of this copy. Do not
+      // wait: cancelling a teed branch stays pending until accounting finishes with its own.
+      void errorResponse.body?.cancel().catch(() => undefined);
+      return readableError;
+    }
+  }
+
+  if (accounted.mode === 'single-read') {
+    return await rewriteBilledResponse_UsageEndpoint({
+      response,
+      body: accounted.bodyPromise,
+      billed: accounted.pricedStatsPromise,
+      usageContext: responseUsageContext(usageContext),
+      responseIds,
+      vercelRequestId: upstream.vercelRequestId,
+    });
+  }
 
   return await rewriteModelResponse_UsageEndpoint({
     response,
     usageContext: responseUsageContext(usageContext),
+    responseIds,
     vercelRequestId: upstream.vercelRequestId,
   });
 }

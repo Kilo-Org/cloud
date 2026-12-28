@@ -40,6 +40,18 @@ describe('GET /api/device-auth/codes/[code] (legacy poll)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: false } as never);
+  });
+
+  test('answers 429 to a limited poll without looking up the code', async () => {
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: true } as never);
+
+    const response = await GET(new NextRequest('http://localhost:3000'), {
+      params: Promise.resolve({ code: pollSecret }),
+    });
+
+    expect(response.status).toBe(429);
+    expect(mockPoll).not.toHaveBeenCalled();
   });
 
   test('returns 202 for pending', async () => {

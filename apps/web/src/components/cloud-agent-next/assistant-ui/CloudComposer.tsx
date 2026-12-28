@@ -8,7 +8,7 @@ import {
   type SubmittedDraft,
 } from './composer-bridge';
 import type { KeyboardEvent } from 'react';
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react';
 import { toast } from 'sonner';
 import { Button as UIButton } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverAnchor } from '@/components/ui/popover';
@@ -101,30 +101,19 @@ type CloudComposerProps = {
   /** Why sending waits while typing is open, such as a chat that still loads; shown on the send button. */
   sendUnavailableReason?: string;
   slashCommands?: SlashCommand[];
-  /** Options passed to the Cloud Agent attachment uploader. */
   attachmentUploadOptions: UseCloudAgentAttachmentUploadOptions;
-  /** Whether this composer can submit file attachments through its active transport. */
   attachmentsEnabled?: boolean;
-  /** Current mode for the toolbar */
   mode?: AgentMode;
-  /** Current model for the toolbar */
   model?: string;
-  /** Available model options for the toolbar */
   modelOptions?: ModelOption[];
   /** Optional model option pinned above regular gateway models. */
   pinnedModelOption?: ModelOption;
-  /** Whether models are loading */
   isLoadingModels?: boolean;
   onModelPickerIntent?: () => void;
-  /** Callback when mode changes */
   onModeChange?: (mode: AgentMode) => void;
-  /** Callback when model changes */
   onModelChange?: (model: string) => void;
-  /** Current variant for the toolbar */
   variant?: string;
-  /** Callback when variant changes */
   onVariantChange?: (variant: string) => void;
-  /** Available variant keys for the current model */
   availableVariants?: string[];
   /** Whether to show the toolbar (hide when no active session) */
   showToolbar?: boolean;
@@ -155,7 +144,6 @@ type CloudComposerProps = {
    * selected chat, so completion is scoped to this key.
    */
   conversationKey?: string;
-  /** Enables favorite stars in the model picker. */
   favorites?: boolean;
 };
 
@@ -218,6 +206,7 @@ export function CloudComposer({
   const textareaRef = inputRef ?? internalTextareaRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const commandListRef = useRef<HTMLDivElement>(null);
+  const commandListId = useId();
 
   const writeInputValue = useCallback(
     (nextValue: string) => {
@@ -625,6 +614,9 @@ export function CloudComposer({
     listRef: commandListRef,
   });
 
+  const activeCommand = showAutocomplete ? filteredCommands[selectedIndex] : undefined;
+  const activeCommandId = activeCommand ? `${commandListId}-option-${selectedIndex}` : undefined;
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
 
@@ -785,7 +777,8 @@ export function CloudComposer({
                 role="combobox"
                 aria-expanded={showAutocomplete}
                 aria-autocomplete="list"
-                aria-controls="slash-command-list"
+                aria-controls={showAutocomplete ? commandListId : undefined}
+                aria-activedescendant={activeCommandId}
               />
             </ComposerPrimitive.Input>
           </PopoverAnchor>
@@ -799,7 +792,7 @@ export function CloudComposer({
             <Command shouldFilter={false} value={filteredCommands[selectedIndex]?.trigger ?? ''}>
               <CommandList
                 ref={commandListRef}
-                id="slash-command-list"
+                id={commandListId}
                 role="listbox"
                 className="max-h-64 overflow-auto"
               >
@@ -807,7 +800,9 @@ export function CloudComposer({
                 {filteredCommands.map((cmd, index) => (
                   <CommandItem
                     key={cmd.trigger}
+                    id={`${commandListId}-option-${index}`}
                     value={cmd.trigger}
+                    aria-selected={index === selectedIndex}
                     onSelect={() => handleSelectCommand(cmd)}
                     className="flex cursor-pointer flex-col items-start gap-1 px-3 py-2"
                     onMouseEnter={() => setSelectedIndex(index)}

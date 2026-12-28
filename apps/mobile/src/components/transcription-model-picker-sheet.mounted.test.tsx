@@ -290,6 +290,18 @@ describe('TranscriptionModelPickerSheet', () => {
     renderer.unmount();
   });
 
+  it('marks the first catalogue model when no model is stored', async () => {
+    setHookState({ models: MODELS, isLoading: false, isError: false, error: null });
+    const renderer = await mountSheet();
+
+    const rows = findByType(renderer.root, 'ChoiceRow');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.props).toMatchObject({ label: 'Whisper Large v3', selected: true });
+    expect(rows[1]?.props).toMatchObject({ label: 'GPT-4o Mini Transcribe', selected: false });
+
+    renderer.unmount();
+  });
+
   it('renders rows with model name and id caption, marking the stored model', async () => {
     writeGatewayTranscriptionModel({ id: 'kilo/whisper-large-v3', name: 'Whisper Large v3' });
     setHookState({ models: MODELS, isLoading: false, isError: false, error: null });

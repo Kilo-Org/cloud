@@ -7,7 +7,8 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { consumeGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { exchangeAndStoreGitHubUserAuthorization } from '@/lib/integrations/platforms/github/user-authorization';
 import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
-import { oauthStateHash, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
+import { safeCallbackContext, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
+import { signedOrganizationScopeMismatchResponse } from '@/lib/integrations/oauth/common';
 
 function redirectWithStatus(key: 'success' | 'error', value: string): NextResponse {
   const target = new URL('/integrations/github', APP_URL);
@@ -16,25 +17,19 @@ function redirectWithStatus(key: 'success' | 'error', value: string): NextRespon
   return NextResponse.redirect(target);
 }
 
-function safeCallbackContext(searchParams: URLSearchParams) {
-  const state = searchParams.get('state');
-  return {
-    hasCode: Boolean(searchParams.get('code')),
-    hasState: Boolean(state),
-    stateHash: oauthStateHash(state),
-    hasProviderError: Boolean(searchParams.get('error')),
-  };
-}
-
 type CallbackStage = 'authenticate_user' | 'consume_state' | 'exchange_and_store_authorization';
 
 export async function GET(request: NextRequest) {
   let stage: CallbackStage = 'authenticate_user';
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const auth = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse } = auth;
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, undefined);
+    if (scopeMismatch) return scopeMismatch;
 
     const searchParams = request.nextUrl.searchParams;
     if (searchParams.get('error')) {

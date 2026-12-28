@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { ProfileDetailPane } from '@/components/cloud-agent/profile-editor/ProfileDetailPane';
-import type { ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
+import type { ProfileMetadataWithOwner } from '@/hooks/useCloudAgentProfiles';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 import type { CloudAgentSettingsDialog as CloudAgentSettingsDialogComponent } from './CloudAgentSettingsDialog';
 
@@ -15,28 +15,22 @@ jest.mock('@/hooks/useAwsComputeAccess', () => ({
 jest.mock('./AwsComputeSettings', () => ({
   AwsComputeSettings: () => createElement('div', { 'data-section': 'aws-compute' }),
 }));
-const mockUseVercelComputeEnrollment = jest.fn();
-const mockUseVercelComputeStatus = jest.fn();
 const mockCombinedProfiles = jest.fn<
   () => {
-    data: { orgProfiles: ProfileSummaryWithOwner[]; personalProfiles: ProfileSummaryWithOwner[] };
+    data: {
+      orgProfiles: ProfileMetadataWithOwner[];
+      personalProfiles: ProfileMetadataWithOwner[];
+    };
   }
 >();
 const mockCreateProfile = jest.fn<() => Promise<{ id: string }>>();
 const mockDeleteProfile = jest.fn<() => Promise<void>>();
 
-jest.mock('@/hooks/useVercelComputeStatus', () => ({
-  useVercelComputeStatus: (options: unknown) => mockUseVercelComputeStatus(options),
-}));
-
-jest.mock('@/hooks/useVercelComputeEnrollment', () => ({
-  useVercelComputeEnrollment: (options: unknown) => mockUseVercelComputeEnrollment(options),
-}));
-
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useCloudAgentSettings: () => mockUseCloudAgentSettings(),
   useSetBuiltinAgentsMutation: () => ({ isPending: false, mutate: jest.fn() }),
   useSetModelContextLimitsMutation: () => ({ isPending: false, mutate: jest.fn() }),
+  useSetAutoGitMutation: () => ({ isPending: false, mutate: jest.fn() }),
 }));
 
 jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }));
@@ -81,6 +75,8 @@ jest.mock('@kilocode/cloud-agent-profile', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfileMetadata: () => mockCombinedProfiles(),
+  useProfileMetadata: () => ({ data: [] }),
   useCombinedProfiles: () => mockCombinedProfiles(),
   useProfiles: () => ({ data: [] }),
   useCombinedProfileMutations: () => ({
@@ -103,13 +99,11 @@ jest.mock('./RepositoryOverridesSection', () => ({
   RepositoryOverridesSection: () => createElement('div', null, 'Repository overrides'),
 }));
 
-jest.mock('./EnvironmentsSection', () => ({ EnvironmentsSection: () => null }));
+jest.mock('./EnvironmentsSection', () => ({
+  EnvironmentsSection: () => createElement('div', { 'data-section': 'environments' }),
+}));
 jest.mock('./WebSearchSection', () => ({
   WebSearchSection: () => createElement('div', null, 'Web search'),
-}));
-
-jest.mock('./VercelComputeSettings', () => ({
-  VercelComputeSettings: () => createElement('div', { 'data-section': 'vercel-compute' }),
 }));
 
 jest.mock('@/components/ui/dialog', () => {
@@ -218,7 +212,12 @@ const { CloudAgentSettingsDialog } = require('./CloudAgentSettingsDialog') as {
 };
 
 function settings(canManage: boolean): CloudAgentSettingsData {
-  return { canManage, builtinAgents: {}, modelContextLimits: {} } as CloudAgentSettingsData;
+  return {
+    canManage,
+    builtinAgents: {},
+    modelContextLimits: {},
+    autoGit: { autoCommit: true, autoBranch: true },
+  } as CloudAgentSettingsData;
 }
 
 function queryResult(result: { data?: CloudAgentSettingsData; isError?: boolean }) {
@@ -277,13 +276,6 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       .mockReturnValue({ data: { orgProfiles: [], personalProfiles: [] } });
     mockCreateProfile.mockReset().mockResolvedValue({ id: 'created-profile' });
     mockDeleteProfile.mockReset().mockResolvedValue(undefined);
-    mockUseVercelComputeEnrollment.mockReset();
-    mockUseVercelComputeEnrollment.mockReturnValue({
-      isSuccess: true,
-      data: { enrolled: false },
-    });
-    mockUseVercelComputeStatus.mockReset();
-    mockUseVercelComputeStatus.mockReturnValue({ isSuccess: true, data: null });
     const container = domDocument.getElementById('root');
     if (!container) throw new Error('Missing settings dialog test root');
     act(() => {
@@ -401,7 +393,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
   );
 
   it('does not reselect a deleted initial profile after switching tabs', async () => {
-    const profile: ProfileSummaryWithOwner = {
+    const profile: ProfileMetadataWithOwner = {
       id: 'initial-profile',
       name: 'Shared profile',
       ownerType: 'organization',
@@ -409,13 +401,6 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       isDefault: false,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
-      varCount: 0,
-      commandCount: 0,
-      mcpServerCount: 0,
-      skillCount: 0,
-      agentCount: 0,
-      kiloCommandCount: 0,
-      instructionCount: 0,
     };
     const remaining = { ...profile, id: 'remaining-profile', name: 'Remaining profile' };
     mockCombinedProfiles.mockReturnValue({
@@ -436,47 +421,20 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
     expect(activePanel().querySelector('[data-profile="remaining-profile"]')).not.toBeNull();
   });
 
-  it.each([undefined, 'org-1'])(
-    'shows compute for an AWS-only manager in %s scope',
-    organizationId => {
-      mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-      mockUseAwsComputeAccess.mockReturnValue(true);
-      renderDialog(organizationId, 'compute');
-      expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
-      expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
-        'Compute'
-      );
-      expect(mockUseAwsComputeAccess).toHaveBeenCalledWith({ organizationId, enabled: true });
-    }
-  );
-
-  it.each([undefined, 'org-1'])(
-    'shows compute for an enrolled manager in %s scope',
-    organizationId => {
-      mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-      mockUseVercelComputeEnrollment.mockReturnValue({
-        isSuccess: true,
-        data: { enrolled: true },
-      });
-      renderDialog(organizationId, 'compute');
-
-      expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
-      expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
-        'Compute'
-      );
-      expect(mockUseVercelComputeEnrollment).toHaveBeenCalledWith({
-        organizationId,
-        enabled: true,
-      });
-    }
-  );
-
-  it.each([
-    ['not enrolled', { isSuccess: true, data: { enrolled: false } }],
-    ['loading', { isSuccess: false, data: undefined }],
-  ])('hides compute when enrollment is %s, including deep links', (_label, enrollment) => {
+  it.each([undefined, 'org-1'])('shows compute for an AWS manager in %s scope', organizationId => {
     mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-    mockUseVercelComputeEnrollment.mockReturnValue(enrollment);
+    mockUseAwsComputeAccess.mockReturnValue(true);
+    renderDialog(organizationId, 'compute');
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
+    expect(domDocument.querySelector('#compute-settings-heading')?.textContent).toBe('Compute');
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Compute'
+    );
+    expect(mockUseAwsComputeAccess).toHaveBeenCalledWith({ organizationId, enabled: true });
+  });
+
+  it('hides compute without AWS access, including deep links', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
     renderDialog('org-1', 'compute');
 
     expect(
@@ -484,120 +442,47 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
         tab => tab.textContent?.trim() === 'Compute'
       )
     ).toBe(false);
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
+    expect(domDocument.querySelector('#compute-settings-heading')).toBeNull();
     expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
-  });
-
-  it.each([undefined, 'org-1'])(
-    'keeps compute reachable for an unenrolled owner with credentials in %s scope',
-    organizationId => {
-      mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-      mockUseVercelComputeStatus.mockReturnValue({
-        isSuccess: true,
-        data: { id: 'credential-1' },
-      });
-      renderDialog(organizationId, 'compute');
-
-      expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
-      expect(mockUseVercelComputeStatus).toHaveBeenCalledWith({
-        organizationId,
-        enabled: true,
-      });
-    }
-  );
-
-  it.each([
-    ['enrollment', { isError: true, isSuccess: false, data: undefined }, { data: null }],
-    [
-      'cached enrollment',
-      { isError: true, isSuccess: false, data: { enrolled: true } },
-      { data: null },
-    ],
-    ['status', { isSuccess: true, data: { enrolled: false } }, { isError: true }],
-  ])('keeps compute reachable to retry a failed %s check', (_label, enrollment, status) => {
-    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-    mockUseVercelComputeEnrollment.mockReturnValue(enrollment);
-    mockUseVercelComputeStatus.mockReturnValue(status);
-    renderDialog('org-1', 'compute');
-
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
-    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
-      'Compute'
-    );
   });
 
   it.each([undefined, 'org-1'])(
     'does not check compute access or show compute without management permission in %s scope',
     organizationId => {
       mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(false) }));
-      mockUseVercelComputeEnrollment.mockReturnValue({
-        isSuccess: true,
-        data: { enrolled: true },
-      });
-      mockUseVercelComputeStatus.mockReturnValue({ data: { id: 'credential-1' }, isError: true });
       renderDialog(organizationId, 'compute');
 
-      expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
-      expect(mockUseVercelComputeEnrollment).toHaveBeenCalledWith({
-        organizationId,
-        enabled: false,
-      });
-      expect(mockUseVercelComputeStatus).toHaveBeenCalledWith({
-        organizationId,
-        enabled: false,
-      });
+      expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
       expect(mockUseAwsComputeAccess).toHaveBeenCalledWith({ organizationId, enabled: false });
       expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
     }
   );
 
-  it('hides compute after an unenrolled owner removes the credentials', () => {
-    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-    mockUseVercelComputeStatus.mockReturnValue({ data: { id: 'credential-1' } });
-    renderDialog('org-1', 'compute');
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
-
-    mockUseVercelComputeStatus.mockReturnValue({ isSuccess: true, data: null });
-    renderDialog('org-1', 'compute');
-
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
-    expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
-  });
-
   it('returns to general if compute access is removed while the tab is open', () => {
     mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-    mockUseVercelComputeEnrollment.mockReturnValue({
-      isSuccess: true,
-      data: { enrolled: true },
-    });
+    mockUseAwsComputeAccess.mockReturnValue(true);
     renderDialog('org-1', 'compute');
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
 
-    mockUseVercelComputeEnrollment.mockReturnValue({
-      isSuccess: true,
-      data: { enrolled: false },
-    });
+    mockUseAwsComputeAccess.mockReturnValue(false);
     renderDialog('org-1', 'compute');
 
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
     expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
   });
 
-  it('opens a compute deep link after enrollment is confirmed', () => {
+  it('opens a compute deep link after AWS access is confirmed', () => {
     mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
-    mockUseVercelComputeEnrollment.mockReturnValue({ isSuccess: false, data: undefined });
     renderDialog('org-1', 'compute');
 
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
     expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
 
-    mockUseVercelComputeEnrollment.mockReturnValue({
-      isSuccess: true,
-      data: { enrolled: true },
-    });
+    mockUseAwsComputeAccess.mockReturnValue(true);
     renderDialog('org-1', 'compute');
 
-    expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
     expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
       'Compute'
     );
@@ -631,6 +516,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       'Only you',
       'This browser',
       'This browser',
+      'Only you',
     ]);
     expect(domDocument.querySelector('#session-defaults-heading')).toBeNull();
 
@@ -736,6 +622,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       'Only you',
       'This browser',
       'This browser',
+      'Only you',
     ]);
     expect(section('personal-preferences-heading').textContent).toContain('Web search');
   });
@@ -770,6 +657,97 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
     act(() => toggle.click());
 
     expect(personalSwitch().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('updates the active section and mounts unvisited sections from external URL changes', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    const onSectionChange = jest.fn();
+    const render = (initialSection: 'general' | 'environments' | 'preferences') =>
+      act(() => {
+        root.render(
+          createElement(CloudAgentSettingsDialog, {
+            organizationId: undefined,
+            open: true,
+            onOpenChange: () => undefined,
+            initialSection,
+            onSectionChange,
+          })
+        );
+      });
+
+    render('general');
+    expect(domDocument.querySelector('[data-section="environments"]')).toBeNull();
+
+    render('environments');
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Environments'
+    );
+    expect(domDocument.querySelector('[data-section="environments"]')).not.toBeNull();
+
+    render('preferences');
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Preferences'
+    );
+
+    render('environments');
+    expect(domDocument.querySelector('[data-section="environments"]')).not.toBeNull();
+    expect(onSectionChange).not.toHaveBeenCalled();
+  });
+
+  it('preserves visited profile drafts when external URL changes switch sections', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    const render = (initialSection: 'profiles' | 'personal-profiles') =>
+      act(() => {
+        root.render(
+          createElement(CloudAgentSettingsDialog, {
+            organizationId: 'org-1',
+            open: true,
+            onOpenChange: () => undefined,
+            initialSection,
+          })
+        );
+      });
+
+    render('profiles');
+    const organizationPanel = activePanel();
+    act(() => panelButton('New profile').click());
+    fillProfileName('Shared draft');
+
+    render('personal-profiles');
+    expect(organizationPanel.hidden).toBe(true);
+    const personalPanel = activePanel();
+    act(() => panelButton('New profile').click());
+    fillProfileName('Personal draft');
+
+    render('profiles');
+    expect(personalPanel.hidden).toBe(true);
+    expect(profileName(activePanel()).value).toBe('Shared draft');
+
+    render('personal-profiles');
+    expect(profileName(activePanel()).value).toBe('Personal draft');
+  });
+
+  it('resolves personal-profiles to profiles outside organization scope', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    act(() => {
+      root.render(
+        createElement(CloudAgentSettingsDialog, {
+          organizationId: undefined,
+          open: true,
+          onOpenChange: () => undefined,
+          initialSection: 'personal-profiles',
+        })
+      );
+    });
+
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Profiles'
+    );
+    expect(
+      Array.from(domDocument.querySelectorAll('[role="tab"]')).some(
+        tab => tab.textContent?.trim() === 'Personal profiles'
+      )
+    ).toBe(false);
   });
 
   it('reports section changes so callers can sync the URL', () => {

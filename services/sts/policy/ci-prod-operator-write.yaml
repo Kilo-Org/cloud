@@ -12,9 +12,12 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production-operator-scripts-write
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/prod-operator-script.yml@refs/heads/main]
   events: [workflow_dispatch]
 secrets: []
+scopes:
+  - web:operator.write
 dynamic:
   - grant: db-migration-lease
     target: app-dml

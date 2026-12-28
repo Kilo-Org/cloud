@@ -1,8 +1,15 @@
 import * as z from 'zod';
 import { DECIDER_CASES, FRONTIER_CASES } from '../datasets/decider-cases';
-import type { OfflineSweep } from './schema';
+import { SWEEP_ERRORS } from './sweep-normalize';
 
-type SweepResult = OfflineSweep['pairs'][number]['results'][number];
+export {
+  SWEEP_ERRORS,
+  caseSplitForId,
+  isGradedSweepResult,
+  median,
+  summarizeSweep,
+  summarizeSweepResults,
+} from './sweep-normalize';
 
 export type SweepTokenUsage = {
   promptTokens: number | null;
@@ -175,14 +182,15 @@ export async function requestDirectSweepCompletion(input: {
     usage: { include: true },
   });
   const started = performance.now();
+  const failure = (error: string | null): DirectSweepCompletion => ({
+    output: null,
+    costUsd: null,
+    ttftMs: null,
+    latencyMs: performance.now() - started,
+    error,
+  });
   if (!input.budgetAvailable() || (input.beforeRequest && !(await input.beforeRequest()))) {
-    return {
-      output: null,
-      costUsd: null,
-      ttftMs: null,
-      latencyMs: performance.now() - started,
-      error: 'Sweep budget exhausted before request',
-    };
+    return failure(SWEEP_ERRORS.budgetExhaustedBeforeRequest);
   }
   let error: string | null = null;
   let completed: DirectSweepCompletion | null = null;
@@ -197,6 +205,7 @@ export async function requestDirectSweepCompletion(input: {
           'Content-Type': 'application/json',
         },
         body,
+        redirect: 'manual',
         signal: AbortSignal.timeout(170_000),
       }
     );
@@ -210,22 +219,16 @@ export async function requestDirectSweepCompletion(input: {
         latencyMs: performance.now() - started,
         error:
           result.output.length === 0
-            ? 'OpenRouter response is missing answer content'
+            ? SWEEP_ERRORS.openRouterMissingAnswer
             : result.costUsd === null
-              ? 'usage_missing'
+              ? SWEEP_ERRORS.usageMissing
               : null,
       };
     }
   } catch {
-    error = 'OpenRouter transport or body read failed';
+    error = SWEEP_ERRORS.openRouterTransportFailed;
   }
-  const outcome = completed ?? {
-    output: null,
-    costUsd: null,
-    ttftMs: null,
-    latencyMs: performance.now() - started,
-    error,
-  };
+  const outcome = completed ?? failure(error);
   input.onAttemptComplete?.(outcome);
   return outcome;
 }
@@ -259,56 +262,4 @@ export function containerTtftMs(lines: string[], startedAt: number): number | nu
     return timestamp !== undefined && timestamp >= startedAt ? timestamp - startedAt : null;
   }
   return null;
-}
-
-function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  values.sort((a, b) => a - b);
-  const middle = Math.floor(values.length / 2);
-  return values.length % 2 === 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle];
-}
-
-export function isGradedSweepResult(
-  result: SweepResult
-): result is SweepResult & { score: number } {
-  return (
-    result.score !== null &&
-    (result.error === null ||
-      result.error === 'usage_missing' ||
-      result.error === 'OpenRouter response is missing answer content' ||
-      result.error === 'Container response is missing answer content')
-  );
-}
-export function summarizeSweep(pairs: OfflineSweep['pairs']): OfflineSweep['summaries'] {
-  return pairs.flatMap(pair => {
-    const groups = new Map<string, SweepResult[]>();
-    for (const result of pair.results) {
-      const key = JSON.stringify([result.routeKey, result.split]);
-      const group = groups.get(key);
-      if (group) group.push(result);
-      else groups.set(key, [result]);
-    }
-    return [...groups.values()].map(results => {
-      const graded = results.filter(isGradedSweepResult);
-      const costs = graded.flatMap(result => (result.costUsd === null ? [] : [result.costUsd]));
-      const latencies = graded.map(result => result.latencyMs);
-      const ttfts = graded.flatMap(result => (result.ttftMs == null ? [] : [result.ttftMs]));
-      return {
-        model: pair.model,
-        variant: pair.variant,
-        routeKey: results[0].routeKey,
-        split: results[0].split,
-        accuracy:
-          graded.length > 0
-            ? graded.reduce((sum, result) => sum + result.score, 0) / graded.length
-            : null,
-        cases: graded.length,
-        errors: results.length - graded.length,
-        avgCostUsd:
-          costs.length > 0 ? costs.reduce((sum, cost) => sum + cost, 0) / costs.length : null,
-        p50LatencyMs: median(latencies),
-        p50TtftMs: median(ttfts),
-      };
-    });
-  });
 }

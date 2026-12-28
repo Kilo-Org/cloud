@@ -426,4 +426,81 @@ describe(`POST ${EXA_USAGE_WRITE_PATH}`, () => {
       expect(await logRows(record.userId)).toHaveLength(1);
     }
   );
+
+  test('records a batch of distinct personal charges once and returns one status per record', async () => {
+    const base = await personalRecord();
+    const now = new Date();
+    const monthDate = (day: number) =>
+      new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), day, 12)).toISOString();
+    const records = [
+      {
+        ...base,
+        id: '00000000-0000-4000-8000-000000000201',
+        occurredAt: monthDate(6),
+        costMicrodollars: 7000,
+      },
+      {
+        ...base,
+        id: '00000000-0000-4000-8000-000000000202',
+        occurredAt: monthDate(7),
+        costMicrodollars: 3000,
+      },
+    ];
+
+    const response = await post({ records });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      results: [
+        { status: 'recorded', usageId: records[0].id },
+        { status: 'recorded', usageId: records[1].id },
+      ],
+    });
+    expect(await logRows(base.userId)).toHaveLength(2);
+    expect(await monthlyRows(base.userId)).toEqual([
+      expect.objectContaining({
+        total_cost_microdollars: 10_000,
+        total_charged_microdollars: 10_000,
+        request_count: 2,
+      }),
+    ]);
+    expect(await debitedMicrodollars(base)).toBe(10_000);
+  });
+
+  test('treats equivalent timestamps of one id in a batch as a duplicate charge', async () => {
+    const base = await personalRecord();
+    const now = new Date();
+    const occurredAt = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 6, 12)
+    ).toISOString();
+    const record = {
+      ...base,
+      id: '00000000-0000-4000-8000-000000000203',
+      occurredAt,
+      costMicrodollars: 7000,
+    };
+
+    const response = await post({
+      records: [record, { ...record, occurredAt: occurredAt.replace('.000Z', 'Z') }],
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      results: [
+        { status: 'recorded', usageId: record.id },
+        { status: 'duplicate', usageId: record.id },
+      ],
+    });
+    expect(await logRows(base.userId)).toEqual([
+      expect.objectContaining({ id: record.id, cost_microdollars: 7000 }),
+    ]);
+    expect(await monthlyRows(base.userId)).toEqual([
+      expect.objectContaining({
+        total_cost_microdollars: 7000,
+        total_charged_microdollars: 7000,
+        request_count: 1,
+      }),
+    ]);
+    expect(await debitedMicrodollars(record)).toBe(7000);
+  });
 });

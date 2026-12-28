@@ -2,6 +2,7 @@ import type { AwsStackProxyWorkerMessage } from '@kilocode/worker-utils/aws-stac
 import { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 import { matchNetworkSecret } from '../network-secrets/admission.js';
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
+import type { NetworkSecretGrant } from '../network-secrets/grants.js';
 import { activeScopedScmGrants } from '../scm-broker/scoped-admission.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import type {
@@ -23,16 +24,60 @@ export type AwsNetworkSecretDecision = Extract<
  * must hold it, and the target must fit the secret and the current egress policy. The answer is a
  * parameter version in the requesting stack, never the value.
  */
-export async function admitAwsNetworkSecret<
-  C extends AwsScopedEgressContext<SessionCredentialGrant>,
->(
+export function admitAwsNetworkSecret<C extends AwsScopedEgressContext<SessionCredentialGrant>>(
   deps: {
     identity: AwsEgressIdentity<SessionCredentialGrant, C>;
     memberIds: (grant: SessionCredentialGrant) => readonly string[];
     excludedUrls: readonly string[];
+    /**
+     * The workspace's own grant, consulted lazily inside the same identity pass when no session
+     * grant holds the presented alias.
+     */
+    workspace?: () => { grants: NetworkSecretGrant[]; memberId: string } | null;
   },
   proof: AwsEgressProof,
   request: AwsNetworkSecretRequest
+): Promise<AwsNetworkSecretDecision> {
+  return admitAwsNetworkSecretFromGrants(deps, proof, request, context => {
+    const match = matchNetworkSecret(
+      activeScopedScmGrants(context, deps.identity.now(), deps.memberIds),
+      request.credential,
+      deps.excludedUrls,
+      request.url
+    );
+    if (match !== null || deps.workspace === undefined) return match;
+    const workspace = deps.workspace();
+    if (workspace === null) return null;
+    return matchNetworkSecret(
+      [
+        {
+          userId: context.ownerId ?? '',
+          sandboxId: context.sandboxId,
+          provider: context.provider,
+          outboundContainerId: context.outboundContainerId ?? '',
+          preparedAt: 0,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          members: [{ sessionId: workspace.memberId }],
+          networkSecrets: workspace.grants,
+        },
+      ],
+      request.credential,
+      deps.excludedUrls,
+      request.url
+    );
+  });
+}
+
+async function admitAwsNetworkSecretFromGrants<
+  C extends AwsScopedEgressContext<SessionCredentialGrant>,
+>(
+  deps: {
+    identity: AwsEgressIdentity<SessionCredentialGrant, C>;
+    excludedUrls: readonly string[];
+  },
+  proof: AwsEgressProof,
+  request: AwsNetworkSecretRequest,
+  matchFor: (context: C) => ReturnType<typeof matchNetworkSecret>
 ): Promise<AwsNetworkSecretDecision> {
   const unknown = { kind: 'unknown' } as const;
   const alias = parseControlPlaneCredential(request.credential);
@@ -40,8 +85,7 @@ export async function admitAwsNetworkSecret<
   try {
     return await deps.identity.accepted(proof, async context => {
       if (alias.sandboxId !== context.sandboxId || !context.ec2) return unknown;
-      const grants = activeScopedScmGrants(context, deps.identity.now(), deps.memberIds);
-      const match = matchNetworkSecret(grants, request.credential, deps.excludedUrls, request.url);
+      const match = matchFor(context);
       if (match === null) return unknown;
       if ('type' in match) return { kind: 'denied', key: match.key, reason: match.reason };
       const { secret } = match;

@@ -5,20 +5,11 @@ import { twMerge } from 'tailwind-merge';
 
 import { i18n } from '@/i18n';
 import { firstGrapheme } from '@/lib/format';
+import { RELATIVE_TIME_UNITS } from '@/lib/relative-time-units';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
-
-// Ordered largest-first so the first unit whose bucket fits wins; the values
-// mirror the original minute/hour/day/month/year buckets.
-const RELATIVE_TIME_UNITS: readonly { unit: Intl.RelativeTimeFormatUnit; seconds: number }[] = [
-  { unit: 'year', seconds: 365 * 24 * 60 * 60 },
-  { unit: 'month', seconds: 30 * 24 * 60 * 60 },
-  { unit: 'day', seconds: 24 * 60 * 60 },
-  { unit: 'hour', seconds: 60 * 60 },
-  { unit: 'minute', seconds: 60 },
-];
 
 /**
  * Returns a human-readable relative time string like "3 days ago" or "in 2
@@ -75,6 +66,18 @@ function timeAgo(date: Date, locale?: string, nowMs: number = Date.now()): strin
 // eslint-disable-next-line no-empty-function -- intentional no-op
 async function asyncNoop() {}
 
+/**
+ * Looks up a possibly-unknown key in a literal dictionary without widening its
+ * type. Only an own property resolves, so untrusted keys such as `constructor`
+ * or `toString` read as unknown rather than as inherited `Object.prototype`
+ * members.
+ */
+function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
+  return Object.hasOwn(dictionary, key)
+    ? (dictionary as Readonly<Record<string, V | undefined>>)[key]
+    : undefined;
+}
+
 /** Builds a new object containing only the given keys of `obj`. */
 function pick<T extends object, K extends keyof T>(obj: T, keys: readonly K[]): Pick<T, K> {
   const result: Partial<T> = {};
@@ -90,4 +93,14 @@ function capitalize(value: string): string {
   return first.toLocaleUpperCase(i18n.language) + value.slice(first.length);
 }
 
-export { asyncNoop, capitalize, cn, firstNonEmpty, parseTimestamp, pick, relativeTime, timeAgo };
+export {
+  asyncNoop,
+  capitalize,
+  cn,
+  firstNonEmpty,
+  lookup,
+  parseTimestamp,
+  pick,
+  relativeTime,
+  timeAgo,
+};

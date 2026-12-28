@@ -234,6 +234,10 @@ describe('Cloud Agent management procedures', () => {
     start: protectedProcedure.mutation(() => 'unreachable'),
     updateSession: internalApiProtectedProcedure.mutation(() => 'unreachable'),
     listChildSessions: cloudAgentAuthorityProcedure.input(z.unknown()).query(({ input }) => input),
+    probe: cloudAgentManagedProcedure.query(({ ctx }) => ctx.validatedSessionAccess ?? null),
+    authorityProbe: cloudAgentAuthorityProcedure.query(
+      ({ ctx }) => ctx.validatedSessionAccess ?? null
+    ),
   });
   const context = (withAuthority = true): TRPCContext => ({
     env: {} as TRPCContext['env'],
@@ -307,6 +311,22 @@ describe('Cloud Agent management procedures', () => {
         .getSession({ cloudAgentSessionId: 'workspace_child' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
+
+  it.each(['probe', 'authorityProbe'] as const)(
+    'attaches validated session access to the context for %s',
+    async procedure => {
+      const validatedSessionAccess = {
+        kiloSessionId: 'kilo_child',
+        organizationId: null,
+        kiloUserId: 'owner',
+        cloudAgentSessionId: 'workspace_child',
+      };
+      assertCloudAgentManagementRequestMock.mockResolvedValue(validatedSessionAccess);
+      const caller = managementRouter.createCaller(context());
+      const result = procedure === 'probe' ? await caller.probe() : await caller.authorityProbe();
+      expect(result).toEqual(validatedSessionAccess);
+    }
+  );
 });
 
 describe('scoped customer-procedure admission', () => {
@@ -352,5 +372,55 @@ describe('scoped customer-procedure admission', () => {
     await expect(
       router.createCaller({ ...anonymous, utsAllocationOffersUserId: 'owner' }).other()
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+});
+
+describe('organization-bound legacy token tenant guard', () => {
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+  const tenantRouter = t.router({
+    protected: protectedProcedure.input(z.unknown()).query(({ input }) => input),
+    managed: cloudAgentManagedProcedure.input(z.unknown()).query(({ input }) => input),
+    internal: internalApiProtectedProcedure.input(z.unknown()).mutation(({ input }) => input),
+  });
+  const baseContext = (legacyTokenOrganizationId?: string): TRPCContext => ({
+    env: { INTERNAL_API_SECRET: 'internal-fixture' } as TRPCContext['env'],
+    request: new Request('https://worker.test/trpc/internal', {
+      headers: { 'x-internal-api-key': 'internal-fixture' },
+    }),
+    userId: 'owner',
+    authToken: 'verified-fixture',
+    ...(legacyTokenOrganizationId === undefined ? {} : { legacyTokenOrganizationId }),
+  });
+
+  it('rejects a cross-organization or personal input on every protected procedure', async () => {
+    const caller = tenantRouter.createCaller(baseContext(organizationId));
+    for (const input of [
+      { organizationId: otherOrganizationId },
+      { kilocodeOrganizationId: otherOrganizationId },
+      { options: { kilocodeOrganizationId: otherOrganizationId } },
+      { organizationId: null },
+    ]) {
+      await expect(caller.protected(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(caller.managed(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(caller.internal(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+  });
+
+  it('admits same-organization inputs case-insensitively and unbound legacy tokens', async () => {
+    const bound = tenantRouter.createCaller(baseContext(organizationId));
+    await expect(
+      bound.protected({ organizationId: organizationId.toUpperCase() })
+    ).resolves.toEqual({ organizationId: organizationId.toUpperCase() });
+    await expect(
+      bound.managed({ options: { kilocodeOrganizationId: organizationId.toUpperCase() } })
+    ).resolves.toEqual({ options: { kilocodeOrganizationId: organizationId.toUpperCase() } });
+    await expect(bound.internal({ kilocodeOrganizationId: organizationId })).resolves.toEqual({
+      kilocodeOrganizationId: organizationId,
+    });
+    const unbound = tenantRouter.createCaller(baseContext());
+    await expect(unbound.protected({ organizationId: otherOrganizationId })).resolves.toEqual({
+      organizationId: otherOrganizationId,
+    });
   });
 });

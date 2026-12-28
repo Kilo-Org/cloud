@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { chainSave } from '@/lib/hooks/save-chain';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
+import { reportableError } from '@/lib/telemetry/reportable-error';
 
 /**
  * Persisted mutation outbox over the encrypted SQLCipher KV store (P1-E-40c).
@@ -70,10 +71,12 @@ function fullKey(userId: string, fingerprint: string): string {
 
 function reportOutboxFailure(
   error: unknown,
-  operation: 'read' | 'write' | 'remove' | 'list',
+  operation: 'write' | 'remove' | 'list',
   fingerprint?: string
 ): void {
-  Sentry.captureException(error, {
+  // A storage error quotes the statement and its bound parameters, and one of
+  // those parameters is the queued mutation.
+  Sentry.captureException(reportableError(error), {
     level: 'warning',
     tags: { 'error.subsystem': 'mutation-outbox', 'error.operation': operation },
     ...(fingerprint ? { fingerprint: [fingerprint] } : {}),
@@ -108,39 +111,6 @@ export async function writeOutboxRow(userId: string, row: OutboxRow): Promise<vo
     });
   } catch (error) {
     reportOutboxFailure(error, 'write');
-  }
-}
-
-/**
- * Loads one outbox row by fingerprint. Returns null when the key is absent or
- * the stored value is corrupt/unreadable or fails the shape guard; corruption
- * is reported to Sentry and treated as empty.
- */
-export async function loadOutboxRow(
-  userId: string,
-  fingerprint: string
-): Promise<OutboxRow | null> {
-  if (!userId) {
-    return null;
-  }
-  try {
-    const raw = await encryptedKv.getItem(outboxScope(userId), fingerprint);
-    if (raw === null) {
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isOutboxRow(parsed)) {
-      reportOutboxFailure(
-        new Error('stored outbox row does not match its expected shape'),
-        'read',
-        'outbox-read-shape-mismatch'
-      );
-      return null;
-    }
-    return parsed;
-  } catch (error) {
-    reportOutboxFailure(error, 'read');
-    return null;
   }
 }
 
@@ -189,17 +159,8 @@ export async function listOutboxRows(userId: string): Promise<OutboxRow[] | null
     return [];
   }
   try {
-    const entries = await encryptedKv.listEntries(outboxScope(userId));
-    const raws = await Promise.all(
-      entries.map(async entry => {
-        const raw = await encryptedKv.getItem(outboxScope(userId), entry.k);
-        return raw;
-      })
-    );
-    return raws
-      .filter((raw): raw is string => raw !== null)
-      .map(raw => parseOutboxRow(raw))
-      .filter((row): row is OutboxRow => row !== null);
+    const raws = await encryptedKv.listValues(outboxScope(userId));
+    return raws.map(raw => parseOutboxRow(raw)).filter((row): row is OutboxRow => row !== null);
   } catch (error) {
     reportOutboxFailure(error, 'list');
     return null;

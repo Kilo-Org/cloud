@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { AwsRequestError, createAwsClient, readAwsResponse } from './aws-client';
 import { createAwsQueryXmlReader } from './aws-query-xml';
+import { awsRoleArnAccountId } from './aws-byoc';
 import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_INSTANCE_TYPES,
   AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2AccountIdSchema,
+  awsEc2EgressAllocationIdSchema,
   awsEc2ImageIdSchema,
   awsEc2InstanceIdSchema,
   awsEc2InstanceProfileArnSchema,
@@ -133,8 +135,9 @@ export function assertAwsEc2Ownership(
   config: AwsEc2ByocConfiguration,
   generation: string
 ) {
+  const accountId = awsRoleArnAccountId(config.roleArn);
   if (
-    vm.accountId !== config.roleArn.split(':')[4] ||
+    vm.accountId !== accountId ||
     vm.tags.get(AWS_EC2_TAGS.installation) !== config.installation ||
     vm.tags.get(AWS_EC2_TAGS.generation) !== generation
   )
@@ -445,8 +448,9 @@ export function createAwsEc2Client(
       if (child(root, 'nextToken') || rows.length > 1) invalid();
       if (rows.length === 0) return null;
       const found = image(rows[0]);
+      const accountId = awsRoleArnAccountId(config.roleArn);
       if (
-        found.accountId !== config.roleArn.split(':')[4] ||
+        found.accountId !== accountId ||
         found.tags.get(AWS_EC2_TAGS.installation) !== config.installation ||
         ('id' in lookup
           ? found.id !== lookup.id
@@ -467,19 +471,47 @@ export function createAwsEc2Client(
           throw error;
       }
     },
-    /** The stack's static egress address, for display. */
-    async describeAddress(allocationId: string): Promise<string | undefined> {
-      const root = await query('DescribeAddresses', {
-        'AllocationId.1': z
-          .string()
-          .regex(/^eipalloc-[a-f0-9]{8,17}$/)
-          .parse(allocationId),
-      });
+    /** Full Elastic IP association details for egress-IP pinning and data-path verification. */
+    async describeAddressDetails(
+      allocationId: string,
+      signal?: AbortSignal
+    ): Promise<AwsEc2Address | undefined> {
+      const parsedId = awsEc2EgressAllocationIdSchema.parse(allocationId);
+      const root = await query('DescribeAddresses', { 'AllocationId.1': parsedId }, signal);
       const [row, extra] = items(root, 'addressesSet', 'item');
       if (extra) invalid();
-      return row && read(z.ipv4(), scalar(row, 'publicIp'));
+      if (!row) return undefined;
+      const returnedId = optionalScalar(row, 'allocationId');
+      if (returnedId !== undefined && returnedId !== parsedId) invalid();
+      const associationId = optionalScalar(row, 'associationId');
+      const instanceId = optionalScalar(row, 'instanceId');
+      const networkInterfaceId = optionalScalar(row, 'networkInterfaceId');
+      const privateIpAddress = optionalScalar(row, 'privateIpAddress');
+      return {
+        allocationId: parsedId,
+        publicIp: read(z.ipv4(), scalar(row, 'publicIp')),
+        ...(associationId ? { associationId } : {}),
+        ...(instanceId ? { instanceId: read(awsEc2InstanceIdSchema, instanceId) } : {}),
+        ...(networkInterfaceId
+          ? { networkInterfaceId: read(awsEc2NetworkInterfaceIdSchema, networkInterfaceId) }
+          : {}),
+        ...(privateIpAddress ? { privateIpAddress: read(z.ipv4(), privateIpAddress) } : {}),
+      };
+    },
+    /** The stack's static egress address, for display. */
+    async describeAddress(allocationId: string, signal?: AbortSignal): Promise<string | undefined> {
+      return (await this.describeAddressDetails(allocationId, signal))?.publicIp;
     },
   };
 }
 
 export type AwsEc2Client = ReturnType<typeof createAwsEc2Client>;
+
+export type AwsEc2Address = {
+  allocationId: string;
+  publicIp: string;
+  associationId?: string;
+  instanceId?: string;
+  networkInterfaceId?: string;
+  privateIpAddress?: string;
+};

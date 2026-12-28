@@ -17,45 +17,36 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  FEED_HEAD_TYPE,
-  FeedHeadPayloadSchema,
-  RevocationListWireSchema,
   UTS_ENDPOINTS,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_KID_PREFIX,
   UtsBootstrapWireSchema,
   UtsJwksSchema,
   decodeBase64Url,
   httpsFeedSources,
-  type RevocationListWire,
 } from '@kilocode/uts-contracts';
-import {
-  SignJWT,
-  calculateJwkThumbprint,
-  compactVerify,
-  decodeProtectedHeader,
-  exportJWK,
-  generateKeyPair,
-  importJWK,
-} from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
-import { isLoopbackHost } from './connection';
+import { DEV_ACCOUNT_ID, DEV_FEED_STOP_PATH } from '../src/dev-paths';
+import { grantIdOfFirstPartyRefreshToken } from '../src/token/credentials';
+import { dpopKey } from './dpop';
+import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
+import { createFeedVerifier, type OpenedFeed } from './feed-verify';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const feedUrl = z.url().parse(process.env.UTS_E2E_FEED_URL);
 const readerUrl = z.url().parse(process.env.UTS_E2E_READER_URL);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 /**
- * The feed Worker serves no head over 20 s old: its `iat` is the object's last good backfill (every
- * 5 s, given up after 10 s) and the data center's cache adds 5 s.
+ * The feed Worker serves no head older than the shared bound: its `iat` is the object's last good
+ * backfill (every 5 s, given up after 10 s) and the data center's cache adds 5 s.
  */
-const HEAD_AGE_BOUND_S = 20;
+const HEAD_AGE_BOUND_S = UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000;
 // The HTTPS feed answers only an admitted STS workload; the run reads it as the web app.
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
 const sources = httpsFeedSources(feedUrl, sts.fetcher('web'));
@@ -66,34 +57,19 @@ function log(step: string, detail: unknown, ok = true) {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${step.padEnd(44)} ${JSON.stringify(detail)}`);
 }
 
-type Opened = { kid: string; iat: number; list: RevocationListWire };
-
-/** Verifies a head under the feed key of the published key set, then its list by hash. */
-async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>): Promise<Opened> {
-  const header = z
-    .object({ alg: z.literal('EdDSA'), typ: z.literal(FEED_HEAD_TYPE), kid: z.string() })
-    .parse(decodeProtectedHeader(head));
-  if (!header.kid.startsWith(UTS_FEED_KID_PREFIX)) throw new Error(`not a feed kid ${header.kid}`);
-  const jwks = UtsJwksSchema.parse(
-    await (await fetch(new URL('.well-known/jwks.json', feedUrl))).json()
-  );
-  const jwk = jwks.keys.find(key => key.kid === header.kid);
-  if (jwk === undefined) throw new Error(`kid ${header.kid} is not in the key set`);
-  const { payload } = await compactVerify(head, await importJWK(jwk, 'EdDSA'));
-  const claims = FeedHeadPayloadSchema.parse(JSON.parse(new TextDecoder().decode(payload)));
-  const bytes = await listOf(claims.list_hash);
-  const hash = createHash('sha256').update(bytes).digest('base64url');
-  if (hash !== claims.list_hash) throw new Error('list does not match the head hash');
-  const list = RevocationListWireSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
-  return { kid: header.kid, iat: claims.iat, list };
-}
+const feedVerifier = createFeedVerifier(feedUrl);
 
 const signal = () => AbortSignal.timeout(5000);
 const readFeed = async () =>
-  await open(await sources.feed.head(signal()), hash => sources.feed.list(hash, signal()));
+  await feedVerifier.open(await sources.feed.head(signal()), hash =>
+    sources.feed.list(hash, signal())
+  );
 
 /** Polls the feed until `found` holds; answers the seconds it took, or null after `limitS`. */
-async function until(found: (opened: Opened) => boolean, limitS: number): Promise<number | null> {
+async function until(
+  found: (opened: OpenedFeed) => boolean,
+  limitS: number
+): Promise<number | null> {
   const started = Date.now();
   while (Date.now() - started < limitS * 1000) {
     try {
@@ -106,26 +82,9 @@ async function until(found: (opened: Opened) => boolean, limitS: number): Promis
   return null;
 }
 
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: (path: string) =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}${path}`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-
 /** A first-party grant through the development sign-in; answers its refresh token and grant id. */
 async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: string }> {
-  const device = await dpop();
+  const device = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const authorize = new URL('authorize', base);
   for (const [name, value] of Object.entries({
@@ -157,9 +116,9 @@ async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: strin
   const refreshToken = z
     .object({ refresh_token: z.string() })
     .parse(await response.json()).refresh_token;
-  const grantId = Buffer.from(refreshToken.slice(8, 30), 'base64url').toString('hex');
-  const uuid = `${grantId.slice(0, 8)}-${grantId.slice(8, 12)}-${grantId.slice(12, 16)}-${grantId.slice(16, 20)}-${grantId.slice(20)}`;
-  return { refreshToken, grantId: uuid };
+  const grantId = grantIdOfFirstPartyRefreshToken(refreshToken);
+  if (grantId === null) throw new Error('token exchange returned an unexpected refresh token');
+  return { refreshToken, grantId };
 }
 
 async function revoke(refreshToken: string): Promise<number> {
@@ -171,7 +130,7 @@ async function revoke(refreshToken: string): Promise<number> {
 }
 
 async function stopFeed(feed: number, seconds: number): Promise<number> {
-  const response = await fetch(new URL('__dev/feed/stop', base), {
+  const response = await fetch(new URL(DEV_FEED_STOP_PATH, base), {
     method: 'POST',
     body: JSON.stringify({ feed, seconds }),
   });
@@ -261,7 +220,7 @@ async function main() {
 
   const reader = await fetch(new URL('head', readerUrl));
   const readerHead = await reader.text();
-  const viaBinding = await open(readerHead, async hash => {
+  const viaBinding = await feedVerifier.open(readerHead, async hash => {
     const response = await fetch(new URL(`list/${hash}`, readerUrl));
     return new Uint8Array(await response.arrayBuffer());
   });
@@ -273,9 +232,8 @@ async function main() {
   const boot = UtsBootstrapWireSchema.parse(
     await (await fetch(new URL('bootstrap', readerUrl))).json()
   );
-  const bootList = RevocationListWireSchema.parse(
-    JSON.parse(new TextDecoder().decode(decodeBase64Url(boot.list)))
-  );
+  const bootHead = await feedVerifier.openHead(boot.head);
+  const bootList = feedVerifier.openList(bootHead.list_hash, decodeBase64Url(boot.list));
   log(
     'service binding: bootstrap carries key set, head and list',
     {

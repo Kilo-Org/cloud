@@ -1,8 +1,11 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -10,16 +13,13 @@ import {
  * kilo-ai-attribution.yaml grants it. `AI_ATTRIBUTION_ADMIN_SECRET` has no production reader, so
  * the policy does not grant it; only the development Secrets Store binding serves it.
  */
-const BINDINGS = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET',
-} as const;
+const BINDINGS = WORKER_SECRET_CONTRACTS['kilo-ai-attribution'].bindings;
 
 export type AiAttributionSecretName = keyof typeof BINDINGS;
 
 type DevSecretBinding = string | { get(): Promise<string> };
 
-export type AiAttributionSecretsEnv = {
+export type AiAttributionSecretsEnv = BrokerProofEnv & {
   ENVIRONMENT?: string;
   NEXTAUTH_SECRET?: DevSecretBinding;
   ADMIN_SECRET?: DevSecretBinding;
@@ -42,6 +42,7 @@ export async function readAiAttributionSecret(
     return typeof value === 'string' ? value : value.get();
   }
 
-  const binding = env.STS;
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(env, 'kilo-ai-attribution', 'production'),
+  }).get(name, ctx);
 }

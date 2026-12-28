@@ -35,11 +35,15 @@ import { usePrMergeDraft } from '@/components/pr-review/merge/use-pr-merge-draft
 import { usePrMergeSubmit } from '@/components/pr-review/merge/use-pr-merge-submit';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { defaultCommitTitle } from '@/lib/pr-review/merge/merge-commit-defaults';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import { providerPrMergeRepoSettings, type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 // flexGrow makes the ScrollView's content container at least the viewport
 // tall, so a short arm's spacer can push its footer to the sheet's bottom.
 const SHEET_SCROLL_CONTENT_STYLE = { flexGrow: 1, paddingBottom: 4 };
+
+function isHalfDetentFor(viewportHeight: number, windowHeight: number): boolean {
+  return viewportHeight > 0 && viewportHeight < windowHeight * 0.65;
+}
 
 function mergeGateFor({
   prRef,
@@ -92,7 +96,6 @@ type PrMergeSheetProps = Readonly<{
    * gate derived from the merge state.
    */
   mergeStateRetry: Readonly<{ retry: () => void; isRetrying: boolean }>;
-  onRefetch: () => Promise<void>;
   onDismiss: () => void;
 }>;
 
@@ -115,27 +118,18 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     mergeState,
     autoMergeCapability,
     mergeStateRetry,
-    onRefetch,
     onDismiss,
   } = props;
   const { t } = useTranslation();
   // Labels resolve through module i18n; rebuild so an open sheet follows language changes.
-  const providerMethodOptions = prRef
-    ? mergeMethodOptionsFor({
-        ...repoSettings,
-        allowMergeCommit: true,
-        allowSquashMerge: prRef.platform === 'gitlab',
-        allowRebaseMerge: false,
-        allowAutoMerge: prRef.platform === 'gitlab',
-      })
-    : null;
-  const methodOptions = providerMethodOptions ?? mergeMethodOptionsFor(repoSettings);
+  const effectiveRepoSettings: PrOverviewRepoSettings = prRef
+    ? { ...repoSettings, ...providerPrMergeRepoSettings(prRef.platform) }
+    : repoSettings;
+  const methodOptions = mergeMethodOptionsFor(effectiveRepoSettings);
   const gate = mergeGateFor({ prRef, mergeState, mode, autoMergeCapability });
   const fallbackMethod: AllowedMergeMethod =
     methodOptions.find(o => o.value === initialMethod)?.value ??
-    (providerMethodOptions
-      ? (providerMethodOptions[0]?.value ?? defaultMergeMethodOptionFor(repoSettings))
-      : defaultMergeMethodOptionFor(repoSettings));
+    defaultMergeMethodOptionFor(effectiveRepoSettings);
   const showDeleteBranchToggle = prRef ? true : !isCrossRepo;
   const [deleteBranch, setDeleteBranch] = useState<boolean>(repoSettings.deleteBranchOnMerge);
   const titleInputRef = useRef<TextInput>(null);
@@ -164,8 +158,27 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
 
   // Half detent (~0.5) vs full: hide delete-branch + tighten message so
   // Merge/Cancel stay above the closed-sheet limit without scrolling.
-  const [scrollViewportHeight, setScrollViewportHeight] = useState(0);
-  const isHalfDetent = scrollViewportHeight > 0 && scrollViewportHeight < windowHeight * 0.65;
+  // The raw viewport height changes on every drag frame, so keep it in a ref
+  // and commit only the boolean classification the form actually consumes.
+  const scrollViewportHeightRef = useRef(0);
+  const committedHalfDetentRef = useRef(false);
+  const [isHalfDetent, setIsHalfDetent] = useState(false);
+  function syncHalfDetent(viewportHeight: number, height: number) {
+    const next = isHalfDetentFor(viewportHeight, height);
+    if (next === committedHalfDetentRef.current) {
+      return;
+    }
+    committedHalfDetentRef.current = next;
+    setIsHalfDetent(next);
+  }
+  useEffect(() => {
+    const next = isHalfDetentFor(scrollViewportHeightRef.current, windowHeight);
+    if (next === committedHalfDetentRef.current) {
+      return;
+    }
+    committedHalfDetentRef.current = next;
+    setIsHalfDetent(next);
+  }, [windowHeight]);
   const noMethodsAllowed = methodOptions.length === 0;
   const {
     isMutating,
@@ -189,7 +202,6 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     titleRef,
     messageRef,
     clearMergeDraft,
-    onRefetch,
     onDismiss,
   });
 
@@ -221,7 +233,9 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
         automaticallyAdjustKeyboardInsets
         keyboardDismissMode="interactive"
         onLayout={event => {
-          setScrollViewportHeight(event.nativeEvent.layout.height);
+          const viewportHeight = event.nativeEvent.layout.height;
+          scrollViewportHeightRef.current = viewportHeight;
+          syncHalfDetent(viewportHeight, windowHeight);
         }}
       >
         {settled ? (

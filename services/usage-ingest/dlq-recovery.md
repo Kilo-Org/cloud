@@ -44,12 +44,14 @@ body byte-for-byte as a JSON value. Do not rebuild or re-stamp it.
 |---|---|---|---|
 | LLM (untagged) | Original untagged body | `core.id` + `core.kilo_user_id` | A new `core.id` is a new usage row and a new charge |
 | `enkrypt_usage`, `v: 1` | `{"kind":"enkrypt_usage","v":1,"record":...}` | `record.id` + `record.occurredAt` | A different `occurredAt` creates a new ledger row and can charge again (see [Replay identity and partial failure](README.md#replay-identity-and-partial-failure)) |
+| `enkrypt_usage_batch`, `v: 1` | `{"kind":"enkrypt_usage_batch","v":1,"record":{"records":[...]}}` | Each entry's `id` + `occurredAt` | Same as single Enkrypt, per record |
 | `exa_usage`, `v: 1` | `{"kind":"exa_usage","v":1,"record":...}` | `record.id` + `record.occurredAt` | Same as Enkrypt |
 
 Peek can return `body` as a JSON string or as base64. Decode it, check that it parses and matches
 the expected kind, then push the decoded value with `content_type: "json"`. Skip and leave in place
 anything that does not parse, has an unknown `kind` or `v`, or is missing a valid id. For tagged
-records, a valid id is a UUID `record.id` with a parseable `record.occurredAt`.
+records, check the UUID `id` and parseable `occurredAt` on `record` or on every
+entry of `record.records` for a batch.
 
 ## Destination by kind
 
@@ -137,10 +139,12 @@ any original, confirm its exact identity with a read-only query on the PostgreSQ
 | Kind | Ledger row to find |
 |---|---|
 | LLM | `microdollar_usage` with `id` = `core.id` and `kilo_user_id` = `core.kilo_user_id` |
-| `enkrypt_usage` | `enkrypt_usage_v2` by primary key `(id, created_at)`, where `created_at` is `record.occurredAt` |
+| `enkrypt_usage`, `enkrypt_usage_batch` | `enkrypt_usage_v2` by `(id, created_at)` matching **each** record's `id` and `occurredAt` |
 | `exa_usage` | `exa_usage_log` by primary key `(id, created_at)`, where `created_at` is `record.occurredAt` |
 
-If the row is absent, the message is unresolved. The 23 November run relied on the log match
+For an Enkrypt batch, the processing log identifies only the first record. Keep the
+entire original message until every record is confirmed. If any row is absent,
+the message is unresolved. The 23 November run relied on the log match
 alone; this check is stricter.
 
 Keep at most one message per usage ID in flight, so each confirmation applies to one message.

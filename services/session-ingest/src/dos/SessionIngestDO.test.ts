@@ -1,6 +1,9 @@
 import type { SQL } from 'drizzle-orm';
+import { MAX_SESSION_MODEL_ID_LENGTH, SessionMetricsParamsSchema } from '@kilocode/worker-utils';
+import { SessionItemSchema, type IngestBatch } from '../types/session-sync';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
+import { autoTurnClose } from '../test-fixtures/session-close';
 
 const drizzleMocks = vi.hoisted(() => ({
   db: undefined as unknown,
@@ -35,10 +38,13 @@ vi.mock('@kilocode/db/client', () => ({
 }));
 
 vi.mock('../services/session-creation-fence', () => ({
+  isSessionRetired: vi.fn(async () => false),
   readCommittedSessionRetirement: vi.fn(async () => false),
 }));
 
 import { SessionIngestDO, ingestOrderCursor } from './SessionIngestDO';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { ingestItems, ingestMeta } from '../db/sqlite-schema';
 import { BRIEFING_MAX_EXCERPT_SOURCE_ROWS } from '../ingest/briefing-excerpt';
 import { INACTIVITY_TIMEOUT_MS, POST_CLOSE_DRAIN_MS } from './session-metrics';
@@ -119,34 +125,91 @@ describe('SessionIngestDO ingest ordering', () => {
     ]);
   });
 
-  it('does not overwrite newer metadata after orphaned R2 cleanup yields', async () => {
+  it('reports a superseded handoff as a completed termination', async () => {
     const operations: string[] = [];
-    const metaValues = new Map<string, string | null>();
-    const getResults = [
-      undefined, // deleted
-      undefined, // pendingDelete
-      undefined,
-      undefined,
-      undefined,
-      { ingested_at: 0, item_data_r2_key: 'items/old' },
-      undefined,
-    ];
     const selectQuery = {
       from: vi.fn(() => selectQuery),
       where: vi.fn(() => selectQuery),
-      get: vi.fn(() => getResults.shift()),
+      get: vi.fn(() => undefined),
     };
     const db = {
       select: vi.fn(() => selectQuery),
       insert: vi.fn(() => ({
-        values: vi.fn((values: { key?: string; value?: string | null; item_id?: string }) => ({
+        values: vi.fn((values: { key?: string; value?: string | null }) => ({
           onConflictDoUpdate: vi.fn(() => ({
             run: vi.fn(() => {
-              if (values.key) {
-                metaValues.set(values.key, values.value ?? null);
+              if (values.key === 'closeReason') {
                 operations.push(`meta:${values.key}:${values.value}`);
               }
             }),
+          })),
+        })),
+      })),
+      delete: vi.fn(() => ({
+        where: vi.fn(() => ({ run: vi.fn(), returning: vi.fn(() => ({ all: vi.fn(() => []) })) })),
+      })),
+    };
+    drizzleMocks.db = db;
+
+    const state = {
+      storage: {
+        setAlarm: vi.fn(async () => {
+          operations.push('alarm');
+        }),
+        transactionSync: (fn: () => unknown) => fn(),
+      },
+      blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
+    } as unknown as DurableObjectState;
+    const env = { SESSION_INGEST_R2: { delete: vi.fn() } } as never;
+
+    const durableObject = new SessionIngestDO(state, env);
+    await durableObject.ingest(
+      [{ type: 'session_close', data: { reason: 'superseded' } }],
+      'usr_order',
+      'ses_order',
+      1,
+      1
+    );
+
+    expect(operations).toEqual(['meta:closeReason:completed', 'alarm']);
+  });
+
+  it('returns metadata changes without a DO shadow after orphaned R2 cleanup yields', async () => {
+    const operations: string[] = [];
+    const metaValues = new Map<string, string | null>();
+    const db = {
+      select: vi.fn((columns: Record<string, unknown>) => {
+        const query = {
+          from: vi.fn(() => query),
+          where: vi.fn(() => query),
+          get: vi.fn(() =>
+            'ingested_at' in columns
+              ? {
+                  ingested_at: 0,
+                  item_data_r2_key: 'items/old',
+                  cost_usd: null,
+                  legacy_item_data: null,
+                }
+              : undefined
+          ),
+        };
+        return query;
+      }),
+      insert: vi.fn(() => ({
+        values: vi.fn((values: { key?: string; value?: string | null; item_id?: string }) => ({
+          onConflictDoUpdate: vi.fn(() => ({
+            run: vi.fn(() => {
+              if (values.key !== undefined) {
+                metaValues.set(values.key, values.value ?? null);
+                operations.push(`meta:${values.key}:${values.value}`);
+              } else if (values.item_id !== undefined) {
+                operations.push(`item:${values.item_id}`);
+              }
+            }),
+          })),
+          onConflictDoNothing: vi.fn(() => ({
+            run: vi.fn(),
+            returning: vi.fn(() => ({ get: vi.fn() })),
           })),
         })),
       })),
@@ -170,9 +233,6 @@ describe('SessionIngestDO ingest ordering', () => {
     } as unknown as DurableObjectState;
     const deleteObject = vi.fn(async () => {
       operations.push('r2Delete');
-      // Simulate a newer interleaved ingest updating metadata while stale ingest
-      // would have been awaiting R2 cleanup in the old implementation.
-      metaValues.set('title', 'Newer');
     });
     const env = {
       SESSION_INGEST_R2: {
@@ -197,8 +257,9 @@ describe('SessionIngestDO ingest ordering', () => {
       changes: [{ name: 'title', value: 'Hello' }],
     });
     expect(deleteObject).toHaveBeenCalledWith(['items/old']);
-    expect(operations.indexOf('meta:title:Hello')).toBeLessThan(operations.indexOf('r2Delete'));
-    expect(metaValues.get('title')).toBe('Newer');
+    expect(operations).toContain('r2Delete');
+    expect(operations).not.toContain('meta:title:Hello');
+    expect(metaValues.has('title')).toBe(false);
   });
 
   it('does not report metadata changes when lifecycle side effects fail', async () => {
@@ -393,7 +454,7 @@ describe('SessionIngestDO session-ready push', () => {
   it('pushes on first claim and never again', async () => {
     const { durableObject, sendSessionReadyNotification, settle } = makeHarness();
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -404,7 +465,7 @@ describe('SessionIngestDO session-ready push', () => {
     });
 
     // Re-claims (CLI reconnect, UserConnectionDO eviction) must not re-push.
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -413,7 +474,7 @@ describe('SessionIngestDO session-ready push', () => {
   it('forwards an undefined title when none is supplied', async () => {
     const { durableObject, sendSessionReadyNotification, settle } = makeHarness();
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -428,7 +489,7 @@ describe('SessionIngestDO session-ready push', () => {
     const { durableObject, sendSessionReadyNotification, rows, settle } = makeHarness();
     rows.set('deleted', { value: 'true' });
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_gone');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_gone');
     await settle();
 
     expect(sendSessionReadyNotification).not.toHaveBeenCalled();
@@ -619,13 +680,17 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
     const pgWhere = vi.fn((condition: unknown) => {
       pgWhereCondition = condition;
       pgWhereBoundParams = collectBoundStringParams(condition);
+      const resolve = () => {
+        operations.push('persist:live_session_columns');
+        return Promise.resolve([{ worktreeId: null, organizationId: null, parentSessionId: null }]);
+      };
       return {
+        returning: vi.fn(() => resolve()),
         then(
           onFulfilled?: ((value: unknown) => unknown) | null,
           onRejected?: ((reason: unknown) => unknown) | null
         ) {
-          operations.push('persist:live_session_columns');
-          return Promise.resolve(undefined).then(onFulfilled, onRejected);
+          return resolve().then(onFulfilled, onRejected);
         },
       };
     });
@@ -848,9 +913,18 @@ describe('SessionIngestDO live activity + cost persist', () => {
       cost_usd?: number | null;
       item_data_r2_key?: string | null;
     }>;
+    /** If set, Postgres update awaits this gate before resolving. */
+    persistGate?: Promise<void>;
+    /** If set, runs right after each Postgres transaction callback finishes (before COMMIT resolves). */
+    afterTransaction?: () => Promise<void>;
     /** If set, Postgres update rejects with this error. */
     persistError?: Error;
     r2Objects?: Record<string, string>;
+    sessionRow?: {
+      worktreeId: string | null;
+      organizationId: string | null;
+      parentSessionId: string | null;
+    };
   };
 
   function makeLiveHarness(options: LiveHarnessOptions = {}) {
@@ -939,9 +1013,19 @@ describe('SessionIngestDO live activity + cost persist', () => {
       }),
       get: vi.fn(() => {
         if (selectKind === 'row_exists') {
+          const cursor = boundNumbers[0];
+          // The cost seed's forward probe guards rows after its cursor and binds no item
+          // types; the metrics window's cut test binds the counted item types and looks
+          // below its cursor.
+          if (boundKeys.length === 0 && cursor !== undefined) {
+            return [...itemRows.values()].some(
+              row => row.item_type === 'message' && row.item_data_r2_key === null && row.id > cursor
+            )
+              ? { id: 1 }
+              : undefined;
+          }
           // The cut test: is there a counted row (message or part) older than the cursor the
           // scan stopped at?
-          const cursor = boundNumbers[0];
           return [...itemRows.values()].some(
             row =>
               (row.item_type === 'message' || row.item_type === 'part') &&
@@ -964,6 +1048,10 @@ describe('SessionIngestDO live activity + cost persist', () => {
             ...row,
             legacy_item_data: row.cost_usd === null ? row.item_data : null,
           };
+        }
+        if (selectKind === 'message_cost' && eqKey !== undefined) {
+          const row = itemRows.get(eqKey);
+          return row === undefined ? undefined : { item_data: row.item_data };
         }
         if (eqKey !== undefined && meta.has(eqKey)) {
           return { value: meta.get(eqKey) };
@@ -1204,17 +1292,31 @@ describe('SessionIngestDO live activity + cost persist', () => {
 
     let lastPgSet: Record<string, unknown> | undefined;
     let pgCallCount = 0;
+    const returnedSessionRow = options.sessionRow ?? {
+      worktreeId: 'worktree_live',
+      organizationId: null,
+      parentSessionId: null,
+    };
     const pgWhere = vi.fn((_condition: unknown) => {
+      const resolveUpdate = () => {
+        pgCallCount += 1;
+        return (async () => {
+          if (options.persistGate) {
+            await options.persistGate;
+          }
+          if (options.persistError) {
+            throw options.persistError;
+          }
+          return [returnedSessionRow];
+        })();
+      };
       return {
+        returning: vi.fn(() => resolveUpdate()),
         then(
           onFulfilled?: ((value: unknown) => unknown) | null,
           onRejected?: ((reason: unknown) => unknown) | null
         ) {
-          pgCallCount += 1;
-          if (options.persistError) {
-            return Promise.reject(options.persistError).then(onFulfilled, onRejected);
-          }
-          return Promise.resolve(undefined).then(onFulfilled, onRejected);
+          return resolveUpdate().then(onFulfilled, onRejected);
         },
       };
     });
@@ -1222,7 +1324,13 @@ describe('SessionIngestDO live activity + cost persist', () => {
       lastPgSet = set;
       return { where: pgWhere };
     });
-    const pgUpdate = vi.fn(() => ({ set: pgSet }));
+    const workspacePgWhere = vi.fn(async (_condition: unknown) => undefined);
+    const workspacePgSet = vi.fn((_set: Record<string, unknown>) => ({ where: workspacePgWhere }));
+    const pgUpdate = vi.fn((table: unknown) => {
+      if (table === cli_sessions_v2) return { set: pgSet };
+      if (table === cloud_agent_worktrees) return { set: workspacePgSet };
+      throw new Error('Unexpected PostgreSQL update target');
+    });
     dbClientMocks.getWorkerDb.mockReset();
     const authority = {
       from: () => authority,
@@ -1235,13 +1343,31 @@ describe('SessionIngestDO live activity + cost persist', () => {
       update: pgUpdate,
       select: () => authority,
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
+      execute: vi.fn(async () => ({
+        rows: [
+          {
+            revision: 'fixture-revision',
+            organizationId: null,
+            cloudAgentSessionId: null,
+            cloudAgentSessionScopeId: null,
+            cloudAgentWorktreeId: null,
+            authorized: true,
+          },
+        ],
+      })),
     };
     dbClientMocks.getWorkerDb.mockReturnValue({
       ...pg,
-      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => operation(pg),
+      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => {
+        const result = await operation(pg);
+        if (options.afterTransaction) {
+          await options.afterTransaction();
+        }
+        return result;
+      },
     });
 
-    const ingestSessionMetrics = vi.fn(async () => undefined);
+    const ingestSessionMetrics = vi.fn(async (_params: unknown) => undefined);
     const r2Get = vi.fn(async (key: string) => {
       const text = options.r2Objects?.[key];
       return text === undefined ? null : { text: async () => text };
@@ -1296,6 +1422,8 @@ describe('SessionIngestDO live activity + cost persist', () => {
       metaWritesInTransaction,
       pgSet,
       pgWhere,
+      workspacePgSet,
+      workspacePgWhere,
       getWorkerDb: dbClientMocks.getWorkerDb,
     };
   }
@@ -2119,7 +2247,182 @@ describe('SessionIngestDO live activity + cost persist', () => {
     );
     if (result.accepted) expect(result.attentionSignals).toEqual([]);
   });
+
+  it('re-emits every extracted metadata key on repeated deliveries without unused shadow rows', async () => {
+    // A pre-existing retired shadow row is ignored rather than suppressing delivery.
+    const harness = makeLiveHarness({ seedMeta: { title: 'Hello' } });
+    const items: IngestBatch = [
+      { type: 'session', data: { title: 'Hello', parentID: 'ses_parent' } },
+      {
+        type: 'kilo_meta',
+        data: {
+          platform: 'cli',
+          orgId: 'org_org',
+          gitUrl: 'https://github.com/acme/repo',
+          gitBranch: 'main',
+        },
+      },
+      {
+        type: 'session_pr_link',
+        data: {
+          platform: 'github',
+          prUrl: 'https://github.com/acme/repo/pull/42',
+          prNumber: 42,
+          headRef: 'main',
+          headSha: 'abc123',
+        },
+      },
+    ];
+    const expectedChanges = [
+      { name: 'title', value: 'Hello' },
+      { name: 'parentId', value: 'ses_parent' },
+      { name: 'platform', value: 'cli' },
+      { name: 'orgId', value: 'org_org' },
+      { name: 'gitUrl', value: 'https://github.com/acme/repo' },
+      { name: 'gitBranch', value: 'main' },
+      { name: 'prPlatform', value: 'github' },
+      { name: 'prUrl', value: 'https://github.com/acme/repo/pull/42' },
+      { name: 'prNumber', value: '42' },
+      { name: 'prHeadRef', value: 'main' },
+      { name: 'prHeadSha', value: 'abc123' },
+    ];
+
+    const first = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 10_000, {
+      session: 'items/session',
+    });
+    const second = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 20_000, {
+      session: 'items/session',
+    });
+    await harness.settle();
+
+    expect(first).toMatchObject({ accepted: true });
+    expect(second).toMatchObject({ accepted: true });
+    if (first.accepted) {
+      expect(first.changes).toEqual(expectedChanges);
+      expect(first.attentionSignals).toEqual([]);
+    }
+    if (second.accepted) {
+      expect(second.changes).toEqual(expectedChanges);
+      expect(second.attentionSignals).toEqual([]);
+    }
+    expect(harness.meta.get('orgId')).toBe('org_org');
+    expect(harness.meta.get('title')).toBe('Hello');
+    for (const retiredShadowKey of [
+      'parentId',
+      'platform',
+      'gitUrl',
+      'gitBranch',
+      'prPlatform',
+      'prUrl',
+      'prNumber',
+      'prHeadRef',
+      'prHeadSha',
+    ]) {
+      expect(harness.meta.has(retiredShadowKey)).toBe(false);
+    }
+  });
+
+  it('re-emits repeated status metadata without duplicate attention signals or live-state regression', async () => {
+    const occurredAt = '2026-07-24T08:00:00.000Z';
+    const transitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+    const harness = makeLiveHarness({ seedMeta: { status: 'busy' } });
+    const items: IngestBatch = [
+      { type: 'session_status', data: { status: 'question', occurredAt, transitionId } },
+    ];
+
+    const first = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 20_000);
+    const second = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 30_000);
+    await harness.settle();
+
+    const statusChanges = [
+      { name: 'status', value: 'question' },
+      { name: 'statusOccurredAt', value: occurredAt },
+      { name: 'statusTransitionId', value: transitionId },
+    ];
+    expect(first).toMatchObject({ accepted: true });
+    expect(second).toMatchObject({ accepted: true });
+    if (first.accepted) {
+      expect(first.changes).toEqual(statusChanges);
+      expect(first.attentionSignals).toHaveLength(1);
+    }
+    if (second.accepted) {
+      expect(second.changes).toEqual(statusChanges);
+      expect(second.attentionSignals).toEqual([]);
+    }
+    expect(harness.meta.get('status')).toBe('question');
+    expect(harness.meta.get('statusOccurredAt')).toBe(occurredAt);
+    expect(harness.meta.get('statusTransitionId')).toBe(transitionId);
+    expect(harness.pgCallCount).toBe(0);
+  });
+
   describe('metrics alarm lifecycle', () => {
+    it.each([
+      { reason: 'completed', expected: 'completed' },
+      { reason: 'error', expected: 'error' },
+      { reason: 'interrupted', expected: 'interrupted' },
+      { reason: 'superseded', expected: 'completed' },
+    ] as const)(
+      'emits valid $expected metrics once for a legitimate $reason close and keeps it on replay',
+      async ({ reason, expected }) => {
+        const harness = makeLiveHarness();
+        const close = SessionItemSchema.parse({
+          ...autoTurnClose,
+          data: { ...autoTurnClose.data, reason },
+        });
+        const closedAt = Date.now();
+        await harness.durableObject.ingest(
+          [{ type: 'session_open', data: {} }],
+          'usr_live',
+          'ses_live',
+          1,
+          closedAt - 1
+        );
+        await harness.durableObject.ingest([close], 'usr_live', 'ses_live', 1, closedAt);
+        expect(harness.meta.get('closeReason')).toBe(expected);
+        const storedClose = harness.itemRows.get('session_close');
+        expect(storedClose && JSON.parse(storedClose.item_data)).toEqual(close.data);
+        const closeAlarm = harness.alarmAt;
+
+        // A stale replayed close leaves the stored close and its alarm unchanged.
+        await harness.durableObject.ingest([close], 'usr_live', 'ses_live', 1, closedAt - 2);
+        expect(harness.itemRows.get('session_close')).toEqual(storedClose);
+        expect(harness.alarmAt).toBe(closeAlarm);
+
+        // Apply the actual o11y RPC validation rather than accepting an arbitrary mock payload.
+        harness.ingestSessionMetrics.mockImplementationOnce(async params => {
+          expect(SessionMetricsParamsSchema.parse(params).terminationReason).toBe(expected);
+        });
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await expect(harness.durableObject.alarm()).resolves.toBeUndefined();
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledTimes(1);
+        expect(harness.meta.get('closeReason')).toBe(expected);
+        expect(harness.itemRows.get('session_close')).toEqual(storedClose);
+        expect(harness.meta.get('metricsEmitted')).toBe('true');
+        expect(harness.meta.has('metricsAlarmAt')).toBe(false);
+        expect(harness.alarmAt).toBeNull();
+        await harness.durableObject.alarm();
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledTimes(1);
+        expect(harness.alarmAt).toBeNull();
+        await harness.settle();
+      }
+    );
+
+    it('keeps abandoned as the missing close reason default', async () => {
+      const harness = makeLiveHarness();
+      await harness.durableObject.ingest(
+        [{ type: 'session_open', data: {} }],
+        'usr_live',
+        'ses_live',
+        1
+      );
+      harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+      await harness.durableObject.alarm();
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({ terminationReason: 'abandoned' })
+      );
+      await harness.settle();
+    });
+
     it.each([1, 0])(
       'retains scoped attribution when a legacy v%s upload continues the turn',
       async version => {
@@ -2191,7 +2494,9 @@ describe('SessionIngestDO live activity + cost persist', () => {
     it('publishes a scoped turn without staging a manifest in R2, then attributes a new legacy turn separately', async () => {
       const scopedOrganization = crypto.randomUUID();
       const legacyOrganization = crypto.randomUUID();
-      const harness = makeLiveHarness();
+      const harness = makeLiveHarness({
+        sessionRow: { worktreeId: null, organizationId: legacyOrganization, parentSessionId: null },
+      });
 
       const scopedOpen = await harness.durableObject.ingestScoped(
         [{ type: 'session_open', data: {} }],
@@ -2205,7 +2510,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
       await harness.durableObject.ingest(
         [
           { type: 'session_open', data: {} },
-          { type: 'kilo_meta', data: { platform: 'cli', orgId: legacyOrganization } },
+          { type: 'kilo_meta', data: { platform: 'cli', orgId: crypto.randomUUID() } },
           { type: 'session_close', data: { reason: 'completed' } },
         ],
         'usr_live',
@@ -2218,6 +2523,62 @@ describe('SessionIngestDO live activity + cost persist', () => {
       expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
         expect.objectContaining({ organizationId: legacyOrganization })
       );
+    });
+
+    it('ignores a client-supplied kilo_meta orgId when emitting metrics for a personal session', async () => {
+      const spoofedOrganization = crypto.randomUUID();
+      const harness = makeLiveHarness();
+
+      await harness.durableObject.ingest(
+        [
+          { type: 'session_open', data: {} },
+          { type: 'kilo_meta', data: { platform: 'cli', orgId: spoofedOrganization } },
+          { type: 'session_close', data: { reason: 'completed' } },
+        ],
+        'usr_live',
+        'ses_live',
+        1
+      );
+      harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+      await harness.durableObject.alarm();
+
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: undefined })
+      );
+    });
+
+    it('truncates legacy oversized stored model ids before emitting metrics', async () => {
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+      });
+      harness.itemRows.set('kilo_meta', {
+        id: 1,
+        item_id: 'kilo_meta',
+        item_type: 'kilo_meta',
+        item_data: JSON.stringify({ platform: 'cli' }),
+        ingested_at: null,
+        item_data_r2_key: null,
+        cost_usd: null,
+      });
+      harness.itemRows.set('model', {
+        id: 2,
+        item_id: 'model',
+        item_type: 'model',
+        item_data: JSON.stringify([{ id: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH + 50) }]),
+        ingested_at: null,
+        item_data_r2_key: null,
+        cost_usd: null,
+      });
+
+      await harness.durableObject.alarm();
+
+      const emitted = harness.ingestSessionMetrics.mock.calls[0]?.[0] as { model?: string };
+      expect(emitted.model).toBe('m'.repeat(MAX_SESSION_MODEL_ID_LENGTH));
+      expect(SessionMetricsParamsSchema.safeParse(emitted).success).toBe(true);
     });
 
     it('retains the close drain alarm across final-response and straggler ingests', async () => {
@@ -2310,6 +2671,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
           'SessionIngestDO session cost total diverges from its stored rows',
           { storedUsd: 0.5, recomputedUsd: 0.25 }
         );
+        expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.25');
       } finally {
         warn.mockRestore();
       }
@@ -2362,7 +2724,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
             totalCost: 2.5,
             // The anchors outside the read identify the session.
             platform: 'cli',
-            organizationId: 'org_live',
+            organizationId: undefined,
             sessionDurationMs: 60_000,
           })
         );
@@ -2374,6 +2736,105 @@ describe('SessionIngestDO live activity + cost persist', () => {
       } finally {
         warn.mockRestore();
       }
+    });
+
+    it('seeds a missing running total from the stored rows on a bounded close', async () => {
+      const assistant = assistantItem('legacy-turn', 0.125);
+      const oversizedBody = JSON.stringify({
+        ...assistant.data,
+        text: 'x'.repeat(SESSION_METRICS_WINDOW_MAX_ROW_BYTES + 1),
+      });
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: [{ item_data: oversizedBody }],
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.125,
+        })
+      );
+      expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.125');
+      expect(harness.costSeedRowsRead).toBe(1);
+    });
+
+    it('falls back to the bounded window total when the close-path seed exceeds its budget', async () => {
+      const totalRows = SESSION_METRICS_WINDOW_MAX_ROWS + 1;
+      const rows = Array.from({ length: totalRows }, (_, index) =>
+        index === totalRows - 1
+          ? {
+              item_id: `message/newest-${index}`,
+              item_data: JSON.stringify(assistantItem(`newest-${index}`, 0.25).data),
+            }
+          : {
+              item_id: `message/seed-${index}`,
+              item_data: JSON.stringify(userItem(`seed-${index}`).data),
+            }
+      );
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: rows,
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.costSeedRowsRead).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
+      expect(harness.meta.has('runningAssistantCostUsd')).toBe(false);
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.25,
+        })
+      );
+    });
+
+    it('seeds a running total when the close-path seed ends exactly on its row budget', async () => {
+      const rows = Array.from({ length: SESSION_METRICS_WINDOW_MAX_ROWS }, (_, index) => {
+        if (index === 0) {
+          return {
+            item_id: 'message/oversized',
+            item_data: JSON.stringify({
+              ...userItem('oversized').data,
+              text: 'x'.repeat(SESSION_METRICS_WINDOW_MAX_ROW_BYTES + 1),
+            }),
+          };
+        }
+        return {
+          item_id: `message/exact-${index}`,
+          item_data: '{}',
+          cost_usd: index === 1 ? 0.25 : 0,
+        };
+      });
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: rows,
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.costSeedRowsRead).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
+      expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.25');
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.25,
+        })
+      );
     });
 
     it('treats a body above the per-row ceiling as a partial read', async () => {
@@ -2410,6 +2871,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
         );
         // A partial read has nothing to compare against the stored total.
         expect(warn).not.toHaveBeenCalled();
+        expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.4');
       } finally {
         warn.mockRestore();
       }
@@ -2556,9 +3018,33 @@ describe('SessionIngestDO live activity + cost persist', () => {
     expect(sqlFragmentText(set.total_cost_microdollars)).toContain('150000');
     const activityIso = new Date(ingestedAt).toISOString();
     expect(sqlFragmentText(set.last_activity_at)).toContain(activityIso);
+    expect(harness.workspacePgSet).toHaveBeenCalledExactlyOnceWith({
+      last_activity_at: activityIso,
+    });
+    expect(harness.workspacePgWhere).toHaveBeenCalledOnce();
     // Meta advanced only after successful write
     expect(harness.meta.get('lastActivityPersistedValueMs')).toBe(String(ingestedAt));
     expect(harness.meta.get('lastCostPersistedMicrodollars')).toBe('150000');
+  });
+
+  it.each([
+    ['standalone session', { worktreeId: null, organizationId: null, parentSessionId: null }],
+    [
+      'child session',
+      { worktreeId: 'worktree_live', organizationId: null, parentSessionId: 'ses_parent' },
+    ],
+  ] as const)('skips workspace activity write for a %s', async (_label, sessionRow) => {
+    const harness = makeLiveHarness({ sessionRow });
+    await harness.durableObject.ingest(
+      [assistantItem('m1', 0.05)],
+      'usr_live',
+      'ses_live',
+      1,
+      1_700_000_000_000
+    );
+    await harness.settle();
+    expect(harness.pgCallCount).toBe(1);
+    expect(harness.workspacePgSet).not.toHaveBeenCalled();
   });
 
   it('does not persist activity for session_open / session_close / metadata-only batches', async () => {
@@ -2577,6 +3063,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
     );
     await harness.settle();
     expect(harness.pgCallCount).toBe(0);
+    expect(harness.workspacePgSet).not.toHaveBeenCalled();
   });
 
   it('does not persist when message is stale-skipped by ingested_at guard', async () => {
@@ -3335,6 +3822,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
       pgInvoke += 1;
       const gate = pgInvoke === 1 ? gateA : gateB;
       return {
+        returning: vi.fn(() => gate.promise.then(() => [])),
         then(
           onFulfilled?: ((value: unknown) => unknown) | null,
           onRejected?: ((reason: unknown) => unknown) | null
@@ -3374,6 +3862,240 @@ describe('SessionIngestDO live activity + cost persist', () => {
     // activity value also max-merged
     expect(Number(meta.get('lastActivityPersistedValueMs'))).toBe(20_000);
   });
+
+  function missingActivityLogs(warn: { mock: { calls: unknown[][] } }) {
+    return warn.mock.calls
+      .map(([line]) => line)
+      .filter(
+        (line): line is string =>
+          typeof line === 'string' && line.includes('session_ingest_activity_missing')
+      )
+      .map(line => JSON.parse(line) as Record<string, unknown>);
+  }
+
+  it('does not log session_ingest_activity_missing while an earlier activity persist is in flight', async () => {
+    const { promise: persistGate, resolve: releasePersist } = Promise.withResolvers<void>();
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      persistGate,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // Batch 1 writes a message and schedules its Postgres activity persist, held on persistGate.
+      await harness.durableObject.ingest(
+        [assistantItem('m1', 0.05)],
+        'usr_live',
+        'ses_inflight',
+        1,
+        10_000
+      );
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBeUndefined();
+
+      // Batch 2 arrives concurrently before Batch 1's Postgres write resolves.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_inflight',
+        1,
+        11_000
+      );
+      expect(missingActivityLogs(warn)).toEqual([]);
+
+      releasePersist();
+      await harness.settle();
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBe('10000');
+    } finally {
+      releasePersist();
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log session_ingest_activity_missing when a concurrent batch interleaves during scoped Postgres commit', async () => {
+    const { promise: commitGate, resolve: releaseCommit } = Promise.withResolvers<void>();
+    const { promise: rowsCommitted, resolve: markRowsCommitted } = Promise.withResolvers<void>();
+    let paused = false;
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      afterTransaction: async () => {
+        // Hold the live-write-lock transaction right after applyLiveRows
+        // committed the assistant message into SQLite, before ingestScoped
+        // reaches decideLivePersist / ctx.waitUntil.
+        if (!paused && harness.itemRows.size > 0) {
+          paused = true;
+          markRowsCommitted();
+          await commitGate;
+        }
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const scopedPromise = harness.durableObject.ingestScoped(
+        [assistantItem('m_scoped', 0.05)],
+        'usr_live',
+        'ses_scoped_interleave',
+        1,
+        10_000,
+        crypto.randomUUID()
+      );
+      await rowsCommitted;
+      expect(harness.itemRows.size).toBe(1);
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBeUndefined();
+
+      // Concurrent status-only batch arrives while scoped COMMIT is still pending.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_scoped_interleave',
+        1,
+        11_000
+      );
+      expect(missingActivityLogs(warn)).toEqual([]);
+
+      releaseCommit();
+      const scopedResult = await scopedPromise;
+      expect(scopedResult).toMatchObject({ accepted: true });
+      await harness.settle();
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBe('10000');
+    } finally {
+      releaseCommit();
+      warn.mockRestore();
+    }
+  });
+
+  it('releases the in-flight activity claim if a scoped commit throws before waitUntil', async () => {
+    let shouldFailCommit = true;
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      afterTransaction: async () => {
+        if (shouldFailCommit && harness.itemRows.size > 0) {
+          shouldFailCommit = false;
+          throw new Error('simulated commit failure');
+        }
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        harness.durableObject.ingestScoped(
+          [assistantItem('m_fail', 0.05)],
+          'usr_live',
+          'ses_commit_fail',
+          1,
+          10_000,
+          crypto.randomUUID()
+        )
+      ).rejects.toThrow('simulated commit failure');
+
+      // Because the claim was released in finally, a later idle batch sees
+      // the stored message with no persisted or in-flight activity and warns.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_commit_fail',
+        1,
+        11_000
+      );
+      await harness.settle();
+      expect(missingActivityLogs(warn)).toEqual([
+        {
+          event: 'session_ingest_activity_missing',
+          reason: 'cost_without_activity',
+          sessionId: 'ses_commit_fail',
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log session_ingest_activity_missing on an empty busy->idle turn with no messages', async () => {
+    const harness = makeLiveHarness({ seedMeta: { status: 'busy' } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_empty_turn',
+        1,
+        10_000
+      );
+      await harness.settle();
+      expect(missingActivityLogs(warn)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log session_ingest_activity_missing on a cloned session without local activity meta', async () => {
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy', cloneSourceSessionId: 'ses_origin' },
+      seedMessageRows: [
+        { item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 },
+      ],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_cloned',
+        1,
+        10_000
+      );
+      await harness.settle();
+      expect(missingActivityLogs(warn)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs session_ingest_activity_missing with sessionId when work lands with no activity written', async () => {
+    const costHarness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      seedMessageRows: [
+        { item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 },
+      ],
+    });
+    const turnHarness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      seedMessageRows: [{ item_data: JSON.stringify(userItem('u1').data), cost_usd: 0 }],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await costHarness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_missing_cost',
+        1,
+        10_000
+      );
+      await costHarness.settle();
+
+      await turnHarness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_missing_turn',
+        1,
+        10_000
+      );
+      await turnHarness.settle();
+
+      expect(missingActivityLogs(warn)).toEqual([
+        {
+          event: 'session_ingest_activity_missing',
+          reason: 'cost_without_activity',
+          sessionId: 'ses_missing_cost',
+        },
+        {
+          event: 'session_ingest_activity_missing',
+          reason: 'turn_without_activity',
+          sessionId: 'ses_missing_turn',
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('SessionIngestDO clone primitives', () => {
@@ -3388,45 +4110,16 @@ describe('SessionIngestDO clone primitives', () => {
 
   /**
    * Recover the ingest-order cursor bound into an `afterIngestOrderCursor` SQL
-   * condition. The non-null branch binds [ingestedAt, ingestedAt, id]; the null
+   * condition. The non-null branch binds [ingestedAt, id]; the null
    * branch binds [id]; no cursor binds no numbers.
    */
   function extractIngestCursor(
     condition: unknown
   ): { ingestedAt: number | null; id: number } | null {
-    const numbers = collectConditionParams(condition).filter(
-      (p): p is number => typeof p === 'number'
-    );
+    const numbers = collectBoundParams(condition).filter((p): p is number => typeof p === 'number');
     if (numbers.length === 0) return null;
     if (numbers.length === 1) return { ingestedAt: null, id: numbers[0] };
     return { ingestedAt: numbers[0], id: numbers[numbers.length - 1] };
-  }
-
-  /**
-   * Walk a drizzle SQL condition and collect every bound Param value (string or
-   * number), including Params nested inside the plain array that `inArray`
-   * inlines. `collectBoundParams` above stops at that array, so this walker is
-   * needed for the clone export condition.
-   */
-  function collectConditionParams(
-    condition: unknown,
-    out: Array<string | number> = []
-  ): Array<string | number> {
-    if (condition == null) return out;
-    if (Array.isArray(condition)) {
-      for (const item of condition) collectConditionParams(item, out);
-      return out;
-    }
-    if (typeof condition !== 'object') return out;
-    const value = (condition as { value?: unknown }).value;
-    if (typeof value === 'string' || typeof value === 'number') {
-      out.push(value);
-    }
-    const chunks = (condition as { queryChunks?: unknown[] }).queryChunks;
-    if (Array.isArray(chunks)) {
-      for (const chunk of chunks) collectConditionParams(chunk, out);
-    }
-    return out;
   }
 
   function compareIngestOrder(
@@ -3490,7 +4183,7 @@ describe('SessionIngestDO clone primitives', () => {
       }),
       all: vi.fn(() => {
         if (selectKind === 'items_export') {
-          const params = collectConditionParams(whereCondition);
+          const params = collectBoundParams(whereCondition);
           const allowedTypes = params.filter((p): p is string => typeof p === 'string');
           const cursor = extractIngestCursor(whereCondition);
           return items
@@ -4309,5 +5002,129 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items).toHaveLength(0);
     expect(harness.deleteObject).toHaveBeenCalledWith(['items/stored']);
     expect([...harness.meta.keys()]).toEqual(['deleted']);
+  });
+});
+
+describe('SessionIngestDO lazy migration', () => {
+  function createLazyDb() {
+    const meta = new Map<string, string | null>();
+    const db = {
+      values: () => [],
+      all: () => [],
+      select: () => {
+        const chain = {
+          from: () => chain,
+          where: () => chain,
+          get: () => undefined,
+        };
+        return chain;
+      },
+      insert: vi.fn(() => ({
+        values: (values: { key?: string; value?: string | null }) => ({
+          onConflictDoUpdate: vi.fn(() => ({
+            run: vi.fn(() => {
+              if (values.key !== undefined) meta.set(values.key, values.value ?? null);
+            }),
+          })),
+          onConflictDoNothing: vi.fn(() => ({ run: vi.fn() })),
+        }),
+      })),
+      delete: vi.fn(() => ({
+        where: vi.fn(() => ({
+          run: vi.fn(),
+          returning: vi.fn(() => ({ all: vi.fn(() => []) })),
+        })),
+      })),
+      meta,
+    };
+    return db;
+  }
+
+  function createLazyState() {
+    return {
+      id: { name: undefined },
+      storage: {
+        setAlarm: vi.fn(async () => undefined),
+        transactionSync: (fn: () => unknown) => fn(),
+      },
+      waitUntil: vi.fn(),
+      blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
+    } as unknown as DurableObjectState;
+  }
+
+  it('coalesces concurrent writes onto one in-flight migration and retries after a rejected migration', async () => {
+    const db = createLazyDb();
+    drizzleMocks.db = db;
+    drizzleMocks.migrate.mockReset();
+    const pending = Promise.withResolvers<void>();
+    drizzleMocks.migrate.mockImplementationOnce(() => pending.promise);
+    const env = { SESSION_INGEST_R2: { delete: vi.fn() } } as never;
+    try {
+      const instance = new SessionIngestDO(createLazyState(), env);
+      const writes = [
+        instance.fencePersonalDiffForOrganization(),
+        instance.fencePersonalDiffForOrganization(),
+        instance.fencePersonalDiffForOrganization(),
+      ];
+
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(1);
+      pending.resolve();
+      await expect(Promise.all(writes)).resolves.toEqual([undefined, undefined, undefined]);
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(1);
+      expect(db.meta.get('personalDiffOrganizationFence')).toBe('true');
+
+      const retryDb = createLazyDb();
+      drizzleMocks.db = retryDb;
+      drizzleMocks.migrate.mockImplementationOnce(() =>
+        Promise.reject(new Error('migration failed'))
+      );
+      const retryInstance = new SessionIngestDO(createLazyState(), env);
+      await expect(retryInstance.fencePersonalDiffForOrganization()).rejects.toThrow(
+        'migration failed'
+      );
+      expect(retryDb.meta.has('personalDiffOrganizationFence')).toBe(false);
+
+      await expect(retryInstance.fencePersonalDiffForOrganization()).resolves.toBeUndefined();
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(3);
+      expect(retryDb.meta.get('personalDiffOrganizationFence')).toBe('true');
+    } finally {
+      drizzleMocks.migrate.mockReset();
+    }
+  });
+
+  it('re-checks committed retirement after a lazy migration await', async () => {
+    const db = createLazyDb();
+    drizzleMocks.db = db;
+    drizzleMocks.migrate.mockReset();
+    const pending = Promise.withResolvers<void>();
+    drizzleMocks.migrate.mockImplementationOnce(() => pending.promise);
+    const retirement = vi.mocked(readCommittedSessionRetirement);
+    retirement.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    try {
+      const deleteObject = vi.fn(async () => {});
+      const instance = new SessionIngestDO(createLazyState(), {
+        SESSION_INGEST_R2: { delete: deleteObject },
+      } as never);
+      const ingest = instance.ingest(
+        [{ type: 'session', data: { title: 'Review remark' } }],
+        'usr_lazy_retire',
+        'ses_lazy_retire',
+        1,
+        1,
+        { session: 'items/lazy-retire' }
+      );
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(1);
+      pending.resolve();
+      await expect(ingest).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
+      expect(deleteObject).toHaveBeenCalledWith(['items/lazy-retire']);
+      expect(db.meta.get('deleted')).toBe('true');
+      expect(retirement).toHaveBeenCalledTimes(2);
+    } finally {
+      retirement.mockReset();
+      retirement.mockImplementation(async () => false);
+      drizzleMocks.migrate.mockReset();
+    }
   });
 });

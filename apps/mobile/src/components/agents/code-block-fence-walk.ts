@@ -105,6 +105,91 @@ export type CodeChunkPage = {
 };
 
 /**
+ * One render chunk: the segments (lines, or dense-line pieces) it holds.
+ */
+type Chunk = HighlightToken[][];
+
+/**
+ * An append-only persistent sequence of completed chunks.
+ *
+ * Completed newline-terminated chunks never change, so extending a walk shares
+ * them by reference instead of cloning the walk's chunks array. Blocks encode
+ * the binary digits of the sequence length: level `i` holds a block of `2^i`
+ * chunks when that bit is set, in oldest-to-newest order from the highest
+ * level down. Appending carries a single chunk into the next level, copying
+ * only the immutable blocks it merges and the small block table, so a branch
+ * that extends an older walk cannot disturb the older walk's sequence.
+ */
+type ChunkBlock = readonly Chunk[];
+type ChunkBuffer = {
+  readonly blocks: readonly (ChunkBlock | undefined)[];
+  readonly length: number;
+};
+
+const EMPTY_CHUNK_BUFFER: ChunkBuffer = { blocks: [], length: 0 };
+
+function appendBufferChunk(buffer: ChunkBuffer, chunk: Chunk): ChunkBuffer {
+  const blocks = [...buffer.blocks];
+  let carry: ChunkBlock = [chunk];
+  let level = 0;
+  while (level < blocks.length && blocks[level] !== undefined) {
+    const existing = blocks[level];
+    if (existing === undefined) {
+      break;
+    }
+    blocks[level] = undefined;
+    const merged = [...existing];
+    for (const entry of carry) {
+      merged.push(entry);
+    }
+    carry = merged;
+    level += 1;
+  }
+  if (level === blocks.length) {
+    blocks.push(carry);
+  } else {
+    blocks[level] = carry;
+  }
+  return { blocks, length: buffer.length + 1 };
+}
+
+function chunkBufferGet(buffer: ChunkBuffer, index: number): Chunk | undefined {
+  if (index < 0 || index >= buffer.length) {
+    return undefined;
+  }
+  let remaining = index;
+  for (let level = buffer.blocks.length - 1; level >= 0; level -= 1) {
+    const block = buffer.blocks[level];
+    if (block !== undefined) {
+      if (remaining < block.length) {
+        return block[remaining];
+      }
+      remaining -= block.length;
+    }
+  }
+  return undefined;
+}
+
+function chunkBufferPrefix(buffer: ChunkBuffer, limit: number): Chunk[] {
+  const chunks: Chunk[] = [];
+  if (limit <= 0) {
+    return chunks;
+  }
+  for (let level = buffer.blocks.length - 1; level >= 0 && chunks.length < limit; level -= 1) {
+    const block = buffer.blocks[level];
+    if (block !== undefined) {
+      for (let index = 0; index < block.length && chunks.length < limit; index += 1) {
+        const chunk = block[index];
+        if (chunk !== undefined) {
+          chunks.push(chunk);
+        }
+      }
+    }
+  }
+  return chunks;
+}
+
+/**
  * An in-progress walk of a fence's source lines into render chunks.
  *
  * The walk is stepped rather than run to completion: a caller that mounts one
@@ -114,33 +199,44 @@ export type CodeChunkPage = {
  * line is split at token boundaries, so the walk keeps the segments it has not
  * placed yet in `pendingSegments`.
  *
- * A walk also remembers the source it walks, so a streamed append can extend
- * it instead of starting over: `findExtendableFenceWalk` finds the cached walk
- * whose source is the longest prefix of the new text and clones it at
- * `pullSnapshot` — the walk state right before the last line it pulled. An
- * append can change the tokens of that one line (its text grew past the pull,
- * or it was the blank phantom a trailing newline produced), so rewinding
- * exactly that line keeps the resumed output identical to a fresh walk of
- * the extended source while every earlier line keeps its highlight.
+ * A fence walk also remembers source and a character `sourceOffset` cursor,
+ * so a streamed append can extend it instead of starting over:
+ * `findExtendableFenceWalk` finds the cached walk whose source is the longest
+ * prefix of the new text and clones it at `pullSnapshot` — the walk state
+ * right before the last line it pulled. An append can change the tokens of
+ * that one line (its text grew past the pull, or it was the blank phantom a
+ * trailing newline produced), so rewinding exactly that line keeps the resumed
+ * output identical to a fresh walk of the extended source while every earlier
+ * line keeps its highlight.
+ *
+ * Completed chunks made only of newline-terminated lines live in the shared
+ * append-only `sealed` buffer. Chunks that include the provisional last line
+ * live in `tailChunks`, isolated per walk so extending one walk never mutates
+ * another.
  */
 type ChunkWalk = {
   pullLine: () => HighlightToken[] | undefined;
   pendingSegments: HighlightToken[][];
   pendingIndex: number;
-  chunks: HighlightToken[][][];
-  chunk: HighlightToken[][];
+  sealed: ChunkBuffer;
+  tailChunks: Chunk[];
+  chunk: Chunk;
   tagged: number;
+  chunkTerminated: boolean;
+  currentLineTerminated: boolean;
+  lastLineTerminated: boolean;
   // What the placed chunks retain: the cache budget is charged by these, so a
-  // walk is weighed by the highlighted tokens it holds and not only by its key.
+  // walk is weighed by the highlighted tokens it holds and not only by its
+  // source.
   retainedTokens: number;
   retainedCharacters: number;
   done: boolean;
-  // The source the walk walks, its split lines, and the index of the next line
-  // to pull. A `chunkTokenLines` walk of an in-memory line list leaves these
-  // at their defaults: it is never resumed or extended.
-  source: string;
+  // The fence source the walk walks (null for an in-memory `chunkTokenLines`
+  // walk, which is never resumed or extended), its character cursor into the
+  // line being pulled, and the count of lines already pulled.
+  source: string | null;
   language: string | null;
-  lines: string[];
+  sourceOffset: number;
   lineIndex: number;
   // The walk state right before the last successful pull: the restore point an
   // extension rewinds to. `null` while nothing has been pulled yet.
@@ -154,7 +250,8 @@ type ChunkWalk = {
  */
 type WalkSnapshot = {
   lineIndex: number;
-  chunkCount: number;
+  sourceOffset: number;
+  sealed: ChunkBuffer;
   chunkSegments: number;
   tagged: number;
   retainedTokens: number;
@@ -166,18 +263,63 @@ function createChunkWalk(pullLine: () => HighlightToken[] | undefined): ChunkWal
     pullLine,
     pendingSegments: [],
     pendingIndex: 0,
-    chunks: [],
+    sealed: EMPTY_CHUNK_BUFFER,
+    tailChunks: [],
     chunk: [],
     tagged: 0,
+    chunkTerminated: true,
+    currentLineTerminated: true,
+    lastLineTerminated: true,
     retainedTokens: 0,
     retainedCharacters: 0,
     done: false,
-    source: '',
+    source: null,
     language: null,
-    lines: [],
+    sourceOffset: 0,
     lineIndex: 0,
     pullSnapshot: null,
   };
+}
+
+function totalChunkCount(walk: ChunkWalk): number {
+  return walk.sealed.length + walk.tailChunks.length;
+}
+
+function completedChunkAt(walk: ChunkWalk, index: number): Chunk | undefined {
+  if (index < walk.sealed.length) {
+    return chunkBufferGet(walk.sealed, index);
+  }
+  return walk.tailChunks[index - walk.sealed.length];
+}
+
+function visibleChunks(walk: ChunkWalk, limit: number): Chunk[] {
+  if (walk.tailChunks.length === 0) {
+    return chunkBufferPrefix(walk.sealed, limit);
+  }
+  const sealedCount = Math.min(walk.sealed.length, limit);
+  const chunks = chunkBufferPrefix(walk.sealed, sealedCount);
+  if (sealedCount < limit) {
+    const take = Math.min(walk.tailChunks.length, limit - sealedCount);
+    for (let index = 0; index < take; index += 1) {
+      const chunk = walk.tailChunks[index];
+      if (chunk !== undefined) {
+        chunks.push(chunk);
+      }
+    }
+  }
+  return chunks;
+}
+
+function flushChunk(walk: ChunkWalk): void {
+  const chunk = walk.chunk;
+  walk.chunk = [];
+  walk.tagged = 0;
+  if (walk.source !== null && walk.chunkTerminated) {
+    walk.sealed = appendBufferChunk(walk.sealed, chunk);
+  } else {
+    walk.tailChunks.push(chunk);
+  }
+  walk.chunkTerminated = true;
 }
 
 /**
@@ -188,19 +330,17 @@ function createChunkWalk(pullLine: () => HighlightToken[] | undefined): ChunkWal
  * which the walk stops moves.
  */
 function advanceChunkWalk(walk: ChunkWalk, maxChunks: number): void {
-  while (!walk.done && walk.chunks.length < maxChunks) {
+  while (!walk.done && totalChunkCount(walk) < maxChunks) {
     let segment: HighlightToken[] = [];
     if (walk.pendingIndex < walk.pendingSegments.length) {
       segment = walk.pendingSegments[walk.pendingIndex] ?? [];
       walk.pendingIndex += 1;
     } else {
-      const snapshot = snapshotOf(walk);
+      const snapshot = walk.source === null ? null : snapshotOf(walk);
       const line = walk.pullLine();
       if (line === undefined) {
         if (walk.chunk.length > 0) {
-          walk.chunks.push(walk.chunk);
-          walk.chunk = [];
-          walk.tagged = 0;
+          flushChunk(walk);
         }
         walk.done = true;
         break;
@@ -208,7 +348,9 @@ function advanceChunkWalk(walk: ChunkWalk, maxChunks: number): void {
       // The pull placed something: the snapshot becomes the restore point the
       // next extension rewinds to. A pull that found nothing changes nothing
       // except `done`, so its snapshot is not committed.
-      walk.pullSnapshot = snapshot;
+      if (snapshot !== null) {
+        walk.pullSnapshot = snapshot;
+      }
       const segments = splitLineTokens(line);
       walk.pendingSegments = segments;
       walk.pendingIndex = 1;
@@ -216,19 +358,30 @@ function advanceChunkWalk(walk: ChunkWalk, maxChunks: number): void {
     }
     const { tags, characters } = segmentCost(segment);
     if (walk.chunk.length > 0 && walk.tagged + tags > CODE_CHUNK_TOKENS) {
-      walk.chunks.push(walk.chunk);
-      walk.chunk = [];
-      walk.tagged = 0;
+      flushChunk(walk);
     }
     walk.chunk.push(segment);
+    if (walk.source !== null) {
+      walk.chunkTerminated = walk.chunkTerminated && walk.currentLineTerminated;
+    }
     walk.tagged += tags;
     walk.retainedTokens += segment.length;
     walk.retainedCharacters += characters;
     if (walk.chunk.length >= CODE_CHUNK_LINES) {
-      walk.chunks.push(walk.chunk);
-      walk.chunk = [];
-      walk.tagged = 0;
+      flushChunk(walk);
     }
+  }
+  // A stop exactly on a chunk cap can leave the source fully consumed: the
+  // loop exits before the next pull would find `undefined` and set `done`.
+  // Mark it then so `hasMore` does not promise a chunk that does not exist.
+  if (
+    !walk.done &&
+    walk.source !== null &&
+    walk.chunk.length === 0 &&
+    walk.pendingIndex >= walk.pendingSegments.length &&
+    walk.sourceOffset > walk.source.length
+  ) {
+    walk.done = true;
   }
 }
 
@@ -247,7 +400,7 @@ export function chunkTokenLines(lines: readonly HighlightToken[][]): HighlightTo
     return line;
   });
   advanceChunkWalk(walk, Number.POSITIVE_INFINITY);
-  return walk.chunks;
+  return walk.tailChunks;
 }
 
 // Bound the resumable fence walks by total source characters, the same budget
@@ -262,6 +415,11 @@ const CODE_FENCE_WALK_CACHE_CHARACTERS = 2_000_000;
 // source alone does not account for.
 const FENCE_WALK_TOKEN_CHARGE = 16;
 
+// Length of the source head a walk is bucketed by for prefix lookup. A fence
+// shorter than this is kept in a dedicated short list instead, because its
+// whole source is its head.
+const FENCE_WALK_HEAD_LENGTH = 32;
+
 /**
  * One fence's resumable walk, in the one place it can be.
  *
@@ -275,36 +433,173 @@ type FenceWalkEntry =
   | { readonly kind: 'held'; readonly walk: ChunkWalk; readonly holders: number }
   | { readonly kind: 'cached'; readonly walk: ChunkWalk };
 
-const fenceWalkCache = new CharacterBoundedCache<FenceWalkEntry>(
-  CODE_FENCE_WALK_CACHE_CHARACTERS,
-  entry => entry.kind === 'held'
-);
+/**
+ * Secondary lookup indexes over the fence walk cache, per language. They store
+ * compact walk IDs (the cache keys), never walk objects, so an evicted walk is
+ * not kept alive by an index entry.
+ *
+ * - `byLength` finds an exact fence value without hashing the full source into
+ *   a cache key: its fence length narrows to a handful of ids whose source is
+ *   then compared directly.
+ * - `byHead` groups walks whose source is at least `FENCE_WALK_HEAD_LENGTH`
+ *   characters by their first `FENCE_WALK_HEAD_LENGTH` characters, longest
+ *   first, so an extension probe only checks fences with the same head.
+ * - `shortWalks` holds walks shorter than the head length, longest first.
+ */
+type LanguageFenceIndex = {
+  byLength: Map<number, Set<string>>;
+  byHead: Map<string, string[]>;
+  shortWalks: string[];
+};
 
-function fenceWalkKey(code: string, language: string | null): string {
-  return `${language ?? ''}\u0000${code}`;
+const fenceWalkIndexes = new Map<string | null, LanguageFenceIndex>();
+let nextFenceWalkId = 0;
+
+function allocateFenceWalkId(): string {
+  nextFenceWalkId += 1;
+  return String(nextFenceWalkId);
 }
 
+function insertSortedWalkId(ids: string[], id: string, length: number): void {
+  let low = 0;
+  let high = ids.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const middleId = ids[middle];
+    const middleLength =
+      middleId === undefined ? 0 : (fenceWalkCache.peek(middleId)?.walk.source?.length ?? 0);
+    if (middleLength <= length) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  ids.splice(low, 0, id);
+}
+
+function removeWalkId(ids: string[], id: string): void {
+  const index = ids.indexOf(id);
+  if (index !== -1) {
+    ids.splice(index, 1);
+  }
+}
+
+function indexFenceWalk(id: string, walk: ChunkWalk): void {
+  const language = walk.language;
+  let index = fenceWalkIndexes.get(language);
+  if (index === undefined) {
+    index = { byLength: new Map(), byHead: new Map(), shortWalks: [] };
+    fenceWalkIndexes.set(language, index);
+  }
+  const source = walk.source ?? '';
+  const length = source.length;
+  let lengthSet = index.byLength.get(length);
+  if (lengthSet === undefined) {
+    lengthSet = new Set();
+    index.byLength.set(length, lengthSet);
+  }
+  lengthSet.add(id);
+  if (length < FENCE_WALK_HEAD_LENGTH) {
+    insertSortedWalkId(index.shortWalks, id, length);
+  } else {
+    const head = source.slice(0, FENCE_WALK_HEAD_LENGTH);
+    let bucket = index.byHead.get(head);
+    if (bucket === undefined) {
+      bucket = [];
+      index.byHead.set(head, bucket);
+    }
+    insertSortedWalkId(bucket, id, length);
+  }
+}
+
+function unindexFenceWalk(id: string, entry: FenceWalkEntry): void {
+  const walk = entry.walk;
+  const language = walk.language;
+  const index = fenceWalkIndexes.get(language);
+  if (index === undefined) {
+    return;
+  }
+  const source = walk.source ?? '';
+  const length = source.length;
+  const lengthSet = index.byLength.get(length);
+  if (lengthSet !== undefined) {
+    lengthSet.delete(id);
+    if (lengthSet.size === 0) {
+      index.byLength.delete(length);
+    }
+  }
+  if (length < FENCE_WALK_HEAD_LENGTH) {
+    removeWalkId(index.shortWalks, id);
+  } else {
+    const head = source.slice(0, FENCE_WALK_HEAD_LENGTH);
+    const bucket = index.byHead.get(head);
+    if (bucket !== undefined) {
+      removeWalkId(bucket, id);
+      if (bucket.length === 0) {
+        index.byHead.delete(head);
+      }
+    }
+  }
+  if (index.byLength.size === 0 && index.byHead.size === 0 && index.shortWalks.length === 0) {
+    fenceWalkIndexes.delete(language);
+  }
+}
+
+const fenceWalkCache = new CharacterBoundedCache<FenceWalkEntry>(
+  CODE_FENCE_WALK_CACHE_CHARACTERS,
+  entry => entry.kind === 'held',
+  unindexFenceWalk
+);
+
 /**
- * What one cached walk retains: its key, which holds the fence's whole source,
- * plus the highlighted token text and token objects the walk has placed.
+ * What one cached walk retains: its source and language, which the compact
+ * cache key does not hold, plus the highlighted token text and token objects
+ * the walk has placed.
  */
-function fenceWalkWeight(key: string, walk: ChunkWalk): number {
-  return key.length + walk.retainedCharacters + walk.retainedTokens * FENCE_WALK_TOKEN_CHARGE;
+function fenceWalkWeight(walk: ChunkWalk): number {
+  return (
+    (walk.source?.length ?? 0) +
+    (walk.language?.length ?? 0) +
+    walk.retainedCharacters +
+    walk.retainedTokens * FENCE_WALK_TOKEN_CHARGE
+  );
+}
+
+function setFencePullLine(walk: ChunkWalk): void {
+  walk.pullLine = () => {
+    const source = walk.source;
+    if (source === null) {
+      return undefined;
+    }
+    const start = walk.sourceOffset;
+    if (start > source.length) {
+      return undefined;
+    }
+    const newline = source.indexOf('\n', start);
+    let line = '';
+    let terminated = false;
+    if (newline === -1) {
+      line = source.slice(start);
+      walk.sourceOffset = source.length + 1;
+      terminated = false;
+    } else {
+      line = source.slice(start, newline);
+      walk.sourceOffset = newline + 1;
+      terminated = true;
+    }
+    walk.lineIndex += 1;
+    walk.lastLineTerminated = terminated;
+    walk.currentLineTerminated = terminated;
+    return highlightLine(line, walk.language);
+  };
 }
 
 /** A fresh walk from line zero of one fence, highlighting a line as it is pulled. */
 function createFenceChunkWalk(code: string, language: string | null): ChunkWalk {
-  const walk = createChunkWalk(() => {
-    const line = walk.lines[walk.lineIndex];
-    if (line === undefined) {
-      return undefined;
-    }
-    walk.lineIndex += 1;
-    return highlightLine(line, language);
-  });
+  const walk = createChunkWalk(() => undefined);
   walk.source = code;
   walk.language = language;
-  walk.lines = code.split('\n');
+  setFencePullLine(walk);
   return walk;
 }
 
@@ -315,7 +610,8 @@ function createFenceChunkWalk(code: string, language: string | null): ChunkWalk 
 function snapshotOf(walk: ChunkWalk): WalkSnapshot {
   return {
     lineIndex: walk.lineIndex,
-    chunkCount: walk.chunks.length,
+    sourceOffset: walk.sourceOffset,
+    sealed: walk.sealed,
     chunkSegments: walk.chunk.length,
     tagged: walk.tagged,
     retainedTokens: walk.retainedTokens,
@@ -325,11 +621,12 @@ function snapshotOf(walk: ChunkWalk): WalkSnapshot {
 
 /**
  * Clone `walk` for the extended source `code` (a strict extension of
- * `walk.source` with the same language): restore the boundary state, merge the
- * appended text into the line list, and return a fresh walk. The source walk
- * is untouched — another block can still be rendering the shorter text — and
- * the clone shares the completed chunk arrays, so already-mounted chunks keep
- * their token identities and their render work.
+ * `walk.source` with the same language): restore the boundary state, point the
+ * character cursor at the appended tail, and return a fresh walk. The source
+ * walk is untouched — another block can still be rendering the shorter text —
+ * and the clone shares the completed sealed chunks, so already-mounted chunks
+ * keep their token identities and their render work without copying a chunks
+ * or lines array.
  */
 function extendFenceChunkWalk(walk: ChunkWalk, code: string): ChunkWalk {
   const snapshot = walk.pullSnapshot;
@@ -338,74 +635,141 @@ function extendFenceChunkWalk(walk: ChunkWalk, code: string): ChunkWalk {
   // pull, or it was the blank phantom a trailing newline produced. Rewind to
   // right before that pull. A walk that stopped at a mount front before the
   // source's end placed only final lines — the appended text goes after the
-  // whole old source — so it carries its state unchanged and only its line
-  // list grows.
-  const rewind = snapshot?.lineIndex === walk.lines.length - 1;
+  // whole old source — so it carries its state unchanged and only its source
+  // and cursor grow.
+  let sealed: ChunkBuffer = walk.sealed;
+  let chunk: Chunk = [];
+  let pendingSegments: HighlightToken[][] = [];
+  let pendingIndex = 0;
+  let tagged = 0;
+  let retainedTokens = 0;
+  let retainedCharacters = 0;
+  let lineIndex = 0;
+  let sourceOffset = 0;
+  let tailChunks: Chunk[] = [];
+  let chunkTerminated = true;
+  let currentLineTerminated = true;
+  let lastLineTerminated = true;
+  if (snapshot !== null && !walk.lastLineTerminated) {
+    sealed = snapshot.sealed;
+    const completedBefore = snapshot.sealed.length;
+    const flushed =
+      completedBefore < totalChunkCount(walk) ? completedChunkAt(walk, completedBefore) : undefined;
+    chunk = (flushed ?? walk.chunk).slice(0, snapshot.chunkSegments);
+    pendingSegments = [];
+    pendingIndex = 0;
+    tagged = snapshot.tagged;
+    retainedTokens = snapshot.retainedTokens;
+    retainedCharacters = snapshot.retainedCharacters;
+    lineIndex = snapshot.lineIndex;
+    sourceOffset = snapshot.sourceOffset;
+    tailChunks = [];
+    chunkTerminated = true;
+    currentLineTerminated = true;
+    lastLineTerminated = true;
+  } else {
+    sealed = walk.sealed;
+    chunk = [...walk.chunk];
+    pendingSegments = [...walk.pendingSegments];
+    pendingIndex = walk.pendingIndex;
+    tagged = walk.tagged;
+    retainedTokens = walk.retainedTokens;
+    retainedCharacters = walk.retainedCharacters;
+    lineIndex = walk.lineIndex;
+    sourceOffset = walk.sourceOffset;
+    tailChunks = [...walk.tailChunks];
+    chunkTerminated = walk.chunkTerminated;
+    currentLineTerminated = walk.currentLineTerminated;
+    lastLineTerminated = walk.lastLineTerminated;
+  }
   const clone: ChunkWalk = {
-    pullLine: () => {
-      const line = clone.lines[clone.lineIndex];
-      if (line === undefined) {
-        return undefined;
-      }
-      clone.lineIndex += 1;
-      return highlightLine(line, clone.language);
-    },
-    pendingSegments: rewind ? [] : [...walk.pendingSegments],
-    pendingIndex: rewind ? 0 : walk.pendingIndex,
-    // Completed chunks are shared by reference: their lines are final, and
-    // sharing is what lets the memoized chunk views skip already-mounted work.
-    chunks: rewind ? walk.chunks.slice(0, snapshot.chunkCount) : [...walk.chunks],
-    // A rewind whose tail line completed the partial chunk (the 32-line cap
-    // or the run-cap flush pushed it into `chunks`) finds the pre-pull partial
-    // at `chunks[snapshot.chunkCount]`, its own segments before the tail's;
-    // otherwise that read is past the end and the partial is still `walk.chunk`.
-    // A carried walk restores nothing: its partial belongs to lines no append
-    // can change.
-    chunk: rewind
-      ? (walk.chunks[snapshot.chunkCount] ?? walk.chunk).slice(0, snapshot.chunkSegments)
-      : [...walk.chunk],
-    tagged: rewind ? snapshot.tagged : walk.tagged,
-    retainedTokens: rewind ? snapshot.retainedTokens : walk.retainedTokens,
-    retainedCharacters: rewind ? snapshot.retainedCharacters : walk.retainedCharacters,
+    pullLine: () => undefined,
+    pendingSegments,
+    pendingIndex,
+    sealed,
+    tailChunks,
+    chunk,
+    tagged,
+    chunkTerminated,
+    currentLineTerminated,
+    lastLineTerminated,
+    retainedTokens,
+    retainedCharacters,
     done: false,
     source: code,
     language: walk.language,
-    lines: [...walk.lines],
-    lineIndex: rewind ? snapshot.lineIndex : walk.lineIndex,
+    sourceOffset,
+    lineIndex,
     pullSnapshot: null,
   };
-  const parts = code.slice(walk.source.length).split('\n');
-  // The old source's last line grows by the appended text's first run; the
-  // appended lines follow it. The list then matches `code.split('\n')` exactly.
-  const last = clone.lines.length - 1;
-  clone.lines[last] = (clone.lines[last] ?? '') + (parts[0] ?? '');
-  clone.lines.push(...parts.slice(1));
+  setFencePullLine(clone);
   return clone;
+}
+
+function findExactFenceWalkId(code: string, language: string | null): string | undefined {
+  const index = fenceWalkIndexes.get(language);
+  if (index === undefined) {
+    return undefined;
+  }
+  const ids = index.byLength.get(code.length);
+  if (ids === undefined) {
+    return undefined;
+  }
+  for (const id of ids) {
+    if (fenceWalkCache.peek(id)?.walk.source === code) {
+      return id;
+    }
+  }
+  return undefined;
 }
 
 /**
  * Find the cached fence walk the source extends: a walk of the same language
  * whose source is a strict prefix of `code`. The longest such source wins, so
  * the resumed walk highlights only the appended lines past it (plus its one
- * provisional tail line). Scanning the values costs a `startsWith` per cached
- * walk — bounded by the walk cache's character budget — and the probe must not
- * refresh recency, or the fences the user scrolled past would be pinned by a
- * fence that happens to extend one of them.
+ * provisional tail line). A source of at least `FENCE_WALK_HEAD_LENGTH`
+ * characters can only match a walk in its head bucket; shorter sources are in
+ * the short list. Both lists are ordered shortest-to-longest, so probing from
+ * the end checks the longest candidates first. The probe must not refresh
+ * recency, or the fences the user scrolled past would be pinned by a fence
+ * that happens to extend one of them.
  */
 function findExtendableFenceWalk(code: string, language: string | null): ChunkWalk | undefined {
-  let best: ChunkWalk | undefined = undefined;
-  for (const entry of fenceWalkCache.values()) {
-    const walk = entry.walk;
-    if (
-      walk.language === language &&
-      walk.source.length < code.length &&
-      code.startsWith(walk.source) &&
-      (best === undefined || walk.source.length > best.source.length)
-    ) {
-      best = walk;
+  const index = fenceWalkIndexes.get(language);
+  if (index === undefined) {
+    return undefined;
+  }
+  if (code.length >= FENCE_WALK_HEAD_LENGTH) {
+    const bucket = index.byHead.get(code.slice(0, FENCE_WALK_HEAD_LENGTH));
+    if (bucket !== undefined) {
+      for (let position = bucket.length - 1; position >= 0; position -= 1) {
+        const id = bucket[position];
+        const source = id === undefined ? null : (fenceWalkCache.peek(id)?.walk.source ?? null);
+        if (source !== null && source.length < code.length && code.startsWith(source)) {
+          return fenceWalkCache.peek(id ?? '')?.walk;
+        }
+      }
     }
   }
-  return best;
+  for (let position = index.shortWalks.length - 1; position >= 0; position -= 1) {
+    const id = index.shortWalks[position];
+    const source = id === undefined ? null : (fenceWalkCache.peek(id)?.walk.source ?? null);
+    if (source !== null && source.length < code.length && code.startsWith(source)) {
+      return fenceWalkCache.peek(id ?? '')?.walk;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Store a walk in the cache under its compact id and keep the secondary lookup
+ * indexes in sync. The cache's `set` may evict older entries (whose removal
+ * callbacks unindex them), and replacing an existing id unindexes its old
+ * metadata before the new metadata is added.
+ */
+function storeFenceWalk(id: string, entry: FenceWalkEntry): void {
+  fenceWalkCache.set(id, entry, fenceWalkWeight(entry.walk));
+  indexFenceWalk(id, entry.walk);
 }
 
 /**
@@ -437,8 +801,8 @@ export function chunkCodeLines(
   language: string | null,
   maxChunks: number
 ): CodeChunkPage {
-  const key = fenceWalkKey(code, language);
-  const existing = fenceWalkCache.get(key);
+  const existingId = findExactFenceWalkId(code, language);
+  const existing = existingId === undefined ? undefined : fenceWalkCache.get(existingId);
   const found = existing === undefined ? findExtendableFenceWalk(code, language) : undefined;
   const walk =
     existing?.walk ??
@@ -454,16 +818,18 @@ export function chunkCodeLines(
     existing?.kind === 'held'
       ? { kind: 'held', walk, holders: existing.holders }
       : { kind: 'cached', walk };
-  fenceWalkCache.set(key, entry, fenceWalkWeight(key, walk));
+  const id =
+    existing !== undefined && existingId !== undefined ? existingId : allocateFenceWalkId();
+  storeFenceWalk(id, entry);
   // Return a snapshot capped at `maxChunks`: the walk's array grows on the next
   // batch (and may already hold more if another instance sharing the same
   // source advanced it first), and a caller memoized on the array's identity
   // must see a new value when it does.
   const limit = Number.isFinite(maxChunks)
     ? Math.max(0, Math.floor(maxChunks))
-    : walk.chunks.length;
-  const chunks = walk.chunks.slice(0, limit);
-  return { chunks, hasMore: !walk.done || walk.chunks.length > chunks.length };
+    : totalChunkCount(walk);
+  const chunks = visibleChunks(walk, limit);
+  return { chunks, hasMore: !walk.done || totalChunkCount(walk) > chunks.length };
 }
 
 /**
@@ -472,15 +838,16 @@ export function chunkCodeLines(
  * one holder leaving while another still renders the same fence.
  */
 export function retainFenceChunkWalk(code: string, language: string | null): void {
-  const key = fenceWalkKey(code, language);
-  const entry = fenceWalkCache.get(key);
+  const existingId = findExactFenceWalkId(code, language);
+  const entry = existingId === undefined ? undefined : fenceWalkCache.get(existingId);
   const walk = entry?.walk ?? createFenceChunkWalk(code, language);
   const next: FenceWalkEntry = {
     kind: 'held',
     walk,
     holders: entry?.kind === 'held' ? entry.holders + 1 : 1,
   };
-  fenceWalkCache.set(key, next, fenceWalkWeight(key, walk));
+  const id = entry !== undefined && existingId !== undefined ? existingId : allocateFenceWalkId();
+  storeFenceWalk(id, next);
 }
 
 /**
@@ -492,36 +859,35 @@ export function retainFenceChunkWalk(code: string, language: string | null): voi
  * tokens are what the cache budget is charged for.
  */
 export function releaseFenceChunkWalk(code: string, language: string | null): void {
-  const key = fenceWalkKey(code, language);
-  const entry = fenceWalkCache.peek(key);
+  const id = findExactFenceWalkId(code, language);
+  if (id === undefined) {
+    return;
+  }
+  const entry = fenceWalkCache.peek(id);
   if (entry === undefined) {
     return;
   }
   if (entry.kind === 'held' && entry.holders > 1) {
     const walk = entry.walk;
     fenceWalkCache.update(
-      key,
+      id,
       { kind: 'held', walk, holders: entry.holders - 1 },
-      fenceWalkWeight(key, walk)
+      fenceWalkWeight(walk)
     );
     return;
   }
   // In place, so the released walk keeps its place in the eviction order: it is
   // dropped on the next task, and making it the newest would push out a walk
   // another fence still resumes from.
-  fenceWalkCache.update(
-    key,
-    { kind: 'cached', walk: entry.walk },
-    fenceWalkWeight(key, entry.walk)
-  );
+  fenceWalkCache.update(id, { kind: 'cached', walk: entry.walk }, fenceWalkWeight(entry.walk));
   // A block that renders the same fence can mount in the same commit as this
   // release, and React runs a commit's effect cleanups before its effect
   // creates: that new block's retain has not landed yet. Drop the entry on the
   // next task instead, once the commit's creates have run, and keep it if one
   // of them retained it.
   queueMicrotask(() => {
-    if (fenceWalkCache.peek(key)?.kind === 'cached') {
-      fenceWalkCache.delete(key);
+    if (fenceWalkCache.peek(id)?.kind === 'cached') {
+      fenceWalkCache.delete(id);
     }
   });
 }
@@ -529,6 +895,7 @@ export function releaseFenceChunkWalk(code: string, language: string | null): vo
 /** For tests: drop the resumable fence walks so a suite starts cold. */
 export function clearFenceWalkCacheForTests(): void {
   fenceWalkCache.clear();
+  fenceWalkIndexes.clear();
 }
 
 /** For tests: the walks currently cached, the total weight they are charged, and how many are held. */

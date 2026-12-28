@@ -1,26 +1,26 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { operation_ledgers } from '@kilocode/db/schema';
 import {
-  cloudAgentWorktreeLocationSchema,
+  cloudAgentWorktreeLedgerLocationSchema,
   sessionIdSchema,
+  workspaceAnchorSessionId,
   WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   type CloudAgentWorktreeId,
   type CloudAgentWorktreeLocation,
 } from '@kilocode/session-ingest-contracts';
 
-const allocationSchema = z.object({
-  cloudAgentSessionId: z.string().min(1),
+const allocationSchema = cloudAgentWorktreeLedgerLocationSchema.extend({
   kiloSessionId: sessionIdSchema,
-  sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
-  sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
 });
 
 type SessionAllocation = z.infer<typeof allocationSchema> & { organizationId: string | null };
 
 export function firstWorktreeSessionId(worktreeId: CloudAgentWorktreeId): `workspace_${string}` {
-  return `workspace_${worktreeId.slice('worktree_'.length)}`;
+  const anchor = workspaceAnchorSessionId(worktreeId);
+  if (anchor === undefined) throw new Error('invalid_cloud_agent_worktree_id');
+  return anchor as `workspace_${string}`;
 }
 
 export async function readSessionAllocations(
@@ -42,8 +42,9 @@ export async function readSessionAllocations(
     .where(
       and(
         eq(operation_ledgers.kilo_user_id, kiloUserId),
-        eq(operation_ledgers.domain, 'session'),
-        eq(operation_ledgers.intent, 'create_cloud'),
+        sql`${operation_ledgers.domain} = 'session'`,
+        sql`${operation_ledgers.intent} = 'create_cloud'`,
+        sql`${operation_ledgers.resource_key} IS NULL`,
         inArray(sql<string>`${operation_ledgers.canonical_result}->>'cloudAgentSessionId'`, ids)
       )
     );

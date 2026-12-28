@@ -6,27 +6,30 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
+import type { PullRequestState } from '@kilocode/app-shared/cloud-agent';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
-  parsePullRequestUrl,
+  isSessionPullRequestLinkVerified,
   parseRepoReference,
-  pullRequestUrlMatchesRepo,
 } from '@/lib/integrations/platforms/github/pr-link-identity';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
   createEmptyPrObservations,
   prMergeabilitySchema,
+  withPrObservationSummary,
 } from '@/lib/integrations/platforms/github/pr-observations';
-
-/**
- * Identity of the GitHub installation that delivered a webhook. The cache
- * row is written under this owner so a webhook from one tenant can never
- * populate PR metadata read by another tenant.
- */
-export type WebhookInstallationOwner =
-  | { kind: 'organization'; organizationId: string }
-  | { kind: 'user'; userId: string };
+import {
+  attachStackObservedAt,
+  buildStackCacheConflictSet,
+  normalizeStackMetadata,
+  normalizeStackObservedAt,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
+import {
+  tenantSessionPredicate,
+  tenantWorktreePredicate,
+  type WebhookInstallationOwner,
+} from './tenant-predicates';
 
 /**
  * Result of the per-session verified gate check.
@@ -47,7 +50,7 @@ export type PullRequestSessionEvidence = {
   headSha: string | null;
 };
 
-const UPSERT_ACTIONS: ReadonlySet<string> = new Set([
+export const PULL_REQUEST_UPSERT_ACTIONS: ReadonlySet<string> = new Set([
   GITHUB_ACTION.OPENED,
   GITHUB_ACTION.REOPENED,
   GITHUB_ACTION.EDITED,
@@ -66,9 +69,7 @@ const REVIEW_DECISION_PENDING_ACTIONS: ReadonlySet<string> = new Set([
   GITHUB_ACTION.SYNCHRONIZE,
 ]);
 
-type PrState = 'open' | 'closed' | 'merged' | 'draft';
-
-function derivePrState(pr: PullRequestPayload['pull_request'], action: string): PrState {
+function derivePrState(pr: PullRequestPayload['pull_request'], action: string): PullRequestState {
   if (action === GITHUB_ACTION.CLOSED) {
     return pr.merged === true ? 'merged' : 'closed';
   }
@@ -76,28 +77,21 @@ function derivePrState(pr: PullRequestPayload['pull_request'], action: string): 
   return pr.draft === true ? 'draft' : 'open';
 }
 
-function tenantPredicateForOwner(owner: WebhookInstallationOwner) {
-  return owner.kind === 'organization'
-    ? eq(cli_sessions_v2.organization_id, owner.organizationId)
-    : and(isNull(cli_sessions_v2.organization_id), eq(cli_sessions_v2.kilo_user_id, owner.userId));
-}
-
 /**
  * Stack membership from a pull request webhook. The `stacked` action carries
  * it at the payload top level; other lifecycle events put it on
  * `pull_request`. An absent or null stack means the PR is not in a stack, so
- * the cache columns are cleared rather than left stale.
+ * the cache columns are cleared rather than left stale. The observation time
+ * is GitHub's `pull_request.updated_at`, which orders out-of-order deliveries.
  */
 function webhookStack(payload: PullRequestPayload): {
-  number: number | null;
-  position: number | null;
-  size: number | null;
+  stack: ReturnType<typeof normalizeStackMetadata>;
+  observedAt: string | null;
 } {
   const stack = payload.stack ?? payload.pull_request.stack ?? null;
   return {
-    number: stack?.number ?? null,
-    position: stack?.position ?? null,
-    size: stack?.size ?? null,
+    stack: normalizeStackMetadata(stack, payload.pull_request.number),
+    observedAt: normalizeStackObservedAt(payload.pull_request.updated_at),
   };
 }
 
@@ -142,79 +136,77 @@ export async function markSessionsVerifyingPullRequest(
   evidence: PullRequestSessionEvidence,
   owner: WebhookInstallationOwner
 ): Promise<SessionGateResult> {
-  const payloadHeadSha = evidence.headSha ? evidence.headSha.trim().toLowerCase() : null;
-  const payloadHeadRef = evidence.headRef;
-
-  // `(stored head SHA = payload head SHA) OR (stored head SHA absent AND
-  // stored head ref = payload head ref) OR (both head fields absent AND the
-  // session branch = payload head ref)`. The last disjunct is the fallback for
-  // a legacy CLI that reported a link before the head fields existed: it still
-  // requires the session's own PR number and repo to match above, and its
-  // branch to be the ref the webhook names, so branch alone is never enough.
-  const headEvidence = or(
-    payloadHeadSha ? sql`lower(${cli_sessions_v2.pr_head_sha}) = ${payloadHeadSha}` : sql`false`,
-    payloadHeadRef !== null
-      ? and(isNull(cli_sessions_v2.pr_head_sha), eq(cli_sessions_v2.pr_head_ref, payloadHeadRef))
-      : sql`false`,
-    payloadHeadRef !== null
-      ? and(
-          isNull(cli_sessions_v2.pr_head_sha),
-          isNull(cli_sessions_v2.pr_head_ref),
-          eq(cli_sessions_v2.git_branch, payloadHeadRef)
-        )
-      : sql`false`
-  );
-
-  // The ref evidence is the branch the session reported pushing
-  // (`pr_head_ref`), or — for a link that carries no head ref — the session's
-  // stored `git_branch`. That ref must name the payload head ref, as
-  // `verifySessionPullRequestLink` requires on refresh. A stored branch that
-  // differs is expected when the session pushed its PR from another branch;
-  // a stored head ref that differs still rejects the session.
-  const matchingHeadRef =
-    payloadHeadRef !== null
-      ? eq(
-          sql`coalesce(nullif(${cli_sessions_v2.pr_head_ref}, ''), nullif(${cli_sessions_v2.git_branch}, ''))`,
-          payloadHeadRef
-        )
-      : sql`false`;
-
+  // Index-backed candidate lookup: sessions in the tenant that stored a link
+  // for this repository and PR number. Whether the stored evidence actually
+  // verifies the payload is decided by the canonical verifier below.
   const candidatePredicate = and(
     eq(cli_sessions_v2.git_url, evidence.gitUrl),
     eq(cli_sessions_v2.pr_number, evidence.prNumber),
     isNotNull(cli_sessions_v2.pr_url),
-    tenantPredicateForOwner(owner),
-    headEvidence,
-    matchingHeadRef
+    tenantSessionPredicate(owner)
   );
 
-  // The stored link itself must name this PR: a `pr_url` on another repository
-  // (or another PR number) is no evidence even when the session's repo, PR
-  // number, and head fields agree with the payload.
   const candidates = await db
-    .select({ session_id: cli_sessions_v2.session_id, pr_url: cli_sessions_v2.pr_url })
+    .select({
+      session_id: cli_sessions_v2.session_id,
+      git_url: cli_sessions_v2.git_url,
+      git_branch: cli_sessions_v2.git_branch,
+      pr_url: cli_sessions_v2.pr_url,
+      pr_number: cli_sessions_v2.pr_number,
+      pr_head_ref: cli_sessions_v2.pr_head_ref,
+      pr_head_sha: cli_sessions_v2.pr_head_sha,
+    })
     .from(cli_sessions_v2)
     .where(candidatePredicate);
-  const linking = candidates.flatMap(candidate =>
-    candidate.pr_url !== null &&
-    parsePullRequestUrl(candidate.pr_url)?.number === evidence.prNumber &&
-    pullRequestUrlMatchesRepo(candidate.pr_url, evidence.gitUrl)
-      ? [
-          and(
-            eq(cli_sessions_v2.session_id, candidate.session_id),
-            eq(cli_sessions_v2.pr_url, candidate.pr_url)
-          ),
-        ]
-      : []
-  );
+
+  const pullRequestFacts = {
+    number: evidence.prNumber,
+    baseRepoFullName: evidence.gitUrl,
+    headRepoFullName: evidence.gitUrl,
+    headRef: evidence.headRef,
+    headSha: evidence.headSha,
+  };
+  const linking = candidates.flatMap(candidate => {
+    if (candidate.pr_url === null) return [];
+    const verified = isSessionPullRequestLinkVerified({
+      sessionRepo: {
+        gitUrl: candidate.git_url,
+        gitBranch: candidate.git_branch,
+      },
+      link: {
+        prUrl: candidate.pr_url,
+        prNumber: candidate.pr_number,
+        headRef: candidate.pr_head_ref,
+        headSha: candidate.pr_head_sha,
+      },
+      pullRequest: pullRequestFacts,
+    });
+    if (!verified) return [];
+    return [
+      and(
+        eq(cli_sessions_v2.session_id, candidate.session_id),
+        eq(cli_sessions_v2.pr_url, candidate.pr_url),
+        candidate.pr_head_ref === null
+          ? isNull(cli_sessions_v2.pr_head_ref)
+          : eq(cli_sessions_v2.pr_head_ref, candidate.pr_head_ref),
+        candidate.pr_head_sha === null
+          ? isNull(cli_sessions_v2.pr_head_sha)
+          : eq(cli_sessions_v2.pr_head_sha, candidate.pr_head_sha),
+        candidate.git_branch === null
+          ? isNull(cli_sessions_v2.git_branch)
+          : eq(cli_sessions_v2.git_branch, candidate.git_branch)
+      ),
+    ];
+  });
   if (linking.length === 0) return { kind: 'no_session' };
 
-  // Re-apply the gate and pin each checked `pr_url` so a link changed after the
-  // read is never marked verified. Only rows that are not verified yet are
-  // written: re-stamping an already verified link on every push or merge bumps
-  // `updated_at` and moves the workspace in the sidebar even though no real
-  // activity happened. A link change resets the column to null, so a newly
-  // reported link is still marked on its first delivery.
+  // Re-apply the candidate lookup and pin every checked evidence column so a
+  // link changed after the read is never marked verified. Only rows that are
+  // not verified yet are written: re-stamping an already verified link on
+  // every push or merge bumps `updated_at` and moves the workspace in the
+  // sidebar even though no real activity happened. A link change resets the
+  // column to null, so a newly reported link is still marked on its first
+  // delivery.
   await db
     .update(cli_sessions_v2)
     .set({ pr_link_verified_at: sql`now()` })
@@ -243,16 +235,45 @@ export async function hasCloudAgentWorkspaceOnBranch(
         eq(cloud_agent_worktrees.git_url, branch.gitUrl),
         eq(cloud_agent_worktrees.git_branch, branch.headRef),
         isNull(cloud_agent_worktrees.deletion_started_at),
-        owner.kind === 'organization'
-          ? eq(cloud_agent_worktrees.organization_id, owner.organizationId)
-          : and(
-              isNull(cloud_agent_worktrees.organization_id),
-              eq(cloud_agent_worktrees.kilo_user_id, owner.userId)
-            )
+        tenantWorktreePredicate(owner)
       )
     )
     .limit(1);
   return row !== undefined;
+}
+
+/**
+ * Resolve the canonical repository URL when a PR's base and head repositories
+ * are the same repository. Cross-repo/fork PRs, missing head clone URLs, and
+ * unparseable references return null.
+ */
+export function resolveSameRepoPullRequest(
+  repositoryFullName: string | null | undefined,
+  headRepoCloneUrl: string | null | undefined
+): { gitUrl: string } | null {
+  if (!headRepoCloneUrl) return null;
+  const baseRepoRef = parseRepoReference(repositoryFullName);
+  const headRepoRef = parseRepoReference(headRepoCloneUrl);
+  if (!baseRepoRef || !headRepoRef || baseRepoRef.key !== headRepoRef.key) return null;
+  return { gitUrl: baseRepoRef.url };
+}
+
+/**
+ * Shared cache eligibility gate for pull request webhooks: true only when a
+ * session verifiably links the PR or a live Cloud Agent workspace has the
+ * branch checked out in the tenant.
+ */
+export async function isPullRequestEligibleForCache(
+  evidence: PullRequestSessionEvidence,
+  owner: WebhookInstallationOwner
+): Promise<boolean> {
+  const gateResult = await markSessionsVerifyingPullRequest(evidence, owner);
+  if (gateResult.kind === 'session') return true;
+  if (evidence.headRef === null) return false;
+  return hasCloudAgentWorkspaceOnBranch(
+    { gitUrl: evidence.gitUrl, headRef: evidence.headRef },
+    owner
+  );
 }
 
 /**
@@ -282,7 +303,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
 ): Promise<number> {
   const { action, pull_request, repository } = payload;
 
-  if (!UPSERT_ACTIONS.has(action)) return 0;
+  if (!PULL_REQUEST_UPSERT_ACTIONS.has(action)) return 0;
 
   const branch = pull_request.head.ref;
   if (!branch) return 0;
@@ -296,9 +317,8 @@ export async function upsertCliSessionPullRequestsFromWebhook(
   // Only a PR whose base and head repositories are the same repository can be
   // a session's own PR. A fork or another repo that happens to share the
   // branch name is never a match.
-  const baseRepoRef = parseRepoReference(repository.full_name);
-  const headRepoRef = parseRepoReference(headRepo.clone_url);
-  if (!baseRepoRef || !headRepoRef || baseRepoRef.key !== headRepoRef.key) {
+  const sameRepo = resolveSameRepoPullRequest(repository.full_name, headRepo.clone_url);
+  if (!sameRepo) {
     logExceptInTest('pull_request upsert: base and head repos differ, skipping', {
       action,
       pr_number: pull_request.number,
@@ -312,10 +332,10 @@ export async function upsertCliSessionPullRequestsFromWebhook(
   const prUrl = pull_request.html_url;
   if (!prUrl) return 0;
 
-  const gitUrl = baseRepoRef.url;
+  const gitUrl = sameRepo.gitUrl;
 
   try {
-    const gateResult = await markSessionsVerifyingPullRequest(
+    const eligible = await isPullRequestEligibleForCache(
       {
         gitUrl,
         prNumber: pull_request.number,
@@ -324,10 +344,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
       },
       owner
     );
-    if (
-      gateResult.kind === 'no_session' &&
-      !(await hasCloudAgentWorkspaceOnBranch({ gitUrl, headRef: branch }, owner))
-    ) {
+    if (!eligible) {
       logExceptInTest('pull_request upsert: no session or workspace links this PR, skipping', {
         action,
         pr_number: pull_request.number,
@@ -347,16 +364,23 @@ export async function upsertCliSessionPullRequestsFromWebhook(
       state: pull_request.mergeable_state ?? null,
       observedAt: new Date().toISOString(),
     });
-    const observations = {
+    const closedAt =
+      action === GITHUB_ACTION.CLOSED ? (pull_request.closed_at ?? undefined) : undefined;
+    const observations = withPrObservationSummary({
       ...createEmptyPrObservations(),
       ...(mergeability.success ? { mergeability: mergeability.data } : {}),
-    };
-    const observationsSet = mergeability.success
+      ...(closedAt ? { closedAt } : {}),
+    });
+    const emptyObservations = withPrObservationSummary(createEmptyPrObservations());
+    const mergeabilitySet = mergeability.success
       ? sql`jsonb_set(
-          coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(createEmptyPrObservations())}::jsonb),
+          coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(emptyObservations)}::jsonb),
           '{mergeability}', ${JSON.stringify(mergeability.data)}::jsonb
         )`
       : sql`${github_branch_pull_requests.pr_observations} - 'mergeability'`;
+    const observationsSet = closedAt
+      ? sql`jsonb_set(${mergeabilitySet}, '{closedAt}', ${JSON.stringify(closedAt)}::jsonb)`
+      : mergeabilitySet;
 
     // Defense-in-depth against out-of-order webhook deliveries.
     //
@@ -372,9 +396,23 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         ? sql`AND ${github_branch_pull_requests.pr_head_sha} = excluded.pr_head_sha`
         : sql``;
 
+    // GitHub never reopens a merged pull request, so a `reopened` delivery for
+    // one is stale. A closed one reopens unless it was closed after this event.
+    // Both times are GitHub's, so slow delivery and clock skew change nothing.
+    const reopenedAt = pull_request.updated_at;
+    const staleReopen =
+      reopenedAt === undefined
+        ? sql`false`
+        : sql`coalesce((${github_branch_pull_requests.pr_observations}->>'closedAt')::timestamptz > ${reopenedAt}::timestamptz, false)`;
+
     const prStateSet =
       action === GITHUB_ACTION.REOPENED
-        ? sql`excluded.pr_state`
+        ? sql`CASE
+            WHEN ${github_branch_pull_requests.pr_state} = 'merged'
+              OR (${github_branch_pull_requests.pr_state} = 'closed' AND ${staleReopen})
+            THEN ${github_branch_pull_requests.pr_state}
+            ELSE excluded.pr_state
+          END`
         : sql`CASE
             WHEN ${github_branch_pull_requests.pr_number} = excluded.pr_number
               AND ${github_branch_pull_requests.pr_state} = 'merged'
@@ -390,16 +428,29 @@ export async function upsertCliSessionPullRequestsFromWebhook(
 
     // Flip review_decision_pending only for actions that can affect the
     // review decision. For closed/edited, preserve the existing flag value.
-    const reviewDecisionPendingSet = REVIEW_DECISION_PENDING_ACTIONS.has(action)
-      ? sql`true`
-      : github_branch_pull_requests.review_decision_pending;
+    // Flagging also releases a running batch's claim, whose read can predate
+    // this event.
+    const reviewDecisionSet = REVIEW_DECISION_PENDING_ACTIONS.has(action)
+      ? { review_decision_pending: true, review_decision_fetching_at: null }
+      : {};
 
     const ownerValues =
       owner.kind === 'organization'
         ? { owned_by_organization_id: owner.organizationId, owned_by_user_id: null }
         : { owned_by_organization_id: null, owned_by_user_id: owner.userId };
 
-    const stack = webhookStack(payload);
+    const { stack, observedAt: stackObservedAt } = webhookStack(payload);
+    const stackConflictSet = buildStackCacheConflictSet({
+      stack,
+      observedAt: stackObservedAt,
+      incoming: {
+        number: sql`excluded.stack_number`,
+        position: sql`excluded.stack_position`,
+        size: sql`excluded.stack_size`,
+        baseRef: sql`excluded.pr_base_ref`,
+        observations: observationsSet,
+      },
+    });
 
     // Identity is the PR, never the branch: the partial unique indexes are
     // keyed on `(git_url, pr_number, owner)`.
@@ -429,7 +480,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         pr_state: state,
         pr_title: pull_request.title,
         pr_head_sha: pull_request.head.sha,
-        pr_observations: observations,
+        pr_observations: attachStackObservedAt(observations, stackObservedAt),
         pr_base_ref: pull_request.base.ref,
         stack_number: stack.number,
         stack_position: stack.position,
@@ -448,12 +499,12 @@ export async function upsertCliSessionPullRequestsFromWebhook(
           pr_state: prStateSet,
           pr_title: sql`excluded.pr_title`,
           pr_head_sha: sql`excluded.pr_head_sha`,
-          pr_observations: observationsSet,
-          pr_base_ref: sql`excluded.pr_base_ref`,
-          stack_number: sql`excluded.stack_number`,
-          stack_position: sql`excluded.stack_position`,
-          stack_size: sql`excluded.stack_size`,
-          review_decision_pending: reviewDecisionPendingSet,
+          pr_observations: stackConflictSet.pr_observations,
+          pr_base_ref: stackConflictSet.pr_base_ref,
+          stack_number: stackConflictSet.stack_number,
+          stack_position: stackConflictSet.stack_position,
+          stack_size: stackConflictSet.stack_size,
+          ...reviewDecisionSet,
           pr_last_synced_at: sql`now()`,
           updated_at: sql`now()`,
         },

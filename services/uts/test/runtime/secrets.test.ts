@@ -18,7 +18,7 @@ import { config, env } from './test-env';
 const WORKER_VALUE = 'worker-github-secret-fixture';
 const BUNDLE_VALUE = 'bundle-github-secret-fixture';
 const DEVICE_KEY = 'D'.repeat(43);
-const STAGING = { environment: 'staging' } as const;
+const PRODUCTION = { environment: 'production' } as const;
 
 function okBundle(
   secrets: Record<string, string>,
@@ -29,7 +29,7 @@ function okBundle(
   return {
     status: 'ok',
     workload: 'uts',
-    environment: 'staging',
+    environment: 'production',
     // A new version per bundle, so each test sees its own `uts.secrets.read` line.
     etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
     stale,
@@ -99,7 +99,7 @@ describe('readUtsSecrets', () => {
       )
     );
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime());
     expect(read).toMatchObject({ status: 'read' });
     if (read.status !== 'read') return;
     expect(read.values.SIGNIN_GITHUB_CLIENT_SECRET).toBe(BUNDLE_VALUE);
@@ -117,11 +117,29 @@ describe('readUtsSecrets', () => {
     expect(readLine).not.toContain(DEVICE_KEY);
   });
 
+  it('never reads the retired Play Integrity service account key from the STS bundle', async () => {
+    const sts = stsBinding(
+      okBundle({ ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: 'retired-key-fixture' })
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime());
+    expect(read).toMatchObject({ status: 'read' });
+    if (read.status !== 'read') return;
+    expect(read.values).not.toHaveProperty('ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
+    const readLine = log.mock.calls
+      .map(([line]) => String(line))
+      .find(line => line.includes('uts.secrets.read'));
+    expect(readLine).toBeDefined();
+    expect(readLine).not.toContain('ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
+  });
+
   it('answers unavailable when STS has no bundle for a cold isolate', async () => {
     vi.useFakeTimers();
     const sts = stsBinding(UNAVAILABLE);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const read = await pastFirstLoad(readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime()));
+    const read = await pastFirstLoad(
+      readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime())
+    );
     expect(read).toEqual({ status: 'unavailable' });
   });
 
@@ -131,7 +149,7 @@ describe('readUtsSecrets', () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }), UNAVAILABLE);
     const target = sourcesEnv(sts.binding);
-    const read = () => readUtsSecrets(target, STAGING, lifetime());
+    const read = () => readUtsSecrets(target, PRODUCTION, lifetime());
     expect(await read()).toMatchObject({ status: 'read' });
 
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
@@ -149,7 +167,7 @@ describe('readUtsSecrets', () => {
     const sts = stsBinding(
       okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }, [], true, new Date().toISOString())
     );
-    const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime());
     expect(read).toMatchObject({
       status: 'read',
       stale: true,
@@ -157,10 +175,10 @@ describe('readUtsSecrets', () => {
     });
   });
 
-  it('reads no values when STS refuses the workload or staging has no STS binding', async () => {
+  it('reads no values when STS refuses the workload or production has no STS binding', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const denied = stsBinding({ status: 'denied', reason: 'unknown_workload' });
-    expect(await readUtsSecrets(sourcesEnv(denied.binding), STAGING, lifetime())).toEqual({
+    expect(await readUtsSecrets(sourcesEnv(denied.binding), PRODUCTION, lifetime())).toEqual({
       status: 'read',
       values: {},
     });
@@ -169,7 +187,7 @@ describe('readUtsSecrets', () => {
       ...sourcesEnv(denied.binding),
       UTS_LOCAL_SECRETS: JSON.stringify({ SIGNIN_GITHUB_CLIENT_SECRET: 'local-fixture' }),
     };
-    expect(await readUtsSecrets(unbound, STAGING, lifetime())).toEqual({
+    expect(await readUtsSecrets(unbound, PRODUCTION, lifetime())).toEqual({
       status: 'read',
       values: {},
     });
@@ -194,9 +212,25 @@ describe('the local bundle of a development run', () => {
     });
   });
 
+  it('carries the development-only Play Integrity stand-in key in UTS_LOCAL_SECRETS', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { STS: _sts, ...local } = {
+      ...sourcesEnv(stsBinding(UNAVAILABLE).binding),
+      UTS_LOCAL_SECRETS: JSON.stringify({
+        ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: 'stand-in-key-fixture',
+      }),
+    };
+    expect(await readUtsSecrets(local, config, lifetime())).toEqual({
+      status: 'read',
+      values: { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: 'stand-in-key-fixture' },
+    });
+  });
+
   it('reads no values while UTS_LOCAL_SECRETS is unset, never the Worker secrets', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { STS: _sts, ...local } = sourcesEnv(stsBinding(UNAVAILABLE).binding);
+    // The test pool sets UTS_LOCAL_SECRETS (the DO RPC auth fixtures); unset it explicitly here.
+    const { STS: _sts, ...rest } = sourcesEnv(stsBinding(UNAVAILABLE).binding);
+    const local = { ...rest, UTS_LOCAL_SECRETS: undefined };
     expect(await readUtsSecrets(local, config, lifetime())).toEqual({
       status: 'read',
       values: {},
@@ -286,32 +320,30 @@ describe('the mint Worker on its STS bundle', () => {
       createExecutionContext()
     );
 
-  const appleEnv = (enabled?: string): Env => ({
+  const appleEnv = (): Env => ({
     ...sourcesEnv(stsBinding(okBundle({ SIGNIN_APPLE_PRIVATE_KEY: 'apple-key-fixture' })).binding),
-    SIGNIN_APPLE_ENABLED: enabled,
     SIGNIN_APPLE_CLIENT_ID: 'apple-client-fixture',
     SIGNIN_APPLE_TEAM_ID: 'APPLE_TEAM',
     SIGNIN_APPLE_KEY_ID: 'APPLE_KEY',
   });
 
-  it.each([undefined, 'false', 'yes'])(
-    'hides Apple and returns 404 for its start and form callback with the switch set to %s',
-    async enabled => {
-      const target = appleEnv(enabled);
-      const page = await fetchMint('/signin/done', target);
-      expect(page.status).toBe(200);
-      expect(await page.text()).not.toContain('/signin/oauth/apple/start');
-      expect((await fetchMint('/signin/oauth/apple/start', target)).status).toBe(404);
-      const callback = await fetchMint('/signin/oauth/apple/callback', target, {
-        method: 'POST',
-        body: new URLSearchParams({ code: 'fixture', state: 'S'.repeat(43) }),
-      });
-      expect(callback.status).toBe(404);
-    }
-  );
+  it('hides Apple and returns 404 for its start and form callback when its credentials are not set', async () => {
+    const target = sourcesEnv(
+      stsBinding(okBundle({ SIGNIN_APPLE_PRIVATE_KEY: 'apple-key-fixture' })).binding
+    );
+    const page = await fetchMint('/signin/done', target);
+    expect(page.status).toBe(200);
+    expect(await page.text()).not.toContain('/signin/oauth/apple/start');
+    expect((await fetchMint('/signin/oauth/apple/start', target)).status).toBe(404);
+    const callback = await fetchMint('/signin/oauth/apple/callback', target, {
+      method: 'POST',
+      body: new URLSearchParams({ code: 'fixture', state: 'S'.repeat(43) }),
+    });
+    expect(callback.status).toBe(404);
+  });
 
-  it('lists Apple when the switch is exactly true and its credentials are available', async () => {
-    const page = await fetchMint('/signin/done', appleEnv('true'));
+  it('lists Apple when its credentials are available', async () => {
+    const page = await fetchMint('/signin/done', appleEnv());
     expect(page.status).toBe(200);
     expect(await page.text()).toContain('href="/signin/oauth/apple/start?');
   });

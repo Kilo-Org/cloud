@@ -1,9 +1,14 @@
-import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
-import type { WebhookTriggerTarget } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  triggerConfigResponseSchema,
+  webhookProcessStatusSchema,
+  type TriggerConfigCreateInput,
+  type TriggerConfigResponse as SharedTriggerConfigResponse,
+  type TriggerConfigUpdateInput,
+  type WebhookProcessStatus,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import 'server-only';
 import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
-  WEBHOOK_AGENT_INGEST_SENDER_AUTH,
   WEBHOOK_AGENT_URL,
   isConfirmedProductionRuntime,
 } from '@kilocode/web-shared/lib/config.server';
@@ -14,106 +19,47 @@ import {
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
-import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { TRPCError } from '@trpc/server';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   fetchWithinBudget,
   readJsonWithinBudget,
+  untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 
-/**
- * Response type for trigger config from the worker.
- */
-export type TriggerConfigResponse = {
-  triggerId: string;
-  namespace: string;
-  userId: string | null;
-  orgId: string | null;
-  executionUserId?: string | null;
-  createdAt: string;
-  isActive: boolean;
-  targetType: WebhookTriggerTarget;
-  cloudAgentSessionId?: string | null;
-  kiloclawInstanceId?: string | null;
-  githubRepo: string | null;
-  mode: string | null;
-  model: string | null;
-  variant?: string | null;
-  sandboxAllocation?: SandboxAllocation;
-  environmentId?: string | null;
-  promptTemplate: string;
-  profileId?: string | null;
-  bodySchema?: WebhookBodySchema | null;
-  autoCommit?: boolean;
-  condenseOnComplete?: boolean;
-  skipIfRunning?: boolean;
-  webhookAuthHeader?: string;
-  webhookAuthConfigured: boolean;
-  activationMode: 'webhook' | 'scheduled';
-  cronExpression?: string | null;
-  cronTimezone?: string | null;
-  lastScheduledAt?: string | null;
-  nextScheduledAt?: string | null;
+/** Response type for trigger config from the worker. */
+export type TriggerConfigResponse = SharedTriggerConfigResponse;
+
+export type WorkerRequestOptions = {
+  budgetMs?: number;
+  signal?: AbortSignal;
+  /**
+   * Treat a non-JSON 404 as a normal 404 response instead of a parse failure.
+   * Only for routes whose absence an older worker reports as plain text.
+   */
+  tolerateNonJsonNotFound?: boolean;
 };
+
+function parseTriggerConfigResponse(value: unknown): TriggerConfigResponse | null {
+  const parsed = triggerConfigResponseSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 
 /**
  * Input for creating a new trigger.
  * Profile is referenced by ID - resolved at runtime in the worker.
  */
-export type CreateTriggerInput = {
-  executionUserId?: string;
-  targetType?: WebhookTriggerTarget;
-  cloudAgentSessionId?: string;
-  kiloclawInstanceId?: string;
-  githubRepo?: string;
-  mode?: string;
-  model?: string;
-  variant?: string;
-  sandboxAllocation?: SandboxAllocation;
-  environmentId?: string | null;
-  promptTemplate: string;
-  profileId?: string | null;
-  bodySchema?: WebhookBodySchema | null;
-  autoCommit?: boolean;
-  condenseOnComplete?: boolean;
-  skipIfRunning?: boolean;
-  webhookAuth?: {
-    header: string;
-    secret: string;
-  };
-  activationMode?: 'webhook' | 'scheduled';
-  cronExpression?: string;
-  cronTimezone?: string;
-};
+export type CreateTriggerInput = TriggerConfigCreateInput;
 
 /**
  * Input for updating an existing trigger.
  * Note: githubRepo and triggerId cannot be changed after creation.
  * Use null to explicitly clear a field, undefined to leave unchanged.
  */
-export type UpdateTriggerInput = {
-  mode?: string;
-  model?: string;
-  variant?: string | null;
-  sandboxAllocation?: SandboxAllocation | null;
-  environmentId?: string | null;
-  promptTemplate?: string;
-  isActive?: boolean;
-  profileId?: string | null;
-  bodySchema?: WebhookBodySchema | null;
-  autoCommit?: boolean | null;
-  condenseOnComplete?: boolean | null;
-  skipIfRunning?: boolean;
-  webhookAuth?: {
-    header?: string | null;
-    secret?: string | null;
-  };
-  cronExpression?: string;
-  cronTimezone?: string;
-};
+export type UpdateTriggerInput = TriggerConfigUpdateInput;
 
 /**
  * Captured request from the worker.
@@ -130,7 +76,7 @@ export type CapturedRequest = {
   sourceIp: string | null;
   startedAt: string | null;
   completedAt: string | null;
-  processStatus: 'captured' | 'inprogress' | 'success' | 'failed';
+  processStatus: WebhookProcessStatus;
   cloudAgentSessionId: string | null;
   errorMessage: string | null;
   triggerSource: 'webhook' | 'scheduled';
@@ -142,6 +88,27 @@ export type CapturedRequest = {
  */
 export type EnrichedCapturedRequest = CapturedRequest & {
   kiloSessionId: string | null;
+};
+
+/** Metadata-only worker response for owner request lists. */
+export type WorkerRequestSummary = Pick<
+  CapturedRequest,
+  | 'id'
+  | 'timestamp'
+  | 'method'
+  | 'path'
+  | 'startedAt'
+  | 'completedAt'
+  | 'processStatus'
+  | 'cloudAgentSessionId'
+  | 'errorMessage'
+  | 'triggerSource'
+>;
+
+/** Admin worker response: metadata plus raw headers for masking and body byte length. */
+export type WorkerAdminRequestSummary = WorkerRequestSummary & {
+  headers: Record<string, string>;
+  bodyByteLength: number;
 };
 
 type WorkerResponse<T> =
@@ -198,16 +165,7 @@ export function webhookTriggersUnavailable(): TRPCError {
 /** The Worker's production origin, a custom domain (`services/webhook-agent-ingest/wrangler.jsonc`). */
 const WEBHOOK_AGENT_PRODUCTION_ORIGIN = 'https://hooks.kilosessions.ai';
 
-/**
- * `WEBHOOK_AGENT_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of every call to the
- * worker's `/api/*` routes: Vercel production always sends only a
- * `webhook-agent-ingest:internal.call` STS token (`resolveServiceSenderAuth` pins it), to the
- * Worker's production origin only. The switch governs the other deployments: `legacy` sends the
- * internal API secret in `x-internal-api-key`, as before (also when unset), and explicit `sts`
- * sends the token.
- */
 const webhookAgentSender = resolveServiceSenderAuth({
-  auth: WEBHOOK_AGENT_INGEST_SENDER_AUTH,
   url: WEBHOOK_AGENT_URL,
   productionOrigin: WEBHOOK_AGENT_PRODUCTION_ORIGIN,
   runtime: process.env,
@@ -241,30 +199,38 @@ const STS_REQUEST: RequestInit = webhookAgentSender.kind === 'sts' ? { redirect:
  * The credential headers of one worker call. Throws before anything is sent without one: a
  * refused switch, or no token within `budgetMs`, so a cold mint cannot hold the call open.
  */
-function workerHeaders(budgetMs: number): Promise<Record<string, string>> {
-  return withinBudget(
+function workerHeaders(budgetMs: number, signal?: AbortSignal): Promise<Record<string, string>> {
+  const headers = withinBudget(
     serviceSenderHeaders({
       sender: webhookAgentSender,
-      variable: 'WEBHOOK_AGENT_INGEST_SENDER_AUTH',
+      variable: 'WEBHOOK_AGENT_URL',
       label: 'webhook agent client',
       request: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
       legacyHeaders: async () => ({ 'x-internal-api-key': await readInternalApiSecret() }),
     }),
     budgetMs
   );
+  return signal ? untilAborted(headers, signal) : headers;
 }
 
 /** The scheduled-trigger invocation's one deadline: credential and request share it. */
 const INVOKE_TIMEOUT_MS = 30_000;
 
-async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<WorkerResponse<T>> {
+async function workerFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  requestOptions: WorkerRequestOptions = {}
+): Promise<WorkerResponse<T>> {
   const baseUrl = webhookAgentBaseUrl();
   if (baseUrl === null) {
     return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
   }
   // One internal-service budget covers the credential, the request and its body: a cold mint and a
   // stalled body share it instead of adding up.
+  const budgetMs = requestOptions.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const signal = requestOptions.signal ?? options.signal ?? undefined;
   const startedAt = Date.now();
+  const remainingBudgetMs = () => Math.max(0, budgetMs - (Date.now() - startedAt));
   const url = `${baseUrl}${path}`;
 
   const response = await fetchWithinBudget(
@@ -272,20 +238,40 @@ async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<
     {
       ...options,
       ...STS_REQUEST,
+      signal,
       headers: {
         'Content-Type': 'application/json',
-        ...(await workerHeaders(CONTROL_PLANE_UPSTREAM_BUDGET_MS)),
+        ...(await workerHeaders(budgetMs, signal)),
         ...options.headers,
       },
     },
-    { budgetMs: Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)) }
+    { budgetMs: remainingBudgetMs() }
   );
 
-  const body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
-    response,
-    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
-    CONTROL_PLANE_UPSTREAM_BUDGET_MS
-  );
+  let body: { success?: boolean; data?: T; error?: string };
+  try {
+    body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
+      response,
+      remainingBudgetMs(),
+      budgetMs,
+      signal
+    );
+  } catch (error) {
+    // Only callers that opt in (the batch execution-identity lookup, whose
+    // older worker answers the missing route with a plain-text 404) treat an
+    // unparseable 404 as the response it came with. Every other route throws,
+    // so a misrouted plain-text 404 can never look like an authoritative
+    // missing trigger.
+    if (
+      response.ok ||
+      !(error instanceof SyntaxError) ||
+      response.status !== 404 ||
+      requestOptions.tolerateNonJsonNotFound !== true
+    ) {
+      throw error;
+    }
+    body = {};
+  }
 
   if (!response.ok) {
     console.error('Webhook agent worker request failed', {
@@ -317,13 +303,17 @@ export async function createWorkerTrigger(
   triggerId: string,
   input: CreateTriggerInput
 ): Promise<
-  | { success: true; inboundUrl: string }
+  | { success: true; inboundUrl: string; config?: TriggerConfigResponse }
   | { success: false; error: string; status: number; isConflict: boolean }
 > {
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<{ triggerId: string; inboundUrl: string }>(path, {
+  const result = await workerFetch<{
+    triggerId: string;
+    inboundUrl: string;
+    config?: unknown;
+  }>(path, {
     method: 'POST',
     body: JSON.stringify(input),
   });
@@ -337,9 +327,12 @@ export async function createWorkerTrigger(
     };
   }
 
+  const config = parseTriggerConfigResponse(result.data.config);
   return {
     success: true,
     inboundUrl: result.data.inboundUrl,
+    // Older workers omit the config payload; callers fetch it from GET instead.
+    ...(config ? { config } : {}),
   };
 }
 
@@ -350,7 +343,8 @@ export async function createWorkerTrigger(
 export async function getWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
-  triggerId: string
+  triggerId: string,
+  options?: WorkerRequestOptions
 ): Promise<
   | { found: true; config: TriggerConfigResponse }
   | { found: false }
@@ -359,9 +353,7 @@ export async function getWorkerTrigger(
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<TriggerConfigResponse>(path, {
-    method: 'GET',
-  });
+  const result = await workerFetch<unknown>(path, { method: 'GET' }, options);
 
   if (!result.success) {
     // 404 means trigger doesn't exist - this is expected
@@ -372,25 +364,196 @@ export async function getWorkerTrigger(
     return { found: 'error', error: result.error, status: result.status };
   }
 
-  return { found: true, config: result.data };
+  const config = parseTriggerConfigResponse(result.data);
+  if (!config) {
+    console.error('Webhook agent worker returned an invalid trigger configuration', { path });
+    return { found: 'error', error: 'Invalid trigger configuration response', status: 502 };
+  }
+
+  return { found: true, config };
+}
+
+const EXECUTION_IDENTITY_BATCH_SIZE = 100;
+const EXECUTION_IDENTITY_CHUNK_CONCURRENCY = 4;
+
+const executionIdentitiesResponseSchema = z.object({
+  executionUserIds: z.record(z.string(), z.string().nullable()),
+  errors: z.record(z.string(), z.string()).optional(),
+});
+
+export type OrgWorkerTriggerExecutionUserIdsResult =
+  | {
+      supported: true;
+      executionUserIds: Map<string, string | null>;
+      unreadableTriggerIds?: ReadonlySet<string>;
+    }
+  | { supported: false };
+
+type ExecutionIdentityChunkOutcome =
+  | {
+      kind: 'supported';
+      entries: Record<string, string | null>;
+      errors: Record<string, string>;
+    }
+  | { kind: 'unsupported' }
+  | { kind: 'failed'; error: unknown }
+  | { kind: 'skipped' };
+
+/**
+ * Read execution identities for many organization triggers in batched worker
+ * requests. Returns `{ supported: false }` when the worker predates the batch
+ * endpoint (404) so the caller can fall back to per-trigger reads.
+ */
+export async function getOrgWorkerTriggerExecutionUserIds(
+  organizationId: string,
+  triggerIds: readonly string[],
+  options?: WorkerRequestOptions
+): Promise<OrgWorkerTriggerExecutionUserIdsResult> {
+  const uniqueTriggerIds = [...new Set(triggerIds)];
+  const executionUserIds = new Map<string, string | null>();
+  if (uniqueTriggerIds.length === 0) {
+    return { supported: true, executionUserIds };
+  }
+
+  const path = `/api/org/${organizationId}/triggers/execution-identities`;
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueTriggerIds.length; i += EXECUTION_IDENTITY_BATCH_SIZE) {
+    chunks.push(uniqueTriggerIds.slice(i, i + EXECUTION_IDENTITY_BATCH_SIZE));
+  }
+
+  const controller = new AbortController();
+  const callerSignal = options?.signal;
+  let stopReason: 'failed' | 'unsupported' | undefined;
+  const stopRemainingChunks = (reason: 'failed' | 'unsupported', cause?: unknown) => {
+    if (stopReason !== undefined) return;
+    stopReason = reason;
+    controller.abort(cause);
+  };
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  const requestOptions: WorkerRequestOptions = {
+    ...options,
+    signal: controller.signal,
+    tolerateNonJsonNotFound: true,
+  };
+
+  const limit = pLimit(EXECUTION_IDENTITY_CHUNK_CONCURRENCY);
+  try {
+    const chunkResults = await Promise.all(
+      chunks.map(chunk =>
+        limit(async (): Promise<ExecutionIdentityChunkOutcome> => {
+          if (controller.signal.aborted) {
+            if (stopReason !== undefined) {
+              return { kind: 'skipped' };
+            }
+            throw controller.signal.reason;
+          }
+          try {
+            const result = await workerFetch<unknown>(
+              path,
+              { method: 'POST', body: JSON.stringify({ triggerIds: chunk }) },
+              requestOptions
+            );
+            if (!result.success) {
+              if (result.status === 404) {
+                stopRemainingChunks('unsupported');
+                return { kind: 'unsupported' };
+              }
+              const error = new Error(result.error);
+              stopRemainingChunks('failed', error);
+              return { kind: 'failed', error };
+            }
+            const parsed = executionIdentitiesResponseSchema.safeParse(result.data);
+            if (!parsed.success) {
+              console.error('Webhook agent worker returned invalid trigger execution identities');
+              const error = new Error('Invalid trigger execution identity response');
+              stopRemainingChunks('failed', error);
+              return { kind: 'failed', error };
+            }
+            return {
+              kind: 'supported',
+              entries: parsed.data.executionUserIds,
+              errors: parsed.data.errors ?? {},
+            };
+          } catch (error) {
+            // In-flight chunks aborted because another chunk already decided
+            // the outcome are skipped rather than reported as a second failure.
+            if (stopReason !== undefined) {
+              return { kind: 'skipped' };
+            }
+            stopRemainingChunks('failed', error);
+            return { kind: 'failed', error };
+          }
+        })
+      )
+    );
+
+    let failedOutcome: { error: unknown } | undefined;
+    let unsupported = false;
+    for (const result of chunkResults) {
+      if (result.kind === 'failed') {
+        failedOutcome ??= { error: result.error };
+      } else if (result.kind === 'unsupported') {
+        unsupported = true;
+      }
+    }
+    if (failedOutcome) {
+      throw failedOutcome.error;
+    }
+    if (unsupported) {
+      return { supported: false };
+    }
+
+    const unreadableTriggerIds = new Set<string>();
+    for (const result of chunkResults) {
+      if (result.kind !== 'supported') continue;
+      for (const [triggerId, executionUserId] of Object.entries(result.entries)) {
+        executionUserIds.set(triggerId, executionUserId);
+      }
+      for (const triggerId of Object.keys(result.errors)) {
+        unreadableTriggerIds.add(triggerId);
+      }
+    }
+    for (const triggerId of uniqueTriggerIds) {
+      if (!executionUserIds.has(triggerId)) unreadableTriggerIds.add(triggerId);
+    }
+    return unreadableTriggerIds.size > 0
+      ? { supported: true, executionUserIds, unreadableTriggerIds }
+      : { supported: true, executionUserIds };
+  } finally {
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 export async function updateWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  input: UpdateTriggerInput
+  input: UpdateTriggerInput,
+  options?: WorkerRequestOptions
 ): Promise<
-  | { success: true; config: TriggerConfigResponse }
+  | { success: true; config?: TriggerConfigResponse }
   | { success: false; error: string; status: number; isNotFound: boolean }
 > {
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<TriggerConfigResponse>(path, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
+  const result = await workerFetch<unknown>(
+    path,
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    },
+    options
+  );
 
   if (!result.success) {
     return {
@@ -401,23 +564,26 @@ export async function updateWorkerTrigger(
     };
   }
 
+  const config = parseTriggerConfigResponse(result.data);
   return {
     success: true,
-    config: result.data,
+    ...(config ? { config } : {}),
   };
 }
 
 export async function deleteWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
-  triggerId: string
+  triggerId: string,
+  options?: WorkerRequestOptions & { registryRowId?: string }
 ): Promise<{ success: boolean; error?: string }> {
   const namespace = buildNamespace(userId, organizationId);
-  const path = buildTriggerPath(namespace, triggerId);
+  const basePath = buildTriggerPath(namespace, triggerId);
+  const path = options?.registryRowId
+    ? `${basePath}?registryRowId=${encodeURIComponent(options.registryRowId)}`
+    : basePath;
 
-  const result = await workerFetch<{ message: string }>(path, {
-    method: 'DELETE',
-  });
+  const result = await workerFetch<{ message: string }>(path, { method: 'DELETE' }, options);
 
   if (!result.success) {
     // 404 is acceptable for delete - trigger already doesn't exist
@@ -490,10 +656,25 @@ export async function listWorkerRequests(
   | { success: true; requests: CapturedRequest[] }
   | { success: false; error: string; status: number; isNotFound: boolean }
 > {
-  const namespace = buildNamespace(userId, organizationId);
-  const path = `${buildTriggerPath(namespace, triggerId)}/requests?limit=${limit}`;
+  return listWorkerRequestsWithView<CapturedRequest>(userId, organizationId, triggerId, limit);
+}
 
-  const result = await workerFetch<{ requests: CapturedRequest[] }>(path, {
+async function listWorkerRequestsWithView<T>(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  limit: number,
+  view?: 'summary' | 'admin_summary'
+): Promise<
+  | { success: true; requests: T[] }
+  | { success: false; error: string; status: number; isNotFound: boolean }
+> {
+  const namespace = buildNamespace(userId, organizationId);
+  const path = `${buildTriggerPath(namespace, triggerId)}/requests?limit=${limit}${
+    view ? `&view=${view}` : ''
+  }`;
+
+  const result = await workerFetch<{ requests: T[] }>(path, {
     method: 'GET',
   });
 
@@ -512,6 +693,79 @@ export async function listWorkerRequests(
   };
 }
 
+export async function listWorkerRequestSummaries(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  limit: number = 50
+): Promise<
+  | { success: true; requests: WorkerRequestSummary[] }
+  | { success: false; error: string; status: number; isNotFound: boolean }
+> {
+  return listWorkerRequestsWithView<WorkerRequestSummary>(
+    userId,
+    organizationId,
+    triggerId,
+    limit,
+    'summary'
+  );
+}
+
+export async function listWorkerAdminRequestSummaries(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  limit: number = 50
+): Promise<
+  | { success: true; requests: WorkerAdminRequestSummary[] }
+  | { success: false; error: string; status: number; isNotFound: boolean }
+> {
+  return listWorkerRequestsWithView<WorkerAdminRequestSummary>(
+    userId,
+    organizationId,
+    triggerId,
+    limit,
+    'admin_summary'
+  );
+}
+
+export async function getWorkerRequestDetails(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  requestId: string
+): Promise<WorkerResponse<CapturedRequest>> {
+  const namespace = buildNamespace(userId, organizationId);
+  const result = await workerFetch<unknown>(
+    `${buildTriggerPath(namespace, triggerId)}/requests/${encodeURIComponent(requestId)}`,
+    { method: 'GET' }
+  );
+  if (!result.success) return result;
+  const parsed = z
+    .object({
+      id: z.string(),
+      timestamp: z.string(),
+      method: z.string(),
+      path: z.string(),
+      queryString: z.string().nullable(),
+      headers: z.record(z.string(), z.string()),
+      body: z.string(),
+      contentType: z.string().nullable(),
+      sourceIp: z.string().nullable(),
+      startedAt: z.string().nullable(),
+      completedAt: z.string().nullable(),
+      processStatus: webhookProcessStatusSchema,
+      cloudAgentSessionId: z.string().nullable(),
+      errorMessage: z.string().nullable(),
+      triggerSource: z.enum(['webhook', 'scheduled']),
+    })
+    .safeParse(result.data);
+  if (!parsed.success || parsed.data.id !== requestId) {
+    return { success: false, error: 'Invalid request response', status: 502 };
+  }
+  return { ...result, data: parsed.data };
+}
+
 export async function getWorkerRequest(
   userId: string | undefined,
   organizationId: string | undefined,
@@ -527,7 +781,7 @@ export async function getWorkerRequest(
   const parsed = z
     .object({
       id: z.string(),
-      processStatus: z.enum(['captured', 'inprogress', 'success', 'failed']),
+      processStatus: webhookProcessStatusSchema,
       cloudAgentSessionId: z.string().nullable(),
     })
     .safeParse(result.data);

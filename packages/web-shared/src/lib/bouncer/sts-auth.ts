@@ -1,6 +1,7 @@
 import 'server-only';
 import {
   BOUNCER_APP_SCOPES,
+  BOUNCER_STS_ORIGIN,
   BouncerStsConfigError,
   type BouncerCaller,
   type BouncerScope,
@@ -20,20 +21,27 @@ import { waitUntil } from '@vercel/functions';
  * token.
  *
  * Tokens: the token client keeps each token in memory; a read after 80 % of a token's lifetime
- * starts its renewal in the background. Every call reads all of the app's granted scopes (the
- * route's own, plus the others in the background), one read per scope at a time, so a rarely used
- * scope is renewed by the traffic of the others.
+ * starts its renewal in the background. A call whose transport is loaded first asks the client
+ * synchronously for the token it holds (starting that renewal in the background when one is due)
+ * and attaches it without a timer; only a call with nothing held waits, on the read below. A
+ * call also warms the app's other scopes only once they are held — a held scope past renewal is
+ * renewed by the traffic of the others, but a scope this instance never used is never cold-minted
+ * by another scope's traffic.
  *
  * Budgets (`BouncerTokenWait`, per call): an admission call (decide, charge-decide, signup-decide)
  * waits for a token it does not hold out of the call's own deadline, at most
  * `BOUNCER_TOKEN_WAIT_MS`, except signup-decide (`BOUNCER_SIGNUP_WAIT_MS`), which fails closed
  * without a token and is not latency-critical. Release and the inline usage event also wait 250 ms
- * (after the response, never counted toward the breaker); outbox deliveries never wait. A call
- * waits on a cold instance too, and a wait that runs out before the deployment's exchanged Vercel
- * token is held counts as `exchange_pending`, not as a timeout. A call without a token fails
- * locally, without sending. While the breaker is closed, admission waits that run out with the
- * exchange held count at most once per budget, so `BOUNCER_BREAKER_THRESHOLD` counts take about
- * 2.5 s of continuous decide timeouts; a token that arrives within a wait resets the count. An
+ * (after the response, never counted toward the breaker). Usage-event outbox deliveries never wait;
+ * the credit-event cron drain is a deliberate exception (`BOUNCER_CREDIT_EVENT_OUTBOX_WAIT`) that
+ * primes its scope and waits 250 ms per row (after the response, never counted toward the breaker),
+ * bounded by its 45 s pass budget, 100-row limit, and payer lanes, so a declined charge reaches
+ * Bouncer before the next verdict. A call waits on a cold instance too, and a wait that runs out
+ * before the deployment's exchanged Vercel token is held counts as `exchange_pending`, not as a
+ * timeout. A call without a token fails locally, without sending. While the breaker is closed,
+ * admission waits that run out with the exchange held count at most once per budget, so
+ * `BOUNCER_BREAKER_THRESHOLD` counts take about 2.5 s of continuous decide timeouts; a token that
+ * arrives within a wait resets the count. An
  * open breaker sets the wait to 0 until any mint succeeds. Every refusal received from Bouncer is
  * counted under its reason; nothing is held back, because the client never sends a call without
  * the token.
@@ -78,10 +86,12 @@ export type BouncerAuth = {
   headers(call: BouncerAuthCall): Promise<BouncerAuthHeaders>;
   /** Bouncer answered 401 or 403 to a call that carried this scope's token: counted only. */
   refused(scope: BouncerScope, refusal: BouncerTokenRefusal): void;
+  /** Starts this scope's token read (and its first-mint jitter skip) now, so a later call waits less. */
+  prime(scope: BouncerScope): void;
 };
 
 /** The only origin a token goes to: production Bouncer, the only Bouncer that accepts one. */
-export const BOUNCER_STS_ORIGIN = 'https://bouncer.kiloapps.io';
+export { BOUNCER_STS_ORIGIN };
 /** Design 3.1: a caller reads its token within 250 ms of its own. */
 export const BOUNCER_TOKEN_WAIT_MS = 250;
 /**
@@ -108,7 +118,22 @@ export const BOUNCER_AFTER_RESPONSE_WAIT: BouncerTokenWait = {
   ms: BOUNCER_TOKEN_WAIT_MS,
   admission: false,
 };
-/** Outbox deliveries: a refused row is retried by the drainer, and a per-row wait would starve it. */
+/**
+ * The credit-event cron drain's token wait: the deliberate exception to the outbox no-wait policy
+ * (`BOUNCER_NO_WAIT`). The drain primes `bouncer:usage.write` and waits 250 ms per row after the
+ * response, never counted toward the breaker, so a declined charge reaches Bouncer before the next
+ * verdict instead of the next minute. Its 45 s pass budget, 100-row limit, default five payer
+ * lanes, and bounded concurrency bound the wait.
+ */
+export const BOUNCER_CREDIT_EVENT_OUTBOX_WAIT: BouncerTokenWait = {
+  ms: BOUNCER_TOKEN_WAIT_MS,
+  admission: false,
+};
+/**
+ * Usage-event outbox deliveries (the `BOUNCER_ROUTES` default for event routes): a refused row is
+ * retried by the drainer, and a per-row wait would starve a drain of up to 200 rows. The
+ * credit-event cron drain uses `BOUNCER_CREDIT_EVENT_OUTBOX_WAIT` on purpose.
+ */
 export const BOUNCER_NO_WAIT: BouncerTokenWait = { ms: 0, admission: false };
 /**
  * Design 3.1: counted timeouts before the breaker opens. A count is taken at most once per route
@@ -213,8 +238,14 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   const callerHeaders: BouncerAuthHeaders = { 'x-kilo-caller': options.caller };
   const ctx = { waitUntil: options.waitUntil };
   let loading: Promise<BouncerTransport> | null = null;
+  /** The loaded transport, kept synchronously so a warm call can ask it for a held token at once. */
+  let resolved: BouncerTransport | null = null;
+  /** Scopes this instance attached a token for; they are warmed by another scope's traffic. */
+  const heldScopes = new Set<BouncerScope>();
   /** The pending read of each scope; every call for that scope reuses it until it settles. */
   const inflight = new Map<BouncerScope, Promise<string>>();
+  /** Pending reads for which `prime()` has already armed its one-shot jitter skip. */
+  const primedReads = new WeakSet<Promise<string>>();
   /** Counted timeouts while the breaker is closed; at the threshold the breaker is open. */
   let timeouts = 0;
   let countedAt: number | null = null;
@@ -246,10 +277,16 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   };
 
   function load(): Promise<BouncerTransport> {
-    loading ??= options.loadTransport(hooks).catch((error: unknown) => {
-      loading = null;
-      throw error instanceof BouncerStsConfigError ? error : new BouncerTransportLoadError(error);
-    });
+    loading ??= options
+      .loadTransport(hooks)
+      .then(transport => {
+        resolved = transport;
+        return transport;
+      })
+      .catch((error: unknown) => {
+        loading = null;
+        throw error instanceof BouncerStsConfigError ? error : new BouncerTransportLoadError(error);
+      });
     return loading;
   }
   if (options.preload) void load().catch(() => undefined);
@@ -277,6 +314,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   }
 
   function attach(scope: BouncerScope, token: string): BouncerAuthHeaders {
+    heldScopes.add(scope);
     attached[scope] = (attached[scope] ?? 0) + 1;
     flushIfDue();
     return { ...callerHeaders, authorization: `Bearer ${token}` };
@@ -305,11 +343,26 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
     return reading;
   }
 
-  /** Reads the app's other granted scopes, except one already being read, so renewals start. */
-  function warmSiblings(transport: Promise<BouncerTransport>, scope: BouncerScope): void {
+  /**
+   * Warms the app's other granted scopes that this instance already holds, so a held scope past
+   * its renewal point renews on another scope's traffic. One exception: `bouncer:decide` also
+   * primes `bouncer:usage.write` on a cold instance, so the usage event sent on the 250 ms
+   * best-effort path after inference already finds its token held; when `getHeld` answers
+   * `not_held` there, the read below starts (or joins) that mint. Any other never-held scope is
+   * not cold-minted: warming it would spend an STS call on every instance for a route the
+   * instance may never serve (the signup scope on a non-signup instance).
+   */
+  function warmSiblings(scope: BouncerScope): void {
     for (const other of options.scopes) {
+      if (other === scope || inflight.has(other)) continue;
+      const primesUsage = scope === 'bouncer:decide' && other === 'bouncer:usage.write';
+      if (!heldScopes.has(other) && !primesUsage) continue;
+      if (resolved === null) continue;
+      const held = resolved.getHeld({ audience: 'bouncer', scope: other }, ctx);
       // `readScope` handles the read's rejection itself and hands it to `waitUntil`.
-      if (other !== scope && !inflight.has(other)) void readScope(transport, other);
+      if (primesUsage && held.status === 'not_held' && loading !== null) {
+        void readScope(loading, other);
+      }
     }
   }
 
@@ -324,6 +377,53 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   }
 
   return {
+    prime(scope) {
+      if (!options.scopes.includes(scope)) return;
+      const existing = inflight.get(scope);
+      if (existing !== undefined) {
+        if (primedReads.has(existing)) return;
+        primedReads.add(existing);
+        const transport = load();
+        void race(existing, 0, undefined).then(
+          held => {
+            if (held === 'waited') {
+              void transport.then(
+                t => t.skipJitter(),
+                () => undefined
+              );
+            }
+          },
+          () => undefined
+        );
+        return;
+      }
+      if (resolved !== null) {
+        const held = resolved.getHeld({ audience: 'bouncer', scope }, ctx);
+        if (held.status !== 'not_held') return;
+      }
+      const transport = load();
+      const reading = readScope(transport, scope);
+      primedReads.add(reading);
+      void reading.then(
+        () => warmSiblings(scope),
+        () => undefined
+      );
+      // Skip first-mint jitter only when `reading` actually started a cold mint (`waited`),
+      // matching `headers()`, so a warm `prime()` never leaves the one-shot skip armed for
+      // a later unrelated exchange.
+      void race(reading, 0, undefined).then(
+        held => {
+          if (held === 'waited') {
+            void transport.then(
+              t => t.skipJitter(),
+              () => undefined
+            );
+          }
+        },
+        () => undefined
+      );
+    },
+
     refused(scope, { reason }) {
       if (!options.scopes.includes(scope)) return;
       const byReason = (refused[scope] ??= {});
@@ -337,6 +437,19 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
       }
       // The whole wait, the held check included, counts from here.
       const started = now();
+      // Warm fast path: the loaded transport answers a held token synchronously, with the
+      // renewal it is due for starting in the client, so the common call allocates no timer
+      // race at all. A refusal it holds answers at once exactly as the read below would throw
+      // it. On `not_held` the client has already started or joined the mint in the background,
+      // and the wait below joins that same attempt.
+      if (resolved !== null && signal?.aborted !== true) {
+        const heldNow = resolved.getHeld({ audience: 'bouncer', scope }, ctx);
+        if (heldNow.status === 'token') {
+          warmSiblings(scope);
+          return attach(scope, heldNow.token);
+        }
+        if (heldNow.status === 'unavailable') return miss(missReasonOf(heldNow.error), scope);
+      }
       const transport = load();
       // Settled by the reads below; their rejection reaches the caller there.
       void transport.catch(() => undefined);
@@ -345,7 +458,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
       // tick): a read that joins another's attempt is not woken by its answer, so a later
       // waiting call that reused it would see its token late.
       void reading.then(
-        () => warmSiblings(transport, scope),
+        () => warmSiblings(scope),
         () => undefined
       );
 
@@ -430,4 +543,9 @@ export async function bouncerAuthHeaders(call: BouncerAuthCall): Promise<Bouncer
 /** Reports Bouncer's refusal of a call's token; a no-op without an auth. */
 export function bouncerTokenRefused(scope: BouncerScope, refusal: BouncerTokenRefusal): void {
   globalThis.__kilocodeBouncerAuth?.refused(scope, refusal);
+}
+
+/** Starts one scope's token mint now; a no-op without an auth that holds the scope. */
+export function primeBouncerAuth(scope: BouncerScope): void {
+  globalThis.__kilocodeBouncerAuth?.prime?.(scope);
 }

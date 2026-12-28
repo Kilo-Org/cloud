@@ -153,30 +153,41 @@ async function loadOrganizationProvisionEntitlementContext(params: {
   missingOrganizationMessage: string;
   orgId: string;
 }): Promise<OrganizationProvisionEntitlementContext> {
-  const [organization] = await params.executor
-    .select({
-      created_at: organizations.created_at,
-      free_trial_end_at: organizations.free_trial_end_at,
-      require_seats: organizations.require_seats,
-      settings: organizations.settings,
-    })
-    .from(organizations)
-    .where(eq(organizations.id, params.orgId))
-    .limit(1);
+  const readOrganization = async (organizationId: string) => {
+    const [organization] = await params.executor
+      .select({
+        parent_organization_id: organizations.parent_organization_id,
+        created_at: organizations.created_at,
+        free_trial_end_at: organizations.free_trial_end_at,
+        require_seats: organizations.require_seats,
+        settings: organizations.settings,
+      })
+      .from(organizations)
+      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+      .limit(1);
+    return organization;
+  };
+  const organization = await readOrganization(params.orgId);
 
   if (!organization) {
     throw new Error(params.missingOrganizationMessage);
   }
 
+  const billingOrganizationId = organization.parent_organization_id ?? params.orgId;
+  const billingOrganization = organization.parent_organization_id
+    ? await readOrganization(billingOrganizationId)
+    : organization;
+  if (!billingOrganization) throw new OrganizationKiloClawProvisionEntitlementError();
+
   const [latestSeatPurchase] = await params.executor
     .select({ subscriptionStatus: organization_seats_purchases.subscription_status })
     .from(organization_seats_purchases)
-    .where(eq(organization_seats_purchases.organization_id, params.orgId))
+    .where(eq(organization_seats_purchases.organization_id, billingOrganizationId))
     .orderBy(desc(organization_seats_purchases.created_at))
     .limit(1);
 
   return {
-    organization,
+    organization: billingOrganization,
     latestSeatPurchaseStatus: latestSeatPurchase?.subscriptionStatus ?? null,
   };
 }

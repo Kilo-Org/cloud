@@ -25,6 +25,15 @@ describe('parseGitLabCloneUrl', () => {
         projectPath: 'Acme/platform/widgets',
       },
     ],
+    [
+      'https://GitLab.com/group/project.GIT',
+      undefined,
+      {
+        instanceOrigin: 'https://gitlab.com',
+        instanceHost: 'gitlab.com',
+        projectPath: 'group/project',
+      },
+    ],
   ])('accepts canonical nested GitLab clone URL %s', (gitUrl, instanceUrl, expected) => {
     expect(parseGitLabCloneUrl(gitUrl, instanceUrl)).toEqual({ success: true, ...expected });
   });

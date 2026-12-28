@@ -1,3 +1,5 @@
+import { UTS_PENDING_SIGNUP_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
+
 /**
  * The create card's browser binder: one `__Host-` cookie named after the pending sign-up's id,
  * holding the secret whose SHA-256 the row stores. The card's POST presents it, so a card URL
@@ -5,7 +7,7 @@
  * same-origin form post; the provider flows' `None` binder is not used here.
  */
 
-const MAX_AGE_SECONDS = 600;
+const MAX_AGE_SECONDS = UTS_PENDING_SIGNUP_LIFETIME_SECONDS;
 
 /** The cookie's name: 16 hexadecimal digits of the pending id, like a flow cookie's. */
 export function signUpCookieName(id: string): string {

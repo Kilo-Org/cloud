@@ -18,5 +18,11 @@ export function canonicalRequestedEnvironment(
     .sort((left, right) =>
       left.repoFullName < right.repoFullName ? -1 : left.repoFullName > right.repoFullName ? 1 : 0
     );
-  return entries.length === 0 ? { id: requested.id } : { id: requested.id, repositories: entries };
+  const base = {
+    id: requested.id,
+    ...(requested.configurationRevision === undefined
+      ? {}
+      : { configurationRevision: requested.configurationRevision }),
+  };
+  return entries.length === 0 ? base : { ...base, repositories: entries };
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement, type ReactNode } from 'react';
+import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import type { QuestionInfo } from '@/types/opencode';
@@ -9,10 +9,6 @@ import type { QuestionContextProvider as QuestionContextProviderComponent } from
 
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({}),
-}));
-
-jest.mock('./ToolCardShell', () => ({
-  ToolCardShell: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
 }));
 
 type LinkedomParseHtml = (html: string) => {
@@ -158,48 +154,47 @@ beforeAll(async () => {
   ({ QuestionContextProvider } = await import('./QuestionContext'));
 });
 
-describe('QuestionToolCard keyboard submission', () => {
-  let domCleanup: (() => void) | undefined;
-  let root: Root | undefined;
+let domCleanup: (() => void) | undefined;
+let root: Root | undefined;
 
-  afterEach(() => {
-    if (root) {
-      act(() => root?.unmount());
-      root = undefined;
-    }
-    domCleanup?.();
-    domCleanup = undefined;
-  });
-
-  function renderCard(
-    questions: QuestionInfo[],
-    answerQuestion: (requestId: string, answers: string[][]) => Promise<void>
-  ): HTMLElement {
-    const dom = installLinkedomDom();
-    domCleanup = dom.cleanup;
-    root = createRoot(dom.container);
-    act(() => {
-      root?.render(
-        createElement(
-          QuestionContextProvider,
-          {
-            questionRequestIds: new Map(),
-            cloudAgentSessionId: null,
-            organizationId: null,
-            answerQuestion,
-            children: null,
-          },
-          createElement(QuestionToolCard, {
-            questions,
-            requestId: 'req_1',
-            status: 'running',
-          })
-        )
-      );
-    });
-    return dom.container;
+afterEach(() => {
+  if (root) {
+    act(() => root?.unmount());
+    root = undefined;
   }
+  domCleanup?.();
+  domCleanup = undefined;
+});
 
+function renderCard(
+  questions: QuestionInfo[],
+  answerQuestion: (requestId: string, answers: string[][]) => Promise<void>
+): HTMLElement {
+  const dom = installLinkedomDom();
+  domCleanup = dom.cleanup;
+  root = createRoot(dom.container);
+  act(() => {
+    root?.render(
+      createElement(
+        QuestionContextProvider,
+        {
+          questionRequestIds: new Map(),
+          cloudAgentSessionId: null,
+          organizationId: null,
+          answerQuestion,
+          children: null,
+        },
+        createElement(QuestionToolCard, {
+          questions,
+          requestId: 'req_1',
+        })
+      )
+    );
+  });
+  return dom.container;
+}
+
+describe('QuestionToolCard keyboard submission', () => {
   it('submits a single typed answer on Enter', async () => {
     const answerQuestion = createAnswerQuestionMock();
     const container = renderCard(singleQuestion, answerQuestion);
@@ -239,6 +234,70 @@ describe('QuestionToolCard keyboard submission', () => {
 
     await pressEnter(container);
 
+    expect(answerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('announces a submission error in an assertive alert live region', async () => {
+    const answerQuestion = jest.fn(async () => {
+      throw new Error('Could not submit answer');
+    });
+    const container = renderCard(singleQuestion, answerQuestion);
+
+    await typeAnswer(container, 'My own approach');
+    await pressEnter(container);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.getAttribute('aria-live')).toBe('assertive');
+    expect(alert?.textContent).toBe('Could not submit answer');
+  });
+});
+
+describe('QuestionToolCard custom answer accessibility', () => {
+  it('exposes named custom answer controls without nesting them inside a button role', () => {
+    const answerQuestion = createAnswerQuestionMock();
+    const container = renderCard(singleQuestion, answerQuestion);
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Type your own answer..."]'
+    );
+    expect(input).not.toBeNull();
+    expect(input?.getAttribute('aria-label')?.trim()).toBeTruthy();
+    expect(input?.closest('[role="button"]')).toBeNull();
+
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-pressed]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute('aria-label')?.trim()).toBeTruthy();
+    expect(toggle?.getAttribute('aria-pressed')).toBe('false');
+
+    act(() => {
+      toggle?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+
+    expect(toggle?.getAttribute('aria-pressed')).toBe('true');
+    expect(answerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('selects the custom answer when its row is clicked', () => {
+    const answerQuestion = createAnswerQuestionMock();
+    const container = renderCard(singleQuestion, answerQuestion);
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Type your own answer..."]'
+    );
+    const row = input?.parentElement?.parentElement;
+    expect(row).not.toBeNull();
+
+    act(() => {
+      row?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-pressed]');
+    expect(toggle?.getAttribute('aria-pressed')).toBe('true');
     expect(answerQuestion).not.toHaveBeenCalled();
   });
 });

@@ -9,12 +9,13 @@ const WORKTREE_ID = 'worktree_22222222-2222-4222-8222-222222222222';
 const HOST_TEMPLATE = `p${PREVIEW_HOST_TEMPLATE_PORT}-11111111111141118111111111111111.preview.test`;
 const WORKTREE_HOST_TEMPLATE = `w${PREVIEW_HOST_TEMPLATE_PORT}-22222222222242228222222222222222.preview.test`;
 
-function callerFor(env: Partial<Env>, userId = 'user-1') {
+function callerFor(env: Partial<Env>, userId = 'user-1', overrides: Partial<TRPCContext> = {}) {
   return router({ getPreviewOptions }).createCaller({
     env: { PREVIEW_HOST_SUFFIX: 'preview.test', ...env } as Env,
     userId,
     authToken: 'token',
     request: new Request('http://worker.test/trpc'),
+    ...overrides,
   } satisfies TRPCContext);
 }
 
@@ -52,5 +53,26 @@ describe('getPreviewOptions', () => {
   it('rejects a malformed target id', async () => {
     const caller = callerFor({});
     await expect(caller.getPreviewOptions({ worktreeId: 'worktree_nope' })).rejects.toThrow();
+  });
+
+  it('rejects an organization-bound legacy token naming another organization or personal scope', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const caller = callerFor({}, 'user-1', { legacyTokenOrganizationId: organizationId });
+    for (const input of [
+      { cloudAgentSessionId: SESSION_ID, organizationId: '22222222-2222-4222-8222-222222222222' },
+      { cloudAgentSessionId: SESSION_ID },
+    ]) {
+      await expect(caller.getPreviewOptions(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+  });
+
+  it('admits the bound organization case-insensitively', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    await expect(
+      callerFor({}, 'user-1', { legacyTokenOrganizationId: organizationId }).getPreviewOptions({
+        cloudAgentSessionId: SESSION_ID,
+        organizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toEqual({ enabled: true, hostTemplate: HOST_TEMPLATE });
   });
 });

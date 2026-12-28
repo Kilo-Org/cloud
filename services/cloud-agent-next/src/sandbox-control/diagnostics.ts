@@ -1,7 +1,10 @@
 import { logger } from '../logger.js';
 
 export type ControlDiagnosticFields = Record<string, string | number | boolean | null | undefined>;
-type ControlDiagnosticOptions = { coalesceIdentity?: string };
+type ControlDiagnosticOptions = {
+  coalesceIdentity?: string;
+  coalesceIgnoredFields?: readonly string[];
+};
 
 export const CONTROL_DIAGNOSTIC_COALESCE_LIMIT = 128;
 
@@ -75,10 +78,12 @@ export function diagnosticEventType(value: string): string {
   return EVENT_TYPES.has(value) ? value : 'other';
 }
 
+export function sanitizeDiagnosticToken(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH);
+}
+
 export function diagnosticCause(value: string): string {
-  return CAUSES.has(value)
-    ? value.replaceAll(' ', '_')
-    : value.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH);
+  return CAUSES.has(value) ? value.replaceAll(' ', '_') : 'other';
 }
 
 const DELTA_PROGRESS_EVENTS = new Set(['socket_frame_received']);
@@ -120,7 +125,7 @@ export function logControlDiagnostic(
       const scoped = logger.withFields({
         ...diagnosticFields,
         logTag: 'sandbox_control',
-        diagnosticEvent: /^[a-z_]{1,64}$/.test(event) ? event : 'unknown',
+        diagnosticEvent: /^[a-z_][a-z0-9_]{0,63}$/.test(event) ? event : 'unknown',
       });
       scoped[level]('Sandbox control diagnostic');
     };
@@ -128,9 +133,10 @@ export function logControlDiagnostic(
       emit(bounded);
       return;
     }
+    const ignored = new Set(options.coalesceIgnoredFields);
     const stableFields = JSON.stringify(
       Object.entries(bounded)
-        .filter(([key]) => key !== 'durationMs' && key !== 'occurrences')
+        .filter(([key]) => key !== 'durationMs' && key !== 'occurrences' && !ignored.has(key))
         .sort(([left], [right]) => left.localeCompare(right))
     );
     const previous = coalescedDiagnostics.get(options.coalesceIdentity);
@@ -152,6 +158,36 @@ export function logControlDiagnostic(
   } catch {
     return;
   }
+}
+
+/** Which Durable Object wrote an alarm, named as logpush reports its entrypoint. */
+export type AlarmEntrypoint = 'SandboxControl' | 'SandboxSession';
+
+/**
+ * One line per alarm write that changes the instant. A logpush alarm record
+ * carries the entrypoint and `Event.ScheduledTimeMs`, but no Durable Object
+ * identity, and a canceled delivery runs no handler code, so without this line
+ * a canceled delivery cannot be attributed to its object. `replacedAt` is the
+ * instant the write replaced: when that delivery is already due the runtime
+ * cancels it, and `replacedAt` equals the canceled record's scheduled instant.
+ * That match names a candidate, because the record carries no identity itself.
+ * `source` separates the constructor path from a task.
+ */
+export function logAlarmSchedule(fields: {
+  entrypoint: AlarmEntrypoint;
+  /** The Durable Object name: the sandbox id, or the session id from the DO name. */
+  objectName: string;
+  source: 'cold_start' | 'arm';
+  alarmAt: number;
+  replacedAt: number | null;
+}): void {
+  logControlDiagnostic('alarm_schedule', {
+    entrypoint: fields.entrypoint,
+    objectName: fields.objectName,
+    source: fields.source,
+    alarmAt: fields.alarmAt,
+    replacedAt: fields.replacedAt,
+  });
 }
 
 export function diagnosticConnection(

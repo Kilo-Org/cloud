@@ -20,7 +20,8 @@ const mocks = vi.hoisted(() => ({
   openBrowser: vi.fn(),
   linkingOpenUrl: vi.fn(),
   toastError: vi.fn(),
-  startAnalysis: { mutate: vi.fn(), isPending: false },
+  useStartSecurityAnalysis: vi.fn((..._args: unknown[]) => ({ mutate: vi.fn(), isPending: false })),
+  onStartAnalysis: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -47,13 +48,18 @@ vi.mock('@/components/security-agent/finding-tone', () => ({
   findingToneColor: () => '#000',
 }));
 vi.mock('@/lib/hooks/use-security-findings', () => ({
-  useStartSecurityAnalysis: () => mocks.startAnalysis,
+  useStartSecurityAnalysis: (...args: unknown[]) => mocks.useStartSecurityAnalysis(...args),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
 }));
-vi.mock('@/lib/utils', () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(' ') }));
-vi.mock('@kilocode/app-shared/security-agent', () => ({
+vi.mock('@/lib/utils', () => ({
+  cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
+}));
+vi.mock('@kilocode/app-shared/security-agent', async importOriginal => ({
+  ...(await importOriginal<object>()),
   getSecurityAnalysisPresentation: () => ({ icon: 'scan', tone: 'muted', spinning: false }),
   getSecurityDeadlinePresentation: () => null,
   getSecurityFindingAnalysisState: () => 'not-analyzed',
@@ -80,12 +86,22 @@ function findingFixture(overrides: Record<string, unknown> = {}): SecurityFindin
 
 function renderRow(
   capacityState: SecurityAnalysisCapacityState,
-  finding: SecurityFinding = findingFixture()
+  finding: SecurityFinding = findingFixture(),
+  isStartingAnalysis = false
 ): R {
   const ref: { current: R | undefined } = { current: undefined };
   act(() => {
     ref.current = TestRenderer.create(
-      createElement(FindingRow, { finding, scope: 'personal', slaEnabled: false, capacityState })
+      createElement(FindingRow, {
+        finding,
+        scope: 'personal',
+        slaEnabled: false,
+        capacityState,
+        isStartingAnalysis,
+        onStartAnalysis: (startedFinding: SecurityFinding) => {
+          mocks.onStartAnalysis(startedFinding);
+        },
+      })
     );
   });
   const renderer = ref.current;
@@ -102,21 +118,23 @@ function pressQuickAction(tree: R): void {
 
 describe('FindingRow quick Analyze action', () => {
   beforeEach(() => {
-    mocks.startAnalysis.isPending = false;
-    mocks.startAnalysis.mutate.mockClear();
+    mocks.useStartSecurityAnalysis.mockClear();
+    mocks.onStartAnalysis.mockClear();
   });
 
-  it('starts the analysis while capacity is available', () => {
+  it('delegates analysis starts to the screen-provided handler', () => {
     const tree = renderRow('available');
     const button = tree.root.findByType(Button);
     expect(button.props.disabled).toBe(false);
     expect(button.props.loading).toBe(false);
     expect(button.props.accessibilityHint).toBeUndefined();
     act(button.props.onPress as () => void);
-    expect(mocks.startAnalysis.mutate).toHaveBeenCalledWith({
-      findingId: 'finding-1',
-      retrySandboxOnly: false,
-    });
+    expect(mocks.onStartAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'finding-1' })
+    );
+    // The mutation and its organization observers belong to the list screen,
+    // never to each mounted row.
+    expect(mocks.useStartSecurityAnalysis).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -134,14 +152,14 @@ describe('FindingRow quick Analyze action', () => {
   });
 
   it('reads as busy while the start request is in flight', () => {
-    mocks.startAnalysis.isPending = true;
-    const tree = renderRow('available');
+    const tree = renderRow('available', findingFixture(), true);
     expect(tree.root.findByType(Button).props.loading).toBe(true);
   });
 
   it('offers no Analyze action once the finding is analyzed', () => {
     const tree = renderRow('available', findingFixture({ analysis_status: 'completed' }));
     expect(tree.root.findAllByType(Button)).toHaveLength(0);
+    expect(mocks.useStartSecurityAnalysis).not.toHaveBeenCalled();
   });
 
   it('shows the remediation PR instead of Analyze when one is open', () => {
@@ -194,7 +212,7 @@ describe('FindingRow quick action link routing', () => {
     pressQuickAction(renderRow('available', findingFixture(prOpened('ftp://example.com/pr/123'))));
 
     await vi.waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith('common.couldNotOpen');
+      expect(mocks.toastError.mock.calls[0]?.[0]).toBe('common.couldNotOpen');
     });
     expect(mocks.routerPush).not.toHaveBeenCalled();
     expect(mocks.openBrowser).not.toHaveBeenCalled();

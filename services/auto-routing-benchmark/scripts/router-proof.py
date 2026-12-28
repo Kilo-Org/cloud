@@ -14,11 +14,12 @@ from string import Template
 SCHEMA_VERSION = 1
 SCRIPT = "services/auto-routing-benchmark/scripts/router-runtime.ts"
 WRAPPER = "services/auto-routing-benchmark/scripts/router-isolated-worker.ts"
+ISOLATION = "services/auto-routing-benchmark/scripts/router-isolation.ts"
 REQUIRED_SOURCE = ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", SCRIPT,
                    "services/auto-routing-benchmark/package.json",
                    "services/auto-routing-benchmark/tsconfig.json",
                    "services/auto-routing-benchmark/scripts/tsconfig.json",
-                   WRAPPER, "services/auto-routing/src/index.ts",
+                   WRAPPER, ISOLATION, "services/auto-routing/src/index.ts",
                    "services/auto-routing/wrangler.jsonc")
 HOST_PACKAGES = ("miniflare", "tsx", "zod", "jsonc-parser", "@kilocode/auto-routing-contracts")
 SKIP_DIRECTORIES = {"node_modules", ".git", ".wrangler", "__pycache__", ".aws", ".ssh", ".config"}

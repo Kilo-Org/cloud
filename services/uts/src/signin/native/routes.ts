@@ -1,29 +1,36 @@
 import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
+  UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_NONCE_LABEL,
   UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
-  UTS_EMAIL_LINK_PATH,
+  UTS_MAX_TOKENS_PER_CALL,
   UTS_SIGNED_IN_PATH,
   UtsNativeChallengeRequestSchema,
   UtsNativeEmailStartRequestSchema,
   UtsNativeTokenRequestSchema,
   audienceOfScope,
-  utsScopeEntry,
+  orgPendingInteractionsScopeIssue,
   type UtsNativeSignInError,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { z } from 'zod';
-import type { AttestationService } from '../../attest/gate';
+import {
+  attestEmailStart,
+  type AttestationService,
+  emailStartProofIsWellFormed,
+  secondsUntilPacificMidnight,
+} from '../../attest/gate';
 import type { UtsConfig } from '../../env';
 import type { GrantsAccess } from '../../grants/store';
 import { classifyFailure } from '../../oauth/errors';
-import { audiencesOfResources, targetMismatch } from '../../oauth/params';
+import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../../oauth/params';
 import { jktOfParameter } from '../../oauth/dpop';
 import {
   clientServedIn,
@@ -31,7 +38,7 @@ import {
   isRegisteredRedirect,
   type FirstPartyClient,
 } from '../../oauth/clients';
-import { readBoundedText } from '../../request-body';
+import { readBoundedJsonResult } from '../../request-body';
 import { jsonResponse } from '../../responses';
 import {
   accountOnlyRefusal,
@@ -42,11 +49,14 @@ import {
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
 import type { SignInMethods } from '../flows';
 import { emailHashes, newCode } from '../email/codes';
+import { sendSignInEmail } from '../email/delivery';
 import { mailAddress } from '../email/address';
 import { requestNetwork } from '../network';
+import { grantLimitDescription } from '../pages';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../limits';
 import type { SignInAccess } from '../store';
 import { recipientAllowed, type SignInConfig } from '../providers/config';
+import type { EmailNetworkStartCount } from '../rate-store';
 import {
   IdTokenClaimsSchema,
   ProviderError,
@@ -56,13 +66,15 @@ import {
 } from '../providers/exchange';
 import type {
   AccountRefusal,
+  CompleteFlowInput,
   CompleteFlowResult,
   ProviderIdentity,
-  ProviderSignInStore,
+  SignedIn,
 } from '../providers/store';
 import type { OidcSpec } from '../providers/specs';
 import {
   AuthenticationResponseSchema,
+  challengeHashOf,
   passkeySignInOptions,
   signInWithPasskeyAssertion,
   type PasskeySignInResult,
@@ -84,6 +96,14 @@ import {
 /** A native sign-in body is a handful of fields or one assertion; anything larger is refused. */
 const MAX_BODY_BYTES = 16 * 1024;
 
+/** Runs one native request's database work in the request's identity-store reuse scope. */
+function withStoreScope<Result>(
+  deps: NativeSignInDeps,
+  work: () => Promise<Result>
+): Promise<Result> {
+  return deps.withStoreScope === undefined ? work() : deps.withStoreScope(work);
+}
+
 /** What the native endpoints need: the sign-in pages' own deps, plus the grant and scope stores. */
 export type NativeSignInDeps = {
   config: UtsConfig;
@@ -92,6 +112,8 @@ export type NativeSignInDeps = {
   signIn: SignInAccess;
   methods: SignInMethods;
   attestation: AttestationService;
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  releaseStore?: () => void;
 };
 
 const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
@@ -100,16 +122,19 @@ const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   invalid_scope: 400,
   invalid_target: 400,
   invalid_grant: 400,
+  grant_limit: 400,
   link_required: 400,
   sso_required: 403,
   email_unverified: 403,
   account_blocked: 403,
   method_in_use: 409,
   invalid_code: 400,
+  code_locked: 403,
   codes_stopped: 403,
   recipient_not_allowed: 403,
   delivery_failed: 502,
   rate_limited: 429,
+  attestation_required: 400,
   method_unavailable: 503,
   temporarily_unavailable: 503,
 };
@@ -141,41 +166,32 @@ async function readJson<Schema extends z.ZodType>(
   request: Request,
   schema: Schema
 ): Promise<z.output<Schema> | Response> {
-  const contentType = request.headers.get('content-type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
+  if (body.status === 'wrong_type') {
     return refusal('invalid_request', 'the body must be application/json');
   }
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    return refusal('invalid_request', 'the body is too large');
-  }
-  const text = await readBoundedText(request.body, MAX_BODY_BYTES);
-  if (text === null) return refusal('invalid_request', 'the body is too large');
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    return refusal('invalid_request', 'the body is not JSON');
-  }
-  const parsed = schema.safeParse(body);
+  if (body.status === 'too_large') return refusal('invalid_request', 'the body is too large');
+  if (body.status !== 'ok') return refusal('invalid_request', 'the body is not JSON');
+  const parsed = schema.safeParse(body.value);
   return parsed.success ? parsed.data : refusal('invalid_request', 'the body does not match');
 }
 
-/** The mobile client, served only where the environment's attestation policy serves it. */
-function mobileClient(): FirstPartyClient | undefined {
+/** The admitted mobile client, or the refusal when the environment cannot serve it. */
+function admittedMobileClient(deps: NativeSignInDeps): FirstPartyClient | Response {
   const client = FIRST_PARTY_CLIENTS.get(KILO_MOBILE_CLIENT_ID);
-  return client?.clientClass === 'mobile' && client.redirect.kind === 'private_use_scheme'
-    ? client
-    : undefined;
-}
-
-function clientRefusal(deps: NativeSignInDeps): Response | null {
-  const client = mobileClient();
-  if (client === undefined) return refusal('invalid_client', 'unknown client');
+  if (
+    client === undefined ||
+    client.clientClass !== 'mobile' ||
+    client.redirect.kind !== 'private_use_scheme'
+  ) {
+    return refusal('invalid_client', 'unknown client');
+  }
   if (!clientServedIn(client, deps.attestation.kind)) {
     return refusal('invalid_client', 'this environment is not configured to attest this client');
   }
-  return null;
+  return client;
 }
 
 /** The SHA-256 of `label + challenge` in base64url: the nonce an ID token must carry. */
@@ -201,7 +217,8 @@ async function oidcIdentity(
   attestation: AttestationService,
   method: 'apple' | 'google',
   idToken: string,
-  nonce: string
+  nonce: string,
+  releaseStore?: () => void
 ): Promise<ProviderIdentity | Response> {
   const configured = settings.providers[method];
   if (configured.status === 'unavailable') return retryLater();
@@ -221,6 +238,8 @@ async function oidcIdentity(
     method === 'apple'
       ? [configured.credentials.clientId, ...appleBundleAudiences(attestation)]
       : configured.credentials.clientId;
+  // No database connection stays held across the provider's JWKS fetch.
+  releaseStore?.();
   const payload = await verifyIdToken(spec, audiences, idToken);
   const claims = IdTokenClaimsSchema.safeParse(payload);
   if (!claims.success) return refusal('invalid_grant', 'the identity token has no usable claims');
@@ -246,37 +265,91 @@ function appleBundleAudiences(attestation: AttestationService): string[] {
   return bundleId.length > 0 && bundleId !== appId ? [bundleId] : [];
 }
 
+type PrefetchedMethod = NonNullable<CompleteFlowInput['prefetchedMethod']>;
+
+/** A lazy-import refusal: its answer, and whether no retry of the same proof can change it. */
+type ResolveRefusal = { refusal: Response; terminal: boolean };
+
+type ResolvedAccount = { accountId: string; prefetchedMethod?: PrefetchedMethod } | ResolveRefusal;
+
 /** The expected account of a local miss, through the lazy import; undefined when there is none. */
 async function resolvedAccount(
   deps: NativeSignInDeps,
-  store: ProviderSignInStore,
   provider: 'apple' | 'google' | 'email',
   subject: string,
-  email: string | null
-): Promise<string | undefined | Response> {
-  const owner = await store.localSignInOwner(provider, subject);
+  email: string | null,
+  emailProven: boolean,
+  providerClientId: string | undefined,
+  observedAt: string
+): Promise<ResolvedAccount | undefined> {
+  const owner = await deps.methods.store(async store => {
+    const readOwnerAccount = store.localSignInOwnerAccount;
+    if (readOwnerAccount !== undefined) {
+      const account = await readOwnerAccount(provider, subject);
+      return account === undefined
+        ? undefined
+        : { accountId: account.id, prefetchedMethod: account };
+    }
+    const id = await store.localSignInOwner(provider, subject);
+    return id === undefined ? undefined : { accountId: id };
+  });
   if (owner !== undefined) return owner;
   const resolve = deps.methods.resolve;
   if (resolve === undefined) return undefined;
+  // Release the held identity-store connection before Web's account-resolution HTTP call; the
+  // following settlement reacquires one only when it has a statement to run.
+  deps.releaseStore?.();
   const resolved = await resolve(
     provider === 'email'
       ? { provider: 'email', subject: email ?? subject }
       : {
           provider,
           subject,
-          ...(email === null ? {} : { emailHint: email }),
-        }
+          // Only a provider-verified address is a hint, as in the browser callback: a claim the
+          // provider did not verify must never name the account's mailbox.
+          ...(emailProven && email !== null ? { emailHint: email } : {}),
+        },
+    {
+      providerClientId,
+      observedAt,
+      ...(provider === 'email' ? { oauthStepUp: true } : {}),
+    }
   );
   switch (resolved.outcome) {
     case 'ready':
-      return resolved.accountId;
+      return { accountId: resolved.accountId };
     case 'retry':
-      return retryLater();
+      return { refusal: retryLater(), terminal: false };
     case 'sso_required':
-      return refusal('sso_required', 'the account signs in through its organization');
+      return {
+        refusal: refusal('sso_required', 'the account signs in through its organization'),
+        terminal: true,
+      };
+    case 'mailbox_unverified':
+      // The identity is the account's, but this sign-in does not prove the account's address:
+      // the app's next step is the email sign-in, which moves the account over.
+      return {
+        refusal: refusal('email_unverified', 'confirm the email address of the account'),
+        terminal: true,
+      };
     case 'refused':
-      return refusal('account_blocked', 'the account cannot sign in');
+      return { refusal: refusal('account_blocked', 'the account cannot sign in'), terminal: true };
+    case 'mailbox_step_up':
+      return {
+        refusal: refusal(
+          'email_unverified',
+          'the account signs in through an existing method that confirms its mailbox'
+        ),
+        terminal: true,
+      };
     case 'email_in_use':
+      return {
+        refusal: refusal(
+          'method_in_use',
+          'this email belongs to an account with another sign-in method'
+        ),
+        terminal: true,
+      };
     case 'missing':
       return undefined;
     case 'credential':
@@ -291,6 +364,7 @@ export function scopeRefusal(
     scope: readonly string[];
     org?: string | undefined;
     resource?: readonly string[] | undefined;
+    redirect_uri?: string | undefined;
   },
   deps: NativeSignInDeps
 ): { scopes: string[]; audiences: string[] } | Response {
@@ -313,32 +387,42 @@ export function scopeRefusal(
   if (accountOnlyRefusal(scopes, orgId, deps.scopes) !== null) {
     return refusal('invalid_scope', 'an account-only scope cannot be bound to an organization');
   }
-  // A personal-only scope cannot be minted for an organization. Refusing here keeps the
-  // native sign-in from storing a code that the token exchange must then discard.
-  if (orgId !== null && orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
+  // A personal-only scope cannot be minted for an organization, and an organization scope needs
+  // one. Refusing here keeps the native sign-in from storing a code the exchange must discard.
+  if (orgId === null) {
+    if (orgScopeRefusal(scopes, null, undefined, deps.scopes) !== null) {
+      return refusal('invalid_scope', 'a requested scope needs an organization');
+    }
+  } else if (orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
     return refusal('invalid_scope', 'a requested scope is personal only');
   }
-  if (
-    scopes.some(scope => {
-      const entry = utsScopeEntry(scope);
-      return entry?.requiresOrgClaim === true && orgId === null;
-    })
-  ) {
-    return refusal('invalid_scope', 'a requested scope needs an organization');
-  }
-  let audiences = [...new Set(scopes.map(audienceOfScope))];
-  if (audiences.length > 8)
-    return refusal('invalid_target', 'the request names too many audiences');
+  let audiences: string[];
   if (body.resource !== undefined && body.resource.length > 0) {
     const named = audiencesOfResources(body.resource, deps.config.environment);
-    if (named === null || targetMismatch(scopes, named)) {
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, body.resource, deps.config.environment)
+    ) {
       return refusal(
         'invalid_target',
         'each resource must name a Kilo service that a scope belongs to'
       );
     }
     audiences = named;
+  } else {
+    audiences = [...new Set(scopes.map(audienceOfScope))];
+    if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
+      return refusal('invalid_target', 'the request names too many audiences');
   }
+  const pendingIssue = orgPendingInteractionsScopeIssue({
+    scopes,
+    client,
+    orgId,
+    audiences,
+    ...(body.redirect_uri === undefined ? {} : { redirectUri: body.redirect_uri }),
+  });
+  if (pendingIssue !== null) return refusal(pendingIssue.error, pendingIssue.description);
   return { scopes, audiences };
 }
 
@@ -360,11 +444,8 @@ function issueAuthorization(
   body: z.output<typeof UtsNativeTokenRequestSchema>,
   deps: NativeSignInDeps
 ): Authorization | Response {
-  const client = mobileClient();
-  if (client === undefined) return refusal('invalid_client', 'unknown client');
-  if (!clientServedIn(client, deps.attestation.kind)) {
-    return refusal('invalid_client', 'this environment is not configured to attest this client');
-  }
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   if (!isRegisteredRedirect(client, body.redirect_uri, deps.config)) {
     return refusal('invalid_request', 'redirect_uri is not registered for this client');
   }
@@ -372,6 +453,12 @@ function issueAuthorization(
   if (dpopJkt === null) return refusal('invalid_request', 'dpop_jkt is not a key thumbprint');
   const scopes = scopeRefusal(body, deps);
   if (scopes instanceof Response) return scopes;
+  if (
+    body.org !== undefined &&
+    scopes.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+  ) {
+    return refusal('invalid_scope', 'organization pending interactions require a browser sign-in');
+  }
   return {
     call: {
       clientId: client.clientId,
@@ -416,8 +503,19 @@ async function settledCode(
     if (outcome.outcome === 'invalid_scope') {
       return refusal('invalid_scope', 'a requested scope needs another role in the organization');
     }
+    if (outcome.outcome === 'rate_limited') {
+      return refusal(
+        'rate_limited',
+        'too many recent authorizations; wait a minute and sign in again',
+        {},
+        { 'Retry-After': '60' }
+      );
+    }
     if (outcome.outcome === 'access_denied') {
       return refusal('invalid_grant', 'the account cannot authorize this organization');
+    }
+    if (outcome.outcome === 'grant_limit') {
+      return refusal('grant_limit', grantLimitDescription(deps.config.environment, 'first_party'));
     }
     if (outcome.outcome !== 'issued') {
       return refusal(
@@ -427,8 +525,9 @@ async function settledCode(
           : 'the account cannot authorize this sign-in'
       );
     }
-  } catch {
+  } catch (error) {
     // The proof is already spent by the settlement above; a retried request cannot issue a code.
+    classifyFailure(error, 'native_sign_in');
     return refusal(
       'invalid_grant',
       'the sign-in was completed but its authorization code could not be issued; sign in again'
@@ -453,9 +552,15 @@ export async function handleNativeChallenge(
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeChallengeRequestSchema);
   if (read instanceof Response) return read;
-  const clientFailed = clientRefusal(deps);
-  if (clientFailed !== null) return clientFailed;
-  if (read.method !== 'passkey') {
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
+  if (read.method === 'email') {
+    const email = deps.methods.email;
+    if (email.status === 'unavailable') return retryLater();
+    if (email.status !== 'on') {
+      return refusal('method_unavailable', 'email sign-in is not available');
+    }
+  } else if (read.method !== 'passkey') {
     const provider = deps.methods.settings.providers[read.method];
     if (provider.status === 'unavailable') return retryLater();
     if (provider.status !== 'on') {
@@ -472,6 +577,7 @@ export async function handleNativeChallenge(
     const started = await passkeyOptions(deps);
     return started;
   }
+  if (read.method === 'email') return await emailChallenge(deps);
   const oidcMethod = read.method;
   const challengeId = randomCredential();
   const challenge = randomCredential();
@@ -507,22 +613,45 @@ export async function handleNativeChallenge(
   );
 }
 
+/** The single-use challenge of one native email start, over which the app proves its device. */
+async function emailChallenge(deps: NativeSignInDeps): Promise<Response> {
+  const challengeId = randomCredential();
+  const challenge = randomCredential();
+  const stateHash = await sha256(challengeId);
+  const binderHash = await sha256(challenge);
+  try {
+    await deps.signIn(store =>
+      store.createEmailChallenge({ stateHash, binderHash, returnTo: UTS_SIGNED_IN_PATH })
+    );
+  } catch (error) {
+    return classifyFailure(error, 'native_email_challenge') === 'retryable'
+      ? retryLater()
+      : refusal('temporarily_unavailable', 'the challenge could not be stored');
+  }
+  return jsonResponse(
+    {
+      method: 'email',
+      challenge_id: challengeId,
+      challenge,
+      expires_in: UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+    },
+    200
+  );
+}
+
 /** The passkey sign-in options the app's authenticator answers (the pages' own ceremony store). */
 async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   try {
-    const started = await deps.signIn(store =>
+    const options = await deps.signIn(store =>
       passkeySignInOptions(
         { config: deps.config, signIn: deps.signIn, methods: deps.methods },
         store
       )
     );
-    if (started.outcome !== 'options') {
-      return refusal('method_unavailable', 'a passkey sign-in cannot start here');
-    }
     return jsonResponse(
       {
         method: 'passkey',
-        options: started.options,
+        options,
         expires_in: UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
       },
       200
@@ -534,6 +663,12 @@ async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   }
 }
 
+/**
+ * The challenge ids whose email start this isolate verifies now: a second request for the same
+ * challenge answers a retryable 503 before its first await, exactly as the code exchange does.
+ */
+const emailStartsInFlight = new Set<string>();
+
 /** POST /signin/native/email/start: sends the sign-in email with the six-digit code. */
 export async function handleNativeEmailStart(
   request: Request,
@@ -542,21 +677,24 @@ export async function handleNativeEmailStart(
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeEmailStartRequestSchema);
   if (read instanceof Response) return read;
-  const clientFailed = clientRefusal(deps);
-  if (clientFailed !== null) return clientFailed;
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   const email = mailAddress(read.email);
   if (email === null) return refusal('invalid_request', 'enter a valid email address');
-  if (deps.config.nativeEmailSignin !== true) {
-    return refusal('method_unavailable', 'native email sign-in is not enabled');
-  }
   const setting = deps.methods.email;
   if (setting.status === 'unavailable') return retryLater();
   if (setting.status !== 'on') {
     return refusal('method_unavailable', 'email sign-in is not available');
   }
-  // The pages guard this start with Turnstile because it sends mail. The app proves its build at
-  // the code exchange instead, so the start relies on the shared anonymous-write window and the
-  // store's own per-address caps (5 codes an hour, then 5 link-only messages).
+  // The pages guard this start with Turnstile because it sends mail. The app proves its build over
+  // a single-use challenge instead (design 5.5, decision Q67), so an unread attestation policy
+  // answers a retryable 503 rather than sending mail no proof guarded.
+  const attestation = deps.attestation;
+  if (attestation.kind === 'unavailable') return retryLater();
+  const proof = read.attestation;
+  if (attestation.kind === 'verified' && proof === undefined) {
+    return refusal('attestation_required', 'this environment requires a device attestation');
+  }
   const network = requestNetwork(request);
   const limited = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');
   if (limited !== null) {
@@ -567,60 +705,181 @@ export async function handleNativeEmailStart(
       { 'Retry-After': String(limited) }
     );
   }
-  if (
-    setting.delivery.kind === 'mailgun' &&
-    !recipientAllowed(setting.delivery.recipients, email)
-  ) {
-    return refusal('recipient_not_allowed', 'this address cannot receive a sign-in email');
-  }
-  const linkToken = randomCredential();
-  const linkHash = await sha256(linkToken);
-  const binder = randomCredential();
-  const code = newCode();
-  const { emailHash, codeHash } = await emailHashes(setting.hashKey, email, code);
-  let stored;
+  if (emailStartsInFlight.has(read.challenge_id)) return retryLater();
+  emailStartsInFlight.add(read.challenge_id);
   try {
-    stored = await deps.methods.store(async store =>
-      store.startEmail({
-        environment: deps.config.environment,
+    return await withStoreScope(deps, async () => {
+      // The challenge is consumed before the proof is verified or mail is sent: a replayed pair
+      // never reaches Apple, Google or Mailgun, and a refused proof cannot retry its challenge.
+      const stateHash = await sha256(read.challenge_id);
+      const challengeHash = await sha256(read.challenge);
+      let consumed: boolean;
+      try {
+        consumed = await deps.signIn(store =>
+          store.consumeEmailChallenge({ stateHash, binderHash: challengeHash })
+        );
+      } catch (error) {
+        return classifyFailure(error, 'native_email_challenge') === 'retryable'
+          ? retryLater()
+          : refusal('temporarily_unavailable', 'the challenge could not be read');
+      }
+      if (!consumed) {
+        return refusal('invalid_grant', 'the challenge is unknown, used or expired');
+      }
+      // Reserve the network's Play Integrity allowance before a decode, across all isolates:
+      // only those proofs spend the shared Google quota. An App Attest proof spends none, so
+      // Play Integrity traffic (or its refusals) never locks an iOS sign-in behind the same
+      // NAT out. Failed proofs spend no email send and a capped network spends no decode.
+      // A structurally malformed proof is refused before that charge: it can never decode, so
+      // it must not burn the shared network's few daily attempts either.
+      if (attestation.kind === 'verified' && proof !== undefined) {
+        if (proof.type === 'play_integrity' && !emailStartProofIsWellFormed(proof)) {
+          return refusal('invalid_grant', 'the device attestation was refused');
+        }
+        if (proof.type === 'play_integrity') {
+          let admitted: EmailNetworkStartCount;
+          try {
+            admitted = await deps.signIn(store =>
+              store.countEmailStartAttestationAttempt(network.clientIp)
+            );
+          } catch (error) {
+            return classifyFailure(error, 'native_email_attestation') === 'retryable'
+              ? retryLater()
+              : refusal('temporarily_unavailable', 'the device attestation could not be verified');
+          }
+          if (!admitted.allowed) {
+            return refusal(
+              'rate_limited',
+              'too many device attestations',
+              {},
+              { 'Retry-After': String(admitted.retryAfterSeconds) }
+            );
+          }
+        }
+        // The attestation gate releases the request store itself before any outbound Play
+        // Integrity decode; local App Attest verification stays on this connection.
+        try {
+          const verdict = await attestEmailStart({
+            attestation: proof,
+            challenge: read.challenge,
+            deps: attestation.gate,
+          });
+          if (verdict === 'retryable') return retryLater();
+          if (verdict === 'rate_limited') {
+            return refusal(
+              'rate_limited',
+              'too many sign-in emails',
+              {},
+              { 'Retry-After': String(secondsUntilPacificMidnight(Date.now())) }
+            );
+          }
+          if (verdict === 'attestation_required') {
+            return refusal(
+              'attestation_required',
+              'attest a new App Attest key over a fresh challenge and retry'
+            );
+          }
+          if (verdict === 'refused') {
+            return refusal('invalid_grant', 'the device attestation was refused');
+          }
+        } catch (error) {
+          return classifyFailure(error, 'native_email_attestation') === 'retryable'
+            ? retryLater()
+            : refusal('temporarily_unavailable', 'the device attestation could not be verified');
+        }
+      }
+      const linkToken = randomCredential();
+      const linkHash = await sha256(linkToken);
+      const binder = randomCredential();
+      const code = newCode();
+      // Only after the challenge and the device proof: nobody learns the recipient allow-list
+      // without spending a challenge and passing attestation.
+      if (
+        setting.delivery.kind === 'mailgun' &&
+        !recipientAllowed(setting.delivery.recipients, email)
+      ) {
+        return refusal('recipient_not_allowed', 'this address cannot receive a sign-in email');
+      }
+      const { emailHash, sendLimitHash, codeHash } = await emailHashes(
+        setting.hashKey,
         email,
-        emailHash,
-        linkHash,
-        codeHash,
-        binderHash: await sha256(binder),
-        returnTo: UTS_SIGNED_IN_PATH,
-      })
-    );
-  } catch (error) {
-    return classifyFailure(error, 'native_email_start') === 'retryable'
-      ? retryLater()
-      : refusal('temporarily_unavailable', 'the sign-in email could not be stored');
+        code
+      );
+      let stored;
+      try {
+        stored = await deps.methods.store(async store =>
+          store.startEmail({
+            environment: deps.config.environment,
+            email,
+            emailHash,
+            sendLimitHash,
+            linkHash,
+            codeHash,
+            binderHash: await sha256(binder),
+            returnTo: UTS_SIGNED_IN_PATH,
+            clientIp: network.clientIp,
+            turnstilePassed: false,
+          })
+        );
+      } catch (error) {
+        return classifyFailure(error, 'native_email_start') === 'retryable'
+          ? retryLater()
+          : refusal('temporarily_unavailable', 'the sign-in email could not be stored');
+      }
+      if (stored.outcome === 'sso_required') {
+        return refusal('sso_required', 'the address signs in through its organization');
+      }
+      if (stored.outcome === 'rate_limited') {
+        return refusal(
+          'rate_limited',
+          'too many sign-in emails',
+          {},
+          { 'Retry-After': String(stored.retryAfterSeconds) }
+        );
+      }
+      if (stored.outcome !== 'stored') {
+        return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
+      }
+      // No database connection stays held across the mail delivery; settlement reacquires one.
+      deps.releaseStore?.();
+      const sent = await sendSignInEmail(
+        deps.methods.store,
+        setting.delivery.mailer,
+        stored,
+        {
+          issuer: deps.config.endpoints.issuer,
+          email,
+          emailHash,
+          sendLimitHash,
+          linkToken,
+          code,
+        },
+        deps.methods.background
+      );
+      if (sent !== 'sent') {
+        console.error(
+          JSON.stringify({
+            event: 'uts.signin.mail_failed',
+            result: sent.outcome,
+            ...(sent.reason === undefined ? {} : { reason: sent.reason }),
+          })
+        );
+        return sent.outcome === 'retryable'
+          ? retryLater()
+          : refusal('delivery_failed', 'the sign-in email could not be sent');
+      }
+      return jsonResponse(
+        {
+          sent: true,
+          with_code: stored.withCode,
+          expires_in: Math.max(1, Math.ceil((stored.expiresAt.getTime() - Date.now()) / 1000)),
+        },
+        200
+      );
+    });
+  } finally {
+    emailStartsInFlight.delete(read.challenge_id);
   }
-  if (stored.outcome === 'sso_required') {
-    return refusal('sso_required', 'the address signs in through its organization');
-  }
-  if (stored.outcome !== 'stored') {
-    return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
-  }
-  const sent = await setting.delivery.mailer({
-    to: email,
-    link: `${deps.config.endpoints.issuer}${UTS_EMAIL_LINK_PATH}#t=${linkToken}`,
-    code: stored.withCode ? code : null,
-    expiresAt: stored.expiresAt,
-  });
-  if (sent !== 'sent') {
-    return sent === 'retryable'
-      ? retryLater()
-      : refusal('delivery_failed', 'the sign-in email could not be sent');
-  }
-  return jsonResponse(
-    {
-      sent: true,
-      with_code: stored.withCode,
-      expires_in: Math.max(1, Math.ceil((stored.expiresAt.getTime() - Date.now()) / 1000)),
-    },
-    200
-  );
 }
 
 /** POST /signin/native/token: settles one proved identity, then issues its authorization code. */
@@ -631,16 +890,24 @@ export async function handleNativeToken(
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeTokenRequestSchema);
   if (read instanceof Response) return read;
+  // Each settlement can verify a provider token and ask Web's resolver: one writer gets its own
+  // small window of them.
+  const limited = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'native_token');
+  if (limited !== null) {
+    return refusal('rate_limited', 'too many sign-ins', {}, { 'Retry-After': String(limited) });
+  }
   const authorization = issueAuthorization(read, deps);
   if (authorization instanceof Response) return authorization;
   try {
-    const settled = await settleIdentity(request, read, deps);
-    if (settled instanceof Response) return settled;
-    return await settledCode(deps, authorization, settled);
+    return await withStoreScope(deps, async () => {
+      const settled = await settleIdentity(request, read, deps);
+      if (settled instanceof Response) return settled;
+      return await settledCode(deps, authorization, settled);
+    });
   } catch (error) {
     if (error instanceof ProviderError) {
       return error.failure.kind === 'retryable'
-        ? retryLater()
+        ? retryLater(error.failure.retryAfterSeconds)
         : refusal('invalid_grant', error.failure.reason);
     }
     return classifyFailure(error, 'native_sign_in') === 'retryable'
@@ -655,6 +922,9 @@ type SettledSession = {
   authTime: Date;
   amr: readonly string[];
 };
+
+/** Challenges whose native token completion is in flight in this isolate, by state hash. */
+const settlingChallenges = new Set<string>();
 
 /**
  * The browser session one method's sign-in starts, through the pages' own statements: the flow
@@ -672,156 +942,226 @@ async function settleIdentity(
     const challengeId = body.challenge_id;
     const challenge = body.challenge;
     if (idToken.length === 0) return refusal('invalid_grant', 'the identity token is empty');
-    const identity = await oidcIdentity(
-      deps.methods.settings,
-      deps.attestation,
-      method,
-      idToken,
-      await nonceOf(challenge)
-    );
-    if (identity instanceof Response) return identity;
-    const sessionToken = randomCredential();
-    const sessionTokenHash = await sha256(sessionToken);
-    const result = await deps.methods.store(async store => {
-      const live = await store.readFlow(await sha256(challengeId), await sha256(challenge), method);
+    const stateHash = await sha256(challengeId);
+    const binderHash = await sha256(challenge);
+    const key = base64url(stateHash);
+    // One completion per challenge in this isolate: a concurrent replay of the same challenge
+    // never reaches the provider's keys or Web's resolver beside the first.
+    if (settlingChallenges.has(key)) {
+      return refusal('invalid_grant', 'the challenge is unknown, used or expired');
+    }
+    settlingChallenges.add(key);
+    try {
+      // The challenge is read before the ID token is verified: a used or unknown challenge never
+      // reaches the provider's keys or Web's resolver.
+      const live = await deps.methods.store(store => store.readFlow(stateHash, binderHash, method));
       if (live === null) {
         return refusal('invalid_grant', 'the challenge is unknown, used or expired');
       }
-      const expectedAccount = await resolvedAccount(
+      const identity = await oidcIdentity(
+        deps.methods.settings,
+        deps.attestation,
+        method,
+        idToken,
+        await nonceOf(challenge),
+        deps.releaseStore
+      );
+      if (identity instanceof Response) return identity;
+      const sessionToken = randomCredential();
+      const sessionTokenHash = await sha256(sessionToken);
+      const resolved = await resolvedAccount(
         deps,
-        store,
         method,
         identity.subject,
-        identity.email
+        identity.email,
+        identity.emailProven,
+        identity.profile?.clientId,
+        new Date().toISOString()
       );
-      if (expectedAccount instanceof Response) return expectedAccount;
-      return await store.completeFlow({
-        environment: deps.config.environment,
-        stateHash: await sha256(challengeId),
-        binderHash: await sha256(challenge),
-        provider: method,
-        identity,
-        sessionTokenHash,
-        network,
-        ...(expectedAccount === undefined ? {} : { expectedAccount }),
-      });
-    });
-    if (result instanceof Response) return result;
-    if (result.outcome !== 'signed_in') return flowRefusal(result.outcome);
-    return readSettledSession(deps, sessionTokenHash, result.signedIn.accountId);
+      if (resolved !== undefined && 'refusal' in resolved) {
+        // A refusal no retry of this proof can change spends the challenge, so one challenge
+        // cannot ask the resolver again.
+        if (resolved.terminal) {
+          await deps.methods.store(store => store.consumeFlow(stateHash, binderHash, method));
+        }
+        return resolved.refusal;
+      }
+      const result = await deps.methods.store(store =>
+        store.completeFlow({
+          environment: deps.config.environment,
+          stateHash,
+          binderHash,
+          provider: method,
+          identity,
+          sessionTokenHash,
+          network,
+          ...(resolved === undefined ? {} : { expectedAccount: resolved.accountId }),
+          ...(resolved?.prefetchedMethod === undefined
+            ? {}
+            : { prefetchedMethod: resolved.prefetchedMethod }),
+          // Native challenges are always local sign-in flows, never a browser link session.
+          sessionSso: null,
+        })
+      );
+      if (result instanceof Response) return result;
+      if (result.outcome !== 'signed_in') return flowRefusal(result.outcome);
+      return settledSessionOf(result.signedIn);
+    } finally {
+      settlingChallenges.delete(key);
+    }
   }
   if (method === 'email_otp') {
     const email = mailAddress(body.email);
     if (email === null) return refusal('invalid_request', 'enter a valid email address');
-    if (deps.config.nativeEmailSignin !== true) {
-      return refusal('method_unavailable', 'native email sign-in is not enabled');
-    }
     const setting = deps.methods.email;
     if (setting.status !== 'on') {
       return refusal('method_unavailable', 'email sign-in is not available');
     }
     const code = body.code;
-    const { emailHash, codeHash } = await emailHashes(setting.hashKey, email, code);
+    const { emailHash, sendLimitHash, codeHash } = await emailHashes(setting.hashKey, email, code);
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
-    const settled = await deps.methods.store(async store => {
-      // Proof of mailbox possession comes first: no account state is read or enrolled for an
-      // unproved address. A retryable resolution failure after a valid code returns 503 and the
-      // app asks for a new code; the proof is never checked before this statement consumes it.
-      const verified = await store.verifyEmailCode({
+    // Proof of mailbox possession comes first: no account state is read or enrolled for an
+    // unproved address. Once this statement consumes a valid code, no later failure may invite a
+    // retry with that same code: the app asks for a new email instead. The app holds no browser
+    // binder, and its sign-in returns no path.
+    const verified = await deps.methods.store(store =>
+      store.verifyEmailCode({
         environment: deps.config.environment,
         emailHash,
+        sendLimitHash,
         codeHash,
         sessionTokenHash,
         network,
+        binderHashes: [],
+        unboundReturnTo: UTS_SIGNED_IN_PATH,
         redeemOnly: true,
+      })
+    );
+    if (verified.outcome === 'invalid_code') {
+      // A wrong guess at an unbound code answers as a miss does: no count of entries left
+      // tells a guesser that a code is waiting for the address.
+      return refusal(
+        'invalid_code',
+        'that code is not right',
+        verified.bound ? { entries_left: verified.entriesLeft } : {}
+      );
+    }
+    // The app holds no browser binder, so a locked or stopped code reads exactly like an
+    // unbound wrong guess: it must not learn that a code waits for the address.
+    if (
+      (verified.outcome === 'code_locked' || verified.outcome === 'codes_stopped') &&
+      verified.bound === false
+    ) {
+      return refusal('invalid_code', 'that code is not right');
+    }
+    if (verified.outcome === 'code_locked') {
+      return refusal('code_locked', 'the code is exhausted; request a new email', {
+        entries_left: 0,
       });
-      if (verified.outcome === 'invalid_code') {
-        return refusal('invalid_code', 'that code is not right', {
-          entries_left: verified.entriesLeft,
-        });
-      }
-      if (verified.outcome === 'code_locked' || verified.outcome === 'codes_stopped') {
-        return refusal('codes_stopped', 'the code is exhausted; request a new email', {
-          entries_left: 0,
-        });
-      }
-      if (verified.outcome === 'network_limited') {
-        return refusal('rate_limited', 'too many wrong codes', {}, { 'Retry-After': '3600' });
-      }
-      if (verified.outcome === 'signed_in') {
-        return refusal('invalid_grant', 'the sign-in was refused');
-      }
-      if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
-      const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
-      if (expectedAccount instanceof Response) {
+    }
+    if (verified.outcome === 'codes_stopped') {
+      return refusal(
+        'codes_stopped',
+        'codes are stopped for this address; use the emailed link or the browser sign-in',
+        { entries_left: 0 }
+      );
+    }
+    if (verified.outcome === 'network_limited') {
+      return refusal('rate_limited', 'too many wrong codes', {}, { 'Retry-After': '3600' });
+    }
+    if (verified.outcome === 'signed_in') {
+      return refusal('invalid_grant', 'the sign-in was refused');
+    }
+    if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
+    try {
+      const resolved = await resolvedAccount(
+        deps,
+        'email',
+        email,
+        email,
+        true,
+        undefined,
+        new Date().toISOString()
+      );
+      if (resolved !== undefined && 'refusal' in resolved) {
         // The code is already consumed: a retryable account-read failure cannot be retried with
         // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.
-        return expectedAccount.status === 503
-          ? refusal(
+        return resolved.terminal
+          ? resolved.refusal
+          : refusal(
               'invalid_code',
               'that code was accepted but the account could not be loaded; request a new email'
-            )
-          : expectedAccount;
+            );
       }
-      if (expectedAccount === undefined) {
+      if (resolved === undefined) {
         return refusal('link_required', 'no account holds this address');
       }
-      return await store.finishResolvedEmail({
-        environment: deps.config.environment,
-        sessionTokenHash,
-        network,
-        proof: { outcome: 'redeemed_email', email: verified.email, returnTo: verified.returnTo },
-        method: 'email_code',
-        expectedAccount,
-      });
-    });
-    if (settled instanceof Response) return settled;
-    if (settled.outcome !== 'signed_in') return signInRefusal(settled.outcome);
-    return readSettledSession(deps, sessionTokenHash, settled.signedIn.accountId);
+      const settled = await deps.methods.store(store =>
+        store.finishResolvedEmail({
+          environment: deps.config.environment,
+          sessionTokenHash,
+          network,
+          proof: verified,
+          method: 'email_code',
+          expectedAccount: resolved.accountId,
+          ...(resolved.prefetchedMethod === undefined
+            ? {}
+            : { prefetchedMethod: resolved.prefetchedMethod }),
+        })
+      );
+      if (settled instanceof Response) return settled;
+      if (settled.outcome !== 'signed_in') return signInRefusal(settled.outcome);
+      return settledSessionOf(settled.signedIn);
+    } catch (error) {
+      // The OTP is spent: a retryable downstream failure must not ask the client to replay it.
+      classifyFailure(error, 'native_sign_in');
+      return refusal(
+        'invalid_code',
+        'that code was accepted but the sign-in could not be completed; request a new email'
+      );
+    }
   }
   if (method !== 'passkey') return refusal('invalid_request', 'unknown sign-in method');
   const response = AuthenticationResponseSchema.safeParse(body.response);
   if (!response.success) return refusal('invalid_grant', 'the assertion does not match');
-  return deps.signIn(async store => {
-    const sessionToken = randomCredential();
-    const result = await signInWithPasskeyAssertion(
-      response.data,
-      { config: deps.config, signIn: deps.signIn, methods: deps.methods },
-      store,
-      network,
-      await sha256(sessionToken),
-      { native: true }
-    );
-    if (result.outcome === 'temporarily_unavailable') return retryLater();
-    if (result.outcome !== 'signed_in') return passkeyRefusal(result.outcome);
-    return {
-      sessionId: result.session.sessionId,
-      accountId: result.session.accountId,
-      authTime: result.session.authTime,
-      amr: result.session.amr,
-    };
-  });
+  const challenge = await challengeHashOf(response.data.response.clientDataJSON);
+  if (challenge === null) return passkeyRefusal('unknown_challenge');
+  const sessionToken = randomCredential();
+  const result = await signInWithPasskeyAssertion(
+    response.data,
+    challenge,
+    {
+      config: deps.config,
+      signIn: deps.signIn,
+      methods: deps.methods,
+      ...(deps.withStoreScope === undefined ? {} : { withStoreScope: deps.withStoreScope }),
+      ...(deps.releaseStore === undefined ? {} : { releaseStore: deps.releaseStore }),
+    },
+    network,
+    await sha256(sessionToken),
+    { native: true }
+  );
+  if (result.outcome === 'temporarily_unavailable') return retryLater();
+  if (result.outcome !== 'signed_in') return passkeyRefusal(result.outcome);
+  return {
+    sessionId: result.session.sessionId,
+    accountId: result.session.accountId,
+    authTime: result.session.authTime,
+    amr: result.session.amr,
+  };
 }
 
 /**
- * The browser session a settled sign-in started, read by the credential the settlement minted.
- * The pages set that credential as a cookie; the native endpoint keeps it server-side only.
+ * The browser session the settlement inserted, straight from its own result: the code binds to
+ * the session the sign-in statement created, not to a second read that could see a newer one.
  */
-async function readSettledSession(
-  deps: NativeSignInDeps,
-  sessionTokenHash: Uint8Array,
-  accountId: string
-): Promise<SettledSession | Response> {
-  const session = await deps.signIn(store => store.readSession(sessionTokenHash));
-  if (session === null || session.accountId !== accountId) {
-    return refusal('temporarily_unavailable', 'the session could not be read');
-  }
+function settledSessionOf(signedIn: SignedIn): SettledSession {
   return {
-    sessionId: session.sessionId,
-    accountId: session.accountId,
-    authTime: session.authTime,
-    amr: session.amr,
+    sessionId: signedIn.sessionId,
+    accountId: signedIn.accountId,
+    authTime: signedIn.authTime,
+    amr: signedIn.amr,
   };
 }
 
@@ -842,6 +1182,8 @@ function flowRefusal(outcome: Exclude<CompleteFlowResult['outcome'], 'signed_in'
       return refusal('method_in_use', 'this sign-in method belongs to another account');
     case 'sso_refused':
       return refusal('sso_required', 'the organization sign-in did not match');
+    case 'authority_unavailable':
+      return retryLater();
     case 'invalid_state':
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     default:

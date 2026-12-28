@@ -14,6 +14,12 @@ export {
   decryptWithSymmetricKey,
   decryptSecrets,
   mergeEnvVarsWithSecrets,
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
+  buildGitHubUserTokenAad,
 } from '@kilocode/encryption';
 
-export type { EncryptedEnvelope } from '@kilocode/encryption';
+export type {
+  EncryptedEnvelope,
+  GitHubUserTokenKind,
+  GitHubUserTokenAppType,
+} from '@kilocode/encryption';

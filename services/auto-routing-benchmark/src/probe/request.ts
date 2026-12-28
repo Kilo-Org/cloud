@@ -1,23 +1,18 @@
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import templatesJson from '../datasets/probe-templates.json';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { promptText } from '../decider-prompt';
-import type { ProbeFamily } from './family';
+import { ProbeEndpointSchema, type ProbeFamily } from './family';
+
+export { ProbeEndpointSchema };
 
 const ProbeToolSchema = z.record(z.string(), z.unknown());
 
-export const ProbeEffortSchema = z.enum([
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+export const ProbeEffortSchema = z.enum(REASONING_EFFORTS);
 
 const ProbeTemplateSchema = z.object({
-  endpoint: z.enum(['chat', 'responses', 'anthropic']),
+  endpoint: ProbeEndpointSchema,
   // Exactly the schemas the CLI sent for this family at the captured CLI version.
   tools: z.array(ProbeToolSchema).min(1),
   systemRole: z.enum(['system', 'developer']),
@@ -102,6 +97,7 @@ export function probeTemplate(
 
 export const PROBE_MODEL_PLACEHOLDER = '{{MODEL_ID}}';
 export const PROBE_TODAY_PLACEHOLDER = '{{TODAY}}';
+export const PROBE_TOOLS_PLACEHOLDER = '{{TOOLS}}';
 export const PROBE_EFFORT_PLACEHOLDER = '{{EFFORT}}';
 
 function fillPrompt(text: string, model: string, today: string): string {
@@ -162,7 +158,7 @@ function callArguments(command: string, description: string): string {
 // and `output_config.effort` (packages/opencode/src/kilocode/provider-options.ts builds
 // them from the catalog variant, @ai-sdk/anthropic 3.0.111 serialises them). `none`
 // disables thinking and sends no effort.
-function anthropicVariantParams(effort: string | null): Record<string, unknown> {
+export function anthropicProviderOptions(effort: string | null): Record<string, unknown> {
   if (effort === null) return {};
   return effort === 'none'
     ? { thinking: { type: 'disabled' } }
@@ -176,7 +172,7 @@ export function probeRequestBody(input: ProbeRequestInput): Record<string, unkno
   const steps = transcript.session.steps.slice(0, cutAfterStep);
   const variantParams =
     template.endpoint === 'anthropic'
-      ? anthropicVariantParams(input.effort)
+      ? anthropicProviderOptions(input.effort)
       : template.variantParams;
   const params = mergeDeep(
     template.params,

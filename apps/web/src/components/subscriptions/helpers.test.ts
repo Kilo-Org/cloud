@@ -1,6 +1,8 @@
 import {
   formatCodingPlanBillingAmount,
+  formatCodingPlanBillingDate,
   formatCodingPlanPrice,
+  formatDateLabel,
   formatLocalDateTimeLabel,
   formatKiloclawPrice,
   formatPaymentSummary,
@@ -10,7 +12,29 @@ import {
   getKiloclawStatusNote,
   isCodingPlanTerminal,
   isKiloclawPendingSettlement,
+  isKiloPassTerminal,
+  isSeatsTerminal,
 } from './helpers';
+
+describe('terminal subscription helpers', () => {
+  it('treats canceled, unpaid, and incomplete_expired as terminal for Kilo Pass', () => {
+    for (const status of ['canceled', 'unpaid', 'incomplete_expired']) {
+      expect(isKiloPassTerminal(status)).toBe(true);
+    }
+    for (const status of ['active', 'past_due', 'paused', 'trialing', 'incomplete', 'ended']) {
+      expect(isKiloPassTerminal(status)).toBe(false);
+    }
+  });
+
+  it('treats ended, canceled, and incomplete_expired as terminal for seats', () => {
+    for (const status of ['ended', 'canceled', 'incomplete_expired']) {
+      expect(isSeatsTerminal(status)).toBe(true);
+    }
+    for (const status of ['active', 'past_due', 'paused', 'trialing', 'incomplete', 'unpaid']) {
+      expect(isSeatsTerminal(status)).toBe(false);
+    }
+  });
+});
 
 describe('Coding Plan subscription helpers', () => {
   const activeSubscription = {
@@ -73,6 +97,12 @@ describe('Coding Plan subscription helpers', () => {
     const deadline = '2026-05-27T08:00:00.000Z';
     expect(formatLocalDateTimeLabel(deadline)).toBe(
       new Date(deadline).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    );
+    expect(formatCodingPlanBillingDate({ status: 'past_due', date: deadline })).toBe(
+      new Date(deadline).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    );
+    expect(formatCodingPlanBillingDate({ status: 'active', date: deadline })).toBe(
+      formatDateLabel(deadline)
     );
   });
 });

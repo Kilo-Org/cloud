@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "bot_runtime_delegations_automation_source_idx" ON "uts"."bot_runtime_delegations" USING btree (((automation_source ->> 'subject'::text)), ((automation_source ->> 'organizationId'::text))) WHERE ((revoked_at IS NULL) AND (automation_source IS NOT NULL));

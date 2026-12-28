@@ -57,6 +57,7 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: async () => 'provider-fixture',
   getOrCreateProjectAccessToken: async () => null,
 }));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: async () => 'fixture-review-bot-principal',
 }));
@@ -69,7 +70,7 @@ jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
 jest.mock('@/lib/internal-api-auth', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
   webStsDeployment: async () => ({
-    environment: 'staging',
+    environment: 'development',
     issuer: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   }),
@@ -90,9 +91,14 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => ({ environment: 'staging', issuer: 'http://127.0.0.1:9417' }),
+  browserSessionSetup: () => ({ environment: 'development', issuer: 'http://127.0.0.1:9417' }),
+  existingBrowserSessionSetup: () => ({
+    environment: 'development',
+    issuer: 'http://127.0.0.1:9417',
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsCallerToken: () => Promise.resolve('fixture-service-token'),
   stsServiceToken: () => Promise.resolve('fixture-service-token'),
   stsServiceTokenFrom: () => Promise.resolve('fixture-service-token'),
 }));
@@ -241,12 +247,12 @@ const orgQueued = {
   scope: START,
 };
 
-async function bearer(workload = 'uts', grantedScope = UTS_WORK_GRANT_LINK_SCOPE) {
+async function bearer(workload = 'uts', grantedScope: string = UTS_WORK_GRANT_LINK_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
   return `Bearer ${await new SignJWT({
     client_id: workload,
     req: workload,
-    env: 'staging',
+    env: 'development',
     scope: grantedScope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'work-grant-link-test' })
@@ -455,7 +461,7 @@ beforeAll(async () => {
     title: 'Fixture review',
     description: null,
     author: { id: 1, username: 'fixture', name: 'Fixture' },
-    sha: 'fixture-sha-gitlab-ingress',
+    sha: 'a'.repeat(40),
     web_url: url,
   });
   const authorizedInstallation = { ...gitlabIntegration, webhook_secret: 'fixture-webhook-secret' };
@@ -481,7 +487,7 @@ beforeAll(async () => {
         created_at: timestamp,
         updated_at: timestamp,
         action: 'open',
-        last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
+        last_commit: { id: 'a'.repeat(40), message: 'Fixture' },
       },
     }),
     authorizedInstallation,
@@ -489,7 +495,6 @@ beforeAll(async () => {
       integration: authorizedInstallation,
       instanceUrl: gitlabInstance,
       projectId: gitlabProject,
-      claimDelivery: async () => true,
     }
   );
   expect(response.status).toBe(202);
@@ -547,6 +552,18 @@ it('admits only the work grant link workload with its link scope', async () => {
 
 it('validates a reserved queued attempt for a user and for an organization', async () => {
   await expectValid(gitlabQueued);
+  await expectValid(orgQueued);
+});
+
+it('rejects a soft-deleted organization while preserving personal links', async () => {
+  const orgRow = eq(organizations.id, orgId);
+  try {
+    await db.update(organizations).set({ deleted_at: '2024-01-01T00:00:00Z' }).where(orgRow);
+    await expectNotFound(orgQueued);
+    await expectValid(gitlabQueued);
+  } finally {
+    await db.update(organizations).set({ deleted_at: null }).where(orgRow);
+  }
   await expectValid(orgQueued);
 });
 
@@ -872,8 +889,7 @@ it('preserves an installation root while excluding one repository and allows onl
 it('completes an exact retirement after its account deletion is acknowledged, then drains an unrelated root', async () => {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_WEB_AUTHORITY_SCRUB: 'on',
-    UTS_WEB_AUTHORITY_OUTBOX: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
   });
   const user = await insertTestUser();
   const integrationId = randomUUID();
@@ -962,7 +978,7 @@ it('completes an exact retirement after its account deletion is acknowledged, th
         return Response.json({ outcome: 'applied', operation_id });
       },
       async () => {
-        const result = await drainWebAuthority({ lookupSso: async () => null, send });
+        const result = await drainWebAuthority({ send });
         expect(outbound).toBe(revokeSubjectUrl);
         expect(SubjectOperationRequestSchema.parse(sent)).toMatchObject({
           subject: user.id,

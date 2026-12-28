@@ -1,9 +1,9 @@
 /* eslint-disable max-lines -- One hook wires the GitHub, GitLab, and Bitbucket provider queries, recents resolution, and connect/refresh flows end-to-end. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 
 import {
   bitbucketRowsUnlisted,
@@ -20,6 +20,7 @@ import {
   resolveRepositoryGroups,
 } from '@/components/agents/new-session-repository-state';
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { useRecentAgentRepositories } from '@/lib/hooks/use-agent-sessions';
@@ -29,6 +30,7 @@ import {
   openAuthorizationAndWaitForReturn,
   reportLateLaunchFailure,
 } from '@/lib/pr-review/connect-gate-platform';
+import { toRepositoryLookupKey } from '@/lib/repo-key';
 import { classifyProviderErrorCode } from '@/lib/code-reviewer-status';
 import { useGitHubReposRefresh } from '@/lib/use-github-repos-refresh';
 import { shouldToastRepositoryRefreshFailure } from '@/lib/use-github-repos-refresh-helpers';
@@ -95,7 +97,7 @@ const NEW_SESSION_REPOS_STALE_TIME_MS = 5 * 60 * 1000;
  * How long the three provider lists may stay in their first load before the
  * repository region stops waiting for them.
  *
- * Matches the client control-plane deadline (`CONTROL_PLANE_DEADLINE_MS`):
+ * Follows the client control-plane deadline (`CONTROL_PLANE_DEADLINE_MS`):
  * the three lists travel in one batched request, the transport abandons an
  * attempt after that deadline, and the query retries it, so a throttled link
  * can keep the whole set pending for minutes. In a scope with no provider
@@ -105,7 +107,7 @@ const NEW_SESSION_REPOS_STALE_TIME_MS = 5 * 60 * 1000;
  * After the bound the section renders what it has, exactly as it does for a
  * provider that reports nothing.
  */
-export const PROVIDER_QUERY_SETTLE_BOUND_MS = 15_000;
+export const PROVIDER_QUERY_SETTLE_BOUND_MS = CONTROL_PLANE_DEADLINE_MS;
 
 export function useNewSessionRepos({
   organizationId,
@@ -166,10 +168,7 @@ export function useNewSessionRepos({
     openGitHubIntegration,
     refreshReposForceFresh: refreshGitHubForceFresh,
     isRefreshingRepos: isRefreshingGitHub,
-  } = useGitHubReposRefresh({
-    organizationId,
-    integrationInstalled: githubQuery.data?.integrationInstalled,
-  });
+  } = useGitHubReposRefresh({ organizationId });
 
   const githubRepositories = useMemo<NewSessionRepository[]>(
     () =>
@@ -213,16 +212,16 @@ export function useNewSessionRepos({
       return [];
     }
     const unified = [...githubRepositories, ...gitlabRepositories, ...bitbucketRepositories];
-    const byKey = new Map(unified.map(repo => [repoKey(repo), repo]));
+    const byKey = new Map(unified.map(repo => [toRepositoryLookupKey(repo), repo]));
     const seen = new Set<string>();
     const result: NewSessionRepository[] = [];
     for (const recent of recentList) {
       const platform = detectRepositoryPlatform(recent.gitUrl);
       const fullName = formatGitUrlProject(recent.gitUrl);
       const match =
-        platform && fullName ? byKey.get(`${platform}/${fullName.toLowerCase()}`) : undefined;
+        platform && fullName ? byKey.get(toRepositoryLookupKey({ platform, fullName })) : undefined;
       if (match) {
-        const key = repoKey(match);
+        const key = toRepositoryLookupKey(match);
         if (!seen.has(key)) {
           seen.add(key);
           result.push(match);
@@ -369,7 +368,7 @@ export function useNewSessionRepos({
         result.status === 'rejected' ? [result.reason] : []
       );
       if (shouldToastRepositoryRefreshFailure(failures)) {
-        toast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
+        announcingToast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
       }
     } finally {
       setIsRefreshingProviders(false);
@@ -400,14 +399,14 @@ export function useNewSessionRepos({
       const wait = await openAuthorizationAndWaitForReturn(url);
       reportLateLaunchFailure(wait, {
         onFailure: () => {
-          toast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
+          announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
         },
       });
       await forceFreshGitLab();
     } catch (error: unknown) {
       // An ended session shows its own toast over the login screen.
       if (!isExpectedAuthFailure(error)) {
-        toast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
+        announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
       }
     }
   }, [organizationId, forceFreshGitLab]);
@@ -510,10 +509,6 @@ export function useNewSessionRepos({
   };
 }
 
-function repoKey(repository: NewSessionRepository): string {
-  return `${repository.platform}/${repository.fullName.toLowerCase()}`;
-}
-
 // ── Branches of the selected repository ──────────────────────────────
 
 /**
@@ -521,7 +516,7 @@ function repoKey(repository: NewSessionRepository): string {
  * retry instead. Long enough for a slow provider round trip, short enough that
  * a stalled request never leaves a spinner that cannot end.
  */
-const BRANCH_SETTLE_BOUND_MS = 15_000;
+const BRANCH_SETTLE_BOUND_MS = CONTROL_PLANE_DEADLINE_MS;
 
 export type RepositoryBranchesState = {
   /** The provider's default branch, or null when it reports none. */

@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS, type BundleResult } from '@kilocode/sts-contracts';
+import type * as InternalAuthObservation from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Worker from '../src/index';
@@ -9,7 +10,21 @@ import {
   createAdminAuth,
   type AdminRoute,
 } from '../src/admin-middleware';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
+
+const { observeInternalAuthMock } = vi.hoisted(() => ({
+  observeInternalAuthMock: vi.fn(),
+}));
+
+vi.mock('@kilocode/worker-utils/internal-auth-observation', async importOriginal => {
+  const actual = await importOriginal<typeof InternalAuthObservation>();
+  return { ...actual, observeInternalAuth: observeInternalAuthMock };
+});
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
@@ -24,6 +39,7 @@ beforeAll(async () => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  observeInternalAuthMock.mockClear();
 });
 
 /** Serves the stand-in key set at the production STS issuer; counts every outbound fetch. */
@@ -49,6 +65,8 @@ function stubFetch() {
 function makeEnv(vars: Record<string, string | undefined>) {
   const reads: string[] = [];
   const sinkWrites: string[] = [];
+  const analyticsBlobs: unknown[][] = [];
+  const pipelineRecords: Record<string, unknown>[] = [];
   let bundleCalls = 0;
   const bundle: BundleResult = {
     status: 'ok',
@@ -61,6 +79,7 @@ function makeEnv(vars: Record<string, string | undefined>) {
     missing: [],
   };
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     O11Y_KILO_GATEWAY_CLIENT_SECRET: {
       async get() {
         reads.push('O11Y_KILO_GATEWAY_CLIENT_SECRET');
@@ -68,13 +87,15 @@ function makeEnv(vars: Record<string, string | undefined>) {
       },
     },
     O11Y_API_METRICS: {
-      writeDataPoint() {
+      writeDataPoint(event: AnalyticsEngineDataPoint) {
         sinkWrites.push('analytics-engine');
+        analyticsBlobs.push(event.blobs ?? []);
       },
     },
     API_METRICS_STREAM: {
-      async send() {
+      async send(records: Record<string, unknown>[]) {
         sinkWrites.push('pipeline');
+        pipelineRecords.push(...records);
       },
     },
     STS: {
@@ -85,7 +106,14 @@ function makeEnv(vars: Record<string, string | undefined>) {
     },
     ...vars,
   } as unknown as Env;
-  return { env, reads, sinkWrites, bundleCalls: () => bundleCalls };
+  return {
+    env,
+    reads,
+    sinkWrites,
+    analyticsBlobs,
+    pipelineRecords,
+    bundleCalls: () => bundleCalls,
+  };
 }
 
 /** Routes behind a fresh guard, so no key set carries over between tests. */
@@ -200,10 +228,16 @@ describe('the admin routes', () => {
       403,
       'insufficient_scope',
     ],
-    ['another environment', () => token({ env: 'staging' }), 'alertingRead', 401, 'invalid_token'],
+    [
+      'another environment',
+      () => token({ env: 'development' }),
+      'alertingRead',
+      401,
+      'invalid_token',
+    ],
     [
       'another issuer',
-      () => token({ iss: STS_ISSUERS.staging }),
+      () => token({ iss: 'https://sts.example.test' }),
       'alertingRead',
       401,
       'invalid_token',
@@ -282,7 +316,7 @@ describe('the admin routes', () => {
   it('answers 500 when STS_ENVIRONMENT is missing or has no o11y origin', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const environment of [undefined, 'prod', 'development']) {
+    for (const environment of [undefined, 'prod', 'staging']) {
       const { env, reads } = makeEnv({ STS_ENVIRONMENT: environment });
       const response = await call(app(), 'alertingRead', env, {
         Authorization: `Bearer ${await token()}`,
@@ -307,7 +341,7 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
 
   it.each([
     ['unset', {}],
-    ['an unknown environment', { STS_ENVIRONMENT: 'development' }],
+    ['an unknown environment', { STS_ENVIRONMENT: 'staging' }],
     ['a malformed environment', { STS_ENVIRONMENT: 'prod' }],
   ])('answers the ordinary 404 when STS_ENVIRONMENT is %s', async (_label, vars) => {
     const fetches = stubFetch();
@@ -372,7 +406,7 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     ['http://localhost:13029', 'http://localhost:13029'],
   ])('publishes the local STS issuer and loopback origin (%j)', async (configured, resource) => {
     const { response } = await get(METADATA_URL, {
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
       STS_RESOURCE_ORIGIN: configured,
     });
@@ -444,12 +478,12 @@ describe('the api-metrics write', () => {
     }
   );
 
-  it('refuses a staging token: STS_ENVIRONMENT pins the issuer and env claim', async () => {
+  it('refuses a token from another environment: STS_ENVIRONMENT pins the issuer and env claim', async () => {
     stubFetch();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { env, reads } = makeEnv({ STS_ENVIRONMENT: 'production' });
     const bearer = await token(
-      { env: 'staging', iss: STS_ISSUERS.staging },
+      { env: 'development', iss: 'https://sts.example.test' },
       'ai-gateway',
       METRICS_SCOPE
     );
@@ -476,7 +510,7 @@ describe('the api-metrics write', () => {
     expect(fetches).toEqual([JWKS_URL]);
   });
 
-  it.each([undefined, 'development'])(
+  it.each([undefined, 'staging'])(
     'answers 500 on the api-metrics write alone when STS_ENVIRONMENT is %j',
     async environment => {
       const fetches = stubFetch();
@@ -519,7 +553,7 @@ describe('POST /ingest/api-metrics on the Worker', () => {
 
   /** The deployed route: its own `requireAdmin` guard, validator and sink writes. */
   async function ingest(headers: Record<string, string>) {
-    const { env, reads, sinkWrites, bundleCalls } = makeEnv(vars);
+    const { env, reads, sinkWrites, analyticsBlobs, pipelineRecords, bundleCalls } = makeEnv(vars);
     const response = await new Worker(createExecutionContext(), env).fetch(
       new Request('https://o11y.kiloapps.io/ingest/api-metrics', {
         method: 'POST',
@@ -527,18 +561,41 @@ describe('POST /ingest/api-metrics on the Worker', () => {
         body: JSON.stringify(body),
       })
     );
-    return { response, reads, sinkWrites, bundleCalls };
+    return { response, reads, sinkWrites, analyticsBlobs, pipelineRecords, bundleCalls };
   }
 
-  it('writes the metric for an api-metrics token from the gateway', async () => {
+  it.each(['ai-gateway', 'web'])(
+    'writes the metric attributed to the verified %s workload',
+    async workload => {
+      stubFetch();
+      const result = await ingest({
+        Authorization: `Bearer ${await token({}, workload, METRICS_SCOPE)}`,
+      });
+      expect(result.response.status).toBe(204);
+      expect(result.sinkWrites).toEqual(['analytics-engine', 'pipeline']);
+      expect(result.reads).toEqual([]);
+      expect(result.bundleCalls()).toBe(0);
+      expect(result.analyticsBlobs[0][2]).toBe(workload);
+      expect(result.pipelineRecords[0].client_name).toBe(workload);
+      expect(observeInternalAuthMock).toHaveBeenCalledWith(
+        'o11y',
+        'api_metrics_write',
+        'sts',
+        workload
+      );
+    }
+  );
+
+  it('verifies a reused api-metrics token only once across repeated requests', async () => {
     stubFetch();
-    const result = await ingest({
-      Authorization: `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`,
-    });
-    expect(result.response.status).toBe(204);
-    expect(result.sinkWrites).toEqual(['analytics-engine', 'pipeline']);
-    expect(result.reads).toEqual([]);
-    expect(result.bundleCalls()).toBe(0);
+    const authorization = `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`;
+    const verify = vi.spyOn(crypto.subtle, 'verify');
+    const first = await ingest({ Authorization: authorization });
+    expect(first.response.status).toBe(204);
+    expect(verify).toHaveBeenCalledTimes(1);
+    const second = await ingest({ Authorization: authorization });
+    expect(second.response.status).toBe(204);
+    expect(verify).toHaveBeenCalledTimes(1);
   });
 
   it.each([

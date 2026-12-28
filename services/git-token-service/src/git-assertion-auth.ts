@@ -5,17 +5,31 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   createUtsUserGate,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   userBearerFamily,
   type UtsFeedBinding,
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
-import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/worker-utils/gitlab-credential';
+import { getWorkerDb } from '@kilocode/db/client';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  GITHUB_USER_DISCONNECT_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
+  UTS_GIT_FORGE_WORKLOAD,
+  isInteractiveUserUtsGrant,
+} from '@kilocode/uts-contracts';
 import {
   GIT_TOKEN_REQUEST_MAX_BYTES,
   readGitAssertionVerifyingKeys,
   sha256GitRequestBody,
   verifyGitUserAssertion,
   type GitAssertionActor,
+  type GitAssertionVerifyingKeys,
   type GitTokenRoute,
 } from '@kilocode/worker-utils/git-token-assertion';
 import {
@@ -25,17 +39,18 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
-  internalCredentialAcceptance,
   type InternalReceiverEnv,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { readBoundedBytes } from './lib/bounded-read.js';
 
-export type GitAssertionEnv = InternalReceiverEnv & {
-  GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
-  WORKER_ENV?: string;
-  ENVIRONMENT?: string;
-  UTS_FEED?: UtsFeedBinding;
-};
+export type GitAssertionEnv = InternalReceiverEnv &
+  StsFeedEnv & {
+    GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
+    WORKER_ENV?: string;
+    ENVIRONMENT?: string;
+    UTS_FEED?: UtsFeedBinding;
+    HYPERDRIVE?: { connectionString: string };
+  };
 
 type Admission =
   | { kind: 'legacy' }
@@ -61,13 +76,10 @@ export const gitServiceReceiver = createInternalServiceReceiver({
   resourcePath: '/internal',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   routes: [...routes.values()],
-  // Production requires the STS service token without a selector: a stale legacy mode can never
-  // re-admit the shared secret there. The switch governs non-production deployments.
-  production: env => env.WORKER_ENV === 'production',
 });
 
 /** The web app is the one workload that mints from `git-forge` workflow grants. */
-const FORGE_WORKLOADS = ['web'] as const;
+const FORGE_WORKLOADS = [UTS_GIT_FORGE_WORKLOAD] as const;
 
 type UtsGateRoute =
   | 'disconnect'
@@ -81,12 +93,12 @@ type UtsGateRoute =
 
 const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
   disconnect: {
-    scope: 'git-token-service:github-user-authorizations.disconnect',
+    scope: GITHUB_USER_DISCONNECT_SCOPE,
     requiresSession: true,
     org: 'forbidden',
   },
   githubUserToken: {
-    scope: 'git-token-service:github-user-authorizations.read',
+    scope: GITHUB_USER_TOKEN_SCOPE,
     requiresSession: true,
     org: 'forbidden',
     // Refetch the feed so an issuer-side revocation of the workflow grant this bearer was
@@ -96,7 +108,7 @@ const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
     actorWorkloads: FORGE_WORKLOADS,
   },
   bitbucketWorkspaceToken: {
-    scope: 'git-token-service:bitbucket.workspace-access-token',
+    scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
     requiresSession: true,
     org: 'required',
     // The workspace credential is released for as long as the connection stays live, so a
@@ -122,21 +134,21 @@ const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
   // revocation stops the release within the 30 s revoke bound, not on the verifier's next
   // liveness refresh.
   bitbucketCodeReviewPullRequest: {
-    scope: 'git-token-service:bitbucket.code-review.pull-request',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requiresSession: true,
     org: 'required',
     feed: 'refresh',
     actorWorkloads: FORGE_WORKLOADS,
   },
   bitbucketCodeReviewWebhookEnsure: {
-    scope: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure,
     requiresSession: true,
     org: 'required',
     feed: 'refresh',
     actorWorkloads: FORGE_WORKLOADS,
   },
   bitbucketCodeReviewWebhookDelete: {
-    scope: 'git-token-service:bitbucket.code-review.webhooks.delete',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete,
     requiresSession: true,
     org: 'required',
     feed: 'refresh',
@@ -144,7 +156,7 @@ const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
   },
   // The interactive Bitbucket repository listing: one organization-bound browser proof.
   bitbucketRepositories: {
-    scope: 'git-token-service:bitbucket.repositories.read',
+    scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
     requiresSession: true,
     org: 'required',
   },
@@ -201,7 +213,12 @@ const UTS_ASSERTION_ROUTES: Partial<
 };
 
 function utsGateEnv(env: GitAssertionEnv) {
-  return { environment: env.WORKER_ENV ?? env.ENVIRONMENT, feed: env.UTS_FEED };
+  const environment = env.WORKER_ENV ?? env.ENVIRONMENT;
+  return {
+    environment,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, environment, 'git-token-service'),
+  };
 }
 
 /** RFC 9728 metadata for every UTS assertion route this Worker serves. */
@@ -216,14 +233,14 @@ function refused(status: number, error: string): Admission {
   return { kind: 'refused', response: Response.json({ error }, { status, headers: noStore }) };
 }
 
-/** The STS-protected resource document of the receiver, under the production pin. */
+/** The STS-protected resource document of the receiver. */
 export function gitServiceResourceMetadata(env: GitAssertionEnv): Response | null {
-  return gitServiceReceiver.protectedResourceMetadata(env);
+  return gitServiceReceiver.stsProtectedResourceMetadata(env);
 }
 
-let verifyingKeys: { source: string; keys: Promise<ReadonlyMap<string, CryptoKey>> } | undefined;
+let verifyingKeys: { source: string; keys: Promise<GitAssertionVerifyingKeys> } | undefined;
 
-function keysFrom(source: string): Promise<ReadonlyMap<string, CryptoKey>> {
+function keysFrom(source: string): Promise<GitAssertionVerifyingKeys> {
   if (verifyingKeys?.source !== source) {
     verifyingKeys = { source, keys: readGitAssertionVerifyingKeys(source) };
   }
@@ -234,44 +251,34 @@ export async function admitGitAssertion(
   request: Request,
   env: GitAssertionEnv,
   path: GitTokenRoute,
-  ctx?: ExecutionContext
+  ctx?: ExecutionContext,
+  options: { unenrolledFallback?: boolean } = {}
 ): Promise<Admission> {
-  const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
-    production: env.WORKER_ENV === 'production',
-  });
   const assertion = request.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
-  const serviceHeader = request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
   const utsRoute = UTS_ASSERTION_ROUTES[path];
-  if (acceptance?.legacy && !acceptance.sts) {
-    return assertion !== null || serviceHeader ? refused(401, 'unauthorized') : legacy;
+  if (
+    env.WORKER_ENV === 'development' &&
+    !request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
+  ) {
+    return assertion === null ? legacy : refused(401, 'unauthorized');
   }
   const route = routes.get(path);
   if (!route) return refused(500, 'server_misconfigured');
   let workload: string | undefined;
   let refusal: Response | null;
   try {
-    refusal = await gitServiceReceiver.admit(
-      request,
-      env,
-      route,
-      async () =>
-        assertion === null
-          ? null
-          : Response.json({ error: 'unauthorized' }, { status: 401, headers: noStore }),
-      {
-        waitUntil: promise => ctx?.waitUntil(promise),
-        onStsVerified: caller => {
-          workload = caller;
-        },
-      }
-    );
+    refusal = await gitServiceReceiver.admitSts(request, env, route, {
+      waitUntil: promise => ctx?.waitUntil(promise),
+      onStsVerified: caller => {
+        workload = caller;
+      },
+    });
   } catch {
     // A malformed credential header rejects inside the receiver; it is a refusal, not a fault.
     return refused(401, 'unauthorized');
   }
   if (refusal !== null) return { kind: 'refused', response: refusal };
-  if (workload === undefined) return legacy;
-  if (!assertion) return refused(401, 'unauthorized');
+  if (workload === undefined || !assertion) return refused(401, 'unauthorized');
   let family: ReturnType<typeof userBearerFamily> | undefined;
   try {
     family = userBearerFamily(assertion);
@@ -302,6 +309,26 @@ export async function admitGitAssertion(
     if (utsRoute.gate === 'bitbucketRepositories') {
       // The proof carries no body digest, so this route admits it only for an empty body.
       if (decision.caller.org === null) return refused(401, 'unauthorized');
+      // An interactive user token acting for an organization answers to that organization's live
+      // SSO policy; every workflow-grant route above keeps its grant-based admission.
+      if (isInteractiveUserUtsGrant(claims)) {
+        if (!env.HYPERDRIVE) return refused(503, 'authentication_unavailable');
+        let admitted: boolean;
+        try {
+          admitted = await admitsInteractiveOrganizationCredential(
+            getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+            {
+              organizationId: decision.caller.org,
+              amr: claims.amr,
+              ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
+              ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+            }
+          );
+        } catch {
+          return refused(503, 'authentication_unavailable');
+        }
+        if (!admitted) return refused(403, 'sso_required');
+      }
       const bytes =
         request.body === null
           ? new Uint8Array()
@@ -336,6 +363,7 @@ export async function admitGitAssertion(
     proof = await verifyGitUserAssertion(assertion, keys, {
       route: path,
       environment: environment.data,
+      expectedFallback: options.unenrolledFallback ? 'unenrolled' : undefined,
     });
   } catch {
     // A malformed assertion (wrong typ, bad header) rejects or throws; either way it is refused.

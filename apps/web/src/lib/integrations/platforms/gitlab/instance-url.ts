@@ -1,7 +1,8 @@
 import { lookup } from 'dns/promises';
 import { isIP } from 'net';
+import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 
-export const DEFAULT_GITLAB_INSTANCE_URL = 'https://gitlab.com';
+export { DEFAULT_GITLAB_INSTANCE_URL };
 
 /**
  * Name-resolution failures that mean the hostname does not exist rather than
@@ -74,14 +75,33 @@ export function buildGitLabPlatformRepositoryId(input: {
   return `${normalizeGitLabInstanceUrl(input.instanceUrl)}/-/projects/${input.projectId}`;
 }
 
+function assertSafeGitLabApiPath(path: string): void {
+  if (!path.startsWith('/')) {
+    throw new Error('GitLab API path must start with a slash');
+  }
+  if (path.includes('\\') || path.includes('?') || path.includes('#')) {
+    throw new Error('GitLab API path must not contain backslashes, query strings, or fragments');
+  }
+
+  for (const segment of path.split('/')) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      throw new Error('GitLab API path contains invalid percent-encoding');
+    }
+    if (decoded === '.' || decoded === '..' || decoded.includes('\\')) {
+      throw new Error('GitLab API path must not contain dot segments or backslashes');
+    }
+  }
+}
+
 export function buildGitLabUrl(
   instanceUrl: string | undefined,
   path: string,
   query?: Record<string, string | number | boolean>
 ): string {
-  if (!path.startsWith('/')) {
-    throw new Error('GitLab API path must start with a slash');
-  }
+  assertSafeGitLabApiPath(path);
 
   const safeBase = new URL(normalizeGitLabInstanceUrl(instanceUrl));
   const basePath = safeBase.pathname.replace(/\/+$/, '');

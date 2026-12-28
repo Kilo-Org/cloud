@@ -1,16 +1,26 @@
-import { GetObjectCommand, NoSuchKey, PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  NoSuchKey,
+  PutObjectCommand,
+} from '@aws-sdk/client-s3';
 import { z } from 'zod';
 import type { ApiRequestLog2 } from '@kilocode/db/schema';
+import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
 import {
   EnkryptScanKindSchema,
   EnkryptScanPartSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
+import {
+  sanitizedErrorDiagnostics,
+  type SanitizedErrorDiagnostics,
+} from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
 const enkryptRequestLogSchema = z.object({
-  guardrail: z.enum(['input', 'output']),
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS),
   scan: EnkryptScanKindSchema,
   part: EnkryptScanPartSchema,
   /** Which of the input part's chunks the call scanned; each chunk is scanned by its own calls. */
@@ -32,6 +42,8 @@ export const apiRequestLogBlobSchema = z.object({
   version: z.literal(2),
   request: z.record(z.string(), z.unknown()),
   response: z.string().nullable(),
+  /** The stored response is a prefix; this does not indicate an upstream error. */
+  response_truncated: z.boolean().optional(),
   error: z.record(z.string(), z.unknown()).nullable(),
   enkrypt: z.array(enkryptRequestLogSchema).optional(),
 });
@@ -82,11 +94,11 @@ function getStorageBucket(): string {
   return storageBucket;
 }
 
-/** Returns the upload error, or null when the blob was stored. */
+/** Returns sanitized upload failure diagnostics, or null when the blob was stored. */
 export async function uploadApiRequestLogBlob(
   key: string,
-  { request, response, error, enkrypt }: Omit<ApiRequestLogBlob, 'version'>
-): Promise<string | null> {
+  { request, response, response_truncated, error, enkrypt }: Omit<ApiRequestLogBlob, 'version'>
+): Promise<SanitizedErrorDiagnostics | null> {
   try {
     const bucket = getStorageBucket();
     const client = await getRequestLogClient();
@@ -94,6 +106,7 @@ export async function uploadApiRequestLogBlob(
       version: 2,
       request,
       response,
+      ...(response_truncated ? { response_truncated } : {}),
       error,
       ...(enkrypt?.length ? { enkrypt } : {}),
     } satisfies ApiRequestLogBlob;
@@ -107,7 +120,7 @@ export async function uploadApiRequestLogBlob(
     );
     return null;
   } catch (uploadError) {
-    return String(uploadError);
+    return sanitizedErrorDiagnostics(uploadError);
   }
 }
 
@@ -123,5 +136,47 @@ export async function getApiRequestLogBlob(key: string): Promise<string | null> 
       return null;
     }
     throw error;
+  }
+}
+
+const DELETE_OBJECTS_MAX_KEYS = 1_000;
+
+function isMissingDeleteError(code: string | undefined): boolean {
+  return code === 'NoSuchKey' || code === 'NotFound';
+}
+
+/**
+ * Deletes request/response log blobs in chunked batches. Already-missing keys
+ * count as success so retries after partial progress are idempotent.
+ */
+export async function deleteApiRequestLogBlobs(
+  keys: string[],
+  options?: { signal?: AbortSignal }
+): Promise<void> {
+  if (keys.length === 0) return;
+  const bucket = getStorageBucket();
+  const client = await getRequestLogClient();
+
+  for (let start = 0; start < keys.length; start += DELETE_OBJECTS_MAX_KEYS) {
+    const chunk = keys.slice(start, start + DELETE_OBJECTS_MAX_KEYS);
+    const response = await client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: {
+          Objects: chunk.map(Key => ({ Key })),
+          Quiet: true,
+        },
+      }),
+      options?.signal ? { abortSignal: options.signal } : undefined
+    );
+
+    const failure = response.Errors?.find(error => !isMissingDeleteError(error.Code));
+    if (failure) {
+      const error = new Error(
+        `Failed to delete API request log object ${failure.Key ?? '(unknown)'}: ${failure.Code ?? 'UnknownError'}`
+      );
+      error.name = failure.Code ?? 'DeleteObjectsError';
+      throw error;
+    }
   }
 }

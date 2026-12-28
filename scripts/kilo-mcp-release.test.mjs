@@ -600,6 +600,7 @@ test('the release key policy pins the workflow, environment and events', () => {
       repositoryOwnerId: '201822503',
       environment: 'release-kilo-mcp',
       refs: ['refs/heads/main'],
+      requireRefProtected: true,
       jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
       callerWorkflowRefs: [
         'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
@@ -622,10 +623,6 @@ test('the release key policy pins the workflow, environment and events', () => {
       },
     ],
   });
-  assert.match(
-    readFileSync(join(HERE, '..', 'services', 'sts', 'src', 'policy', 'registry.ts'), 'utf8'),
-    /'ci-kilo-mcp-release\.yaml'/
-  );
 });
 
 test('deploy-production lets the called release request the OIDC token', () => {

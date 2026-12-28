@@ -2,9 +2,9 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { z } from 'zod';
 
 import { kilocode_users } from '@kilocode/db/schema';
+import { glanceableScopeSchema } from '@kilocode/notifications/schemas';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -15,17 +15,14 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import {
   ActiveSessionsReadError,
+  unwrapHostedCandidatesReadError,
   type ActiveSessionsReadFailure,
+  type HostedCandidatesFailureReason,
 } from '@/lib/active-sessions-read-error';
 
 const SECRET_COMPARE_HMAC_KEY = Buffer.from('glanceable-agents-snapshot-secret-compare');
 
-const BodySchema = z
-  .object({
-    userId: z.string().min(1),
-    organizationId: z.string().min(1).nullable(),
-  })
-  .strict();
+const BodySchema = glanceableScopeSchema.strict();
 
 function secretMatches(provided: string | null, expected: string): boolean {
   if (!provided) return false;
@@ -66,6 +63,12 @@ type SnapshotOutcome = { status: number } & (
       stage: 'snapshot';
       reason: 'complete' | 'unexpected_failure' | 'active_sessions_budget_exhausted';
     }
+  | {
+      stage: 'snapshot';
+      reason: 'hosted_summaries_unavailable';
+      upstreamReason: HostedCandidatesFailureReason;
+      upstreamStatus?: number;
+    }
 );
 
 /**
@@ -75,17 +78,14 @@ type SnapshotOutcome = { status: number } & (
  */
 const RETRYABLE_REASONS: ReadonlySet<SnapshotOutcome['reason']> = new Set([
   'read_deadline',
+  'credential_unavailable',
   'active_sessions_budget_exhausted',
+  'hosted_summaries_unavailable',
 ]);
 
 function logOutcome(outcome: SnapshotOutcome): void {
   const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
-  if (
-    outcome.status >= 500 &&
-    !RETRYABLE_REASONS.has(outcome.reason) &&
-    !('classification' in outcome && outcome.classification === 'account_blocked')
-  )
-    console.error(line);
+  if (outcome.status >= 500 && !RETRYABLE_REASONS.has(outcome.reason)) console.error(line);
   else if (outcome.status >= 400) console.warn(line);
   else console.info(line);
 }
@@ -173,7 +173,7 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     if (error instanceof ActiveSessionsReadError) {
       const { failure } = error;
-      if (failure.reason === 'read_deadline') {
+      if (failure.reason === 'read_deadline' || failure.reason === 'credential_unavailable') {
         logOutcome({ ...failure, status: 503 });
         return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
       }
@@ -185,8 +185,10 @@ export async function POST(req: NextRequest) {
       ) {
         const blockStatus = await readSnapshotAccountBlockStatus(userId);
         if (blockStatus === 'blocked') {
-          logOutcome({ ...failure, classification: 'account_blocked', status: 500 });
-          return new Response(null, { status: 500 });
+          // The worker reads a 403 without a credential challenge as a terminal
+          // lost scope and ends its session cards instead of retrying the read.
+          logOutcome({ ...failure, classification: 'account_blocked', status: 403 });
+          return new Response(null, { status: 403 });
         }
         if (blockStatus === 'account_block_lookup_failed') {
           logOutcome({ ...failure, failureCode: blockStatus, status: 500 });
@@ -201,6 +203,19 @@ export async function POST(req: NextRequest) {
       logOutcome({ reason: 'active_sessions_budget_exhausted', stage: 'snapshot', status: 503 });
       return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
     } else {
+      const hostedError = unwrapHostedCandidatesReadError(error);
+      if (hostedError?.retryable) {
+        // Session Sync's summary index had a transient failure even after retry. Return a clean
+        // retryable 503 instead of a partial snapshot or an unhandled 500.
+        logOutcome({
+          reason: 'hosted_summaries_unavailable',
+          upstreamReason: hostedError.reason,
+          ...(hostedError.status !== null ? { upstreamStatus: hostedError.status } : {}),
+          stage: 'snapshot',
+          status: 503,
+        });
+        return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
+      }
       logOutcome({ reason: 'unexpected_failure', stage: 'snapshot', status: 500 });
     }
     throw error;

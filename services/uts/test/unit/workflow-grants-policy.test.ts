@@ -1,12 +1,19 @@
 import {
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+  SANDBOX_V1_SCOPES,
+  orgMemberRoleAllowsScope,
+  readSandboxV1Allowlist,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
-import { workflowGrantScopeRefusal } from '../../src/scopes/policy';
+import { roleAllowsScope, workflowGrantScopeRefusal } from '../../src/scopes/policy';
+import { workSourceRoleAllowed } from '../../src/workflow-grants/work-source-store';
 import {
   WorkflowTokenPolicySchema,
+  factoryGrantBinding,
+  factoryWorkflowBinding,
   workflowTokenLifetimeSeconds,
   workflowTokenPolicies,
   workflowTokenPoliciesFor,
@@ -38,6 +45,78 @@ describe('workflow-token policies', () => {
 
   it('turn on with valid policies', () => {
     expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
+  });
+
+  it('admits Factory only for its one exact Sandbox use scope', () => {
+    const factory = {
+      workload: 'factory',
+      purpose: 'factory-workflow',
+      scopes: [SANDBOX_V1_SCOPES.use],
+    };
+    expect(load([policy, factory])).toEqual({ status: 'on', policies: [policy, factory] });
+    for (const edit of [
+      { workload: 'web' },
+      { purpose: 'code-review' },
+      { scopes: [SCOPE] },
+      { scopes: [SANDBOX_V1_SCOPES.config] },
+      { scopes: [...factory.scopes, SANDBOX_V1_SCOPES.read] },
+      { scopes: [...factory.scopes, ...factory.scopes] },
+    ])
+      expect(load([{ ...factory, ...edit }]).status).toBe('misconfigured');
+  });
+
+  it('rejects drift in persisted Factory grants, even when a policy still permits use', () => {
+    const factory = {
+      workspaceId: crypto.randomUUID(),
+      workflowId: crypto.randomUUID(),
+      activationVersion: crypto.randomUUID(),
+      repository: 'kilo-org/fixture',
+    };
+    const grant = {
+      environment: 'development' as const,
+      sandboxV1EnabledIds: readSandboxV1Allowlist('user'),
+      purpose: 'factory-workflow',
+      requestingWorkload: 'factory',
+      accountId: 'user',
+      scopes: [SANDBOX_V1_SCOPES.use],
+      orgId: ORG,
+      factory,
+    };
+    expect(factoryWorkflowBinding(grant)).toEqual(factory);
+    expect(
+      factoryWorkflowBinding({ ...grant, sandboxV1EnabledIds: readSandboxV1Allowlist(ORG) })
+    ).toEqual(factory);
+    for (const edit of [
+      { purpose: 'git-forge' },
+      { requestingWorkload: 'web' },
+      { environment: 'production' as const },
+      { orgId: null },
+      { orgId: '' },
+      { accountId: 'other' },
+      { sandboxV1EnabledIds: undefined },
+      { scopes: [SANDBOX_V1_SCOPES.config] },
+      { scopes: [...grant.scopes, SCOPE] },
+      { factory: null },
+      { factory: { ...factory, repository: 'https://github.com/org/repo' } },
+    ])
+      expect(factoryWorkflowBinding({ ...grant, ...edit })).toBeNull();
+    const rolledBack = { ...grant, sandboxV1EnabledIds: undefined };
+    expect(factoryWorkflowBinding(rolledBack)).toBeNull();
+    expect(factoryGrantBinding(rolledBack)).toEqual(factory);
+    expect(factoryGrantBinding({ ...rolledBack, orgId: '' })).toBeNull();
+    expect(factoryGrantBinding({ ...rolledBack, requestingWorkload: 'web' })).toBeNull();
+  });
+
+  it('memoizes the last (raw, scopes) without leaking across registries', () => {
+    const raw = JSON.stringify([policy]);
+    const first = workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, utsScopeEntry);
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
+    const emptyRegistry = () => null;
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, emptyRegistry).status).toBe(
+      'misconfigured'
+    );
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, utsScopeEntry)).toEqual(first);
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: '[]' }, utsScopeEntry)).not.toBe(first);
   });
 
   it('stay off and name the rule for a value that is not JSON or breaks the schema', () => {
@@ -165,7 +244,54 @@ describe('workflow grant scopes', () => {
     expect(refusal([accountScope], ORG)).toBe(accountScope);
   });
 
+  it('refuses a scope that forbids an organization binding when bound to an organization', () => {
+    const entry = utsScopeEntry(SCOPE);
+    if (entry === null) throw new Error('the test scope is not registered');
+    const registry = (scope: string) =>
+      scope === SCOPE ? { ...entry, forbidsOrgClaim: true as const } : utsScopeEntry(scope);
+    expect(workflowGrantScopeRefusal([SCOPE], ORG, registry)).toBe(SCOPE);
+    expect(workflowGrantScopeRefusal([SCOPE], null, registry)).toBeNull();
+  });
+
   it('refuses an unregistered scope', () => {
     expect(refusal(['cloud-agent-next:unknown'])).toBe('cloud-agent-next:unknown');
+  });
+});
+
+describe('organization role admission', () => {
+  it('centralizes org_member scope role matching', () => {
+    const entry = utsScopeEntry(AI_ATTRIBUTION_IDENTITY_READ_SCOPE);
+    if (entry === null) throw new Error('the attribution scope is not registered');
+    expect(orgMemberRoleAllowsScope(entry, 'owner')).toBe(true);
+    expect(orgMemberRoleAllowsScope(entry, 'member')).toBe(true);
+    expect(orgMemberRoleAllowsScope(entry, 'admin')).toBe(false);
+    expect(orgMemberRoleAllowsScope(entry, null)).toBe(false);
+    expect(roleAllowsScope(entry, 'owner')).toBe(true);
+    expect(roleAllowsScope(entry, 'admin')).toBe(false);
+    expect(roleAllowsScope(entry, null)).toBe(false);
+
+    const any = utsScopeEntry('cloud-agent-next:webhook.creator.execute');
+    if (any === null) throw new Error('the webhook scope is not registered');
+    expect(roleAllowsScope(any, null)).toBe(true);
+    expect(roleAllowsScope(any, 'member')).toBe(true);
+
+    const personal = utsScopeEntry(SCOPE);
+    if (personal === null) throw new Error('the session scope is not registered');
+    expect(roleAllowsScope(personal, null)).toBe(true);
+  });
+
+  it('centralizes work-source role admission across principals', () => {
+    expect(workSourceRoleAllowed('billing_manager', 'security_actor', null, false)).toBe(true);
+    expect(workSourceRoleAllowed('billing_manager', 'webhook_bot', null, false)).toBe(false);
+    expect(workSourceRoleAllowed('member', 'webhook_bot', null, false)).toBe(false);
+    expect(workSourceRoleAllowed('member', 'session', null, false)).toBe(false);
+    expect(workSourceRoleAllowed('member', 'session', null, true)).toBe(true);
+    expect(workSourceRoleAllowed('admin', 'webhook_bot', null, false)).toBe(true);
+    expect(
+      workSourceRoleAllowed('admin', 'session', AI_ATTRIBUTION_IDENTITY_READ_SCOPE, true)
+    ).toBe(false);
+    expect(
+      workSourceRoleAllowed('owner', 'session', AI_ATTRIBUTION_IDENTITY_READ_SCOPE, true)
+    ).toBe(true);
   });
 });

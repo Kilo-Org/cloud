@@ -27,7 +27,11 @@ import '../lib/load-env';
 import { and, eq } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations, type SlackOAuthCredential } from '@kilocode/db/schema';
-import { parseKeyedEnvelope, type EnvelopePrivateKeySlots } from '@kilocode/encryption';
+import {
+  hasKeyedEnvelopePrivateKey,
+  parseKeyedEnvelope,
+  type EnvelopePrivateKeySlots,
+} from '@kilocode/encryption';
 import {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   type SlackCredentialOwner,
@@ -41,6 +45,7 @@ import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/sla
 import {
   decryptSlackBotToken,
   getSlackCredentialByIntegrationId,
+  readSlackCredentialOwner,
 } from '@/lib/integrations/platforms/slack/credential-store';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -101,29 +106,6 @@ function parseArgs(): {
   return { integrationId, execute, confirmMissingKey };
 }
 
-function readOwner(integration: {
-  owned_by_organization_id: string | null;
-  owned_by_user_id: string | null;
-}): SlackCredentialOwner | null {
-  if (integration.owned_by_organization_id && !integration.owned_by_user_id) {
-    return { type: 'org', id: integration.owned_by_organization_id };
-  }
-  if (integration.owned_by_user_id && !integration.owned_by_organization_id) {
-    return { type: 'user', id: integration.owned_by_user_id };
-  }
-  return null;
-}
-
-/**
- * Mirrors the private-key lookup in `decryptKeyedEnvelope`: the active slot wins for the
- * active key id, and a `decrypt` slot otherwise. A key id found nowhere means the
- * ciphertext was written under a keyset this process no longer holds.
- */
-function hasPrivateKeyFor(keyId: string, privateKeys: EnvelopePrivateKeySlots): boolean {
-  if (privateKeys.active.keyId === keyId && privateKeys.active.privateKeyPem) return true;
-  return Boolean(privateKeys.decrypt?.some(slot => slot.keyId === keyId && slot.privateKeyPem));
-}
-
 /** Separates "this ciphertext is broken" from "we cannot read it right now". */
 function readEnvelope(
   ciphertext: string,
@@ -137,7 +119,7 @@ function readEnvelope(
     // no decryption to attempt and no key to blame.
     return null;
   }
-  return { keyId, privateKeyPresent: hasPrivateKeyFor(keyId, privateKeys) };
+  return { keyId, privateKeyPresent: hasKeyedEnvelopePrivateKey(keyId, privateKeys) };
 }
 
 /**
@@ -228,7 +210,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const owner = readOwner(integration);
+  const owner = readSlackCredentialOwner(integration);
   const workspaceId =
     integration.platform_installation_id ?? integration.platform_account_id ?? '(none)';
 

@@ -10,24 +10,40 @@ the recorded exclusions.
 
 - One source of truth for event names and payload shapes:
   `ANALYTICS_EVENT_SCHEMAS` in `packages/app-shared/src/analytics/event-map.ts`.
-  The inferred `AnalyticsEventMap` types drive the typed mobile capture helper
-  (`apps/mobile/src/lib/analytics/posthog.ts`) and durable-outbox validation
+  The inferred `AnalyticsEventMap` types drive the typed mobile and browser
+  extension capture helpers (`apps/mobile/src/lib/analytics/posthog.ts`,
+  `apps/extension/src/shared/analytics.ts`) and durable-outbox validation
   (`packages/db/src/operation-ledger.ts`, Wave 2).
-- Every object schema is `.strict()`; values are restricted to stable enum
-  strings, integer counts, `duration_ms` integers, and booleans. The
-  `app_startup` payloads are typed by their strict catalog schema; its metric
-  keys are still checked against the deny-list at runtime capture.
-- New event names are snake_case. Existing names are grandfathered verbatim in
-  `LEGACY_EVENT_NAMES` (frozen, no additions) — the kebab-case KiloClaw
-  onboarding names are locked to AppsFlyer dashboards.
+- Every object schema (including each arm of a dual-client union) is
+  `.strict()`; values are restricted to stable enum strings, integer counts,
+  `duration_ms` integers, and booleans. The Stripe arm of
+  `kilo_pass_purchase_completed` is the sole exception: it carries a
+  non-negative finite `amount_paid_usd` number that is not restricted to
+  integers and a regex-constrained (`/^[a-z]{3}$/`) three-letter lowercase
+  `currency` string, neither of which can carry free text. The `app_startup`
+  payloads are typed by their strict catalog schema; its metric keys are still
+  checked against the deny-list at runtime capture.
+- Dual-client events (`message_sent`, `conversation_created`) accept one of two
+  strict payload arms — the existing mobile shape or the browser extension
+  shape — and reject mixed and unknown-key payloads. `message_sent` requires
+  one of `surface` or `mode`, so it rejects an empty payload;
+  `conversation_created` accepts `{}` on its extension arm because `mode` is
+  optional.
+- New event names are snake_case. `LEGACY_EVENT_NAMES` is frozen with exactly
+  two members: `claw_weather_location_selected` and
+  `claw_weather_location_skipped`.
 
 ## Identity
 
-- `distinct_id` is the user's email, matching the existing cross-platform
-  convention: mobile `identifyUser(email)` and the web provider identify by
-  email, so one person is not double-counted across platforms.
 - `distinct_id` is the identity channel, **not** an event property. The DEC-05
-  property deny-list does not apply to it.
+  property deny-list does not apply to it. Mobile `identifyUser(email)` keeps
+  the existing mobile convention; the authenticated browser provider identifies
+  by the resolved opaque account id and never sends raw email or display name
+  as person properties. Browser identification waits for the resolved account
+  id instead of falling back to email.
+- PostHog event sanitization also drops raw identity keys (`email`, `$email`,
+  `name`, `$name`) from event properties, `$set`, `$set_once`, and nested
+  person-property objects as a defense-in-depth guard.
 - The deterministic outbox `event_uuid` (Wave 2) is event identity for
   at-least-once delivery and deduplication, not content. It is allowed because
   the resource-ID rule matches only keys ending in `_id`.
@@ -43,7 +59,18 @@ segment named `email`, `url`, `repo`, `prompt`, `content`, `token`, `secret`,
 `password`, `passwd`, `auth`, `key`, `credential`, `transaction`, `comment`, or
 `message` (with optional letter suffix), and any key ending in `_id`. The
 `repo_count` and `auth_ready` metrics are explicit carve-outs. Allowed: stable
-enum strings, integer counts, `duration_ms` integers, and booleans.
+enum strings, integer counts, `duration_ms` integers, and booleans. The Stripe
+arm of `kilo_pass_purchase_completed` also allows a non-negative finite
+`amount_paid_usd` number that is not restricted to integers and a
+regex-constrained (`/^[a-z]{3}$/`) three-letter lowercase `currency` string;
+neither is free text.
+
+A cataloged event's own schema may declare a denied term as a closed enum, and
+runtime redaction reads those carve-outs from the schema: `auth_method` on
+`ssh_connect_succeeded` and `ssh_connect_failed` is the only one. The carve-out
+requires a closed enum (`z.enum`, a literal, or a union of those); a free-text
+property that happens to carry a denied name is not carved out. The same key on
+another event, or on an uncataloged dynamic payload, is still scrubbed.
 
 Two enforcement layers:
 
@@ -71,7 +98,7 @@ not a terminal outcome.
   non-terminal ledger rows as `failed` (`expired_unsettled`, no outbox event).
 - User deletion: `softDeleteUser` in `apps/web/src/lib/user/index.ts` deletes
   `operation_ledgers` rows by `kilo_user_id` and `analytics_event_outbox`
-  rows by `distinct_id` **before** email anonymization (the outbox
+  rows by `distinct_id` **before** email anonymization (the server outbox
   `distinct_id` is the email).
 - Events delivered directly by client SDKs (accepted-phase) follow the
   PostHog project retention policy; they carry no PII by schema.
@@ -88,35 +115,36 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | Event | Owner | Business question | Source boundary | Privacy class | Delivery |
 |---|---|---|---|---|---|
 | `session_viewed` | Mobile app | Which sessions are opened, and how? | Client: session detail rendered with `via` known | Enums only (`surface`, `via`) | Best-effort (SDK) |
-| `message_sent` | Mobile app | How many messages are sent per surface? | Client: send succeeded | Enums only (`surface`) | Best-effort (SDK) |
+| `message_sent` | Mobile app + browser extension | How many messages are sent per surface or extension mode? | Client: send succeeded (mobile); agent run started (extension) | One-of enums (mobile `surface`; extension `mode`) | Best-effort (SDK) |
 | `session_created` | Mobile app | How often is a cloud session created? | Client: `prepareSession` returned — accepted-phase metadata, not a terminal outcome | Literal enum (`surface`) | Best-effort (SDK) |
 | `permission_responded` | Mobile app | How do users answer permission requests? | Client: response submitted | Enums only (`surface`, `response`) | Best-effort (SDK) |
 | `question_answered` | Mobile app | How often do users answer vs skip questions? | Client: answer/reject submitted | Enum + boolean (`surface`, `skipped`) | Best-effort (SDK) |
-| `conversation_created` | Mobile app | How often are KiloClaw conversations started? | Client: conversation created | Literal enum (`surface`) | Best-effort (SDK) |
-| `instance_action` | Mobile app | Which instance lifecycle actions do users take? | Client: action issued | Enums only (`surface`, `action`) | Best-effort (SDK) |
+| `conversation_created` | Mobile app + browser extension | How often are KiloClaw and extension conversations started? | Client: conversation created (mobile); extension conversation or agent session created (extension) | One-of: mobile literal enum (`surface`); extension optional enum (`mode`) | Best-effort (SDK) |
 | `feedback_submitted` | Mobile app | What is the feedback sentiment mix? | Client: feedback submitted | Enum only (`sentiment`) | Best-effort (SDK) |
 | `organization_member_invited` | Mobile app | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK) |
 | `kilo_pass_purchase_started` | Mobile app | How often do purchase flows start? | Client: purchase request issued | None (`{}`) | Best-effort (SDK) |
-| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | None (`{}`) | Best-effort (server, existing call sites) |
-| `kilo_pass_purchase_failed` | Mobile app | How often do purchase flows fail? | Client: purchase error | None (`{}`) | Best-effort (SDK) |
+| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | One-of: mobile `{}`; Stripe web arm with enums (`channel`, `tier`, `cadence`, `purchase_kind`), a non-negative finite `amount_paid_usd` number not restricted to integers, a three-letter lowercase `currency` string, and boolean `livemode` (validated before capture) | Best-effort (server, existing call sites) |
+| `kilo_pass_purchase_failed` | Mobile app | How often do purchase flows fail? | Client: purchase error | Optional enums + metric (`reason`, `step`, `duration_ms`); empty payload stays valid; no current producer passes the optional fields yet | Best-effort (SDK) |
 | `app_startup` | Mobile app | How long does cold start take per gate? | Client: first launch drain | Typed by the strict catalog schema (`outcome` enum + numeric marks); keys runtime-checked against the deny-list | Best-effort (SDK) |
 
-### KiloClaw onboarding events (legacy kebab-case, AppsFlyer-locked)
-
-Names are locked because they feed AppsFlyer dashboards; do not rename.
-Captured through the AppsFlyer SDK and mirrored into PostHog via the uncataloged
-`captureEvent` overload in `apps/mobile/src/lib/analytics/posthog.ts`.
+### Web events
 
 | Event | Owner | Business question | Source boundary | Privacy class | Delivery |
 |---|---|---|---|---|---|
-| `onboarding-entered` | KiloClaw onboarding | Onboarding starts | Client: onboarding screen | None (`{}`) | AppsFlyer + best-effort mirror |
-| `provision-requested` | KiloClaw onboarding | Provision requests | Client: provision issued | None (`{}`) | AppsFlyer + best-effort mirror |
-| `provision-succeeded` | KiloClaw onboarding | Successful provisions | Client: provision success | None (`{}`) | AppsFlyer + best-effort mirror |
-| `provision-failed` | KiloClaw onboarding | Provision failures by category | Client: provision failure | Enum only (`category`) | AppsFlyer + best-effort mirror |
-| `access-required-shown` | KiloClaw onboarding | Access-blocked screens by subcase | Client: access-required UI shown | Enum only (`subcase`) | AppsFlyer + best-effort mirror |
-| `completion-reached` | KiloClaw onboarding | Onboarding completion | Client: completion screen | None (`{}`) | AppsFlyer + best-effort mirror |
-| `claw_weather_location_selected` | KiloClaw onboarding | Weather location selection | Client: location chosen | None (`{}`) | AppsFlyer + best-effort mirror |
-| `claw_weather_location_skipped` | KiloClaw onboarding | Weather location skip | Client: location skipped | None (`{}`) | AppsFlyer + best-effort mirror |
+| `ux_failure` | Web app | Which user-facing error toasts/dead ends occur, by bounded code? | Client: `showErrorToast` shown (`apps/web/src/lib/observability/error-toast.ts`) | Enums only (`surface`, `code`, optional `flow`/`step` enums) — no message text or PII | Best-effort (`posthog-js` via `showErrorToast`) |
+| `claw_weather_location_selected` | KiloClaw onboarding (web) | Which weather location source is chosen in onboarding? | Client: identity step continued with a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | Enum only (`source`: `browser`, `text`); the location itself is not sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
+| `claw_weather_location_skipped` | KiloClaw onboarding (web) | How often do users continue onboarding without a weather location? | Client: identity step continued without a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | None (`{}`) — no properties sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
+
+### Browser extension events
+
+These accepted-phase events are emitted by the browser extension through the
+shared typed `captureEvent` helper. All are best-effort client SDK captures.
+
+| Event | Owner | Business question | Source boundary | Privacy class | Delivery |
+|---|---|---|---|---|---|
+| `extension_signed_in` | Browser extension | Which sign-in paths activate an analytics session? | Client: signed-in transition with an email after analytics init | Enum only (`source`) | Best-effort (SDK) |
+| `extension_signed_out` | Browser extension | Why do extension analytics sessions end? | Client: explicit sign-out or session-expiry reset before client reset | Enum only (`reason`) | Best-effort (SDK), sent instantly |
+| `extension_active` | Browser extension | How many signed-in users open the extension per day? | Client: signed-in panel activation, at most once per user per local day | None (`{}`) | Best-effort (SDK), sent instantly |
 
 ### AppsFlyer mirror
 
@@ -137,6 +165,25 @@ best-effort.
 | `notification_permission_responded` | Notifications (mobile) | Permission grant/deny | Client: live permission request returned | Enum (`outcome`) | Best-effort (SDK) |
 | `notification_token_updated` | Notifications (mobile) | Token register/unregister | Client: mutate succeeded | Enum (`action`) | Best-effort (SDK) |
 | `organization_member_joined` | Organizations (web) | Invite accepted into membership | Server: `acceptOrganizationInvite` when `membershipInserted` | Enum (`role`) | Best-effort (server) |
+
+### SSH client events (privacy-minimal)
+
+The SSH events carry closed allowlists only: a failure category, a credential
+kind, a direction, and an outcome. No host, username, target, path, command, or
+key material is part of any payload. Reconnect spans report automatic recovery;
+session establishment reports only the initial connect and a manual retry.
+
+| Event | Owner | Business question | Source boundary | Privacy class | Delivery |
+|---|---|---|---|---|---|
+| `ssh_connect_succeeded` | SSH (mobile) | Are sessions established, and with which credential kind? | Client: shell opened after the hop chain authenticated | Enums (`category`, `authMethod`) | Best-effort (SDK) |
+| `ssh_connect_failed` | SSH (mobile) | Why do connection attempts end? | Client: attempt ended closed (retries exhausted or non-retryable) | Enums (`category`, `authMethod`) | Best-effort (SDK) |
+| `ssh_reconnect` | SSH (mobile) | How often does automatic recovery succeed, stop for input, or give up? | Client: a dropped session's retry sequence ends | Enum (`outcome`) | Best-effort (SDK) |
+| `ssh_sftp_transfer` | SSH (mobile) | Which transfers and failures does the file browser see? | Client: a transfer run ends (completed, failed, cancelled) | Enums (`direction`, `outcome`, `category`) | Best-effort (SDK) |
+| `ssh_forward_started` | SSH (mobile) | Which forwards start, by direction? | Client: `startForward` returned a listener | Enums (`direction`, `category: none`) | Best-effort (SDK) |
+| `ssh_forward_failed` | SSH (mobile) | Which forward starts fail, by direction and category? | Client: `startForward` rejected | Enums (`direction`, `category`) | Best-effort (SDK) |
+| `ssh_export` | SSH (mobile) | Did a backup export settle? | Client: export flow ended | Enums (`outcome`, `category`) | Best-effort (SDK) |
+| `ssh_import` | SSH (mobile) | Did a backup import settle? | Client: import flow ended | Enums (`outcome`, `category`) | Best-effort (SDK) |
+| `ssh_sandbox_terminal` | SSH (mobile) | How does a Cloud Agent terminal end? | Client: terminal state published (connected, stopped, exited, failed) | Enum (`outcome`) | Best-effort (SDK) |
 
 ### Terminal outcome events (durable outbox, Wave 2)
 
@@ -169,20 +216,19 @@ receipt.
   enum + numeric timing marks); its keys are checked against the deny-list at
   runtime capture.
 - The uncataloged mobile `captureEvent` overload is sanctioned for the
-  AppsFlyer mirror path only. `appsflyer.ts` `trackEvent` forwards the locked
-  funnel names through consent, generation, and privacy checks.
-- KiloClaw component call sites keep calling the typed `captureEvent`; their
-  event names have exact map entries and compile unedited. KiloClaw files are
-  never edited by the analytics contract.
+  AppsFlyer mirror path only. The app sends only `login` through `trackEvent`,
+  deferred until the consent decision.
+- The web KiloClaw components call `posthog.capture` directly, not the typed
+  helper. The two weather names are cataloged with strict schemas; their other
+  `claw_*` names have no map entry and get no schema validation. The
+  `claw_weather_location_selected` call site is a recorded exclusion and sends
+  the cataloged `source` enum.
 - `login` is a raw string at the auth call site (AppsFlyer-mirrored); it is
   cataloged with an empty schema because the mirror values are dynamic and
   runtime-redacted.
 - Mobile screen tracking never reports the redirect-only routes `(app)` and
-  `(app)/index` (`apps/mobile/src/lib/hooks/screen-tracking-decision.ts:15`).
-- Mobile screen tracking never reports a route whose segments contain
-  `kiloclaw` (same file, line 72). `$screen` volume steps down at the release
-  that ships this, and any dashboard that counts KiloClaw screens loses those
-  rows.
+  `(app)/index` (`REDIRECT_ONLY_SCREENS` in
+  `apps/mobile/src/lib/hooks/screen-tracking-decision.ts`).
 - `interrupted` and `superseded` outcomes are structurally unused for the
   Security domain in this package; the shared enum reserves them for other
   domains.

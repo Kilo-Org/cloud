@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setAppLockStatus } from '@/lib/app-lock-state';
+
 import { confirmAppActionStart } from './confirm-app-action-start';
 
 const mocks = vi.hoisted(() => ({
@@ -35,6 +37,7 @@ async function openedAlert(): Promise<{ message: string; buttons: AlertButton[] 
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.state = 'active';
+  setAppLockStatus('unlocked');
   mocks.addEventListener.mockReturnValue({ remove: vi.fn() });
 });
 
@@ -137,5 +140,41 @@ describe('confirmAppActionStart', () => {
     await expect(answer).resolves.toBe(false);
     expect(mocks.alert).not.toHaveBeenCalled();
     expect(remove).toHaveBeenCalled();
+  });
+
+  it.each(['locked', 'preference-loading'] as const)(
+    'refuses without showing the prompt while the app stays %s',
+    async status => {
+      vi.useFakeTimers();
+      setAppLockStatus(status);
+
+      const answer = confirmAppActionStart({ prompt: 'fix the build' });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await expect(answer).resolves.toBe(false);
+      expect(mocks.alert).not.toHaveBeenCalled();
+    }
+  );
+
+  it('asks once the person unlocks the app', async () => {
+    setAppLockStatus('locked');
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    await Promise.resolve();
+    expect(mocks.alert).not.toHaveBeenCalled();
+
+    setAppLockStatus('unlocked');
+    const { buttons } = await openedAlert();
+    buttons[1]?.onPress();
+    await expect(answer).resolves.toBe(true);
+  });
+
+  it('refuses a confirmation given after the app locked again', async () => {
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    const { buttons } = await openedAlert();
+
+    setAppLockStatus('locked');
+    buttons[1]?.onPress();
+
+    await expect(answer).resolves.toBe(false);
   });
 });

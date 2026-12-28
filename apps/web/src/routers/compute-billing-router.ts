@@ -2,17 +2,28 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { COMPUTE_CHARGES_MAX_RANGE_MS } from '@kilocode/app-shared/cloud-agent';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
 import { cloud_billing_sku } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { SANDBOX_USAGE_SKUS } from '@kilocode/worker-utils/cloud-agent-compute';
-import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
-import { isCodeReviewComputeBillingEnabled } from '@/lib/code-reviews/compute-billing';
-import { readPersonalContainersBillingMode } from '@/lib/cloud-agent/compute-billing-mode';
+import {
+  sandboxAllocationSchema,
+  CLOUDFLARE_CONTAINERS_INSTANCES,
+} from '@kilocode/worker-utils/sandbox-allocation';
+import { readCodeReviewComputeBilling } from '@/lib/code-reviews/compute-billing';
+import {
+  readContainersBilling,
+  readPersonalContainersBillingMode,
+} from '@/lib/cloud-agent/compute-billing-mode';
 import {
   COMPUTE_CHARGE_MAX_PAGE,
   readComputeCharges,
@@ -31,20 +42,27 @@ export const computeChargesInputSchema = z
   })
   .refine(input => {
     const duration = Date.parse(input.endDate) - Date.parse(input.startDate);
-    return duration > 0 && duration <= 366 * 86_400_000;
+    return duration > 0 && duration <= COMPUTE_CHARGES_MAX_RANGE_MS;
   }, 'Choose a date range of at most one year.');
 
 export const computeBillingRouter = createTRPCRouter({
   codeReviewRate: baseProcedure
-    .input(z.object({ organizationId: z.uuid().optional() }))
+    .input(
+      z.object({
+        organizationId: z.uuid().optional(),
+        allocation: sandboxAllocationSchema.optional(),
+      })
+    )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
-      const enabled = await isCodeReviewComputeBillingEnabled(
+      const status = await readCodeReviewComputeBilling(
         input.organizationId
           ? { type: 'org', id: input.organizationId }
-          : { type: 'user', id: ctx.user.id }
+          : { type: 'user', id: ctx.user.id },
+        input.allocation
       );
-      if (!enabled) return { enabled: false, hourlyUsd: null };
+      if (!status.enabled) return { ...status, hourlyUsd: null };
       const [rate] = await db
         .select({ rate: cloud_billing_sku.rate_cents_per_unit })
         .from(cloud_billing_sku)
@@ -56,16 +74,36 @@ export const computeBillingRouter = createTRPCRouter({
           )
         )
         .limit(1);
-      return { enabled: true, hourlyUsd: rate ? Number(rate.rate) * 36 : null };
+      return { ...status, hourlyUsd: rate ? Number(rate.rate) * 36 : null };
     }),
   rates: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .query(() => readComputeRates(db)),
+  containerPolicy: baseProcedure
+    .input(
+      z.object({
+        organizationId: z.uuid().optional(),
+        instance: z.enum(CLOUDFLARE_CONTAINERS_INSTANCES),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
+      return readContainersBilling(
+        input.organizationId
+          ? { type: 'org', id: input.organizationId }
+          : { type: 'user', id: ctx.user.id },
+        input.instance
+      );
+    }),
   personalBillingMode: baseProcedure
     .input(z.object({ instance: z.enum(CLOUDFLARE_CONTAINERS_INSTANCES) }))
-    .query(async ({ ctx, input }) => ({
-      billingMode: await readPersonalContainersBillingMode(ctx.user.id, input.instance),
-    })),
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+      return {
+        billingMode: await readPersonalContainersBillingMode(ctx.user.id, input.instance),
+      };
+    }),
   sessionCharges: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(
@@ -75,11 +113,13 @@ export const computeBillingRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const session = await queryAccessibleCloudAgentSession(db, {
         kiloUserId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
         expectedOrganizationId: input.organizationId ?? null,
       });
+      if (session?.organizationId) await assertOrganizationSso(ctx, session.organizationId);
       const charges = session
         ? await readSessionComputeCharges(db, {
             kiloSessionId: session.kiloSessionId,
@@ -92,22 +132,29 @@ export const computeBillingRouter = createTRPCRouter({
       }
       return charges;
     }),
-  charges: baseProcedure.input(computeChargesInputSchema).query(async ({ ctx, input }) => {
-    if (input.organizationId === undefined) {
-      return readComputeCharges(db, { ...input, scope: { type: 'personal', userId: ctx.user.id } });
-    }
-    await ensureOrganizationAccess(
-      ctx,
-      input.organizationId,
-      input.view === 'all' ? ORGANIZATION_BILLING_ROLES : undefined
-    );
-    return readComputeCharges(db, {
-      ...input,
-      scope: {
-        type: 'organization',
-        organizationId: input.organizationId,
-        ...(input.view === 'self' ? { memberId: ctx.user.id } : {}),
-      },
-    });
-  }),
+  charges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(computeChargesInputSchema)
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId === undefined) {
+        return readComputeCharges(db, {
+          ...input,
+          scope: { type: 'personal', userId: ctx.user.id },
+        });
+      }
+      await ensureOrganizationAccess(
+        ctx,
+        input.organizationId,
+        input.view === 'all' ? ORGANIZATION_BILLING_ROLES : undefined
+      );
+      return readComputeCharges(db, {
+        ...input,
+        scope: {
+          type: 'organization',
+          organizationId: input.organizationId,
+          ...(input.view === 'self' ? { memberId: ctx.user.id } : {}),
+        },
+      });
+    }),
 });

@@ -1,8 +1,17 @@
 import {
-  workerSecretsFor,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
+  secretsSource as sharedSecretsSource,
   type BundleBinding,
-  type SecretsExecutionContext,
+  type LegacySecretValue,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'kilo-code-review-worker',
+  env => env.ENVIRONMENT
+);
 
 /**
  * Canonical shared bundle names mapped to the original Worker bindings. Production reads the
@@ -21,9 +30,6 @@ export type CodeReviewInfraSecretName = keyof typeof BINDINGS;
 
 type BindingName = (typeof BINDINGS)[CodeReviewInfraSecretName];
 
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
-
 /**
  * `ENVIRONMENT` fixes the deployed source: `production` reads the bundle over the `STS` service
  * binding and never the legacy binding. Every other environment (the local dev stack) keeps the
@@ -31,11 +37,12 @@ type LegacySecretValue = string | { get(): Promise<string> };
  * reads the bundle. An absent selector means `secrets-store`; any other value refuses every read.
  * A failed bundle read fails the read; it never falls back.
  */
-export type CodeReviewInfraSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  ENVIRONMENT?: string;
-  SECRETS_SOURCE?: string;
-  STS?: BundleBinding;
-};
+export type CodeReviewInfraSecretsEnv = StsBrokerEnv &
+  Partial<Record<BindingName, LegacySecretValue>> & {
+    ENVIRONMENT?: string;
+    SECRETS_SOURCE?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
@@ -46,9 +53,11 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<CodeReviewInfraSecretsEnv, 'ENVIRONMENT' | 'SECRETS_SOURCE'>
 ): SecretsSource {
-  if (env.ENVIRONMENT === 'production') return 'sts';
-  const source = env.SECRETS_SOURCE ?? 'secrets-store';
-  if (source !== 'secrets-store' && source !== 'sts') {
+  const source = sharedSecretsSource({
+    ENVIRONMENT: env.ENVIRONMENT,
+    SECRETS_SOURCE: env.SECRETS_SOURCE ?? 'secrets-store',
+  });
+  if (source === undefined) {
     throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
   }
   return source;
@@ -60,18 +69,12 @@ export function secretsSource(
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export async function readCodeReviewInfraSecret(
-  env: CodeReviewInfraSecretsEnv,
-  name: CodeReviewInfraSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  if (secretsSource(env) === 'sts') {
-    return workerSecretsFor(env.STS).get(name, ctx);
-  }
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
-}
+export const readCodeReviewInfraSecret = createWorkerSecretReader<
+  CodeReviewInfraSecretsEnv,
+  CodeReviewInfraSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'SECRETS_SOURCE must be either "secrets-store" or "sts"',
+  bindingName: name => BINDINGS[name],
+  brokerProof: stsBrokerProof,
+});

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { verifyBrokerCallerProof } from '@kilocode/sts-contracts';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
   readCloudAgentNextSecret,
   readCloudAgentNextStoreSecret,
+  readCloudAgentStreamTicketSecret,
+  secretReadFailure,
   secretsSource,
   type CloudAgentNextSecretName,
   type CloudAgentNextSecretsEnv,
@@ -12,6 +15,8 @@ import {
 const NAMES: CloudAgentNextSecretName[] = [
   'INTERNAL_API_SECRET',
   'NEXTAUTH_SECRET',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
   'AGENT_ENV_VARS_PRIVATE_KEY',
   'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
@@ -54,7 +59,11 @@ function legacyEnv(
 ): CloudAgentNextSecretsEnv {
   const bindings: Partial<Record<CloudAgentNextSecretName, LegacyValue>> = {};
   bindings[name] = value;
-  return { ...bindings, ...extra };
+  return {
+    ...bindings,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    ...extra,
+  };
 }
 
 describe('secretsSource', () => {
@@ -119,6 +128,38 @@ describe('readCloudAgentNextSecret', () => {
     expect(await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-value');
     expect(store.get).not.toHaveBeenCalled();
   });
+
+  it.each(['production', 'development'] as const)(
+    'reads the %s broker bundle with a Cloud Agent proof',
+    async environment => {
+      const key = 'cloud-agent-next-test-broker-key-0123456789-abcdefghij';
+      const getBundle: BundleBinding['getBundle'] = async (_request, proof) => {
+        const valid = await verifyBrokerCallerProof(
+          key,
+          'getBundle',
+          environment,
+          'cloud-agent-next',
+          proof
+        );
+        return valid
+          ? { ...okBundle({ NEXTAUTH_SECRET: 'bundle-value' }), environment }
+          : { status: 'denied', reason: 'identity_rejected' };
+      };
+
+      await expect(
+        readCloudAgentNextSecret(
+          {
+            ENVIRONMENT: environment,
+            STS_ENVIRONMENT: environment,
+            SECRETS_SOURCE: 'sts',
+            STS_BROKER_CALLER_HMAC_KEY: key,
+            STS: { getBundle },
+          },
+          'NEXTAUTH_SECRET'
+        )
+      ).resolves.toBe('bundle-value');
+    }
+  );
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(
@@ -257,6 +298,7 @@ describe('readCloudAgentNextStoreSecret', () => {
     const env: CloudAgentNextSecretsEnv = {
       INTERNAL_API_SECRET: inbound.secret,
       INTERNAL_API_SECRET_PROD: store.secret,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: sts.binding,
       SECRETS_SOURCE: 'sts',
     };
@@ -283,4 +325,347 @@ describe('readCloudAgentNextStoreSecret', () => {
     );
     expect(store.get).not.toHaveBeenCalled();
   });
+});
+
+describe('secretReadFailure', () => {
+  it.each([
+    ['unavailable', true],
+    ['denied', false],
+    ['not_granted', false],
+    ['missing', false],
+  ] as const)('keeps the %s reason and its retryability', (reason, retryable) => {
+    expect(secretReadFailure(new SecretUnavailableError(reason))).toEqual({ reason, retryable });
+  });
+
+  it('returns no classification for an error without a secret reason', () => {
+    expect(secretReadFailure(new Error('NEXTAUTH_SECRET is not configured'))).toBeUndefined();
+    expect(secretReadFailure(undefined)).toBeUndefined();
+  });
+});
+
+describe('readCloudAgentStreamTicketSecret', () => {
+  it('fails closed in production when STS omits CLOUD_AGENT_STREAM_TICKET_SECRET even if NEXTAUTH_SECRET is in the bundle', async () => {
+    const { binding, getBundle } = stsBinding(
+      okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }, ['CLOUD_AGENT_STREAM_TICKET_SECRET'])
+    );
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'production',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    expect(getBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns CLOUD_AGENT_STREAM_TICKET_SECRET in production when present alongside NEXTAUTH_SECRET', async () => {
+    const { binding } = stsBinding(
+      okBundle({
+        CLOUD_AGENT_STREAM_TICKET_SECRET: 'bundle-stream',
+        NEXTAUTH_SECRET: 'bundle-nextauth',
+      })
+    );
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'production',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('bundle-stream');
+  });
+
+  it('returns CLOUD_AGENT_STREAM_TICKET_SECRET outside production when present alongside NEXTAUTH_SECRET', async () => {
+    const { binding, getBundle } = stsBinding(
+      okBundle({
+        CLOUD_AGENT_STREAM_TICKET_SECRET: 'bundle-stream',
+        NEXTAUTH_SECRET: 'bundle-nextauth',
+      })
+    );
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('bundle-stream');
+    expect(getBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to NEXTAUTH_SECRET outside production only when STS marks CLOUD_AGENT_STREAM_TICKET_SECRET missing', async () => {
+    const { binding } = stsBinding(
+      okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }, ['CLOUD_AGENT_STREAM_TICKET_SECRET'])
+    );
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('bundle-nextauth');
+  });
+
+  it.each(['', '   ', '\t\n'])(
+    'falls back to NEXTAUTH_SECRET outside production when STS has a blank CLOUD_AGENT_STREAM_TICKET_SECRET (%j)',
+    async blank => {
+      const { binding } = stsBinding(
+        okBundle({
+          CLOUD_AGENT_STREAM_TICKET_SECRET: blank,
+          NEXTAUTH_SECRET: 'bundle-nextauth',
+        })
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: 'development',
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('bundle-nextauth');
+    }
+  );
+
+  it.each(['', '   ', '\t\n'])(
+    'filters out a blank NEXTAUTH_SECRET fallback when CLOUD_AGENT_STREAM_TICKET_SECRET is marked missing (%j)',
+    async blank => {
+      const { binding } = stsBinding(
+        okBundle({ NEXTAUTH_SECRET: blank }, ['CLOUD_AGENT_STREAM_TICKET_SECRET'])
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: 'development',
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
+
+  it('filters out an absent NEXTAUTH_SECRET fallback when CLOUD_AGENT_STREAM_TICKET_SECRET is marked missing', async () => {
+    const { binding } = stsBinding(okBundle({}, ['CLOUD_AGENT_STREAM_TICKET_SECRET']));
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+  });
+
+  it.each(['', '   ', '\t\n'])(
+    'filters out a blank NEXTAUTH_SECRET fallback when CLOUD_AGENT_STREAM_TICKET_SECRET is blank (%j)',
+    async blank => {
+      const { binding } = stsBinding(
+        okBundle({
+          CLOUD_AGENT_STREAM_TICKET_SECRET: '  ',
+          NEXTAUTH_SECRET: blank,
+        })
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: 'development',
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
+
+  it('filters out an absent NEXTAUTH_SECRET fallback when CLOUD_AGENT_STREAM_TICKET_SECRET is blank', async () => {
+    const { binding } = stsBinding(okBundle({ CLOUD_AGENT_STREAM_TICKET_SECRET: '  ' }));
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+  });
+
+  it.each(['', '   ', '\t\n'])(
+    'fails closed in production when STS has a blank CLOUD_AGENT_STREAM_TICKET_SECRET (%j) even if NEXTAUTH_SECRET is present',
+    async blank => {
+      const { binding } = stsBinding(
+        okBundle({
+          CLOUD_AGENT_STREAM_TICKET_SECRET: blank,
+          NEXTAUTH_SECRET: 'bundle-nextauth',
+        })
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: 'production',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
+
+  it('fails closed outside production when STS denies the bundle instead of falling back', async () => {
+    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
+      status: 'denied' as const,
+      reason: 'unknown_workload' as const,
+    }));
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: { getBundle },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    expect(getBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed outside production when STS omits CLOUD_AGENT_STREAM_TICKET_SECRET from both secrets and missing (not_granted)', async () => {
+    const { binding, getBundle } = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }, []));
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    expect(getBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed outside production when a configured secrets-store CLOUD_AGENT_STREAM_TICKET_SECRET binding rejects', async () => {
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      CLOUD_AGENT_STREAM_TICKET_SECRET: {
+        get: vi.fn(async () => {
+          throw new Error('secrets-store unavailable');
+        }),
+      },
+      NEXTAUTH_SECRET: 'legacy-nextauth',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+  });
+
+  it.each(['development', undefined] as const)(
+    'fails closed to null when SECRETS_SOURCE is unrecognized outside production (ENVIRONMENT %j) without reading legacy bindings or STS',
+    async environment => {
+      const streamGet = vi.fn(async () => 'legacy-stream');
+      const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+      const { binding, getBundle } = stsBinding(
+        okBundle({
+          CLOUD_AGENT_STREAM_TICKET_SECRET: 'bundle-stream',
+          NEXTAUTH_SECRET: 'bundle-nextauth',
+        })
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ...(environment === undefined ? {} : { ENVIRONMENT: environment }),
+        SECRETS_SOURCE: 'infisical',
+        CLOUD_AGENT_STREAM_TICKET_SECRET: { get: streamGet },
+        NEXTAUTH_SECRET: { get: nextauthGet },
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+      expect(streamGet).not.toHaveBeenCalled();
+      expect(nextauthGet).not.toHaveBeenCalled();
+      expect(getBundle).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the secrets-store path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is absent',
+    async environment => {
+      for (const source of [undefined, 'secrets-store'] as const) {
+        const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+        const env: CloudAgentNextSecretsEnv = {
+          ENVIRONMENT: environment,
+          ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+          NEXTAUTH_SECRET: { get: nextauthGet },
+        };
+
+        await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+        expect(nextauthGet).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the secrets-store path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is blank',
+    async environment => {
+      for (const source of [undefined, 'secrets-store'] as const) {
+        const streamGet = vi.fn(async () => '  ');
+        const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+        const env: CloudAgentNextSecretsEnv = {
+          ENVIRONMENT: environment,
+          ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+          CLOUD_AGENT_STREAM_TICKET_SECRET: { get: streamGet },
+          NEXTAUTH_SECRET: { get: nextauthGet },
+        };
+
+        await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+        expect(nextauthGet).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'returns a configured CLOUD_AGENT_STREAM_TICKET_SECRET on the secrets-store path for non-canonical production ENVIRONMENT %j without reading NEXTAUTH_SECRET',
+    async environment => {
+      for (const source of [undefined, 'secrets-store'] as const) {
+        const streamGet = vi.fn(async () => 'legacy-stream');
+        const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+        const env: CloudAgentNextSecretsEnv = {
+          ENVIRONMENT: environment,
+          ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+          CLOUD_AGENT_STREAM_TICKET_SECRET: { get: streamGet },
+          NEXTAUTH_SECRET: { get: nextauthGet },
+        };
+
+        await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('legacy-stream');
+        expect(streamGet).toHaveBeenCalledTimes(1);
+        expect(nextauthGet).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the sts path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is marked missing',
+    async environment => {
+      const { binding } = stsBinding(
+        okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }, ['CLOUD_AGENT_STREAM_TICKET_SECRET'])
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: environment,
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the sts path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is blank',
+    async environment => {
+      const { binding } = stsBinding(
+        okBundle({
+          CLOUD_AGENT_STREAM_TICKET_SECRET: '   ',
+          NEXTAUTH_SECRET: 'bundle-nextauth',
+        })
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: environment,
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
 });

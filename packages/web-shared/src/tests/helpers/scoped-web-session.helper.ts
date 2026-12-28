@@ -25,7 +25,7 @@ export async function scopedWebSessionCookie(
     ssoSourceOrganizationId?: string;
   } = {}
 ): Promise<string> {
-  const secure = NEXTAUTH_URL.startsWith('https://');
+  const secure = NEXTAUTH_URL.startsWith('https://') || process.env.VERCEL !== undefined;
   const binding = (await createBrowserBinding(secure)).split(';')[0];
   const selected = await readBrowserAuthority(binding, secure);
   if (selected.kind !== 'initial') throw new Error('Expected initial test browser binding');

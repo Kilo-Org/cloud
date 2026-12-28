@@ -1,12 +1,6 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, type StsEnvironment } from '@kilocode/sts-contracts';
-import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
-import {
-  isConfirmedProductionRuntime,
-  STS_URL,
-  WEB_INTERNAL_SENDER_AUTH,
-} from '@kilocode/web-shared/lib/config.server';
+import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
@@ -14,17 +8,7 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  * 6.5: the shared internal API secret moves to STS service tokens, one scope per sender boundary).
  * These senders run only in the US region, where only `kilocode-ai-gateway` is deployed; the
  * Frankfurt `kilocode-app` writes and reads its primary directly.
- *
- * `WEB_INTERNAL_SENDER_AUTH`, the senders' switch and their rollback (decision D59), set per
- * Vercel project:
- * - absent, empty or `legacy`: the route's legacy `x-internal-api-key`, exactly as before this
- *   switch existed. The switch to `sts` is a later config change, once the receiver accepts both.
- * - `sts`: an STS service token minted from this deployment's own STS environment
- *   (`stsEnvironmentOfDeployment`) with its Vercel identity, in `Authorization: Bearer`. The
- *   internal secret is never read. Only the `ai-gateway` workload can hold these scopes, since
- *   STS refuses a token for the caller's own audience: a build without `KILO_STS_WORKLOAD=ai-gateway`
- *   (inlined by `apps/ai-gateway/next.config.mjs`) sends nothing rather than ask for one.
- * Any other value sends nothing.
+ * Confirmed Vercel production sends STS; other deployments keep the legacy credential.
  */
 
 /**
@@ -34,22 +18,11 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  */
 export const REGION_HANDOFF_TOKEN_WAIT_MS = 5_000;
 
-export type WebInternalSenderMode = 'sts' | 'legacy';
-
-export function webInternalSenderMode(value: string | undefined): WebInternalSenderMode | null {
-  const parsed = SenderAuthSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
 export type WebInternalSenderFailure =
-  /** `WEB_INTERNAL_SENDER_AUTH` holds a value other than `sts` or `legacy`. */
-  | 'auth_misconfigured'
   /** The target URL is not this deployment's canonical web origin. */
   | 'origin_mismatch'
   /** `sts` outside the `ai-gateway` build: `kilocode-app` is the audience itself. */
   | 'not_ai_gateway'
-  /** This deployment has no STS environment (`stsEnvironmentOfDeployment` refused it). */
-  | 'no_sts_environment'
   /** STS or the Vercel identity gave no token, or none within the caller's `tokenWait`. */
   | 'token_unavailable'
   /** `legacy` mode with an empty internal secret. */
@@ -62,8 +35,6 @@ export type WebInternalSenderCredential =
 export type WebInternalSenderOptions = {
   /** Read only in `legacy` mode; a rejection propagates, as the secret read did before. */
   legacySecret: () => Promise<string>;
-  /** The switch value; `WEB_INTERNAL_SENDER_AUTH` by default. */
-  auth?: string;
   /**
    * How long a request without a held token may wait under `sts` for one mint, in milliseconds;
    * the caller counts it inside its own deadline.
@@ -77,13 +48,6 @@ export type WebInternalSenderOptions = {
 };
 
 /**
- * The `staging` custom environment's web origin. Production's origins are
- * `WEB_PRODUCTION_ORIGINS` (`@kilocode/worker-utils/web-internal-credential`), the list the
- * Workers' own web senders enforce.
- */
-const STAGING_WEB_ORIGINS: readonly string[] = ['https://staging-app.kilo.ai'];
-
-/**
  * The header of one request to a web `/api/internal/*` route. A held token is a memory read; a
  * cold one waits for one mint for at most `tokenWait`. Renewals and abandoned mints run on under
  * the invocation's `waitUntil` (`sts-service-tokens.ts`).
@@ -92,17 +56,13 @@ export async function webInternalSenderCredential(
   target: ServiceTokenRequest,
   options: WebInternalSenderOptions
 ): Promise<WebInternalSenderCredential> {
-  // Confirmed Vercel production always mints: a stale or missing switch cannot return it to the
-  // shared secret.
-  const mode = webInternalSenderMode(
-    isConfirmedProductionRuntime()
-      ? 'sts'
-      : 'auth' in options
-        ? options.auth
-        : WEB_INTERNAL_SENDER_AUTH
-  );
-  if (mode === null) return unavailable(target, 'auth_misconfigured');
-  if (mode === 'legacy') {
+  if (!isConfirmedProductionRuntime()) {
+    // Never send a non-production legacy secret to the canonical production web origin.
+    const { isWebProductionOrigin } =
+      await import('@kilocode/worker-utils/web-internal-credential');
+    if (isWebProductionOrigin(options.url)) {
+      return unavailable(target, 'origin_mismatch');
+    }
     const secret = await options.legacySecret();
     return secret
       ? { kind: 'ready', header: 'x-internal-api-key', value: secret }
@@ -116,21 +76,7 @@ async function webInternalStsCredential(
   options: WebInternalSenderOptions
 ): Promise<WebInternalSenderCredential> {
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable(target, 'not_ai_gateway');
-  // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
-  // secrets transport or the Vercel OIDC exchange.
-  const { stsEnvironmentOfDeployment } =
-    await import('@kilocode/web-shared/lib/sts-secret-transport');
-  let environment: StsEnvironment;
-  try {
-    environment = stsEnvironmentOfDeployment(process.env);
-  } catch {
-    return unavailable(target, 'no_sts_environment');
-  }
-  // The destination is pinned before any mint: the canonical web origin of this deployment's STS
-  // environment, or the loopback web app of a process that names the loopback STS issuer. A URL
-  // with userinfo, a query or a fragment names another target and is refused.
-  const { isWebProductionOrigin, isLocalWebOrigin } =
-    await import('@kilocode/worker-utils/web-internal-credential');
+  const { isWebProductionOrigin } = await import('@kilocode/worker-utils/web-internal-credential');
   const parsed = URL.canParse(options.url) ? new URL(options.url) : null;
   const canonical =
     parsed !== null &&
@@ -138,25 +84,12 @@ async function webInternalStsCredential(
     parsed.password === '' &&
     parsed.search === '' &&
     parsed.hash === '' &&
-    (environment === 'production'
-      ? isWebProductionOrigin(options.url)
-      : STAGING_WEB_ORIGINS.includes(parsed.origin));
-  const local =
-    process.env.VERCEL_ENV === undefined &&
-    process.env.VERCEL_TARGET_ENV === undefined &&
-    STS_URL === LOCAL_STS_ISSUER &&
-    parsed !== null &&
-    parsed.search === '' &&
-    parsed.hash === '' &&
-    isLocalWebOrigin(options.url);
-  if (!canonical && !local) return unavailable(target, 'origin_mismatch');
+    isWebProductionOrigin(options.url);
+  if (!canonical) return unavailable(target, 'origin_mismatch');
   const { stsServiceTokenWithin, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
   try {
-    // A loopback destination mints from the loopback issuer `STS_URL` names; a deployed one mints
-    // from its own environment. `environment` is production only behind the confirmed production
-    // deployment check, and `local` cannot hold there.
-    const token = await stsServiceTokenWithin(local ? LOCAL_STS_ISSUER : environment, target, {
+    const token = await stsServiceTokenWithin('production', target, {
       timeoutMs: options.tokenWait,
     });
     return { kind: 'ready', header: 'authorization', value: `Bearer ${token}` };

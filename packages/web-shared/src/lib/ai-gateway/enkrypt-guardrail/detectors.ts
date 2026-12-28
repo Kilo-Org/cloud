@@ -1,13 +1,12 @@
+import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS,
-  ENKRYPT_OUTPUT_DETECTOR_IDS,
-  ENKRYPT_PII_ENTITIES,
   type EnkryptDetectorId,
   type EnkryptInputDetectors,
   type EnkryptInputDetectorsSchema,
   type EnkryptOutputDetectorId,
   type EnkryptOutputDetectors,
-  type EnkryptPiiEntity,
+  type EnkryptPiiGroup,
   type EnkryptPolicyRule,
 } from '@kilocode/db/schema-types';
 import type * as z from 'zod';
@@ -55,13 +54,13 @@ type EnkryptSharedDetectorDefaults = {
 };
 
 /**
- * Per-detector settings that the Kilo Default input detectors and the empty output detectors share,
+ * Per-detector settings that the default input detectors and the empty output detectors share,
  * so a default lives in one place. A new output detector fails the typecheck here. A fresh object
  * per call: callers set a detector on the result, and two calls must not share one.
  */
 function enkryptDetectorDefaults(): EnkryptSharedDetectorDefaults {
   return {
-    pii: { enabled: false, entities: ['secrets'] },
+    pii: { enabled: false, groups: ['api_key', 'credentials'] },
     keyword_detector: { enabled: false, banned_keywords: [] },
     topic_detector: { enabled: false, topic: [] },
     policy_violation: {
@@ -77,10 +76,11 @@ function enkryptDetectorDefaults(): EnkryptSharedDetectorDefaults {
 }
 
 /**
- * Kilo Default: prompt injection is logged, not blocked. Detectors without input controls stay off;
- * see `enforcedEnkryptInputDetectors`.
+ * The input detectors of an organization that enabled the guardrail without saving any: prompt
+ * injection is logged, not blocked, and PII detection is off. PII starts with Enkrypt's recommended
+ * groups and Log only so admins can review detections before blocking requests.
  */
-export function createKiloDefaultEnkryptInputDetectors(): EnkryptInputDetectors {
+export function createDefaultEnkryptInputDetectors(): EnkryptInputDetectors {
   const defaults = enkryptDetectorDefaults();
   return {
     injection_attack: { enabled: true, action: 'log' },
@@ -95,69 +95,47 @@ export function createKiloDefaultEnkryptInputDetectors(): EnkryptInputDetectors 
   };
 }
 
-/** The input detectors admins can configure, in the order the page shows them. */
-export const ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS = [
-  'injection_attack',
-  'policy_violation',
-] as const satisfies readonly EnkryptDetectorId[];
-
-type ConfigurableInputDetectorId = (typeof ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS)[number];
-
-/** Writes one configurable detector into a detector set, keeping the key and its value together. */
-function assignConfigurableDetector<Id extends ConfigurableInputDetectorId>(
-  target: EnkryptInputDetectors,
-  source: EnkryptInputDetectors,
-  id: Id
-): void {
-  target[id] = source[id];
-}
+/**
+ * The input detectors admins can configure, in the order the page shows them. Policy violation
+ * detection was configurable too; its support was removed, but may be re-added in the future.
+ */
+export const ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS =
+  SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS satisfies readonly EnkryptDetectorId[];
 
 /**
- * The input detectors the gateway enforces: the configurable ones as saved and Kilo Default, which
+ * The input detectors the gateway enforces: the configurable ones as saved and the defaults, which
  * turns them off, for every other one, whatever was saved for it. A detector without input controls
  * therefore never runs.
  */
 export function enforcedEnkryptInputDetectors(
   detectors: EnkryptInputDetectors
 ): EnkryptInputDetectors {
-  const enforced: EnkryptInputDetectors = { ...createKiloDefaultEnkryptInputDetectors() };
+  const enforced = createDefaultEnkryptInputDetectors();
   for (const id of ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS) {
-    assignConfigurableDetector(enforced, detectors, id);
+    Object.assign(enforced, { [id]: detectors[id] });
   }
   return enforced;
 }
 
-type StorableEnkryptInputDetectors = z.input<typeof EnkryptInputDetectorsSchema>;
-
 /**
- * Writes one configurable detector as saved. `Omit`ing `action` gives a union TypeScript cannot
- * assign back to the one key it came from, so the narrowing lives in this copy of the detector.
- */
-function assignStorableDetector<Id extends ConfigurableInputDetectorId>(
-  target: StorableEnkryptInputDetectors,
-  source: EnkryptInputDetectors,
-  id: Id
-): void {
-  const detector: StorableEnkryptInputDetectors[Id] = { ...source[id] };
-  const { action } = detector;
-  delete detector.action;
-  if (detector.enabled && action === 'log') detector.action = action;
-  target[id] = detector;
-}
-
-/**
- * The input detectors as saved. A configurable detector is saved with `action` only while it is set
- * to Log only, because versions from before the choice reject the key and then fail every scanned
+ * The input detectors as saved. Prompt injection is saved with `action` only while it is set to
+ * Log only, because versions from before the choice reject the key and then fail every scanned
  * request. A missing `action` reads as block, so a detector turned off resumes at Block.
+ * Policy violation detection is saved off: its support was removed, and released mobile builds
+ * still offer it, so a saved policy must not look enforced. It may be re-added in the future.
  */
 export function storableEnkryptInputDetectors(
   detectors: EnkryptInputDetectors
 ): z.input<typeof EnkryptInputDetectorsSchema> {
-  const storable: StorableEnkryptInputDetectors = { ...detectors };
-  for (const id of ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS) {
-    assignStorableDetector(storable, detectors, id);
-  }
-  return storable;
+  const { action, ...injectionAttack } = detectors.injection_attack;
+  return {
+    ...detectors,
+    injection_attack:
+      injectionAttack.enabled && action === 'log'
+        ? { ...injectionAttack, action }
+        : injectionAttack,
+    policy_violation: { ...detectors.policy_violation, enabled: false },
+  };
 }
 
 export function enabledEnkryptDetectorIds(detectors: EnkryptInputDetectors): EnkryptDetectorId[] {
@@ -171,7 +149,11 @@ export function blockingEnkryptDetectorIds(detectors: EnkryptInputDetectors): En
   });
 }
 
-/** Output scanning has no Kilo Default, so every output detector starts off and blocks. */
+/**
+ * The output guardrail's detectors, all off. Output guardrails are no longer supported; the
+ * organization guardrails API still answers with them for released mobile builds that read them.
+ * Support may be re-added in the future.
+ */
 export function createEmptyEnkryptOutputDetectors(): EnkryptOutputDetectors {
   const defaults = enkryptDetectorDefaults();
   return {
@@ -182,36 +164,6 @@ export function createEmptyEnkryptOutputDetectors(): EnkryptOutputDetectors {
     toxicity: { ...defaults.toxicity, action: 'block' },
     nsfw: { ...defaults.nsfw, action: 'block' },
     bias: { ...defaults.bias, action: 'block' },
-  };
-}
-
-export function enabledEnkryptOutputDetectorIds(
-  detectors: EnkryptOutputDetectors
-): EnkryptOutputDetectorId[] {
-  return ENKRYPT_OUTPUT_DETECTOR_IDS.filter(id => detectors[id].enabled);
-}
-
-export function blockingEnkryptOutputDetectorIds(
-  detectors: EnkryptOutputDetectors
-): EnkryptOutputDetectorId[] {
-  return enabledEnkryptOutputDetectorIds(detectors).filter(id => detectors[id].action === 'block');
-}
-
-/** Enkrypt scans a response with the same detector settings as a request. */
-export function enkryptOutputDetectorsAsInputDetectors(
-  detectors: EnkryptOutputDetectors
-): EnkryptInputDetectors {
-  const { topic_detector } = detectors;
-  return {
-    injection_attack: { enabled: false, action: 'block' },
-    pii: detectors.pii,
-    keyword_detector: detectors.keyword_detector,
-    topic_detector: { enabled: topic_detector.enabled, topic: topic_detector.topic },
-    policy_violation: detectors.policy_violation,
-    toxicity: { enabled: detectors.toxicity.enabled },
-    nsfw: { enabled: detectors.nsfw.enabled },
-    bias: detectors.bias,
-    sponge_attack: { enabled: false },
   };
 }
 
@@ -226,7 +178,7 @@ type EnkryptRequestPolicyRule = Omit<EnkryptPolicyRule, 'display_text'> & {
 /** The `detectors` object of Enkrypt's `POST /guardrails/detect` request. */
 export type EnkryptDetectRequestDetectors = {
   injection_attack?: EnabledToggle & { need_explanation: false };
-  pii?: EnabledToggle & { entities: EnkryptPiiEntity[] };
+  pii?: EnabledToggle & { entities: []; groups: EnkryptPiiGroup[]; exclude?: ['password'] };
   keyword_detector?: EnabledToggle & { banned_keywords: string[] };
   topic_detector?: EnabledToggle & { topic: string[] };
   policy_violation?: EnabledToggle & { need_explanation: false } & (
@@ -252,6 +204,9 @@ function toRequestPolicyRule({
 }
 
 /**
+ * `policy_violation` is still mapped although no enforced detector set enables it any more: its
+ * support was removed, but may be re-added in the future.
+ *
  * Explanations are always disabled: they cost extra credits, never change the verdict, and return
  * prompt-derived text Kilo neither stores nor shows. `policy_violation` explains unless told not to.
  */
@@ -273,8 +228,10 @@ export function buildEnkryptDetectRequestDetectors(
   } = detectors;
 
   if (injection_attack.enabled) request.injection_attack = { ...on, need_explanation: false };
-  if (pii.enabled) {
-    request.pii = { ...on, entities: ENKRYPT_PII_ENTITIES.filter(e => pii.entities.includes(e)) };
+  if (pii.enabled && pii.groups.length > 0) {
+    // /guardrails/detect requires an entities array even when selecting by group alone.
+    request.pii = { ...on, entities: [], groups: pii.groups };
+    if (pii.groups.includes('credentials')) request.pii.exclude = ['password'];
   }
   if (keyword_detector.enabled) {
     request.keyword_detector = { ...on, banned_keywords: keyword_detector.banned_keywords };

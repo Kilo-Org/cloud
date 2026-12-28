@@ -3,6 +3,7 @@ const path = require('path');
 
 const { withDangerousMod } = require('expo/config-plugins');
 
+const { widgetProviderXmlName, widgetStringResourceRef } = require('./android-widget-contract.js');
 const { rewriteWidgetProviderCategoryOrThrow } = require('./android-widget-category');
 
 const GALLERY_COPY = require('./widget-gallery-copy.json');
@@ -50,7 +51,7 @@ function withKeyguardWidgetCategory(config, widgets) {
     cfg => {
       const xmlFolder = path.join(cfg.modRequest.platformProjectRoot, 'app/src/main/res/xml');
       for (const widget of widgets) {
-        const xmlName = `widgetprovider_${widget.name.toLowerCase()}.xml`;
+        const xmlName = widgetProviderXmlName(widget.name);
         const xmlPath = path.join(xmlFolder, xmlName);
         if (!fs.existsSync(xmlPath)) {
           throw new Error(
@@ -90,7 +91,7 @@ module.exports = function withActiveAgentsAndroidWidget(config) {
   }
   const described = widgets.map(widget => ({
     ...widget,
-    label: `@string/widget_${widget.name.toLowerCase()}_label`,
+    label: widgetStringResourceRef(widget.name, 'label'),
     description: GALLERY_COPY.en.description,
   }));
   // The category mod is registered before the library plugin: see its comment.

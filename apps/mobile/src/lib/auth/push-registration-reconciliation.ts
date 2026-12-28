@@ -215,13 +215,25 @@ async function runReconciliation(userId: string, locale: string): Promise<PushRe
  * Expo's `DeviceNotRegistered` handling.
  */
 export function subscribeToPushTokenRotation(userId: string): () => void {
+  let unsubscribed = false;
+  const pendingTimeouts = new Set<ReturnType<typeof setTimeout>>();
   const subscription = Notifications.addPushTokenListener(() => {
+    if (unsubscribed) {
+      return;
+    }
     // Deferred out of the listener body — see the retrigger note above.
-    setTimeout(() => {
+    const timeout = setTimeout(() => {
+      pendingTimeouts.delete(timeout);
       void attemptPushRegistrationReconciliation(userId);
     }, 0);
+    pendingTimeouts.add(timeout);
   });
   return () => {
+    unsubscribed = true;
     subscription.remove();
+    for (const timeout of pendingTimeouts) {
+      clearTimeout(timeout);
+    }
+    pendingTimeouts.clear();
   };
 }

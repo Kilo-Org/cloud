@@ -11,6 +11,7 @@ export type HonoContext = {
     cloudAgentAuthority?: CloudAgentAuthority;
     botWorkGrant?: BotWorkGrant;
     utsSessionReaderUserId?: string;
+    utsPersonalSessionReader?: boolean;
     /** The token's organization, for a scoped read that named one. */
     utsSessionReaderOrganizationId?: string;
     utsOrgPendingInteractionsOrganizationId?: string;
@@ -20,6 +21,7 @@ export type HonoContext = {
     utsEnvironmentBuildReadUserId?: string;
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
+    utsReviewOffersOnly?: true;
     utsSoleWorktreeDeleteUserId?: string;
     /** The in-process browser admission of one worktree chat create; it carries no credential. */
     worktreeChatAdmission?: WorktreeChatAdmission;

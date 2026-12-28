@@ -2,18 +2,19 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
-import { MODELS_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+  MODELS_HEALTH_OUTCOME_HEADER,
+  O11Y_API_METRICS_DATASET,
+  WEB_HEALTH_OUTCOME_STATUS,
+  type WebHealthOutcome,
+} from '@kilocode/sts-contracts';
+import { API_METRICS_BLOB_COLUMNS } from '@kilocode/app-shared/observability';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import {
+  authorizeInternalServiceRequest,
+  authorizeLegacyBearerSecret,
+} from '@/lib/internal-api-auth';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
@@ -79,20 +80,20 @@ function buildHealthQuery(anchorMs: number, modelIds: readonly string[]): string
   const previousStart = sqlDateTime(anchorMs - PREVIOUS_WINDOW_MS);
   const baselineStart = sqlDateTime(anchorMs - BASELINE_WINDOW_MS);
 
-  // o11y_api_metrics schema: blob2 = resolvedModel, blob4 = '1' on error,
-  // blob7 = kiloUserId. _sample_interval rescales sampled rows.
+  // o11y_api_metrics schema: resolvedModel = model, isError = '1' on error,
+  // kiloUserId = hashed user id. _sample_interval rescales sampled rows.
   return `
     SELECT
-      blob2 AS model,
+      ${API_METRICS_BLOB_COLUMNS.resolvedModel} AS model,
       if(timestamp >= ${currentStart}, 'current',
         if(timestamp >= ${previousStart}, 'previous', 'baseline')) AS bucket,
       SUM(_sample_interval) AS requests,
-      count(DISTINCT blob7) AS unique_users
-    FROM o11y_api_metrics
+      count(DISTINCT ${API_METRICS_BLOB_COLUMNS.kiloUserId}) AS unique_users
+    FROM ${O11Y_API_METRICS_DATASET}
     WHERE timestamp >= ${baselineStart}
       AND timestamp <= ${end}
-      AND blob4 = '0'
-      AND blob2 IN (${modelIds.map(sqlString).join(', ')})
+      AND ${API_METRICS_BLOB_COLUMNS.isError} = '0'
+      AND ${API_METRICS_BLOB_COLUMNS.resolvedModel} IN (${modelIds.map(sqlString).join(', ')})
     GROUP BY model, bucket
     FORMAT JSON
   `;
@@ -157,23 +158,15 @@ export async function GET(request: Request): Promise<Response> {
     request,
     'models_health',
     'models_health',
-    async () => {
-      const token = extractBearerToken(request.headers.get('authorization'));
-      const secret = token ? await readServerSecret('MODELS_HEALTH_SECRET').catch(() => '') : '';
-      return token && secret && timingSafeEqual(token, secret)
-        ? null
-        : NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
-    }
+    () =>
+      authorizeLegacyBearerSecret(request, {
+        secretName: 'MODELS_HEALTH_SECRET',
+        route: 'models_health',
+        unauthorizedBody: { healthy: false },
+        unauthorizedHeaders: NO_STORE_HEADERS,
+      })
   );
   if (auth instanceof Response) return auth;
-  if (auth.credential === 'legacy') {
-    observeInternalAuth(
-      'web',
-      'models_health',
-      'legacy_shared_secret',
-      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-    );
-  }
 
   const { searchParams } = new URL(request.url);
   // Optional `at` parameter: ISO 8601 timestamp to anchor the query window.
@@ -225,7 +218,8 @@ export async function GET(request: Request): Promise<Response> {
 
     const queryExecutionTimeMs = Date.now() - queryStartTime;
     const hasSignificantDrop = Object.values(models).some(m => !m.healthy);
-    const status = hasSignificantDrop ? 503 : 200;
+    const outcome: WebHealthOutcome = hasSignificantDrop ? 'unhealthy' : 'healthy';
+    const status = WEB_HEALTH_OUTCOME_STATUS[outcome];
 
     if (hasSignificantDrop) {
       const unhealthy = Object.entries(models)
@@ -257,7 +251,7 @@ export async function GET(request: Request): Promise<Response> {
         status,
         headers: {
           ...NO_STORE_HEADERS,
-          [MODELS_HEALTH_OUTCOME_HEADER]: hasSignificantDrop ? 'unhealthy' : 'healthy',
+          [MODELS_HEALTH_OUTCOME_HEADER]: outcome,
         },
       }
     );
@@ -268,6 +262,7 @@ export async function GET(request: Request): Promise<Response> {
     });
 
     // Fail open: a query timeout or Analytics Engine error is not evidence of a model being down.
+    const outcome: WebHealthOutcome = 'indeterminate';
     return NextResponse.json(
       {
         healthy: true,
@@ -278,8 +273,8 @@ export async function GET(request: Request): Promise<Response> {
         },
       },
       {
-        status: 200,
-        headers: { ...NO_STORE_HEADERS, [MODELS_HEALTH_OUTCOME_HEADER]: 'indeterminate' },
+        status: WEB_HEALTH_OUTCOME_STATUS[outcome],
+        headers: { ...NO_STORE_HEADERS, [MODELS_HEALTH_OUTCOME_HEADER]: outcome },
       }
     );
   }

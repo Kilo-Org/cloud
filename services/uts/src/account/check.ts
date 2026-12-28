@@ -12,21 +12,34 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import { readBoundedJson } from '../request-body';
+import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { jsonResponse } from '../responses';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import {
-  type AccountCanary,
-  accountCanaryAdmits,
-  accountCanaryRefused,
-  logAccountCanaryRefused,
-} from './canary';
+  NO_VERIFIER_RETRY_SECONDS,
+  admitServiceCaller,
+  refuseServiceWorkload,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
+
+/** An account check names one subject or one email: no caller needs more. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 /**
- * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
- * exactly the given id. The read runs on the read replica (login `uts_reader`, the
- * `uts_read.accounts` view) as one primary-key probe, so it sees only what the replica has
- * applied. The answer is one boolean and never echoes the id; nothing caches it. While the
- * replica is unbound or cannot answer, the route fails closed (503/500) instead of answering
+ * The three internal account check routes, scope `uts:accounts.read`, all `POST`:
+ *
+ * - `/internal/accounts/check` with `AccountCheckRequestSchema` (`app_user_id`): whether UTS holds
+ *   an account with exactly the given id. Reads the read replica (login `uts_reader`, the
+ *   `uts_read.accounts` view) as one primary-key probe, so it sees only what the replica has
+ *   applied.
+ * - `/internal/accounts/email-exists` with `AccountEmailExistsRequestSchema` (`email`): whether the
+ *   primary store holds an active or blocked account with that email.
+ * - `/internal/accounts/email-reserved` with `AccountEmailReservedRequestSchema` (`app_user_id`,
+ *   `email`): whether the primary store has a pending mailbox move reserving that subject or
+ *   primary email.
+ *
+ * Each answer is one boolean and never echoes the input; nothing caches it. While the needed
+ * store is unbound or cannot answer, each route fails closed (503/500) instead of answering
  * `exists: false`.
  */
 
@@ -39,31 +52,15 @@ const ExistsRowSchema = z.object({ exists: z.boolean() });
 const ACCOUNT_EXISTS_STATEMENT =
   'SELECT EXISTS (SELECT 1 FROM uts_read.accounts AS account WHERE account.id = $1) AS exists';
 
-/** Seconds a caller waits after a retryable replica failure. */
-const RETRY_AFTER_SECONDS = 2;
-
 /** Each call opens one replica connection for its statement and closes it in the background. */
 export function replicaAccountCheck(
   connectionString: string,
   context: WaitUntil
 ): AccountCheckRead {
-  return appUserId =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await store.maybeOne(
-        { text: ACCOUNT_EXISTS_STATEMENT, values: [appUserId] },
-        ExistsRowSchema
-      );
-      if (row === null) throw new Error('the account check returned no row');
-      return row.exists;
-    });
+  return appUserId => readExists(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
 }
 
-function readPrimaryBoolean(
-  connectionString: string,
-  context: WaitUntil,
-  text: string,
-  values: string[]
-) {
+function readExists(connectionString: string, context: WaitUntil, text: string, values: string[]) {
   return withIdentityStore(connectionString, context, async store => {
     const row = await store.maybeOne({ text, values }, ExistsRowSchema);
     if (row === null) throw new Error('the account check returned no row');
@@ -76,7 +73,7 @@ export function primaryAccountEmailCheck(
   context: WaitUntil
 ): AccountCheckRead {
   return email =>
-    readPrimaryBoolean(
+    readExists(
       connectionString,
       context,
       `SELECT EXISTS (SELECT 1 FROM uts.accounts
@@ -92,7 +89,7 @@ export function primaryMailboxReservationCheck(
   context: WaitUntil
 ): MailboxReservationRead {
   return (subject, email) =>
-    readPrimaryBoolean(
+    readExists(
       connectionString,
       context,
       `SELECT EXISTS (
@@ -104,8 +101,6 @@ export function primaryMailboxReservationCheck(
 
 export type AccountCheckDeps = {
   serviceTokens: ServiceTokenVerifier;
-  /** The production canary: whether the one configured app user id is the only one admitted. */
-  canary: AccountCanary;
   /** Null until the environment binds the read-replica config. */
   check: AccountCheckRead | null;
   emailExists?: AccountCheckRead;
@@ -118,11 +113,16 @@ function unavailable(retryAfterSeconds: number): Response {
   });
 }
 
-function refused(): Response {
-  return jsonResponse({ error: 'insufficient_scope' }, 403);
+/** Whether `pathname` names one of this module's three check routes. */
+export function isAccountCheckPath(pathname: string): boolean {
+  return (
+    pathname === UTS_ACCOUNT_CHECK_PATH ||
+    pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH ||
+    pathname === UTS_ACCOUNT_EMAIL_RESERVED_PATH
+  );
 }
 
-/** Answers `POST /internal/accounts/check`, or null when `pathname` is another route. */
+/** Answers one of the three internal account check routes, or null for another route. */
 export async function handleAccountCheckRequest(
   request: Request,
   pathname: string,
@@ -130,45 +130,24 @@ export async function handleAccountCheckRequest(
 ): Promise<Response | null> {
   const byEmail = pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH;
   const reservation = pathname === UTS_ACCOUNT_EMAIL_RESERVED_PATH;
-  if (!byEmail && !reservation && pathname !== UTS_ACCOUNT_CHECK_PATH) return null;
+  if (!isAccountCheckPath(pathname)) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await deps.serviceTokens(
-    request.headers.get('Authorization'),
-    UTS_ACCOUNT_CHECK_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    deps.serviceTokens,
+    UTS_ACCOUNT_CHECK_SCOPE,
+    workload => UTS_INTERNAL_WORKLOADS.some(allowed => allowed === workload),
+    (scope, workload) =>
+      refuseServiceWorkload(scope, workload, 'uts.account_check.workload_refused')
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_ACCOUNT_CHECK_SCOPE}"`,
-      });
-    case 'unavailable':
-      return unavailable(check.retryAfterSeconds);
-    case 'workload_refused':
-      console.warn(
-        JSON.stringify({ event: 'uts.account_check.workload_refused', workload: check.workload })
-      );
-      return refused();
-    case 'verified':
-      break;
-  }
-  if (!UTS_INTERNAL_WORKLOADS.some(workload => workload === check.workload)) {
-    console.warn(
-      JSON.stringify({ event: 'uts.account_check.workload_refused', workload: check.workload })
-    );
-    return refused();
-  }
+  if (caller instanceof Response) return caller;
   if (reservation) {
     const readReservation = deps.emailReserved;
     if (!readReservation) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     const parsed = AccountEmailReservedRequestSchema.safeParse(
-      await request.json().catch(() => undefined)
+      await readBoundedJson(request, MAX_BODY_BYTES)
     );
     if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
     const { app_user_id: subject, email } = parsed.data;
@@ -176,7 +155,7 @@ export async function handleAccountCheckRequest(
   }
   const read = byEmail ? deps.emailExists : deps.check;
   if (!read) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  const body: unknown = await request.json().catch(() => undefined);
+  const body = await readBoundedJson(request, MAX_BODY_BYTES);
   let key: string;
   if (byEmail) {
     const parsed = AccountEmailExistsRequestSchema.safeParse(body);
@@ -186,10 +165,6 @@ export async function handleAccountCheckRequest(
     const parsed = AccountCheckRequestSchema.safeParse(body);
     if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
     key = parsed.data.app_user_id;
-    if (!accountCanaryAdmits(deps.canary, key)) {
-      logAccountCanaryRefused(UTS_ACCOUNT_CHECK_SCOPE);
-      return accountCanaryRefused();
-    }
   }
   return answerLookup(() => read(key));
 }

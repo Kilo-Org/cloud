@@ -1,4 +1,6 @@
 import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_SCOPES,
   GATEWAY_CI_BOTS,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
@@ -172,5 +174,98 @@ describe('bot-token policies', () => {
       ).toBe('misconfigured');
     }
     expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
+  });
+
+  it('memoizes the last (raw, environment, scopes) without leaking across registries', () => {
+    const raw = JSON.stringify([policy]);
+    const first = botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry);
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
+    // A different environment under the bundled selector is a different entry, never the
+    // cached production answer.
+    const bundled = botTokenPolicies(
+      { BOT_TOKEN_POLICIES: 'bundled:production', UTS_ENVIRONMENT: 'production' },
+      utsScopeEntry
+    );
+    expect(bundled.status).toBe('on');
+    expect(
+      botTokenPolicies(
+        { BOT_TOKEN_POLICIES: 'bundled:production', UTS_ENVIRONMENT: 'staging' },
+        utsScopeEntry
+      )
+    ).not.toBe(bundled);
+    // A fixture registry that registers nothing must not inherit the cached `on`.
+    const emptyRegistry = () => null;
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, emptyRegistry).status).toBe(
+      'misconfigured'
+    );
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toEqual(first);
+  });
+
+  it('treat inherited Object.prototype keys as inline JSON, not bundled selectors', () => {
+    for (const raw of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(load(raw)).toEqual({
+        status: 'misconfigured',
+        problems: ['BOT_TOKEN_POLICIES is not JSON'],
+      });
+      expect(
+        botTokenPolicies({ BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' }, utsScopeEntry)
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['BOT_TOKEN_POLICIES is not JSON'],
+      });
+    }
+  });
+
+  it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {
+    for (const raw of ['bundled:production', '  bundled:production\n']) {
+      const prod = botTokenPolicies(
+        { BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' },
+        utsScopeEntry
+      );
+      expect(prod.status).toBe('on');
+    }
+    for (const envName of [undefined, 'staging', 'development', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:production',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:production BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=production'],
+      });
+    }
+  });
+
+  it('admit bundled:development only when UTS_ENVIRONMENT is development', () => {
+    const benchmarkPolicy = {
+      workload: BENCHMARK_BOT.workload,
+      account: BENCHMARK_BOT.userId,
+      org: BENCHMARK_BOT.organizationId,
+      scopes: Object.values(BENCHMARK_BOT_SCOPES),
+      lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+    };
+    for (const raw of ['bundled:development', '  bundled:development\n']) {
+      expect(
+        botTokenPolicies({ BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'development' }, utsScopeEntry)
+      ).toEqual({ status: 'on', policies: [benchmarkPolicy] });
+    }
+    for (const envName of [undefined, 'production', 'staging', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:development',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:development BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=development'],
+      });
+    }
   });
 });

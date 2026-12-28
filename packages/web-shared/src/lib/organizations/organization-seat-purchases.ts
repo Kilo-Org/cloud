@@ -1,30 +1,13 @@
 import type { Organization, OrganizationSeatsPurchase } from '@kilocode/db/schema';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
-import { and, desc, eq } from 'drizzle-orm';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES } from '@kilocode/organization-entitlement';
+import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
-/**
- * The rule for this table: it is append-only, so the most recently created row
- * is the organization's current subscription state. This is the rule expressed
- * as a correlated subquery. Lazily built: suites that mock the drizzle module
- * must not see the template evaluated at import time.
- */
-export function latestSeatPurchaseStatusSql() {
-  return sql<OrganizationSeatsPurchase['subscription_status'] | null>`(
-    SELECT ${organization_seats_purchases.subscription_status}
-    FROM ${organization_seats_purchases}
-    WHERE ${organization_seats_purchases.organization_id} = ${organizations.id}
-    ORDER BY ${organization_seats_purchases.created_at} DESC
-    LIMIT 1
-  )`;
-}
+/** Purchase statuses that terminate a subscription's seat entitlement. */
+export const TERMINAL_SEAT_PURCHASE_STATUSES = TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES;
 
-/**
- * Returns the most recently created seat purchase for an organization.
- *
- * This expresses the same append-only rule as `latestSeatPurchaseStatusSql`:
- * one rule, two shapes, an entity read and a correlated subquery.
- */
+/** The append-only seat purchase table's latest row is the current subscription state. */
 export async function getMostRecentSeatPurchase(
   organizationId: Organization['id'],
   fromDb: typeof db = db
@@ -60,4 +43,89 @@ export async function getMostRecentEndedSeatPurchase(
     .limit(1);
 
   return purchase || null;
+}
+
+type OrganizationSeatDerivation = {
+  seatCount: number;
+  latestPeriodPurchaseCount: number;
+};
+
+async function deriveOrganizationSeatCount(
+  tx: DrizzleTransaction,
+  organizationId: Organization['id']
+): Promise<OrganizationSeatDerivation> {
+  const terminalSubscriptions = await tx
+    .selectDistinct({ subscriptionStripeId: organization_seats_purchases.subscription_stripe_id })
+    .from(organization_seats_purchases)
+    .where(
+      and(
+        eq(organization_seats_purchases.organization_id, organizationId),
+        inArray(organization_seats_purchases.subscription_status, [
+          ...TERMINAL_SEAT_PURCHASE_STATUSES,
+        ])
+      )
+    );
+
+  const activeConditions = [
+    eq(organization_seats_purchases.organization_id, organizationId),
+    notInArray(organization_seats_purchases.subscription_status, [
+      ...TERMINAL_SEAT_PURCHASE_STATUSES,
+    ]),
+  ];
+  if (terminalSubscriptions.length > 0) {
+    activeConditions.push(
+      notInArray(
+        organization_seats_purchases.subscription_stripe_id,
+        terminalSubscriptions.map(row => row.subscriptionStripeId)
+      )
+    );
+  }
+
+  const maxStartsAt = tx
+    .select({ maxDate: sql`max(${organization_seats_purchases.starts_at})` })
+    .from(organization_seats_purchases)
+    .where(and(...activeConditions));
+
+  const latestPeriodPurchases = await tx
+    .select({ seatCount: organization_seats_purchases.seat_count })
+    .from(organization_seats_purchases)
+    .where(
+      and(...activeConditions, sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`)
+    )
+    .orderBy(desc(organization_seats_purchases.created_at), desc(organization_seats_purchases.id));
+
+  if (latestPeriodPurchases.length === 0) {
+    return { seatCount: 0, latestPeriodPurchaseCount: 0 };
+  }
+
+  return {
+    seatCount: latestPeriodPurchases[0].seatCount,
+    latestPeriodPurchaseCount: latestPeriodPurchases.length,
+  };
+}
+
+/**
+ * Locks the organization row, derives the seat count from the active seat
+ * purchases, and persists it to organizations.seat_count. Callers must pass
+ * their transaction so the lock and write commit atomically with their event.
+ */
+export async function syncOrganizationSeatCount(
+  tx: DrizzleTransaction,
+  organizationId: Organization['id']
+): Promise<OrganizationSeatDerivation> {
+  await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    // FOR NO KEY UPDATE avoids deadlocking with concurrent child-table inserts
+    // that hold FOR KEY SHARE on the same organization row.
+    .for('no key update');
+
+  const derivation = await deriveOrganizationSeatCount(tx, organizationId);
+  await tx
+    .update(organizations)
+    .set({ seat_count: derivation.seatCount })
+    .where(eq(organizations.id, organizationId));
+
+  return derivation;
 }

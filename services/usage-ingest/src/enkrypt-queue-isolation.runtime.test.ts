@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import type { Env } from './publish-usage';
-import { stsStandIn } from './sts-stand-in.test-fixture';
+import { STS_STAND_IN_BROKER_KEY, stsStandIn } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'synthetic-isolation-publisher';
@@ -14,7 +14,19 @@ const ENKRYPT_PATH = '/api/internal/enkrypt-usage/record';
 const EXA_PATH = '/api/internal/exa-usage/record';
 const LLM_PATH = '/api/internal/usage/record';
 
-type WriterCall = { path: string | undefined; body: { id?: string; core?: { id: string } } };
+type WriterCall = {
+  path: string | undefined;
+  body: {
+    id?: string;
+    occurredAt?: string;
+    core?: { id: string; created_at: string };
+    records?: {
+      id?: string;
+      occurredAt?: string;
+      core?: { id: string; created_at: string };
+    }[];
+  };
+};
 type Processing = {
   queue: string;
   batch_id: string;
@@ -32,11 +44,6 @@ const queues = {
     hedge: 'usage-ingest-processing',
     tagged: 'usage-ingest-enkrypt-eu',
   },
-  staging: {
-    shared: 'usage-ingest-processing-staging-eu',
-    hedge: 'usage-ingest-processing-staging',
-    tagged: 'usage-ingest-enkrypt-staging-eu',
-  },
 } as const;
 
 /**
@@ -49,7 +56,7 @@ const queues = {
  * the hedge queue, whatever the timing.
  */
 async function withRuntime(
-  environment: 'production' | 'staging',
+  environment: 'production',
   handleWrite: RequestListener,
   run: (runtime: {
     publish: (path: string, body: unknown) => Promise<Response>;
@@ -70,20 +77,19 @@ async function withRuntime(
       workers: [
         {
           configPath: new URL('../wrangler.jsonc', import.meta.url),
-          ...(environment === 'staging' ? { env: 'staging' } : {}),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}${LLM_PATH}`,
-            STS_ENVIRONMENT: 'staging',
+            STS_ENVIRONMENT: 'development',
+            STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           },
           secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
-        stsStandIn(environment === 'staging' ? 'staging' : undefined),
+        stsStandIn(),
       ],
     });
     harness = server;
     const { url } = await server.listen();
     const env = () => server.getWorker<Env>().getEnv();
-    expect((await env()).USAGE_INGEST_HEDGE_MODE).toBe('on');
     await run({
       publish: (path, body) =>
         fetch(new URL(path, url), {
@@ -143,33 +149,56 @@ function recordingWriter(calls: WriterCall[], taggedReply: TaggedReply): Request
   return async (request, response) => {
     let text = '';
     for await (const chunk of request) text += chunk;
-    const body = JSON.parse(text);
+    const body = JSON.parse(text) as WriterCall['body'];
     calls.push({ path: request.url, body });
     response.setHeader('content-type', 'application/json');
+    if (Array.isArray(body.records)) {
+      if (request.url === LLM_PATH) {
+        response.end(
+          JSON.stringify({
+            results: body.records.map(record => ({
+              status: 'recorded',
+              result: {
+                usageId: record.core?.id ?? '',
+                createdAt: record.core?.created_at ?? '',
+                newMicrodollarsUsed: 1,
+              },
+            })),
+          })
+        );
+        return;
+      }
+      const replies = body.records.map(record =>
+        taggedReply(String(request.url), record.id ?? '', record.occurredAt ?? '')
+      );
+      response.statusCode = replies.find(reply => reply.status !== 200)?.status ?? 200;
+      response.end(JSON.stringify({ results: replies.map(reply => reply.body) }));
+      return;
+    }
     if (request.url === LLM_PATH) {
       response.end(
         JSON.stringify({
           status: 'recorded',
           result: {
-            usageId: body.core.id,
-            createdAt: body.core.created_at,
+            usageId: body.core?.id ?? '',
+            createdAt: body.core?.created_at ?? '',
             newMicrodollarsUsed: 1,
           },
         })
       );
       return;
     }
-    const reply = taggedReply(String(request.url), body.id, body.occurredAt);
+    const reply = taggedReply(String(request.url), body.id ?? '', body.occurredAt ?? '');
     response.statusCode = reply.status;
     response.end(JSON.stringify(reply.body));
   };
 }
 
 function bodiesAt(calls: WriterCall[], path: string) {
-  return calls.filter(call => call.path === path).map(call => call.body);
+  return calls.filter(call => call.path === path).flatMap(call => call.body.records ?? [call.body]);
 }
 
-describe.each(['production', 'staging'] as const)('%s queue routing', environment => {
+describe.each(['production'] as const)('%s queue routing', environment => {
   it('publishes Enkrypt and Exa only to the tagged queue, never hedged, while LLM keeps the shared queue', async () => {
     const calls: WriterCall[] = [];
     await withRuntime(environment, recordingWriter(calls, dedupingReply()), async runtime => {

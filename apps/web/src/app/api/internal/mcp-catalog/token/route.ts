@@ -9,8 +9,8 @@
  * which ask the gateway for reader-facing release notes. The CLI and the notes
  * script authenticate against the gateway with a user API token for the benchmarking
  * service account, not a maintainer's login. Production accepts only the scoped STS bearer of one
- * of the three trusted CI jobs and never reads the shared secret; outside production,
- * `MCP_CATALOG_TOKEN_RECEIVER_AUTH` keeps selecting the legacy shared secret or a dual arm.
+ * of the three trusted CI jobs and never reads the shared secret. Outside production,
+ * the route accepts either credential.
  *
  * The minted token is a full user API token (includes `apiTokenPepper`) so the
  * gateway accepts it as a real user token. It expires in 1 hour — one catalog
@@ -33,26 +33,21 @@
 
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { and, eq } from 'drizzle-orm';
 import { resolveBenchmarkIdentity } from '@kilocode/auto-routing-contracts';
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import { getBenchmarkConfig } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   internalBotAccountIssue,
   isInternalBotOrganizationRole,
   type InternalBotAccountIssue,
 } from '@/lib/bot-users/eligibility';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import {
+  authorizeInternalServiceRequest,
+  authorizeLegacyBearerSecret,
+} from '@/lib/internal-api-auth';
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
 
@@ -61,6 +56,8 @@ const CATALOG_ACCOUNT_ISSUE_MESSAGES: Record<InternalBotAccountIssue, string> = 
   'not-a-bot': 'the account is not a bot user',
   blocked: 'the account is blocked',
   'missing-api-token-pepper': 'the account has no API token pepper',
+  staff: 'the account is a staff user',
+  'wrong-email': 'the account email is not the canonical internal bot email',
 };
 
 /**
@@ -99,29 +96,17 @@ async function resolveCatalogServiceAccount(): Promise<
   }
 }
 
-async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
-  const secret = extractBearerToken(req.headers.get('authorization'));
-  const catalogSecret = secret
-    ? await readServerSecret('MCP_CATALOG_TOKEN_SECRET').catch(() => '')
-    : '';
-  if (!catalogSecret || !secret || !timingSafeEqual(secret, catalogSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  observeInternalAuth(
-    'web',
-    'mcp_catalog_token',
-    'legacy_shared_secret',
-    callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
-}
-
 export async function POST(req: NextRequest) {
   const auth = await authorizeInternalServiceRequest(
     req,
     'mcp_catalog_token',
     'mcp_catalog_token',
-    () => authorizeLegacy(req)
+    () =>
+      authorizeLegacyBearerSecret(req, {
+        secretName: 'MCP_CATALOG_TOKEN_SECRET',
+        route: 'mcp_catalog_token',
+        unauthorizedBody: { error: 'Unauthorized' },
+      })
   );
   if (auth instanceof Response) return auth;
 

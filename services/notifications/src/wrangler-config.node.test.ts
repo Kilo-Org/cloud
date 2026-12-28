@@ -1,4 +1,8 @@
 import { fileURLToPath } from 'node:url';
+import {
+  INTERNAL_AUTH_ANALYTICS_BINDING,
+  INTERNAL_AUTH_ANALYTICS_DATASET,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 
@@ -6,9 +10,7 @@ import { unstable_readConfig } from 'wrangler';
 // than the raw file, so a key the environment silently inherits is caught too.
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
-const PRODUCTION_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
-const STAGING_HYPERDRIVE = 'c9c9b6b68684471ba0fcc69fff3673cf';
 
 // One channel class under one binding; v3 deletes the KV class it replaced.
 const CHANNEL_DO = {
@@ -24,7 +26,7 @@ const COMPATIBILITY = {
   date: '2026-06-03',
   // `unhandled_rejection_after_microtask_checkpoint` is the default from
   // 2026-03-03 on, and workerd refuses the listing there.
-  flags: ['nodejs_compat'],
+  flags: ['nodejs_compat', 'webcrypto_modern_algorithms'],
 };
 
 type Effective = ReturnType<typeof unstable_readConfig>;
@@ -40,6 +42,7 @@ const BINDING_KINDS = [
   'd1_databases',
   'dispatch_namespaces',
   'durable_objects',
+  'federated_credentials',
   'hyperdrive',
   'images',
   'k2',
@@ -84,7 +87,7 @@ describe('notifications wrangler.jsonc', () => {
 
     expect(production.name).toBe('notifications');
     expect(production.targetEnvironment).toBeUndefined();
-    expect(production.definedEnvironments).toEqual(['staging']);
+    expect(production.definedEnvironments).toEqual([]);
     expect(production.compatibility_date).toBe(COMPATIBILITY.date);
     expect(production.compatibility_flags).toEqual(COMPATIBILITY.flags);
     expect(production.routes).toEqual([
@@ -96,12 +99,11 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.observability).toEqual({ enabled: true, traces: { enabled: false } });
     expect(production.vars).not.toHaveProperty('SECRETS_SOURCE');
-    expect(production.vars).not.toHaveProperty('GLANCEABLE_SNAPSHOT_SENDER_AUTH');
+    // Stage 3a removed the rollout flag; the routed binding alone selects SQLite.
+    expect(production.vars).not.toHaveProperty('NOTIFICATION_CHANNEL_BACKEND');
     expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
       APNS_TOPIC: 'com.kilocode.kiloapp',
@@ -117,7 +119,7 @@ describe('notifications wrangler.jsonc', () => {
     ]);
     // The item-9 counter dataset: exactly one, shared with usage-ingest, read back by o11y.
     expect(production.analytics_engine_datasets).toEqual([
-      { binding: 'INTERNAL_AUTH_COUNTER', dataset: 'kilo_internal_auth' },
+      { binding: INTERNAL_AUTH_ANALYTICS_BINDING, dataset: INTERNAL_AUTH_ANALYTICS_DATASET },
     ]);
     expect(production.hyperdrive).toEqual([
       {
@@ -157,38 +159,8 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.secrets_store_secrets).toEqual([]);
   });
 
-  it('closes staging: its own objects only, push off, no signer, route or schedule', () => {
-    const staging = unstable_readConfig({ config, env: 'staging' });
-
-    expect(staging.name).toBe('notifications-staging');
-    expect(staging.targetEnvironment).toBe('staging');
-    expect(staging.compatibility_date).toBe(COMPATIBILITY.date);
-    expect(staging.compatibility_flags).toEqual(COMPATIBILITY.flags);
-    expect(staging.vars).toEqual({
-      WORKER_ENV: 'staging',
-      NOTIFICATIONS_PUSH_ENABLED: 'false',
-    });
-    // The current `workers.dev` and preview URL settings, pinned so a deploy
-    // neither re-enables nor adds ingress; no route and no custom domain.
-    expect(staging.workers_dev).toBe(true);
-    expect(staging.preview_urls).toBe(true);
-    expect(staging.routes ?? []).toEqual([]);
-    expect(staging.route).toBeUndefined();
-    expect(staging.triggers).toEqual({ crons: [] });
-    expect(staging.observability).toEqual({ enabled: true, traces: { enabled: false } });
-    expect(staging.logpush).toBe(true);
-
-    expect(boundKinds(staging)).toEqual(['durable_objects', 'hyperdrive']);
-    expect(staging.analytics_engine_datasets).toEqual([]);
-    expect(staging.hyperdrive).toEqual([{ binding: 'HYPERDRIVE', id: STAGING_HYPERDRIVE }]);
-    expect(staging.durable_objects).toEqual(CHANNEL_DO);
-    expect(staging.migrations).toEqual(MIGRATIONS);
-    expect(JSON.stringify(staging)).not.toContain(PRODUCTION_HYPERDRIVE);
-    expect(JSON.stringify(staging)).not.toContain(PRODUCTION_STORE);
-    expect(JSON.stringify(staging)).not.toContain('kiloapps.io');
-  });
-
   it('refuses an undeclared environment instead of rendering production', () => {
     expect(() => unstable_readConfig({ config, env: 'preview' })).toThrow();
+    expect(() => unstable_readConfig({ config, env: 'staging' })).toThrow();
   });
 });

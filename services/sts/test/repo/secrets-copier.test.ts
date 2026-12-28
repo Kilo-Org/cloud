@@ -13,8 +13,8 @@ import {
 } from '../../../auto-routing/src/secrets';
 import { stsBinding as routingSts } from '../../../auto-routing/src/test-support/sts-bundle';
 import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secrets';
-import { readKiloclawBillingSecret } from '../../../kiloclaw-billing/src/secrets';
-import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
+import { readScimSyncSecret, stsBrokerProof } from '../../../scim-sync/src/secrets';
+import { SCIM_SYNC_WORKLOAD } from '../../../scim-sync/src/util/constants';
 import { readSessionSyncSecret } from '../../../session-sync/src/secrets';
 import {
   BINDINGS as exportBindings,
@@ -22,7 +22,12 @@ import {
 } from '../../../user-data-export/src/secrets';
 import { testSts as exportSts } from '../../../user-data-export/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
+import {
+  repoRoot,
+  SHARED_SECRET_NAMES,
+  shippedPolicyDocuments,
+  shippedPolicySources,
+} from './repo';
 import { parseWorkerConfig } from './worker-configs';
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
@@ -63,6 +68,7 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'session-sync|SESSION_SYNC_SECRET': '/workloads/session-sync/SESSION_SYNC_SECRET',
   'session-sync|CLIENT_GEO_HASH_KEY': '/workloads/session-sync/CLIENT_GEO_HASH_KEY',
   'user-data-export|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
+  'user-data-export|USER_DATA_EXPORT_DISPATCH_SECRET': '/shared/USER_DATA_EXPORT_DISPATCH_SECRET',
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
   'user-data-export|CLIENT_GEO_HASH_KEY': '/workloads/user-data-export/CLIENT_GEO_HASH_KEY',
@@ -73,11 +79,11 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
+  'auto-routing|AI_GATEWAY_PROVIDER_API_KEY': '/shared/AI_GATEWAY_PROVIDER_API_KEY',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
   'cloudflare-scim-sync|WORKOS_API_KEY': '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
-  'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
 };
 
 /**
@@ -130,7 +136,7 @@ async function proveWorker<N extends string>(worker: {
     if (binding === undefined) throw new Error(`no binding serves ${worker.workload}: ${name}`);
 
     const entry = storeEntries.find(candidate => candidate.binding === binding);
-    // Manifest ↔ store name: a production block binds the live item, never a dev or staging copy.
+    // Manifest ↔ store name: a production block binds the live item, never a dev copy.
     // The item's name is the binding's own name or its `_PROD` alias; the table records it verbatim.
     if (entry !== undefined) {
       expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
@@ -168,7 +174,11 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'],
-        read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
+        read: (env, name) =>
+          readSessionSyncSecret(
+            { ...env, ENVIRONMENT: 'development', SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true' },
+            name
+          ),
       })),
       ...(await proveWorker({
         workload: 'user-data-export',
@@ -177,6 +187,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         // secret; the reader keeps the name for its non-production arm.
         names: [
           'NEXTAUTH_SECRET',
+          'USER_DATA_EXPORT_DISPATCH_SECRET',
           'R2_ACCESS_KEY_ID',
           'R2_SECRET_ACCESS_KEY',
           'CLIENT_GEO_HASH_KEY',
@@ -184,7 +195,13 @@ describe('the secrets copier table for the Workers that read STS', () => {
         read: async (env, name) => {
           const value = env[exportBindings[name]];
           if (value === undefined) throw new Error('No matching manifest binding');
-          return readUserDataExportSecret({ STS: exportSts({ [name]: value }) }, name);
+          return readUserDataExportSecret(
+            {
+              STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+              STS: exportSts({ [name]: value }),
+            },
+            name
+          );
         },
       })),
       ...(await proveWorker({
@@ -210,13 +227,20 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'O11Y_CF_AE_API_TOKEN',
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
+          'AI_GATEWAY_PROVIDER_API_KEY',
         ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
         read: async (env, name) => {
           const value = env[routingBindings[name]];
           if (value === undefined) throw new Error('no matching manifest binding');
-          return readAutoRoutingSecret({ STS: routingSts({ [name]: value }) }, name);
+          return readAutoRoutingSecret(
+            {
+              STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+              STS: routingSts({ [name]: value }),
+            },
+            name
+          );
         },
       })),
       ...(await proveWorker({
@@ -228,24 +252,20 @@ describe('the secrets copier table for the Workers that read STS', () => {
         read: async (env, name) => {
           const value = env[benchmarkBindings[name]];
           if (value === undefined) throw new Error('no matching manifest binding');
-          return readAutoRoutingBenchmarkSecret({ STS: benchmarkSts({ [name]: value }) }, name);
+          return readAutoRoutingBenchmarkSecret(
+            {
+              STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+              STS: benchmarkSts({ [name]: value }),
+            },
+            name
+          );
         },
       })),
       ...(await proveWorker({
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
         names: ['WORKOS_API_KEY'],
-        read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
-      })),
-      ...(await proveWorker({
-        workload: 'kiloclaw-billing',
-        configPath: 'services/kiloclaw-billing/wrangler.jsonc',
-        names: ['INTERNAL_API_SECRET'],
-        read: async (env, name) => {
-          const value = env[name];
-          if (value === undefined) throw new Error('no matching manifest binding');
-          return readKiloclawBillingSecret({ STS: routingSts({ [name]: value }) }, name);
-        },
+        read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
     ];
 
@@ -255,7 +275,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 1 + 1 + 4 + 2 + 1 + 1);
+    expect(rows).toHaveLength(3 + 5 + 1 + 1 + 5 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -265,5 +285,17 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(
       Object.fromEntries(rows.map(row => [`${row.workload}|${row.policyEntry}`, row.stsLookup]))
     ).toEqual(PUBLISHED_PATHS);
+  });
+
+  it('binds the SCIM sync Worker, broker proof, and STS policy to one workload identity', () => {
+    const { config } = readWorkerConfig('services/scim-sync/wrangler.jsonc');
+    const stsBinding = config.services?.find(service => service.binding === 'STS');
+    expect(config.name).toBe(SCIM_SYNC_WORKLOAD);
+    expect(stsBinding?.props?.caller).toBe(SCIM_SYNC_WORKLOAD);
+    expect(
+      stsBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' }).caller
+    ).toBe(SCIM_SYNC_WORKLOAD);
+    expect(shippedPolicySources()).toHaveProperty([`${SCIM_SYNC_WORKLOAD}.yaml`]);
+    expect(shippedPolicies().get(SCIM_SYNC_WORKLOAD)?.workload).toBe(SCIM_SYNC_WORKLOAD);
   });
 });

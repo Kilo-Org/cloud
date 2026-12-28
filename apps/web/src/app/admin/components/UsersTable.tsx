@@ -9,11 +9,31 @@ import { Table } from '@/components/ui/table';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { UserTableHeader } from './UserTableHeader';
 import { UserTableBody } from './UserTableBody';
-import { UserTablePagination } from './UserTablePagination';
+import { AdminTablePagination } from './AdminTablePagination';
 import { UserFilters } from './UserFilters';
-import type { UsersApiResponse, SortConfig, SortableField } from '@/types/admin';
-import { ascendingFirstFields } from '@/types/admin';
-import type { PageSize } from '@kilocode/web-shared/types/pagination';
+import type {
+  UsersApiResponse,
+  SortConfig,
+  SortableField,
+  HasValidationFilter,
+  BlockedStatusFilter,
+  OrgMembershipFilter,
+  PaymentStatusFilter,
+  AutoTopUpFilter,
+} from '@/types/admin';
+import {
+  ascendingFirstFields,
+  parseAutoTopUpFilter,
+  parseBlockedStatusFilter,
+  parseHasValidationFilter,
+  parseOrgMembershipFilter,
+  parsePaymentStatusFilter,
+} from '@/types/admin';
+import {
+  parsePageNumber,
+  parsePageSize,
+  type PageSize,
+} from '@kilocode/web-shared/types/pagination';
 
 function toSortedSearchParams(obj: Record<string, unknown>): URLSearchParams {
   const params = new URLSearchParams();
@@ -31,18 +51,18 @@ export function UsersTable() {
 
   const queryStringState = useMemo(
     () => ({
-      page: parseInt(searchParams.get('page') || '1').toString(),
-      limit: parseInt(searchParams.get('limit') || '25') as PageSize,
+      page: parsePageNumber(searchParams.get('page')).toString(),
+      limit: parsePageSize(searchParams.get('limit')),
       sortBy: (searchParams.get('sortBy') || 'created_at') as SortableField,
       sortOrder: (searchParams.get('sortOrder') || 'desc') as 'asc' | 'desc',
       search: searchParams.get('search') || '',
       notesSearch: searchParams.get('notesSearch') || '',
-      hasValidationStytch: searchParams.get('hasValidationStytch') || 'all',
-      hasValidationNovelCard: searchParams.get('hasValidationNovelCard') || 'all',
-      blockedStatus: searchParams.get('blockedStatus') || 'all',
-      orgMembership: searchParams.get('orgMembership') || 'all',
-      paymentStatus: searchParams.get('paymentStatus') || 'all',
-      autoTopUp: searchParams.get('autoTopUp') || 'all',
+      hasValidationStytch: parseHasValidationFilter(searchParams.get('hasValidationStytch')),
+      hasValidationNovelCard: parseHasValidationFilter(searchParams.get('hasValidationNovelCard')),
+      blockedStatus: parseBlockedStatusFilter(searchParams.get('blockedStatus')),
+      orgMembership: parseOrgMembershipFilter(searchParams.get('orgMembership')),
+      paymentStatus: parsePaymentStatusFilter(searchParams.get('paymentStatus')),
+      autoTopUp: parseAutoTopUpFilter(searchParams.get('autoTopUp')),
     }),
     [searchParams]
   );
@@ -97,34 +117,34 @@ export function UsersTable() {
   );
 
   const handleHasValidationStytchChange = useCallback(
-    (hasValidationStytch: string) =>
+    (hasValidationStytch: HasValidationFilter) =>
       pushWith({ hasValidationStytch: hasValidationStytch, page: '' }),
     [pushWith]
   );
 
   const handleHasValidationNovelCardChange = useCallback(
-    (hasValidationNovelCard: string) =>
+    (hasValidationNovelCard: HasValidationFilter) =>
       pushWith({ hasValidationNovelCard: hasValidationNovelCard, page: '' }),
     [pushWith]
   );
 
   const handleBlockedStatusChange = useCallback(
-    (blockedStatus: string) => pushWith({ blockedStatus: blockedStatus, page: '' }),
+    (blockedStatus: BlockedStatusFilter) => pushWith({ blockedStatus: blockedStatus, page: '' }),
     [pushWith]
   );
 
   const handleOrgMembershipChange = useCallback(
-    (orgMembership: string) => pushWith({ orgMembership: orgMembership, page: '' }),
+    (orgMembership: OrgMembershipFilter) => pushWith({ orgMembership: orgMembership, page: '' }),
     [pushWith]
   );
 
   const handlePaymentStatusChange = useCallback(
-    (paymentStatus: string) => pushWith({ paymentStatus: paymentStatus, page: '' }),
+    (paymentStatus: PaymentStatusFilter) => pushWith({ paymentStatus: paymentStatus, page: '' }),
     [pushWith]
   );
 
   const handleAutoTopUpChange = useCallback(
-    (autoTopUp: string) => pushWith({ autoTopUp: autoTopUp, page: '' }),
+    (autoTopUp: AutoTopUpFilter) => pushWith({ autoTopUp: autoTopUp, page: '' }),
     [pushWith]
   );
 
@@ -206,7 +226,7 @@ export function UsersTable() {
         </Table>
       </div>
 
-      <UserTablePagination
+      <AdminTablePagination
         pagination={
           data?.pagination || {
             page: 1,

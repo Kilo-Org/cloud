@@ -11,24 +11,24 @@ import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { EntryTicketRefusal, mintUtsEntryTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import * as z from 'zod';
+import { trpcErrorResponse } from '@/lib/trpc/error-response';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
+import { browserSsoFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  streamTicketRequestSchema,
+} from '@kilocode/cloud-agent-sdk';
 
-const streamTicketSchema = z.object({
-  cloudAgentSessionId: z.string().min(1),
+const streamTicketSchema = streamTicketRequestSchema.extend({
   // A UUID is case-insensitive; the canonical lowercase spelling is the one the database stores.
-  organizationId: z
-    .string()
-    .transform(value => value.toLowerCase())
-    .pipe(z.uuid())
-    .optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 function handleTRPCError(error: unknown): NextResponse {
-  if (error instanceof TRPCError) {
-    const statusCode = error.code === 'UNAUTHORIZED' ? 401 : error.code === 'FORBIDDEN' ? 403 : 500;
-    return NextResponse.json({ error: error.message }, { status: statusCode });
-  }
+  const response = trpcErrorResponse(error);
+  if (response) return response;
 
   captureException(error, {
     tags: { source: 'cloud-agent-next-stream-ticket' },
@@ -62,7 +62,7 @@ async function postStreamTicketHandler(request: Request) {
   try {
     // A personal grant may act for the session's organization: its ownership check also reads
     // current membership. A signed organization is the only organization context the gate can
-    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
+    // verify, and any verified bound credential must match the ticket's target.
     const signedOrganizationId = await utsSignedOrganizationId(
       request.headers.get('authorization')
     );
@@ -74,7 +74,7 @@ async function postStreamTicketHandler(request: Request) {
         ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
       },
     });
-    const { user, authFailedResponse, userBearerFamily } = auth;
+    const { user, authFailedResponse, signedOrganizationId: verifiedOrganizationId } = auth;
 
     if (authFailedResponse) {
       return authFailedResponse;
@@ -102,11 +102,7 @@ async function postStreamTicketHandler(request: Request) {
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;
-    if (
-      userBearerFamily === 'uts' &&
-      signedOrganizationId !== undefined &&
-      signedOrganizationId !== organizationId
-    ) {
+    if (verifiedOrganizationId !== undefined && verifiedOrganizationId !== organizationId) {
       return NextResponse.json(
         { error: 'Organization does not match the ticket target' },
         { status: 403 }
@@ -126,6 +122,42 @@ async function postStreamTicketHandler(request: Request) {
         },
         { status: 403 }
       );
+    }
+
+    // Ownership and current membership come first, so a caller outside the organization learns
+    // only that the session is not theirs and never reads the organization's SSO policy. Only a
+    // caller the organization already admitted answers to its live SSO policy before either a
+    // UTS entry ticket or a legacy stream ticket is minted. A policy read that fails is
+    // retryable, never open.
+    if (organizationId !== undefined) {
+      try {
+        // Non-UTS credentials carry browser SSO provenance as top-level auth fields; translate
+        // them into the browserSso context so the organization's live policy sees it (or sees an
+        // unproven session when neither provenance is present). UTS bearer credentials keep their
+        // own utsInteractiveSso context and grant-based admission.
+        await assertOrganizationSso(
+          auth.userBearerFamily === 'uts'
+            ? auth
+            : {
+                ...auth,
+                browserSso: browserSsoFromProvenance(auth),
+              },
+          organizationId
+        );
+      } catch (error) {
+        if (!(error instanceof TRPCError)) throw error;
+        const forbidden = error.code === 'FORBIDDEN';
+        return NextResponse.json(
+          // A 403 here is the organization's SSO policy, not a missing
+          // session: name it distinctly so clients never treat a
+          // still-waiting ask as answered or gone.
+          forbidden ? { error: 'sso_required', message: error.message } : { error: error.message },
+          {
+            status: forbidden ? 403 : 503,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        );
+      }
     }
 
     try {
@@ -151,6 +183,14 @@ async function postStreamTicketHandler(request: Request) {
             kiloSessionId: sessionOwnership.kiloSessionId,
             cloudAgentSessionId,
             ...(organizationId === undefined ? {} : { organizationId }),
+            ...(auth.utsGrant === undefined
+              ? {}
+              : {
+                  utsGrantId: auth.utsGrant.sid,
+                  utsGrantIssuedAt: auth.utsGrant.issuedAt,
+                  utsGrantExpiresAt: auth.utsGrant.expiresAt,
+                  utsGrantKid: auth.utsGrant.kid,
+                }),
           })
         );
       }
@@ -172,7 +212,4 @@ async function postStreamTicketHandler(request: Request) {
   }
 }
 
-export const POST = withRestTiming(
-  '/api/cloud-agent-next/sessions/stream-ticket',
-  postStreamTicketHandler
-);
+export const POST = withRestTiming(CLOUD_AGENT_STREAM_TICKET_PATH, postStreamTicketHandler);

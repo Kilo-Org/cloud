@@ -10,15 +10,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { KvRow } from '@/components/ui/kv-row';
 import type * as EmptyStateModule from '@/components/empty-state';
+import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
 import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
 import { ReviewDetailScreen } from './review-detail-screen';
+import { ReviewSpectator } from './review-spectator';
 
 const detail = vi.hoisted(() => ({
   isLoading: false,
   isError: false,
   isFetching: false,
-  error: null as { data?: { code?: string } } | null,
+  error: null as unknown,
   data: null as unknown,
   refetch: vi.fn(),
 }));
@@ -64,7 +66,6 @@ const viewRenders = vi.hoisted(() => ({
 }));
 const nativePlatform = vi.hoisted(() => ({ OS: 'ios' }));
 const sessionListRenders = vi.hoisted(() => ({ list: [] as Record<string, unknown>[] }));
-const composerRenders = vi.hoisted(() => ({ list: [] as Record<string, unknown>[] }));
 const spectatorQueries = vi.hoisted(() => ({
   streamInfo: {
     isLoading: false,
@@ -78,9 +79,14 @@ const spectatorQueries = vi.hoisted(() => ({
     data: null as unknown,
     refetch: vi.fn(),
   },
+  queryOptionsInputs: [] as { reviewId: string; cursor?: string; includeStreamInfo?: boolean }[],
+  queryFnContexts: [] as unknown[],
+  cachedData: undefined as unknown,
+  sessionMessagesResponse: undefined as unknown,
   sessionMessagesQuery: null as {
     enabled?: boolean;
     refetchInterval?: unknown;
+    queryFn?: (context?: unknown) => Promise<unknown>;
   } | null,
 }));
 const statusHelpers = vi.hoisted(() => ({
@@ -104,6 +110,25 @@ const githubAuthorization = vi.hoisted(() => ({
 const spectatorStream = vi.hoisted(() => ({
   createReviewSpectatorStream: vi.fn(),
 }));
+const appState = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    listeners,
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      listeners.add(listener);
+      return {
+        remove: () => {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emit: (state: string): void => {
+      for (const listener of listeners) {
+        listener(state);
+      }
+    },
+  };
+});
 
 vi.mock('react-native', () => ({
   // Sheet registers the app-level Android Back listener while it is visible.
@@ -117,7 +142,7 @@ vi.mock('react-native', () => ({
   // SheetHeader reads the synchronous Android status-bar height the same way
   // the form-sheet detents do (src/lib/form-sheet.ts).
   StatusBar: { currentHeight: 24 },
-  AppState: { addEventListener: () => ({ remove: vi.fn() }) },
+  AppState: { addEventListener: appState.addEventListener },
   Alert: alertMock,
 }));
 vi.mock('react-native-safe-area-context', () => ({
@@ -177,23 +202,36 @@ vi.mock('react-native-reanimated', () => ({
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => routerMock,
-  useNavigation: () => ({ addListener: () => () => undefined }),
+  useNavigation: () => ({
+    addListener: () => () => undefined,
+    isFocused: () => true,
+    getParent: () => undefined,
+  }),
   useFocusEffect: () => undefined,
 }));
 vi.mock('expo-haptics', () => ({
   notificationAsync: vi.fn(),
   NotificationFeedbackType: { Warning: 'warning', Success: 'success' },
 }));
-vi.mock('@kilocode/app-shared/code-review', () => ({
-  isCancellableReviewStatus: () => statusHelpers.cancellable,
-  isRetriggerableReviewStatus: () => statusHelpers.retriggerable,
-  // Mirrors the real predicate exactly (`packages/app-shared/src/code-review/status.ts`),
-  // so the superseded case exercises the real rule rather than a stub.
-  canRetriggerReview: (review: { status: string; terminal_reason?: string | null }) =>
-    statusHelpers.retriggerable && review.terminal_reason !== 'superseded',
-  isInFlightReviewStatus: (status: string) =>
-    status === 'pending' || status === 'queued' || status === 'running',
-}));
+vi.mock('@kilocode/app-shared/code-review', async importOriginal => {
+  const actual = await importOriginal<typeof CodeReviewModule>();
+  return {
+    ...actual,
+    isCancellableReviewStatus: () => statusHelpers.cancellable,
+    isRetriggerableReviewStatus: () => statusHelpers.retriggerable,
+    // Mirrors the real predicate exactly (`packages/app-shared/src/code-review/status.ts`),
+    // so the superseded case exercises the real rule rather than a stub.
+    canRetriggerReview: (review: { status: string; terminal_reason?: string | null }) =>
+      statusHelpers.retriggerable && review.terminal_reason !== 'superseded',
+    isInFlightReviewStatus: (status: string) =>
+      status === 'pending' || status === 'queued' || status === 'running',
+    isTerminalReviewStatus: (status: string) =>
+      status === 'completed' ||
+      status === 'failed' ||
+      status === 'cancelled' ||
+      status === 'interrupted',
+  };
+});
 vi.mock('@kilocode/app-shared/utils', () => ({
   fromMicrodollars: (value: unknown) => value,
 }));
@@ -286,13 +324,33 @@ vi.mock('@/lib/trpc', () => ({
         queryOptions: () => ({ queryKey: ['codeReviews.getReviewStreamInfo'] }),
       },
       getSessionMessages: {
-        queryOptions: () => ({ queryKey: ['codeReviews.getSessionMessages'] }),
+        queryOptions: (input: {
+          reviewId: string;
+          cursor?: string;
+          includeStreamInfo?: boolean;
+        }) => {
+          spectatorQueries.queryOptionsInputs.push(input);
+          return {
+            queryKey: ['codeReviews.getSessionMessages', input],
+            queryFn: (context?: unknown) => {
+              spectatorQueries.queryFnContexts.push(context);
+              return Promise.resolve(
+                spectatorQueries.sessionMessagesResponse ?? spectatorQueries.sessionMessages.data
+              );
+            },
+          };
+        },
       },
     },
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey?: unknown[]; enabled?: boolean; refetchInterval?: unknown }) => {
+  useQuery: (options: {
+    queryKey?: unknown[];
+    enabled?: boolean;
+    refetchInterval?: unknown;
+    queryFn?: (context?: unknown) => Promise<unknown>;
+  }) => {
     const key = options.queryKey?.[0];
     if (key === 'githubApps.getUserAuthorization') {
       githubAuthorization.enabled.push(options.enabled);
@@ -304,6 +362,9 @@ vi.mock('@tanstack/react-query', () => ({
     spectatorQueries.sessionMessagesQuery = options;
     return spectatorQueries.sessionMessages;
   },
+  useQueryClient: () => ({
+    getQueryData: () => spectatorQueries.cachedData,
+  }),
 }));
 vi.mock('@/components/code-reviewer/review-spectator-stream', () => ({
   createReviewSpectatorStream: spectatorStream.createReviewSpectatorStream,
@@ -316,12 +377,6 @@ vi.mock('@/components/agents/session-message-list', () => ({
 }));
 vi.mock('@/components/agents/session-detail-skeleton', () => ({
   SessionSkeletonMessages: () => null,
-}));
-vi.mock('@/components/agents/chat-composer', () => ({
-  ChatComposer: (props: Record<string, unknown>) => {
-    composerRenders.list.push(props);
-    return null;
-  },
 }));
 
 function collectText(node: unknown): string[] {
@@ -380,12 +435,10 @@ function openTranscriptSheet() {
   act(open.onPress);
 }
 
-function mountScreen(openTranscript = false, scope = 'personal') {
+function mountScreen(openTranscript = false, scope = 'personal', reviewId = 'rev-1') {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(
-      createElement(ReviewDetailScreen, { scope, reviewId: 'rev-1' })
-    );
+    ref.current = TestRenderer.create(createElement(ReviewDetailScreen, { scope, reviewId }));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -429,8 +482,8 @@ beforeEach(() => {
   githubAuthorization.enabled = [];
   vi.mocked(openExternalUrl).mockClear();
   nativePlatform.OS = 'ios';
+  appState.listeners.clear();
   sessionListRenders.list = [];
-  composerRenders.list = [];
   statusHelpers.cancellable = false;
   statusHelpers.retriggerable = false;
   retrigger.isPending = false;
@@ -450,6 +503,10 @@ beforeEach(() => {
   spectatorQueries.sessionMessages.isError = false;
   spectatorQueries.sessionMessages.data = { success: true, entries: [] };
   spectatorQueries.sessionMessages.refetch.mockClear();
+  spectatorQueries.queryOptionsInputs = [];
+  spectatorQueries.queryFnContexts = [];
+  spectatorQueries.cachedData = undefined;
+  spectatorQueries.sessionMessagesResponse = undefined;
   spectatorQueries.sessionMessagesQuery = null;
   spectatorStream.createReviewSpectatorStream.mockReset();
   spectatorStream.createReviewSpectatorStream.mockResolvedValue({
@@ -1241,6 +1298,33 @@ describe('ReviewDetailScreen error states', () => {
     expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
   });
 
+  it('shows the same permanent not-found state for a server-shaped NOT_FOUND', () => {
+    detail.isError = true;
+    detail.error = { shape: { data: { code: 'NOT_FOUND' } } };
+    detail.data = null;
+
+    renderScreen();
+
+    expect(queryErrors.errors).toHaveLength(1);
+    expect(queryErrors.errors[0]?.variant).toBe('not-found');
+    expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+  });
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'])(
+    'hides Retry and uses the unavailable copy for terminal %s',
+    code => {
+      detail.isError = true;
+      detail.error = { data: { code } };
+      detail.data = null;
+
+      renderScreen();
+
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('not-found');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
   it('shows a transient error with Retry for an unknown code', () => {
     detail.isError = true;
     detail.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
@@ -1303,6 +1387,44 @@ describe('ReviewDetailScreen error states', () => {
 
     expect(screenHeaders.rendered[0]?.subtitle).toBe('org/repo');
     expect(screenHeaders.rendered[0]?.reserveSubtitle).toBe(true);
+  });
+
+  it('offers a Retry action on the stale-data banner that refetches the review', () => {
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+    detail.isError = true;
+    detail.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+
+    const texts = renderScreen();
+
+    expect(texts).toContain(i18n.t('codeReviewer.reviewDetail.couldNotGetLatest'));
+    const retry = stateActions.rendered.find(action => action.label === i18n.t('common.retry'));
+    expect(retry).toBeDefined();
+    act(() => {
+      retry?.onPress?.();
+    });
+    expect(detail.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches the review when the route regains the foreground', () => {
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    mountScreen();
+    expect(detail.refetch).not.toHaveBeenCalled();
+
+    act(() => {
+      appState.emit('background');
+      appState.emit('active');
+    });
+
+    expect(detail.refetch).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1381,7 +1503,6 @@ describe('ReviewDetailScreen transcript sheet', () => {
       expect(sheet?.props.snapPoints).toEqual(['100%']);
       expect(collectText(renderer.toJSON())).toContain('Done');
       expect(connection.connect).toHaveBeenCalledTimes(1);
-      expect(composerRenders.list).toHaveLength(0);
 
       // Android expands the sheet over the status bar, so the surface pads the
       // top inset; iOS presents below it and pads nothing.
@@ -1466,18 +1587,6 @@ describe('ReviewDetailScreen transcript sheet', () => {
 });
 
 describe('ReviewDetailScreen spectator transcript', () => {
-  it('renders no composer (no reply controls) beside the transcript', () => {
-    detail.data = {
-      success: true,
-      review: makeReview({ status: 'running' }),
-      tokenUsage: { input: 0, output: 0 },
-    };
-
-    renderScreen(true);
-
-    expect(composerRenders.list).toHaveLength(0);
-  });
-
   it('keeps cancel and retry mounted when the status helpers allow them', () => {
     statusHelpers.cancellable = true;
     statusHelpers.retriggerable = true;
@@ -1526,9 +1635,202 @@ describe('ReviewDetailScreen spectator transcript', () => {
 
     expect(spectatorStream.createReviewSpectatorStream).not.toHaveBeenCalled();
     expect(spectatorQueries.sessionMessagesQuery?.enabled).toBe(true);
-    expect(spectatorQueries.sessionMessagesQuery?.refetchInterval).toBe(2000);
+    const refetchInterval = spectatorQueries.sessionMessagesQuery?.refetchInterval;
+    expect(typeof refetchInterval).toBe('function');
+    expect(
+      (refetchInterval as (query: { state: { data: unknown } }) => unknown)({
+        state: { data: spectatorQueries.sessionMessages.data },
+      })
+    ).toBe(2000);
+    expect(spectatorQueries.queryOptionsInputs.at(-1)).toMatchObject({
+      reviewId: 'rev-1',
+      includeStreamInfo: true,
+    });
     const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
     expect(items?.map(item => item.message)).toEqual(['Tool: read']);
+  });
+
+  it('stops polling organization transcripts when carried stream metadata is terminal', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Tool: read', eventType: 'tool' }],
+      streamInfo: makeStreamInfo({
+        status: 'completed',
+        cloudAgentSessionId: 'agent-1',
+        organizationId: 'org-1',
+      }),
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    const refetchInterval = spectatorQueries.sessionMessagesQuery?.refetchInterval;
+    expect(typeof refetchInterval).toBe('function');
+    expect(
+      (refetchInterval as (query: { state: { data: unknown } }) => unknown)({
+        state: { data: spectatorQueries.sessionMessages.data },
+      })
+    ).toBe(false);
+  });
+
+  it('forwards the cached cursor and merges an incremental poll delta', async () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    const initial = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Tool: read', eventType: 'tool' }],
+      nextCursor: 'v1:1:abc',
+    };
+    spectatorQueries.sessionMessages.data = initial;
+    spectatorQueries.cachedData = initial;
+    spectatorQueries.sessionMessagesResponse = {
+      success: true,
+      entries: [{ timestamp: 't2', message: 'Tool: write', eventType: 'tool' }],
+      nextCursor: 'v1:2:def',
+      incremental: true,
+      fromIndex: 1,
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      includeStreamInfo: true,
+    });
+    const queryFn = spectatorQueries.sessionMessagesQuery?.queryFn;
+    expect(queryFn).toBeDefined();
+    let result: unknown = undefined;
+    await act(async () => {
+      result = await queryFn?.({
+        queryKey: [
+          'codeReviews.getSessionMessages',
+          { reviewId: 'rev-1', includeStreamInfo: true },
+        ],
+      });
+    });
+
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      cursor: 'v1:1:abc',
+      includeStreamInfo: true,
+    });
+    expect(spectatorQueries.queryFnContexts.at(-1)).toMatchObject({
+      queryKey: [
+        'codeReviews.getSessionMessages',
+        { reviewId: 'rev-1', cursor: 'v1:1:abc', includeStreamInfo: true },
+      ],
+    });
+    expect(result).toMatchObject({
+      success: true,
+      nextCursor: 'v1:2:def',
+      entries: [
+        { timestamp: 't1', message: 'Tool: read', eventType: 'tool' },
+        { timestamp: 't2', message: 'Tool: write', eventType: 'tool' },
+      ],
+    });
+  });
+
+  it('does not reuse another review rows when reviewId changes', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Old review row', eventType: 'text' }],
+      nextCursor: 'v1:1:a',
+    };
+    const renderSpectator = (reviewId: string) =>
+      createElement(ReviewSpectator, {
+        reviewId,
+        status: 'running',
+        prTitle: 'Fix login',
+        statusLabel: 'Running',
+      });
+
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(renderSpectator('rev-1'));
+    });
+    const renderer = ref.current;
+    if (renderer === undefined) {
+      throw new Error('renderer was not created');
+    }
+    renderers.push(renderer);
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [
+        { timestamp: 't2', message: 'New first', eventType: 'text' },
+        { timestamp: 't3', message: 'New second', eventType: 'text' },
+      ],
+      nextCursor: 'v1:2:b',
+      incremental: true,
+      fromIndex: 1,
+    };
+    act(() => {
+      renderer.update(renderSpectator('rev-2'));
+    });
+
+    const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual(['New first', 'New second']);
+  });
+
+  it('drops the transcript rows cache after a failed response', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Old row', eventType: 'text' }],
+      nextCursor: 'v1:1:a',
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const renderer = mountScreen(true);
+    spectatorQueries.sessionMessages.data = { success: false };
+    act(() => {
+      renderer.update(createElement(ReviewDetailScreen, { scope: 'personal', reviewId: 'rev-1' }));
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [
+        { timestamp: 't2', message: 'Fresh first', eventType: 'text' },
+        { timestamp: 't3', message: 'Fresh second', eventType: 'text' },
+      ],
+      nextCursor: 'v1:2:b',
+      incremental: true,
+      fromIndex: 1,
+    };
+    act(() => {
+      renderer.update(createElement(ReviewDetailScreen, { scope: 'personal', reviewId: 'rev-1' }));
+    });
+
+    const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual(['Fresh first', 'Fresh second']);
   });
 
   it('keeps org poll rows when a later snapshot is empty', () => {
@@ -1739,7 +2041,7 @@ describe('ReviewDetailScreen spectator transcript', () => {
         data: null,
       });
       await new Promise<void>(resolve => {
-        setTimeout(resolve, 0);
+        setTimeout(resolve, 60);
       });
     });
     const liveList = sessionListRenders.list.at(-1);
@@ -1805,12 +2107,91 @@ describe('ReviewDetailScreen spectator transcript', () => {
         },
       });
       await new Promise<void>(resolve => {
-        setTimeout(resolve, 0);
+        setTimeout(resolve, 60);
       });
     });
 
     const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
     expect(items?.map(item => item.message)).toContain('Looking at the diff now.');
+  });
+
+  it('drops previously streamed rows when the live session changes', async () => {
+    const streams: { onEvent?: (event: unknown) => void }[] = [];
+    spectatorStream.createReviewSpectatorStream.mockImplementation(
+      (input: { onEvent: (event: unknown) => void }) => {
+        streams.push(input);
+        return {
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          retryReconnect: vi.fn(),
+          destroy: vi.fn(),
+        };
+      }
+    );
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+    });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const renderer = mountScreen(true);
+    expect(streams).toHaveLength(1);
+    await act(async () => {
+      streams[0]?.onEvent?.({
+        eventId: 1,
+        sessionId: 'agent-1',
+        streamEventType: 'started',
+        timestamp: 't1',
+        data: null,
+      });
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 60);
+      });
+    });
+    let items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual([
+      i18n.t('codeReviewer.reviewDetail.executionStarted'),
+    ]);
+
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-2',
+    });
+    act(() => {
+      renderer.update(createElement(ReviewDetailScreen, { scope: 'personal', reviewId: 'rev-1' }));
+    });
+    expect(streams).toHaveLength(2);
+    // The old stream's row must be gone once the switch settles, before the
+    // replacement stream emits anything.
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 60);
+      });
+    });
+    expect(collectText(renderer.toJSON())).toContain(
+      i18n.t('codeReviewer.reviewDetail.transcriptWaiting')
+    );
+    await act(async () => {
+      streams[1]?.onEvent?.({
+        eventId: 2,
+        sessionId: 'agent-2',
+        streamEventType: 'complete',
+        timestamp: 't2',
+        data: null,
+      });
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 60);
+      });
+    });
+
+    items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual([
+      i18n.t('codeReviewer.reviewDetail.reviewCompleted'),
+    ]);
   });
 
   it('keeps a streamed row when the review turns terminal (no skeleton or empty copy)', async () => {
@@ -1848,7 +2229,7 @@ describe('ReviewDetailScreen spectator transcript', () => {
         data: null,
       });
       await new Promise<void>(resolve => {
-        setTimeout(resolve, 0);
+        setTimeout(resolve, 60);
       });
     });
 

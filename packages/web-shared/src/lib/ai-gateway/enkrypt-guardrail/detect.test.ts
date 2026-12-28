@@ -26,7 +26,7 @@ const config = {
   status: 'ready',
   detectors: {
     injection_attack: { enabled: true, need_explanation: false },
-    pii: { enabled: true, entities: ['secrets'] },
+    pii: { enabled: true, entities: [], groups: ['api_key'] },
     toxicity: { enabled: true },
     keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix'] },
   },
@@ -117,6 +117,7 @@ describe('scanRequest', () => {
 
     const [[url, init]] = fetchCalls(dependencies);
     expect(url).toBe(ENKRYPT_DETECT_URL);
+    expect(init.redirect).toBe('error');
     expect(init.headers).toEqual({
       'content-type': 'application/json',
       apikey: 'test-enkrypt-key',
@@ -128,15 +129,52 @@ describe('scanRequest', () => {
     });
   });
 
-  it('does not send a request with a malformed API key', async () => {
-    const dependencies = deps(async () => detectResponse({ summary: {} }), {
-      apiKey: 'enkrypt-fixture-first\r\nenkrypt-fixture-second',
-    });
+  it.each<[string, Partial<EnkryptGuardrailScan>, EnkryptGuardrailScanResult['verdict'], string]>([
+    ['rejects a blocking', {}, { action: 'unavailable', reason: 'failed' }, 'error_fail_closed'],
+    [
+      'allows a log-only',
+      { config: { ...config, blockingDetectors: [] } },
+      { action: 'allow' },
+      'error_logged',
+    ],
+  ])(
+    '%s scan with a malformed API key before admitting a call',
+    async (_name, overrides, verdict, decision) => {
+      const admitCall = jest.fn(() => true);
+      const capture = jest.fn();
+      const dependencies = deps(async () => detectResponse({ summary: {} }), {
+        apiKey: 'enkrypt-fixture-first\r\nenkrypt-fixture-second',
+        admitCall,
+        requestLog: { guardrail: 'input', capture },
+      });
 
-    await scanRequest(makeScan(), dependencies);
+      const result = await scanRequest(makeScan(overrides), dependencies);
 
-    expect(dependencies.fetch).not.toHaveBeenCalled();
-  });
+      expect(result).toEqual({ report: expect.any(Object), verdict, usageRecords: [] });
+      expect(result.report).toMatchObject({
+        decision,
+        error: 'invalid_api_key',
+        // The verdict cache never stores a result without attempts.
+        attempts: 0,
+        credits_cost: null,
+        scanned_characters: 0,
+      });
+      expect(admitCall).not.toHaveBeenCalled();
+      expect(dependencies.fetch).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+      expect(mockedWarnExceptInTest).toHaveBeenCalledTimes(1);
+      expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+        '[enkrypt-guardrail] decision',
+        expect.objectContaining({ decision, error: 'invalid_api_key' })
+      );
+      const exposed = JSON.stringify([
+        result,
+        mockedWarnExceptInTest.mock.calls,
+        jest.mocked(console.debug).mock.calls,
+      ]);
+      expect(exposed).not.toContain('enkrypt-fixture');
+    }
+  );
 
   it.each([
     ['an implausibly large', '1e40', MAX_ENKRYPT_CREDITS_PER_CALL],
@@ -331,17 +369,31 @@ describe('scanRequest', () => {
     });
   });
 
-  it("words a block of the model's response for the response", async () => {
+  it('blocks personal data with a specific reason, never showing the redacted text', async () => {
     const result = await scanRequest(
-      makeScan({ coverage: { ...makeScan().coverage, part: 'response' } }),
-      deps(async () => detectResponse({ summary: { toxicity: ['insult'] }, result_message: null }))
+      makeScan({ config: { ...config, blockingDetectors: ['pii'] } }),
+      deps(async () =>
+        detectResponse({
+          summary: { injection_attack: 0, pii: 1 },
+          details: {
+            pii: {
+              entities: { generic_api_key: { '<GENERIC_API_KEY_0>': 'sk-live-1234' } },
+              text: 'my key is <GENERIC_API_KEY_0>',
+            },
+          },
+          result_message: 'my key is <GENERIC_API_KEY_0>',
+        })
+      )
     );
 
     expect(result.verdict).toEqual({
       action: 'block',
       message:
-        "Your organization's Enkrypt AI guardrail blocked the model's response (detected: toxicity). The response was flagged by your organization policy. Rephrase the request and retry.",
+        "Your organization's Enkrypt AI guardrail blocked this request (detected: pii). The request contains personal data or credentials, which your organization does not allow to be sent to AI models. Remove them and retry.",
     });
+    expect(result.usageRecords).toEqual([
+      expect.objectContaining({ decision: 'blocked', detectorsFired: ['pii'] }),
+    ]);
   });
 
   it('blocks a revise-type detector set to block without showing the redacted text', async () => {
@@ -1262,7 +1314,7 @@ describe('scanRequest', () => {
           {
             config: {
               status: 'ready',
-              detectors: { pii: { enabled: true, entities: ['secrets'] } },
+              detectors: { pii: { enabled: true, entities: [], groups: ['api_key'] } },
               blockingDetectors: [],
             },
           },
@@ -1338,7 +1390,7 @@ describe('scanRequest', () => {
   describe('a log-only scan', () => {
     const logOnlyConfig = {
       status: 'ready',
-      detectors: { pii: { enabled: true, entities: ['secrets'] } },
+      detectors: { pii: { enabled: true, entities: [], groups: ['api_key'] } },
       blockingDetectors: [],
     } satisfies EnkryptGuardrailScan['config'];
 
@@ -1446,24 +1498,30 @@ describe('scanRequest', () => {
 });
 
 describe('guardrailBlockMessage', () => {
-  it.each(['tools', 'system', 'conversation', undefined] as const)(
-    'words a block of the %s part for the request',
-    part => {
-      expect(guardrailBlockMessage(['pii'], 'redacted text', part)).toBe(
-        "Your organization's Enkrypt AI guardrail blocked this request (detected: pii). The request was flagged by your organization policy."
-      );
-    }
-  );
-
-  it('words the default block reason for a response', () => {
-    expect(guardrailBlockMessage(['pii'], 'redacted text', 'response')).toBe(
-      "Your organization's Enkrypt AI guardrail blocked the model's response (detected: pii). The response was flagged by your organization policy. Rephrase the request and retry."
+  it('uses the default reason when only other revise-type detectors fired', () => {
+    expect(guardrailBlockMessage(['keyword_detector'], 'redacted text')).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: keyword_detector). The request was flagged by your organization policy."
     );
   });
 
-  it("keeps Enkrypt's block message for a response", () => {
-    expect(guardrailBlockMessage(['toxicity'], 'Toxic content.', 'response')).toBe(
-      "Your organization's Enkrypt AI guardrail blocked the model's response (detected: toxicity). Toxic content."
+  it('says what to remove when only PII detection blocked, never showing the redacted text', () => {
+    expect(guardrailBlockMessage(['pii'], 'my key is <GENERIC_API_KEY_0>')).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: pii). The request contains personal data or credentials, which your organization does not allow to be sent to AI models. Remove them and retry."
+    );
+    expect(guardrailBlockMessage(['pii'], null)).toContain(
+      'The request contains personal data or credentials'
+    );
+  });
+
+  it("keeps Enkrypt's block message when a block-type detector also blocked", () => {
+    expect(guardrailBlockMessage(['injection_attack', 'pii'], 'Prompt injection.')).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: injection_attack, pii). Prompt injection."
+    );
+  });
+
+  it('uses the default reason when a block-type detector blocked without a message', () => {
+    expect(guardrailBlockMessage(['injection_attack', 'pii'], null)).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: injection_attack, pii). The request was flagged by your organization policy."
     );
   });
 });

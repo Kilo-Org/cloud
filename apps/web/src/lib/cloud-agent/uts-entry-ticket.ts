@@ -1,7 +1,7 @@
 import 'server-only';
 import { headers } from 'next/headers';
-import { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
-import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import * as UtsContracts from '@kilocode/uts-contracts';
+import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { TRPCError } from '@trpc/server';
 
@@ -10,9 +10,7 @@ import { TRPCError } from '@trpc/server';
  * live `kilo-web` browser session; a bearer caller is refused and mints at UTS itself.
  */
 
-export type EntryTicketTarget =
-  | { purpose: 'stream'; cloudAgentSessionId: string }
-  | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string };
+export type EntryTicketTarget = UtsContracts.CloudAgentEntryTicketTarget;
 
 /** `status` is the HTTP status the caller answers; 410 means "mint at UTS directly". */
 export class EntryTicketRefusal extends Error {
@@ -25,7 +23,15 @@ export class EntryTicketRefusal extends Error {
   }
 }
 
-const AUDIENCE = { stream: 'cloud-agent-stream', terminal: 'cloud-agent-terminal' } as const;
+/**
+ * The request's already-read authentication, when the caller has it. Passing it lets a terminal
+ * create or refresh reuse the tRPC context's read instead of resolving the session a second time.
+ */
+export type EntryTicketAuth = {
+  user: { id: string } | null;
+  scopedUtsBrowserSession?: true;
+  utsBrowserSession?: { handle: string };
+};
 
 /**
  * Mints one 60-second UTS ticket for exactly `target` from the request's live browser session.
@@ -40,11 +46,7 @@ export async function mintUtsEntryTicket(params: {
   organizationId?: string;
   target: EntryTicketTarget;
   /** The request's own authentication when the caller already read it; read here otherwise. */
-  auth?: {
-    user: { id: string } | null;
-    scopedUtsBrowserSession?: true;
-    utsBrowserSession?: { handle: string };
-  };
+  auth?: EntryTicketAuth;
 }): Promise<{ ticket: string; expiresAt: number }> {
   if (params.headers.get('authorization') !== null) {
     throw new EntryTicketRefusal(410, 'use_uts_direct');
@@ -59,15 +61,16 @@ export async function mintUtsEntryTicket(params: {
   ) {
     throw new EntryTicketRefusal(401, 'A live browser session is required');
   }
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) throw new EntryTicketRefusal(503, 'Ticket issuance is unavailable');
 
   const { purpose } = params.target;
+  const { scope, audience } = UtsContracts.cloudAgentEntryTicketScopeAndAudience(purpose);
   const minted = await setup.client.mintAccountTicket(auth.utsBrowserSession.handle, {
-    scope: `cloud-agent-next:${purpose}`,
+    scope,
     purpose,
-    resource: AUDIENCE[purpose],
-    resource_id: cloudAgentEntryTicketResource(params.target),
+    resource: audience,
+    resource_id: UtsContracts.cloudAgentEntryTicketResource(params.target),
     ...(params.organizationId === undefined ? {} : { org: params.organizationId }),
   });
   if (minted.kind === 'ok') {
@@ -110,12 +113,15 @@ export async function mintTerminalTicket(params: {
   organizationId?: string;
   cloudAgentSessionId: string;
   ptyId: string;
+  /** The request's authentication, so a create or refresh does not read it again. */
+  auth?: EntryTicketAuth;
 }): Promise<{ ticket: string; expiresAt: number }> {
   try {
     return await mintUtsEntryTicket({
       headers: params.headers ?? new Headers(await headers()),
       userId: params.userId,
       organizationId: params.organizationId,
+      ...(params.auth === undefined ? {} : { auth: params.auth }),
       target: {
         purpose: 'terminal',
         cloudAgentSessionId: params.cloudAgentSessionId,

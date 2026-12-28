@@ -4,6 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -32,9 +33,15 @@ const CODE_HINT_ID = 'sign-in-method-change-code-hint';
 const CODE_ERROR_ID = 'sign-in-method-change-code-error';
 
 /** The page error code shown when the change fails for a reason this dialog does not explain. */
-const FALLBACK_PAGE_ERROR = 'LINKING-FAILED';
+const FALLBACK_PAGE_ERROR = PENDING_LINK_FAILURES.linkingFailed;
 
-type CodeStepErrorKind = 'invalid' | 'locked' | 'cooldown' | 'send_failed';
+/**
+ * Thrown by `onVerified` when confirmation failed transiently (e.g. a network
+ * drop) and the dialog must stay open with the current emailed code intact.
+ */
+export class SignInMethodCodeStepError extends Error {}
+
+type CodeStepErrorKind = 'invalid' | 'locked' | 'cooldown' | 'send_failed' | 'transport';
 
 type CodeStepError = {
   kind: CodeStepErrorKind;
@@ -75,6 +82,10 @@ export type SignInMethodChallenge = {
   /** Milliseconds since the epoch. */
   expiresAt: number;
 };
+
+/** Shown before a ChatGPT account is linked. */
+export const CHATGPT_LINK_NOTICE =
+  "Once linked, a ChatGPT account can't be used with a different Kilo account.";
 
 export type SignInMethodCodeDialogProps = {
   open: boolean;
@@ -137,6 +148,9 @@ export function SignInMethodCodeDialog({
         setCodeError(null);
       },
       onError: error => {
+        // No replacement arrived: a held code that has already expired cannot confirm anything,
+        // so it goes rather than leaving a dead code enterable.
+        if (challenge !== null && challenge.expiresAt <= Date.now()) onChallengeChange(null);
         const pageError = signInMethodChangeError(error);
         if (codeStepError(pageError)) return;
         onOpenChange(false);
@@ -187,7 +201,8 @@ export function SignInMethodCodeDialog({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!challengeId || isSubmitting || isLocked) return;
+    // A code being replaced cannot be confirmed: the new email ends it.
+    if (!challengeId || isSubmitting || isRequesting || isLocked) return;
     if (code.length !== SIGN_IN_METHOD_CHANGE_CODE_LENGTH) return;
     setIsSubmitting(true);
     setCodeError(null);
@@ -197,6 +212,10 @@ export function SignInMethodCodeDialog({
       onChallengeChange(null);
       onOpenChange(false);
     } catch (error) {
+      if (error instanceof SignInMethodCodeStepError) {
+        setCodeError({ kind: 'transport', message: error.message });
+        return;
+      }
       const pageError = signInMethodChangeError(error);
       const stepError = codeStepError(pageError);
       if (stepError) {
@@ -211,6 +230,8 @@ export function SignInMethodCodeDialog({
   };
 
   const handleResend = () => {
+    // A confirmation in flight owns the current code; a new email would end it mid-check.
+    if (isRequesting || isSubmitting || isLocked) return;
     setCodeError(null);
     requestCode.mutate({ change, provider });
   };
@@ -230,6 +251,10 @@ export function SignInMethodCodeDialog({
                 : 'Enter the code we sent to your email.'}
           </DialogDescription>
         </DialogHeader>
+
+        {change === 'link' && provider === 'openai' && (
+          <p className="text-sm">{CHATGPT_LINK_NOTICE}</p>
+        )}
 
         <form className="flex flex-col gap-2" onSubmit={handleSubmit}>
           <Label htmlFor={CODE_INPUT_ID}>Code</Label>
@@ -283,6 +308,7 @@ export function SignInMethodCodeDialog({
                 !challengeId ||
                 code.length !== SIGN_IN_METHOD_CHANGE_CODE_LENGTH ||
                 isSubmitting ||
+                isRequesting ||
                 isLocked
               }
             >

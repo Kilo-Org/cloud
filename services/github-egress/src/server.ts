@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { EgressRequest } from './egress';
+import type { EgressRequest, EgressResponse } from './egress';
 
 /** The ALB closes an idle connection after 60 s; Node must close it later than that. */
 const KEEP_ALIVE_TIMEOUT_MS = 65_000;
@@ -19,11 +19,12 @@ function webHeaders(incoming: IncomingHttpHeaders): Headers {
 
 /**
  * The Node HTTP adapter: it passes the request body as a stream to the handler and streams the
- * handler's response back. It terminates no TLS: the load balancer does, and this listens on the
- * private instance address only.
+ * handler's response back. It terminates no TLS (the load balancer does) and does not bind a
+ * socket itself; `main.ts` binds all interfaces on a private-subnet instance behind the load
+ * balancer.
  */
 export function createEgressServer(
-  handle: (request: EgressRequest) => Promise<Response>,
+  handle: (request: EgressRequest) => Promise<EgressResponse>,
   onInternalError?: () => void
 ): Server {
   const server = createServer((req, res) => {
@@ -37,7 +38,7 @@ export function createEgressServer(
       req.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0');
 
     void (async () => {
-      let response: Response;
+      let response: EgressResponse;
       try {
         response = await handle({
           method: req.method ?? 'GET',
@@ -49,19 +50,34 @@ export function createEgressServer(
       } catch {
         // A handler that throws is a bug, not a client error; record it without its detail.
         onInternalError?.();
-        response = Response.json({ error: 'internal_error' }, { status: 500 });
+        response = {
+          status: 500,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          body: Readable.from([Buffer.from(JSON.stringify({ error: 'internal_error' }))]),
+        };
       }
-      // A body the handler did not read is drained so the connection stays usable; a body still
-      // being forwarded is already flowing and is not disturbed.
-      if (!req.readableEnded) req.resume();
-      res.writeHead(response.status, Object.fromEntries(response.headers));
+      // A body that has not finished arriving was not (fully) consumed by the handler: refusing
+      // it (or failing early) must not drain unbounded unread bytes over a keep-alive socket.
+      // Close the connection after flushing the response instead. Bodies fully consumed by the
+      // handler and bodyless requests keep using keep-alive.
+      const hasUnreadBody = hasBody && !req.readableEnded;
+      if (hasUnreadBody) {
+        res.shouldKeepAlive = false;
+        // Node otherwise waits for the unread body before closing; destroy the socket once the
+        // response has flushed so remaining upload bytes are never drained.
+        res.once('finish', () => req.socket?.destroy());
+      }
+      res.writeHead(response.status, {
+        ...Object.fromEntries(response.headers),
+        ...(hasUnreadBody ? { connection: 'close' } : {}),
+      });
       // A caller waits for the headers even when the first body chunk is delayed.
       res.flushHeaders();
       if (response.body === null) {
         res.end();
         return;
       }
-      await pipeline(Readable.fromWeb(response.body), res);
+      await pipeline(response.body, res);
     })().catch(() => res.destroy());
   });
   // The ALB keeps an idle connection for 60 s. Node's 5 s default closes the socket first, and a
@@ -77,5 +93,8 @@ export function createEgressServer(
   // No total request deadline: a large git push must not be cut off. The in-flight bound and the
   // load balancer's idle timeout bound a stalled body.
   server.requestTimeout = 0;
+  // Bound concurrent connections per instance so a connection flood cannot exhaust file
+  // descriptors or memory; legitimate keep-alive traffic is far below this.
+  server.maxConnections = 1024;
   return server;
 }

@@ -1,13 +1,14 @@
 import { requestClient } from '../../oauth/clients';
 import { oauthError } from '../../oauth/errors';
 import type { Params } from '../../oauth/params';
-import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from '../../oauth/proof';
+import { firstPartyProof, refuseThirdPartyProof } from '../../oauth/proof';
 import {
   type DeviceCodeGrant,
   type TokenDeps,
   completeMint,
   deviceContext,
-  grantError,
+  refuseGrant,
+  refuseStoredGrant,
   required,
   tokenEndpointUrl,
   tokenSelection,
@@ -15,6 +16,7 @@ import {
 import type { MintClient } from '../../scopes/policy';
 import type { ThirdPartyClients } from '../../third-party/clients';
 import {
+  base64url,
   firstPartyRefreshToken,
   grantIdOfCode,
   isRandomCredential,
@@ -34,27 +36,52 @@ const PENDING_ERRORS = {
 } as const;
 
 /**
+ * Separates the device refresh secret derivation from every other derivation and hash. The secret
+ * is SHA-256 over this label, the device code and the DPoP key, so every exchange of one device
+ * code by the key it was approved for returns the same refresh credential: overlapping polls that
+ * both see the approved code answer the one credential the grant holds, instead of the later
+ * answer overwriting the earlier one. The device code and the key thumbprint are the only inputs,
+ * and the store keeps only the SHA-256 of the result. A retry with another key is refused before
+ * this derivation (the grant's recorded key decides).
+ */
+const DEVICE_REFRESH_SECRET_LABEL = 'kilo-uts-first-party-device-refresh:';
+
+async function firstPartyDeviceRefreshToken(
+  grantId: string,
+  deviceCode: string,
+  jkt: Uint8Array
+): Promise<string> {
+  const secret = base64url(
+    await sha256(`${DEVICE_REFRESH_SECRET_LABEL}${deviceCode}:${base64url(jkt)}`)
+  );
+  return firstPartyRefreshToken(grantId, secret);
+}
+
+/**
  * RFC 8628 token exchange. First-party clients bind the grant to their DPoP key, which can retry
  * the exchange during the device code lifetime. Third-party clients redeem once for a bearer
  * credential in the consent family; a repeated redemption revokes that family.
  */
 export function deviceCodeGrant(
-  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion'>,
+  tokenDeps: Pick<
+    TokenDeps,
+    | 'config'
+    | 'sign'
+    | 'scopes'
+    | 'publish'
+    | 'recordMintCompletion'
+    | 'refusals'
+    | 'releaseStore'
+    | 'dpopNonce'
+  >,
   signIn: SignInAccess,
-  thirdPartyClients?: ThirdPartyClients
+  thirdPartyClients: ThirdPartyClients
 ): DeviceCodeGrant {
   return async (request: Request, params: Params): Promise<Response> => {
     const identity = requestClient(params);
     if (identity instanceof Response) return identity;
     if (identity.kind === 'first_party' && !identity.client.deviceGrant) {
       return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
-    }
-    if (identity.kind === 'third_party' && thirdPartyClients === undefined) {
-      return oauthError(
-        'unauthorized_client',
-        400,
-        'this endpoint serves first-party clients only'
-      );
     }
     const deviceCode = required(params, 'device_code');
     if (deviceCode instanceof Response) return deviceCode;
@@ -67,16 +94,22 @@ export function deviceCodeGrant(
     if (identity.kind === 'first_party') {
       const device = deviceContext(request, params, identity.client);
       if (device instanceof Response) return device;
-      if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
-      const proof = await firstPartyProof(request, tokenEndpointUrl(tokenDeps.config));
+      if (!isRandomCredential(deviceCode))
+        return refuseGrant('device_code', mintClient, 'invalid_grant');
+      const proof = await firstPartyProof(
+        request,
+        tokenEndpointUrl(tokenDeps.config),
+        tokenDeps.dpopNonce
+      );
       if (proof instanceof Response) return proof;
       const grantId = await grantIdOfCode(deviceCode);
       firstParty = { clientClass: identity.client.clientClass, device, proof, grantId };
-      refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+      refreshToken = await firstPartyDeviceRefreshToken(grantId, deviceCode, proof.jkt);
     } else {
       const refused = refuseThirdPartyProof(request);
       if (refused !== null) return refused;
-      if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
+      if (!isRandomCredential(deviceCode))
+        return refuseGrant('device_code', mintClient, 'invalid_grant');
       const client = await resolveDeviceClient(
         thirdPartyClients,
         clientId,
@@ -95,7 +128,11 @@ export function deviceCodeGrant(
         ...selection,
       })
     );
-    if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
+    if (result.outcome !== 'issued') {
+      // A non-empty publish calls the Feed DO: release the store connection before it.
+      if (result.feedEntries.length > 0) tokenDeps.releaseStore?.();
+      await tokenDeps.publish(result.feedEntries);
+    }
     switch (result.outcome) {
       case 'issued': {
         const response = await completeMint(
@@ -103,13 +140,15 @@ export function deviceCodeGrant(
           mintClient,
           result.grantId,
           result,
-          { token: refreshToken, expiresAt: result.refreshExpiresAt },
-          'device_code'
+          result.refreshExpiresAt === null
+            ? null
+            : { token: refreshToken, expiresAt: result.refreshExpiresAt },
+          'device_code',
+          firstParty?.proof.jkt
         );
-        // The third-party code is consumed and its family created before signing. Answering a
-        // retryable failure would look like a code reuse on the retry and revoke that family, so
-        // tell the client to start the device sign-in again instead.
-        if (firstParty === undefined && response.status >= 500) {
+        // The device code is consumed before signing. Answering a retryable 5xx would make the
+        // client replay the spent code and revoke its grant, so tell the client to start again.
+        if (response.status >= 500) {
           return oauthError(
             'invalid_grant',
             400,
@@ -123,10 +162,14 @@ export function deviceCodeGrant(
       case 'access_denied':
       case 'expired_token':
         return oauthError(result.outcome, 400, PENDING_ERRORS[result.outcome]);
-      case 'dpop_replay':
-        return replayedDpopProof();
       default:
-        return grantError(result.outcome);
+        return refuseStoredGrant(
+          tokenDeps,
+          'device_code',
+          mintClient,
+          result.outcome,
+          result.deniedAudited === true
+        );
     }
   };
 }

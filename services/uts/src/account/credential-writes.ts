@@ -1,28 +1,40 @@
-import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
+import {
+  KILO_WEB_CLIENT_ID,
+  UTS_CREDENTIAL_CREATES_PER_HOUR,
+  UTS_CREDENTIAL_ID_FIELDS,
+  UTS_CREDENTIAL_LIVE_LIMIT,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  audienceOfScope,
+  requestedPatScopes,
+} from '@kilocode/uts-contracts';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
-import { byteaParameter } from '../bff/session-queries';
+import { byteaParameter, recentSignInInterval } from '../bff/session-queries';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoDecision,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
+import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
+import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
+import { credentialCreatedKey } from '../notices/store';
 import {
-  gatePasses,
-  notices,
-  orgBotKeys,
-  orgMemberships,
-  personalAccessTokens,
-  revocations,
-} from '../db/schema';
-import { StatementFeedEntriesSchema } from '../revocation/entries';
-import { liveFeedEntries } from '../revocation/store';
-import { tierBChecks } from '../signin/gates-store';
-import {
-  lockAccount,
-  lockMembership,
-  lockOrganizationAuthorityShared,
-} from '../subjects/authority-locks';
-import {
-  browserSessionSatisfiesOrgSso,
-  selectedOrgAuthorityIsCurrent,
-} from '../subjects/selected-sso';
+  createOidcTrustPolicy,
+  oidcTrustPolicyExists,
+  prepareOidcTrustPolicyInput,
+  revokeOidcTrustPolicy,
+  type StoredOidcTrustPolicy,
+} from '../oidc-exchange/store';
+import { credentialFeedExpiry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { feedEntryProjection, liveFeedEntries } from '../revocation/store';
+import { tierBChecks, type TierBCheck as GateCheck } from '../signin/gates-store';
+import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
+import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
+import { botKeyLivenessSql } from '../subjects/predicates';
+import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
+import { serviceAccountUnblocked } from '../subjects/service-account';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -30,26 +42,28 @@ import type {
   BotKeyActionInput,
   CreateBotKeyInput,
   CreateBotKeyResult,
+  CreateOidcPolicyInput,
+  CreateOidcPolicyResult,
   CreatePatInput,
   CreatePatResult,
   KeepBotKeyResult,
   RevokeBotKeyResult,
+  RevokeOidcPolicyInput,
+  RevokeOidcPolicyResult,
   RevokePatInput,
   RevokeResult,
 } from './store';
 
 const now = sql`now()`;
-const botLapse = sql`now() - interval '168 hours'`;
 const pats = personalAccessTokens;
 const keys = orgBotKeys;
-const member = orgMemberships;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
+const QuotaCounts = z.object({ live: z.number(), recent: z.number() });
 type Holder = CredentialHolder;
-type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep';
-type GateCheck = 'recent_sign_in' | 'passkey';
+/* oxfmt-ignore */ type Action = Extract<typeof gatePasses.$inferInsert.action, 'pat_create' | 'bot_key_create' | 'bot_key_keep' | 'oidc_policy_create'>;
 
 function validateLifetime(days: number) {
-  if (!Number.isInteger(days) || days < 1 || days > 365) {
+  if (!Number.isInteger(days) || days < 1 || days > UTS_CREDENTIAL_MAX_LIFETIME_DAYS) {
     throw new IdentityStoreError('permanent', {
       sqlState: '22023',
       table: undefined,
@@ -59,68 +73,44 @@ function validateLifetime(days: number) {
   }
 }
 
-const adminRoles = ['owner', 'admin'] as const;
+/**
+ * Whether the caller may act for an organization. Only the web BFF mints or changes an
+ * organization credential: it checks the person's effective membership against Web's own records,
+ * which UTS no longer mirrors. A CLI or mobile token that names an organization is refused here,
+ * so no client can reach an organization action without the BFF's check.
+ */
+function bffOrgAuthority(holder: Holder): boolean {
+  return holder.clientId === KILO_WEB_CLIENT_ID;
+}
+
+type OrgAdminLock =
+  | { locked: true; held: Holder }
+  | { locked: false; outcome: 'invalid_session' | 'not_org_admin' };
 
 /**
- * Whether the caller's session admits the account to the organization, under the organization's
- * authority lock. A browser session needs the target organization's own SSO proof when its policy
- * requires SSO; a device session needs the grant's current proof of that same organization. The
- * caller has checked membership.
+ * Locks the organization authority, the account, and the authorizing session, then verifies the
+ * held session is a live BFF organization admin. Every organization credential write shares this
+ * order, so a concurrent revocation, demotion, or connection change cannot slip past the check.
  */
-async function sessionSatisfiesOrgSso(
+async function lockOrgAdminSession(
   tx: UtsDb,
-  accountId: string,
-  orgId: string,
-  holder: Holder
-): Promise<boolean> {
-  if (holder.browserSessionId !== null) {
-    return await browserSessionSatisfiesOrgSso(tx, holder.browserSessionId, accountId, orgId);
-  }
-  return await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, {
-    connection: holder.selectedSsoConnection,
-    organization: holder.selectedSsoOrganization,
-    activation: holder.selectedSsoActivation,
-  });
-}
-
-async function hasOrgRole(
-  tx: UtsDb,
-  accountId: string,
-  orgId: string,
-  holder: Holder,
-  requireAdmin: boolean
-) {
-  const [membership] = await tx
-    .select({ status: member.status, role: member.role })
-    .from(member)
-    .where(and(eq(member.orgId, orgId), eq(member.accountId, accountId)));
-  if (membership === undefined || membership.status !== 'active') return false;
-  if (requireAdmin && !adminRoles.some(role => role === membership.role)) return false;
-  return await sessionSatisfiesOrgSso(tx, accountId, orgId, holder);
-}
-
-async function lockMember(
-  tx: UtsDb,
-  accountId: string,
-  orgId: string,
-  admin: boolean,
-  holder?: Holder
-) {
-  const [membership] = await lockMembership(
-    tx,
-    orgId,
-    accountId,
-    'share',
-    and(eq(member.status, 'active'), admin ? inArray(member.role, adminRoles) : undefined)
-  );
+  input: AccountSession & { orgId: string },
+  sessionSso: OrgAuthority | null | undefined
+): Promise<OrgAdminLock> {
+  await lockOrganizationAuthorityShared(tx, input.orgId);
+  await lockAccount(tx, input.accountId, 'key share');
+  await lockAccountSession(tx, input);
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { locked: false, outcome: 'invalid_session' };
+  if (!bffOrgAuthority(held)) return { locked: false, outcome: 'not_org_admin' };
   if (
-    !membership ||
-    membership.status !== 'active' ||
-    (admin && !adminRoles.some(role => role === membership.role))
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
   )
-    return false;
-  if (holder === undefined) return true;
-  return await sessionSatisfiesOrgSso(tx, accountId, orgId, holder);
+    return { locked: false, outcome: 'invalid_session' };
+  return { locked: true, held };
 }
 
 async function auditGateRefusal(
@@ -160,7 +150,7 @@ async function insertPass(
     insert into ${gatePasses} (account_id, browser_session_id, device_session_id, tier, action,
       satisfied_by, expires_at, status, consumed_at)
     values (${accountId}, ${holder.browserSessionId}, ${holder.deviceSessionId}, 'b', ${action},
-      ${`{${checks.join(',')}}`}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now())
+      ${`{${checks.join(',')}}`}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now())
     returning id
   `);
   return z.object({ id: z.uuid() }).parse(rows[0]).id;
@@ -173,12 +163,20 @@ async function recordCreate(
   kind: 'pat' | 'bot_key',
   row: z.infer<typeof CreatedRow>,
   gatePassId: string,
-  gateChecks: GateCheck[]
-): Promise<{ outcome: 'created'; id: string; createdAt: Date; expiresAt: Date }> {
+  gateChecks: GateCheck[],
+  ssoOrg?: string | null
+): Promise<{
+  outcome: 'created';
+  id: string;
+  createdAt: Date;
+  expiresAt: Date;
+  ssoOrg?: string | null;
+}> {
   const { environment, accountId, orgId, scope, grantId, lifetimeDays, tokenHash } = input;
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
-  const identifier = kind === 'pat' ? { patId: row.id } : { botKeyId: row.id };
+  const key = credentialCreatedKey(kind, row.id);
+  const identifier = { [UTS_CREDENTIAL_ID_FIELDS[kind]]: row.id };
   const eventId = await writeAuditEvent(tx, {
     environment,
     type: `ai.kilo.uts.${kind}.created`,
@@ -190,8 +188,10 @@ async function recordCreate(
       ...identifier,
       org: orgId,
       ...(kind === 'pat' ? { patRef: ref } : { botKeyRef: ref }),
-      audience: scope.split(':', 1)[0],
+      audience: audienceOfScope(scope),
       scope,
+      ...('scopes' in input && input.scopes !== undefined ? { scopes: [...input.scopes] } : {}),
+      ...(kind === 'pat' && ssoOrg ? { ssoOrg } : {}),
       expiresAt: expiresAt.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       lifetimeDays,
       grantId,
@@ -200,108 +200,207 @@ async function recordCreate(
       gateChecks,
     },
   });
-  const details = {
-    credential: kind,
-    ...identifier,
-    ...(kind === 'pat' ? { scope } : { org: orgId }),
-  };
+  const details = { ...key, ...(kind === 'pat' ? { scope } : { org: orgId }) };
   await tx.execute(sql`
     insert into ${notices} (account_id, kind, audit_event_id, details)
     values (${accountId}, 'credential_created', ${eventId}, ${JSON.stringify(details)}::jsonb)
   `);
-  return { outcome: 'created', id: row.id, createdAt: new Date(row.createdAt), expiresAt };
+  return {
+    outcome: 'created',
+    id: row.id,
+    createdAt: new Date(row.createdAt),
+    expiresAt,
+    ...(kind === 'pat' ? { ssoOrg: ssoOrg ?? null } : {}),
+  };
 }
 
-export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<CreatePatResult> {
+export async function createPat(
+  tx: UtsDb,
+  input: CreatePatInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number,
+  personal: PersonalGrantSso = noPersonalGrantSso
+): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
-  const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
-  const [holder] = await accountSession(tx, input).limit(1);
-  if (!holder) return { outcome: 'invalid_session' };
-  if (orgId !== null && !(await hasOrgRole(tx, accountId, orgId, holder, false)))
-    return { outcome: 'org_denied' };
-  const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
-  if (!checks) return { outcome: 'invalid_session' };
+  const { accountId, orgId, name, tokenHash, lastFour, lifetimeDays } = input;
   if (orgId !== null) await lockOrganizationAuthorityShared(tx, orgId);
   const [account] = await lockAccount(tx, accountId, 'no key update');
   if (account?.status !== 'active') return { outcome: 'invalid_session' };
-  if (orgId !== null && !(await lockMember(tx, accountId, orgId, false, holder)))
-    return { outcome: 'org_denied' };
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session' };
+  if (orgId !== null && !bffOrgAuthority(held)) return { outcome: 'org_denied' };
+  const proof = {
+    connection: held.selectedSsoConnection,
+    organization: held.selectedSsoOrganization,
+  };
+  if (orgId === null) {
+    const effectivePersonal =
+      personal === noPersonalGrantSso && sessionSso !== undefined
+        ? { ...personal, sessionSso }
+        : personal;
+    const decision = personalGrantSsoDecision(effectivePersonal, proof, {
+      flow: 'pat_create',
+      clientKind: 'first_party',
+      grantId: input.grantId,
+    });
+    if (!decision.ok) {
+      return {
+        outcome: decision.reason === 'original_connection' ? 'invalid_session' : 'org_sso_required',
+      };
+    }
+  } else if (!originalConnectionLive(sessionSso, proof)) {
+    return { outcome: 'invalid_session' };
+  }
+  // Fence the prefetched membership admission inside the transaction, after the blocking locks:
+  // a prepared hold or a subject operation newer than the admission's version refuses retryable
+  // instead of minting an org-bound PAT for a since-removed member.
+  if (orgId !== null) await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
+  // The Tier B gate is read only after the blocking locks above, against the held session and
+  // the wall clock now: a check taken before a long lock wait could pass on a sign-in that has
+  // since aged out, or on a session revoked while this statement waited.
+  const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
+  if (!checks) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
   if (checks.length === 0) {
-    await auditGateRefusal(tx, input, holder, 'pat_create');
+    await auditGateRefusal(tx, input, held, 'pat_create');
     return { outcome: 'gate_required' };
   }
-  const [live] = await tx
-    .select({ size: count() })
-    .from(pats)
-    .where(and(eq(pats.accountId, accountId), eq(pats.status, 'active'), gt(pats.expiresAt, now)));
-  if (live.size >= 100) return { outcome: 'limit_reached' };
-  const [recent] = await tx
-    .select({ size: count() })
-    .from(pats)
-    .where(and(eq(pats.accountId, accountId), gt(pats.createdAt, sql`now() - interval '1 hour'`)));
-  if (recent.size >= 20) return { outcome: 'rate_limited' };
-  const gatePassId = await insertPass(tx, accountId, holder, 'pat_create', checks);
+  const { rows: quotaRows } = await tx.execute(sql`
+    select
+      (select count(*)::int from (
+        select 1 from ${pats}
+        where ${pats.accountId} = ${accountId}
+          and ${pats.status} = 'active'
+          and ${pats.expiresAt} > ${now}
+        limit ${UTS_CREDENTIAL_LIVE_LIMIT}
+      ) live) as live,
+      (select count(*)::int from (
+        select 1 from ${pats}
+        where ${pats.accountId} = ${accountId}
+          and ${pats.createdAt} > now() - interval '1 hour'
+        limit ${UTS_CREDENTIAL_CREATES_PER_HOUR}
+      ) recent) as recent
+  `);
+  const counts = QuotaCounts.parse(quotaRows[0]);
+  if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
+  if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
+  const patScopes = requestedPatScopes(input);
+  // Stamp WorkOS SSO provenance when either (a) an organization-bound PAT verified a live SSO
+  // authority for `orgId` via `proofMatches` above (so a session signed into Org A never stamps
+  // Org A's WorkOS ID onto a PAT bound to a non-SSO Org B), or (b) a personal PAT (`orgId === null`)
+  // is minted by a session carrying a live WorkOS proof (verified above by `personalGrantSsoDecision`).
+  const stampSso =
+    (orgId !== null && authority !== null) ||
+    (orgId === null &&
+      held.selectedSsoOrganization !== null &&
+      held.selectedSsoConnection !== null);
+  const ssoOrganizationId = stampSso ? held.selectedSsoOrganization : null;
+  const ssoConnectionId = stampSso ? held.selectedSsoConnection : null;
+  const gatePassId = await insertPass(tx, accountId, held, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
-    insert into ${pats} (account_id, org_id, name, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
-    values (${accountId}, ${orgId}, ${name}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
-      ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
+    insert into ${pats} (account_id, org_id, sso_organization_id, sso_connection_id, name,
+      token_hash, last_four, scope, scopes, audience, gate_pass_id, expires_at)
+    values (${accountId}, ${orgId}, ${ssoOrganizationId}, ${ssoConnectionId}, ${name},
+      ${byteaParameter(tokenHash)}, ${lastFour}, ${patScopes[0]},
+      ${`{${patScopes.join(',')}}`}::text[], ${audienceOfScope(patScopes[0])},
+      ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
-  return recordCreate(tx, input, holder, 'pat', CreatedRow.parse(rows[0]), gatePassId, checks);
+  return recordCreate(
+    tx,
+    { ...input, scope: patScopes[0], scopes: patScopes },
+    held,
+    'pat',
+    CreatedRow.parse(rows[0]),
+    gatePassId,
+    checks,
+    ssoOrganizationId
+  );
 }
 
 export async function createBotKey(
   tx: UtsDb,
-  input: CreateBotKeyInput
+  input: CreateBotKeyInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number,
+  botMembershipOk = true,
+  botAuthorityVersion?: number
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
-  const [holder] = await accountSession(tx, input).limit(1);
-  if (!holder) return { outcome: 'invalid_session' };
-  if (!(await hasOrgRole(tx, accountId, orgId, holder, true))) return { outcome: 'not_org_admin' };
-  const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome };
+  const { held } = lock;
+  // See `createPat`: fence the prefetched admin admission after the blocking locks.
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
+  // See `createPat`: the Tier B gate is read after the blocking locks, on the held session.
+  const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
-  await lockOrganizationAuthorityShared(tx, orgId);
-  await lockAccount(tx, accountId, 'key share');
-  if (!(await lockMember(tx, accountId, orgId, true, holder))) return { outcome: 'not_org_admin' };
-  await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
   if (checks.length === 0) {
-    await auditGateRefusal(tx, input, holder, 'bot_key_create');
+    await auditGateRefusal(tx, input, held, 'bot_key_create');
     return { outcome: 'gate_required' };
   }
+  if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  if (input.botUserId !== undefined && input.botUserId !== null) {
+    await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
+    if (!(await serviceAccountUnblocked(tx, input.botUserId))) {
+      return { outcome: 'bot_user_not_found' };
+    }
+  }
   await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended('uts.org_bot_keys:' || ${orgId}::uuid::text, 0))`
+    sql`select ${advisoryLockSql('orgBotKeys', sql`${orgId}::uuid::text`, 'exclusive')}`
   );
-  const [live] = await tx
-    .select({ size: count() })
-    .from(keys)
-    .where(
-      and(
-        eq(keys.orgId, orgId),
-        gt(keys.expiresAt, now),
-        or(
-          inArray(keys.status, ['active', 'kept']),
-          and(eq(keys.status, 'flagged'), gt(keys.flaggedAt, botLapse))
-        )
-      )
-    );
-  if (live.size >= 100) return { outcome: 'limit_reached' };
-  const [recent] = await tx
-    .select({ size: count() })
-    .from(keys)
-    .where(and(eq(keys.orgId, orgId), gt(keys.createdAt, sql`now() - interval '1 hour'`)));
-  if (recent.size >= 20) return { outcome: 'rate_limited' };
-  const gatePassId = await insertPass(tx, accountId, holder, 'bot_key_create', checks);
+  const { rows: quotaRows } = await tx.execute(sql`
+    select
+      (select count(*)::int from (
+        select 1 from ${keys}
+        where ${keys.orgId} = ${orgId}
+          and ${botKeyLivenessSql(
+            {
+              status: keys.status,
+              expiresAt: keys.expiresAt,
+              flaggedAt: keys.flaggedAt,
+            },
+            now
+          )}
+        limit ${UTS_CREDENTIAL_LIVE_LIMIT}
+      ) live) as live,
+      (select count(*)::int from (
+        select 1 from ${keys}
+        where ${keys.orgId} = ${orgId}
+          and ${keys.createdAt} > now() - interval '1 hour'
+        limit ${UTS_CREDENTIAL_CREATES_PER_HOUR}
+      ) recent) as recent
+  `);
+  const counts = QuotaCounts.parse(quotaRows[0]);
+  if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
+  if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
+  const gatePassId = await insertPass(tx, accountId, held, 'bot_key_create', checks);
   const { rows } = await tx.execute(sql`
-    insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
+    insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at, bot_user_id)
     values (${orgId}, ${name}, ${accountId}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
-      ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
+      ${audienceOfScope(scope)}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}), ${input.botUserId ?? null})
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
-  return recordCreate(tx, input, holder, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);
+  return recordCreate(tx, input, held, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);
 }
 
 async function recordRevocation(
@@ -315,11 +414,9 @@ async function recordRevocation(
   const ref = hash.toString('base64url', 0, 6);
   const { rows } = await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
-    values (${kind}, ${id}, now() + interval '15 minutes')
+    values (${kind}, ${id}, ${credentialFeedExpiry})
     on conflict (kind, subject_id) do nothing
-    returning kind, subject_id as id, null as revoked_before,
-      floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
-      floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
+    returning ${feedEntryProjection()}
   `);
   await writeAuditEvent(tx, {
     environment,
@@ -338,9 +435,24 @@ async function recordRevocation(
   return StatementFeedEntriesSchema.parse(rows);
 }
 
-export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<RevokeResult> {
-  const [holder] = await accountSession(tx, input).limit(1);
-  if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
+export async function revokePat(
+  tx: UtsDb,
+  input: RevokePatInput,
+  sessionSso?: OrgAuthority | null
+): Promise<RevokeResult> {
+  // Lock the account and the authorizing session, then check it under the locks: a session
+  // revoked concurrently with this delete must not still authorize it (as `revokeBotKey` does).
+  await lockAccount(tx, input.accountId, 'key share');
+  await lockAccountSession(tx, input);
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session', feedEntries: [] };
   const owns = and(
     eq(pats.id, input.patId),
     eq(pats.accountId, input.accountId),
@@ -361,19 +473,23 @@ export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<Revok
 
 export async function revokeBotKey(
   tx: UtsDb,
-  input: BotKeyActionInput
+  input: BotKeyActionInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<RevokeBotKeyResult> {
-  const [holder] = await accountSession(tx, input).limit(1);
-  if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
-  if (!(await hasOrgRole(tx, input.accountId, input.orgId, holder, true)))
-    return { outcome: 'not_org_admin', feedEntries: [] };
-  await lockOrganizationAuthorityShared(tx, input.orgId);
-  await lockAccount(tx, input.accountId, 'key share');
-  if (!(await lockMember(tx, input.accountId, input.orgId, true, holder)))
-    return { outcome: 'not_org_admin', feedEntries: [] };
-  await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0])
-    return { outcome: 'invalid_session', feedEntries: [] };
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome, feedEntries: [] };
+  const { held } = lock;
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required', feedEntries: [] };
+  await assertMembershipAuthorityFence(tx, input.accountId, authorityVersion);
   const owns = and(eq(keys.id, input.keyId), eq(keys.orgId, input.orgId));
   const [revoked] = await tx
     .update(keys)
@@ -388,39 +504,101 @@ export async function revokeBotKey(
     : { outcome: 'not_found', feedEntries: [] };
 }
 
-export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<KeepBotKeyResult> {
+export async function keepBotKey(
+  tx: UtsDb,
+  input: BotKeyActionInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
+): Promise<KeepBotKeyResult> {
   const { environment, accountId, orgId, grantId, keyId } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return 'invalid_session';
-  if (!(await hasOrgRole(tx, accountId, orgId, holder, true))) return 'not_org_admin';
+  if (!bffOrgAuthority(holder)) return 'not_org_admin';
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
+    })
+  )
+    return 'invalid_session';
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
-  if (!checks?.length) {
+  // No session to check (ended, or neither kind): the caller signs in again, not a step-up.
+  if (checks === null) return 'invalid_session';
+  if (!checks.length) {
     await auditGateRefusal(tx, input, holder, 'bot_key_keep');
     return 'gate_required';
   }
-  const [key] = await tx
-    .select({
-      status: keys.status,
-      hash: keys.tokenHash,
-      createdBy: keys.createdBy,
-      lapsed: sql<boolean>`${keys.flaggedAt} <= ${botLapse} OR ${keys.expiresAt} <= now()`,
+  // Check the caller's session proof before touching the key row so a caller without the proof
+  // learns nothing about the organization's keys, then lock the key BEFORE locking the session
+  // row so concurrent revocations on the session cannot deadlock with a waiter on the key.
+  await lockOrganizationAuthorityShared(tx, orgId);
+  const [account] = await lockAccount(tx, accountId, 'key share');
+  if (account?.status !== 'active') return 'invalid_session';
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
     })
+  )
+    return 'org_sso_required';
+  const [key] = await tx
+    .select({ status: keys.status, hash: keys.tokenHash, createdBy: keys.createdBy })
     .from(keys)
     .where(and(eq(keys.id, keyId), eq(keys.orgId, orgId)))
     .for('update');
   if (!key) return 'not_found';
   if (key.status !== 'flagged') return 'not_flagged';
-  if (key.lapsed) return 'lapsed';
-  await lockOrganizationAuthorityShared(tx, orgId);
-  const [account] = await lockAccount(tx, accountId, 'key share');
-  if (account?.status !== 'active') return 'invalid_session';
-  if (!(await lockMember(tx, accountId, orgId, true, holder))) return 'not_org_admin';
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return 'invalid_session';
-  await tx
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return 'invalid_session';
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return 'invalid_session';
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return 'org_sso_required';
+  // Keeping a key extends a credential on the prefetched admin admission: fence it after the
+  // blocking locks, as a create does.
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
+  // The Tier B gate is re-read after every blocking lock, on the held session and the wall
+  // clock now (the early check above only keeps an ungated caller from learning key state):
+  // a gate that aged out while the key or session lock waited must not keep the key.
+  const freshChecks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
+  if (freshChecks === null) return 'invalid_session';
+  if (!freshChecks.length) {
+    await auditGateRefusal(tx, input, held, 'bot_key_keep');
+    return 'gate_required';
+  }
+  // on the locks above never saves a key whose 168 hours ended meanwhile.
+  const [kept] = await tx
     .update(keys)
     .set({ status: 'kept', keptBy: accountId, keptAt: now })
-    .where(eq(keys.id, keyId));
+    .where(
+      and(
+        eq(keys.id, keyId),
+        botKeyLivenessSql(
+          {
+            status: keys.status,
+            expiresAt: keys.expiresAt,
+            flaggedAt: keys.flaggedAt,
+          },
+          sql`clock_timestamp()`
+        )
+      )
+    )
+    .returning({ id: keys.id });
+  if (!kept) return 'lapsed';
   await writeAuditEvent(tx, {
     environment,
     type: 'ai.kilo.uts.bot_key.kept',
@@ -435,8 +613,139 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
       createdBy: key.createdBy,
       grantId,
       clientId: await auditClientId(holder.clientId),
-      gateChecks: checks,
+      gateChecks: freshChecks,
     },
   });
   return 'kept';
+}
+
+export async function createOidcPolicy(
+  tx: UtsDb,
+  input: CreateOidcPolicyInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number,
+  botMembershipOk = true,
+  botAuthorityVersion?: number
+): Promise<CreateOidcPolicyResult> {
+  const { accountId, orgId } = input;
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome };
+  const { held } = lock;
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
+  // The Tier B gate is read after the blocking locks, on the held session and the wall clock
+  // now, matching the other credential creates.
+  const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
+  if (!checks) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
+  if (checks.length === 0) {
+    await auditGateRefusal(tx, input, held, 'oidc_policy_create');
+    return { outcome: 'gate_required' };
+  }
+  if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
+  if (!(await serviceAccountUnblocked(tx, input.botUserId))) {
+    return { outcome: 'bot_user_not_found' };
+  }
+  const prepared = prepareOidcTrustPolicyInput({
+    orgId,
+    botUserId: input.botUserId,
+    name: input.name,
+    issuer: input.issuer,
+    audience: input.audience,
+    subjectPattern: input.subjectPattern,
+    extraClaims: input.extraClaims,
+    maxTtlSeconds: input.maxTtlSeconds,
+    createdBy: accountId,
+  });
+  const gatePassId = await insertPass(tx, accountId, held, 'oidc_policy_create', checks);
+  const policy = await createOidcTrustPolicy(tx, { ...prepared, gatePassId });
+  await recordOidcPolicyCreated(tx, input, held, policy, gatePassId, checks);
+  return { outcome: 'created', policy };
+}
+
+async function recordOidcPolicyCreated(
+  tx: UtsDb,
+  input: CreateOidcPolicyInput,
+  holder: Holder,
+  policy: StoredOidcTrustPolicy,
+  gatePassId: string,
+  gateChecks: GateCheck[]
+) {
+  const eventId = await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.oidc_policy.created',
+    classUid: 6003,
+    activityId: 1,
+    outcome: 'success',
+    accountId: input.accountId,
+    attributes: {
+      [UTS_CREDENTIAL_ID_FIELDS.oidc_policy]: policy.id,
+      org: input.orgId,
+      botUserId: policy.botUserId,
+      name: policy.name,
+      issuer: policy.issuer,
+      grantId: input.grantId,
+      clientId: await auditClientId(holder.clientId),
+      gatePassId,
+      gateChecks,
+    },
+  });
+  const key = credentialCreatedKey('oidc_policy', policy.id);
+  await tx.execute(sql`
+    insert into ${notices} (account_id, kind, audit_event_id, details)
+    values (${input.accountId}, 'credential_created', ${eventId},
+      ${JSON.stringify({ ...key, org: input.orgId })}::jsonb)
+  `);
+}
+
+export async function revokeOidcPolicy(
+  tx: UtsDb,
+  input: RevokeOidcPolicyInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
+): Promise<RevokeOidcPolicyResult> {
+  const { accountId, orgId, policyId } = input;
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome, feedEntries: [] };
+  const { held } = lock;
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required', feedEntries: [] };
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
+  const feedEntries = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
+  if (feedEntries === null) {
+    return (await oidcTrustPolicyExists(tx, { orgId, policyId }))
+      ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) }
+      : { outcome: 'not_found', feedEntries: [] };
+  }
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.oidc_policy.revoked',
+    classUid: 6003,
+    activityId: 4,
+    outcome: 'success',
+    accountId,
+    attributes: {
+      policyId,
+      org: orgId,
+      grantId: input.grantId,
+      clientId: await auditClientId(held.clientId),
+      reason: 'org_admin_revoke',
+    },
+  });
+  return { outcome: 'revoked', feedEntries };
 }

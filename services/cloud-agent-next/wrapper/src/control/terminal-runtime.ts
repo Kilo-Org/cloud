@@ -13,15 +13,28 @@ import {
   type SessionTerminalResizeResult,
 } from '../../../src/shared/sandbox-control-protocol.js';
 import { PNPM_STORE_DIR, PNPM_STORE_ENV_VAR } from '../../../src/shared/runtime-environment.js';
+import { closeWebSocketQuietly } from '../../../src/shared/websocket-close.js';
+import { KILO_SERVER_CHILD_ENV_SCRUB } from '../kilo-server-auth.js';
 import { isKiloServerUnreachableError } from '../kilo-api.js';
 import { directoryForSession, forgetAttachedRoot, rootForSession } from './session-directories.js';
-import type { HarnessTerminals } from '../control-plane/harness.js';
+import type { HarnessTerminal, HarnessTerminals } from '../control-plane/harness.js';
+
+type TerminalKiloClient = Pick<
+  HarnessTerminals,
+  | 'createPty'
+  | 'resizePty'
+  | 'deletePty'
+  | 'connectPty'
+  | 'peekPtyStatus'
+  | 'getPtyStatus'
+  | 'markPtyExited'
+>;
 
 export type TerminalRuntimePort = {
   identity?: SessionRequestIdentity;
   isolation?: 'per-session' | 'directory-shared';
   env: Record<string, string>;
-  kiloClient: Pick<HarnessTerminals, 'createPty' | 'resizePty' | 'deletePty' | 'connectPty'>;
+  kiloClient: TerminalKiloClient;
 };
 
 type AttachedTerminalSession = SessionRequestIdentity & {
@@ -32,13 +45,17 @@ type OwnedTerminal = AttachedTerminalSession & {
   ptyId: string;
   operationId: string;
   ownerId?: string;
+  kiloClient: TerminalKiloClient;
   state: 'running' | 'ended';
+  /** Last background liveness probe start, for rate limiting. */
+  probedAt?: number;
 };
 
 type TerminalCreationOperation = AttachedTerminalSession & {
   cols?: number;
   rows?: number;
   promise: Promise<SessionTerminalCreateResult>;
+  settled: boolean;
 };
 
 type TerminalBridge = {
@@ -56,6 +73,8 @@ type AuthenticatedWebSocketConstructor = typeof WebSocket & {
 };
 
 const MAX_TERMINAL_BUFFERED_BYTES = 1024 * 1024;
+const TERMINAL_LIVENESS_PROBE_INTERVAL_MS = 100;
+const TERMINAL_LIVENESS_PROBE_TIMEOUT_MS = 10_000;
 
 const WORKSPACE_TERMINAL_ENV = {
   PROMPT_COMMAND: "PS1='\\n\\W\\n\\$ '",
@@ -136,11 +155,13 @@ function closeSocket(socket: WebSocket | undefined, code: number, reason: string
   ) {
     return;
   }
-  try {
-    socket.close(code, reason);
-  } catch {
-    return;
-  }
+  closeWebSocketQuietly(socket, code, reason);
+}
+
+function missingPtyError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return false;
+  const status = (error as { status?: unknown }).status;
+  return status === 404 || status === 410;
 }
 
 function waitForSocketOpen(socket: WebSocket): Promise<void> {
@@ -186,6 +207,7 @@ export function createControlTerminalRuntime(options: {
   const terminals = new Map<string, OwnedTerminal>();
   const operations = new Map<string, TerminalCreationOperation>();
   const bridges = new Map<string, TerminalBridge>();
+  const terminalProbes = new Map<string, Promise<void>>();
   const recoveringSessions = new Set<string>();
   let shutDown = false;
 
@@ -271,16 +293,19 @@ export function createControlTerminalRuntime(options: {
       target.readyState !== WebSocket.OPEN ||
       (typeof data !== 'string' && !(data instanceof ArrayBuffer))
     ) {
+      scheduleTerminalProbe(bridge.terminal);
       closeBridge(bridge, 1011, 'Terminal transport failed');
       return;
     }
 
     const messageBytes = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
     if (messageBytes > MAX_TERMINAL_BUFFERED_BYTES) {
+      scheduleTerminalProbe(bridge.terminal);
       closeBridge(bridge, 1009, 'Terminal message too large');
       return;
     }
     if (target.bufferedAmount + messageBytes > MAX_TERMINAL_BUFFERED_BYTES) {
+      scheduleTerminalProbe(bridge.terminal);
       closeBridge(bridge, 1011, 'Terminal transport overloaded');
       return;
     }
@@ -288,8 +313,88 @@ export function createControlTerminalRuntime(options: {
     try {
       target.send(data);
     } catch {
+      scheduleTerminalProbe(bridge.terminal);
       closeBridge(bridge, 1011, 'Terminal transport failed');
     }
+  }
+
+  function markTerminalEnded(terminal: OwnedTerminal, client?: TerminalKiloClient): void {
+    terminal.state = 'ended';
+    try {
+      (client ?? terminal.kiloClient).markPtyExited?.(terminal.ptyId, terminal.directory);
+    } catch {
+      // Canonical bookkeeping must not turn an observed exit into a failure.
+    }
+  }
+
+  function liveTerminalClient(terminal: OwnedTerminal): TerminalKiloClient | undefined {
+    let runtime: TerminalRuntimePort | undefined;
+    try {
+      runtime = options.getKiloRuntime(terminal);
+    } catch {
+      return undefined;
+    }
+    if (!runtime || runtime.kiloClient !== terminal.kiloClient) return undefined;
+    return runtime.kiloClient;
+  }
+
+  async function isTerminalRunning(terminal: OwnedTerminal): Promise<boolean> {
+    if (terminals.get(terminal.ptyId) !== terminal || terminal.state !== 'running') return false;
+    const client = liveTerminalClient(terminal);
+    if (!client) {
+      markTerminalEnded(terminal);
+      return false;
+    }
+    if (
+      typeof client.peekPtyStatus === 'function' &&
+      client.peekPtyStatus(terminal.ptyId, terminal.directory) !== 'running'
+    ) {
+      markTerminalEnded(terminal, client);
+      return false;
+    }
+    if (typeof client.getPtyStatus !== 'function') return true;
+    let status: HarnessTerminal['status'] | undefined;
+    try {
+      status = await client.getPtyStatus(
+        terminal.ptyId,
+        terminal.directory,
+        AbortSignal.timeout(TERMINAL_LIVENESS_PROBE_TIMEOUT_MS)
+      );
+    } catch (error) {
+      if (missingPtyError(error)) {
+        markTerminalEnded(terminal, client);
+        return false;
+      }
+      return terminal.state === 'running' && terminals.get(terminal.ptyId) === terminal;
+    }
+    if (shutDown || terminals.get(terminal.ptyId) !== terminal || terminal.state !== 'running') {
+      return false;
+    }
+    if (status === 'running') return true;
+    markTerminalEnded(terminal, client);
+    return false;
+  }
+
+  function scheduleTerminalProbe(terminal: OwnedTerminal): void {
+    if (shutDown || terminal.state !== 'running') return;
+    const client = liveTerminalClient(terminal);
+    if (!client) {
+      markTerminalEnded(terminal);
+      return;
+    }
+    if (typeof client.getPtyStatus !== 'function') return;
+    if (terminalProbes.has(terminal.ptyId)) return;
+    const now = Date.now();
+    if (now - (terminal.probedAt ?? 0) < TERMINAL_LIVENESS_PROBE_INTERVAL_MS) return;
+    terminal.probedAt = now;
+    const probe = isTerminalRunning(terminal)
+      .catch(() => false)
+      .then(() => {
+        if (terminalProbes.get(terminal.ptyId) === probe) {
+          terminalProbes.delete(terminal.ptyId);
+        }
+      });
+    terminalProbes.set(terminal.ptyId, probe);
   }
 
   async function createTerminal(
@@ -303,7 +408,16 @@ export function createControlTerminalRuntime(options: {
         sessionId: attached.kiloSessionId,
         cwd: attached.directory,
         title: 'Workspace terminal',
-        env: { ...env, ...WORKSPACE_TERMINAL_ENV },
+        env: {
+          ...env,
+          ...WORKSPACE_TERMINAL_ENV,
+          ...KILO_SERVER_CHILD_ENV_SCRUB,
+          // kilo serve's own environment points BASH_ENV and ENV at the
+          // wrapper's runtime-directory scrub scripts; clear those paths unless
+          // the runtime itself configured startup files.
+          BASH_ENV: env.BASH_ENV ?? '',
+          ENV: env.ENV ?? '',
+        },
       });
       createdPtyId = created.id;
       if (attachedSessions.get(attached.sessionId) !== attached) {
@@ -342,12 +456,15 @@ export function createControlTerminalRuntime(options: {
         throw new ControlTerminalRuntimeError('unauthorized', 'Terminal ownership mismatch', false);
       }
 
-      terminals.set(created.id, {
+      const owned: OwnedTerminal = {
         ...attached,
         ptyId: created.id,
         operationId: payload.operationId,
-        state: 'running',
-      });
+        kiloClient,
+        state: result.data.pty.status === 'exited' ? 'ended' : 'running',
+      };
+      terminals.set(created.id, owned);
+      if (owned.state === 'ended') markTerminalEnded(owned, kiloClient);
       return result.data;
     } catch (error) {
       if (createdPtyId !== undefined) {
@@ -368,13 +485,22 @@ export function createControlTerminalRuntime(options: {
         );
       }
 
-      const { socket: local, greeting } = await currentKiloRuntime(
-        bridge.terminal
-      ).kiloClient.connectPty(
-        bridge.terminal.ptyId,
-        bridge.terminal.directory,
-        bridge.bridgeGeneration
-      );
+      const connection = await currentKiloRuntime(bridge.terminal)
+        .kiloClient.connectPty(
+          bridge.terminal.ptyId,
+          bridge.terminal.directory,
+          bridge.bridgeGeneration
+        )
+        .catch(error => {
+          if (missingPtyError(error)) markTerminalEnded(bridge.terminal);
+          throw error;
+        });
+      if (connection.status === 'exited') {
+        closeSocket(connection.socket, 1000, 'PTY session ended');
+        markTerminalEnded(bridge.terminal);
+        throw new ControlTerminalRuntimeError('not_ready', 'PTY session ended', false);
+      }
+      const { socket: local, greeting } = connection;
       if (!isCurrentBridge(bridge)) {
         closeSocket(local, 1000, 'Terminal connection replaced');
         throw new ControlTerminalRuntimeError(
@@ -389,15 +515,18 @@ export function createControlTerminalRuntime(options: {
       if (greeting !== undefined) forwardMessage(bridge, bridge.reverse, greeting);
       local.onmessage = event => forwardMessage(bridge, bridge.reverse, event.data);
       local.onerror = () => {
-        if (isCurrentBridge(bridge)) closeBridge(bridge, 1011, 'Terminal transport failed');
+        if (!isCurrentBridge(bridge)) return;
+        scheduleTerminalProbe(bridge.terminal);
+        closeBridge(bridge, 1011, 'Terminal transport failed');
       };
       local.onclose = event => {
         if (!isCurrentBridge(bridge)) return;
         if (event.code === 1000) {
-          bridge.terminal.state = 'ended';
+          markTerminalEnded(bridge.terminal);
           closeBridge(bridge, 1000, 'PTY session ended');
           return;
         }
+        scheduleTerminalProbe(bridge.terminal);
         closeBridge(bridge, 1011, 'Terminal transport failed');
       };
 
@@ -456,12 +585,27 @@ export function createControlTerminalRuntime(options: {
     const attached = attachedSessions.get(identity.sessionId);
     if (!attached || !sameSession(attached, identity)) return false;
     for (const operation of operations.values()) {
-      if (sameSession(operation, attached)) return true;
+      if (sameSession(operation, attached) && !operation.settled) return true;
     }
+    let active = false;
     for (const terminal of terminals.values()) {
-      if (sameSession(terminal, attached) && terminal.state === 'running') return true;
+      if (!sameSession(terminal, attached) || terminal.state !== 'running') continue;
+      const client = liveTerminalClient(terminal);
+      if (!client) {
+        markTerminalEnded(terminal);
+        continue;
+      }
+      if (
+        typeof client.peekPtyStatus === 'function' &&
+        client.peekPtyStatus(terminal.ptyId, terminal.directory) !== 'running'
+      ) {
+        markTerminalEnded(terminal, client);
+        continue;
+      }
+      if (typeof client.getPtyStatus === 'function') scheduleTerminalProbe(terminal);
+      active = true;
     }
-    return false;
+    return active;
   }
 
   function beginRecoveryRetirement(identity: SessionRequestIdentity): void {
@@ -554,24 +698,36 @@ export function createControlTerminalRuntime(options: {
         ...(payload.cols !== undefined ? { cols: payload.cols } : {}),
         ...(payload.rows !== undefined ? { rows: payload.rows } : {}),
         promise,
+        settled: false,
       };
       operations.set(payload.operationId, operation);
-      void promise.catch(() => {
-        if (operations.get(payload.operationId) === operation) {
-          operations.delete(payload.operationId);
+      void promise.then(
+        () => {
+          operation.settled = true;
+        },
+        () => {
+          operation.settled = true;
+          if (operations.get(payload.operationId) === operation) {
+            operations.delete(payload.operationId);
+          }
         }
-      });
+      );
       return promise;
     },
 
     async resize(identity, payload) {
       const terminal = requireTerminal(identity, payload.ptyId);
+      if (!(await isTerminalRunning(terminal))) {
+        throw new ControlTerminalRuntimeError('not_ready', 'PTY session ended', false);
+      }
       try {
-        const pty = await currentKiloRuntime(terminal).kiloClient.resizePty(
+        const kiloClient = currentKiloRuntime(terminal).kiloClient;
+        const pty = await kiloClient.resizePty(
           payload.ptyId,
           { cols: payload.cols, rows: payload.rows },
           terminal.directory
         );
+        if (pty.status === 'exited') markTerminalEnded(terminal, kiloClient);
         if (terminals.get(payload.ptyId) !== terminal) {
           throw new ControlTerminalRuntimeError(
             'unauthorized',
@@ -593,6 +749,7 @@ export function createControlTerminalRuntime(options: {
         }
         return result.data;
       } catch (error) {
+        if (missingPtyError(error)) markTerminalEnded(terminal);
         throw safeKiloFailure(error, 'Terminal resize failed');
       }
     },
@@ -621,6 +778,16 @@ export function createControlTerminalRuntime(options: {
 
     async connect(identity, payload) {
       const terminal = requireTerminal(identity, payload.ptyId);
+      if (terminal.ownerId !== undefined && terminal.ownerId !== payload.ownerId) {
+        throw new ControlTerminalRuntimeError('unauthorized', 'Terminal owner mismatch', false);
+      }
+      if (!(await isTerminalRunning(terminal))) {
+        throw new ControlTerminalRuntimeError('not_ready', 'PTY session ended', false);
+      }
+      const currentTerminal = requireTerminal(identity, payload.ptyId);
+      if (currentTerminal !== terminal) {
+        throw new ControlTerminalRuntimeError('unauthorized', 'Terminal ownership mismatch', false);
+      }
       if (terminal.ownerId !== undefined && terminal.ownerId !== payload.ownerId) {
         throw new ControlTerminalRuntimeError('unauthorized', 'Terminal owner mismatch', false);
       }
@@ -669,12 +836,16 @@ export function createControlTerminalRuntime(options: {
         forwardMessage(bridge, bridge.local, event.data);
       };
       reverse.onerror = () => {
-        if (isCurrentBridge(bridge)) closeBridge(bridge, 1011, 'Terminal transport failed');
+        if (!isCurrentBridge(bridge)) return;
+        scheduleTerminalProbe(terminal);
+        closeBridge(bridge, 1011, 'Terminal transport failed');
       };
       reverse.onclose = event => {
         if (!isCurrentBridge(bridge)) return;
         if (event.code === 1000 && event.reason === 'PTY session ended') {
-          terminal.state = 'ended';
+          markTerminalEnded(terminal);
+        } else {
+          scheduleTerminalProbe(terminal);
         }
         closeBridge(bridge, 1000, 'Terminal connection closed');
       };
@@ -698,6 +869,7 @@ export function createControlTerminalRuntime(options: {
       bridges.clear();
       terminals.clear();
       operations.clear();
+      terminalProbes.clear();
       attachedSessions.clear();
       recoveringSessions.clear();
     },

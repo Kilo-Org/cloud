@@ -1,10 +1,10 @@
 /**
- * Local mock GitHub API for the PR-review surfaces.
+ * Local mock GitHub API for PR review and Factory inventory.
  *
  * The web app's PR-review client honors `GITHUB_API_BASE_URL`, so pointing it
  * at this server lets the merge and overview screens render with fixture data
  * and a seeded dev user token, without a provider connection. The server
- * answers only the REST and GraphQL requests those screens make.
+ * also exposes two isolated synthetic installation inventories for Factory.
  *
  * Usage: `pnpm dev:mock-github`, then set `GITHUB_API_BASE_URL` to the URL it
  * prints and restart the web app and the git-token service.
@@ -82,6 +82,36 @@ const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${HOST}:${PORT}`);
     const path = url.pathname;
     const method = request.method ?? 'GET';
+
+    if (method === 'GET' && path === '/app/installations/ready') {
+      send(response, 200, { contract: 'factory-mock-github-v1' });
+      return;
+    }
+    const installation = /^\/app\/installations\/(1001|2002)\/repositories$/.exec(path);
+    if (method === 'GET' && installation) {
+      const alpha = installation[1] === '1001';
+      const login = alpha ? 'example-alpha' : 'example-beta';
+      send(response, 200, {
+        installation_id: Number(installation[1]),
+        account: { login },
+        suspended_at: null,
+        repositories: [
+          {
+            id: alpha ? 101 : 202,
+            full_name: `${login}/${alpha ? 'first' : 'second'}`,
+            archived: false,
+            disabled: false,
+          },
+          {
+            id: alpha ? 102 : 203,
+            full_name: `${login}/not-selected`,
+            archived: false,
+            disabled: false,
+          },
+        ],
+      });
+      return;
+    }
 
     if (method === 'POST' && path === '/graphql') {
       const body = await readBody(request);

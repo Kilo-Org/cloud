@@ -68,6 +68,97 @@ export const DB_MIGRATION_LEASE_MIN_TTL_SECONDS = 5 * 60;
 export const DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS = 15 * 60;
 export const DB_MIGRATION_LEASE_MAX_TTL_SECONDS = 30 * 60;
 
+/** A lease lifetime in whole seconds, within the allowed bounds. */
+const LeaseTtlSecondsSchema = z
+  .number()
+  .int()
+  .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
+  .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS);
+
+/** An operator-script statement timeout in whole milliseconds, within the allowed bounds. */
+export const DbOperatorStatementTimeoutMsSchema = z
+  .number()
+  .int()
+  .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+  .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS);
+
+/** The PostgreSQL access mode an operator lease grants for each operator target. */
+export type DbOperatorLeaseAccessMode = 'readonly' | 'dml';
+
+/** Exhaustively maps an operator target to its PostgreSQL access mode. */
+export function dbOperatorAccessModeForTarget(
+  target: DbOperatorLeaseTarget
+): DbOperatorLeaseAccessMode {
+  switch (target) {
+    case 'app-readonly':
+      return 'readonly';
+    case 'app-dml':
+      return 'dml';
+    default: {
+      const unreachable: never = target;
+      return unreachable;
+    }
+  }
+}
+
+/**
+ * Whether `statementTimeoutMs` is valid for `target`: operator targets require a timeout within
+ * the schema bounds and at most `maxStatementTimeoutMs`; migration targets take none.
+ */
+export function isValidDbOperatorStatementTimeoutForTarget(
+  target: DbMigrationLeaseTarget,
+  statementTimeoutMs: number | undefined,
+  maxStatementTimeoutMs?: number
+): boolean {
+  if (!isDbOperatorLeaseTarget(target)) return statementTimeoutMs === undefined;
+  if (statementTimeoutMs === undefined) return false;
+  return (
+    DbOperatorStatementTimeoutMsSchema.safeParse(statementTimeoutMs).success &&
+    statementTimeoutMs <= (maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+  );
+}
+
+/**
+ * Resolves the statement timeout for a lease request: non-operator targets reject any timeout;
+ * operator targets default to the grant's default (or the contract default) and clamp to the
+ * grant's maximum (or the contract maximum). Out-of-range inputs are rejected.
+ */
+export function resolveDbOperatorStatementTimeoutMs(
+  target: DbMigrationLeaseTarget,
+  statementTimeoutMs: number | undefined,
+  grant: {
+    defaultStatementTimeoutMs?: number;
+    maxStatementTimeoutMs?: number;
+  } = {}
+): { ok: true; statementTimeoutMs: number | undefined } | { ok: false } {
+  if (!isDbOperatorLeaseTarget(target)) {
+    return statementTimeoutMs === undefined
+      ? { ok: true, statementTimeoutMs: undefined }
+      : { ok: false };
+  }
+  if (
+    statementTimeoutMs !== undefined &&
+    !DbOperatorStatementTimeoutMsSchema.safeParse(statementTimeoutMs).success
+  ) {
+    return { ok: false };
+  }
+  const requested =
+    statementTimeoutMs ??
+    grant.defaultStatementTimeoutMs ??
+    DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS;
+  if (!DbOperatorStatementTimeoutMsSchema.safeParse(requested).success) {
+    return { ok: false };
+  }
+  const clamped = Math.min(
+    requested,
+    grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS
+  );
+  if (!DbOperatorStatementTimeoutMsSchema.safeParse(clamped).success) {
+    return { ok: false };
+  }
+  return { ok: true, statementTimeoutMs: clamped };
+}
+
 /** Each issued migration lease carries a UUIDv4 lease id for revocation and audit correlation. */
 export const DbMigrationLeaseIdSchema = z.uuid();
 
@@ -89,20 +180,9 @@ export const DbMigrationRoleNameSchema = z
  */
 export const DbMigrationLeaseRequestSchema = z.strictObject({
   target: DbMigrationLeaseTargetSchema.optional(),
-  ttlSeconds: z
-    .number()
-    .int()
-    .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
-    .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS)
-    .optional(),
-  statementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  ttlSeconds: LeaseTtlSecondsSchema.optional(),
+  statementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
 });
-export type DbMigrationLeaseRequest = z.infer<typeof DbMigrationLeaseRequestSchema>;
 
 export const DbMigrationLeaseRevokeRequestSchema = z.strictObject({
   leaseId: DbMigrationLeaseIdSchema,
@@ -120,7 +200,6 @@ export const DB_MIGRATION_LEASE_DENIED_REASONS = [
   'target_mismatch',
   'not_configured',
 ] as const;
-export type DbMigrationLeaseDeniedReason = (typeof DB_MIGRATION_LEASE_DENIED_REASONS)[number];
 
 /**
  * Retryable after `retryAfterSeconds`: the workload has hit its hourly cap (`rate_limited`), its
@@ -142,19 +221,9 @@ const IssuedDbMigrationLeaseSchema = z.strictObject({
   roleName: DbMigrationRoleNameSchema,
   connectionUrl: z.string().regex(/^postgresql:\/\/[^\s]+$/),
   expiresAt: z.iso.datetime(),
-  ttlSeconds: z
-    .number()
-    .int()
-    .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
-    .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
-  statementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  ttlSeconds: LeaseTtlSecondsSchema,
+  statementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
 });
-export type IssuedDbMigrationLease = z.infer<typeof IssuedDbMigrationLeaseSchema>;
 
 export const DbMigrationLeaseResultSchema = z
   .discriminatedUnion('status', [
@@ -181,18 +250,13 @@ export const DbMigrationLeaseResultSchema = z
         message: `roleName must start with ${prefix} for target ${result.target}`,
       });
     }
-    if (isDbOperatorLeaseTarget(result.target) && result.statementTimeoutMs === undefined) {
+    if (!isValidDbOperatorStatementTimeoutForTarget(result.target, result.statementTimeoutMs)) {
       ctx.addIssue({
         code: 'custom',
         path: ['statementTimeoutMs'],
-        message: `statementTimeoutMs is required for target ${result.target}`,
-      });
-    }
-    if (!isDbOperatorLeaseTarget(result.target) && result.statementTimeoutMs !== undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['statementTimeoutMs'],
-        message: `statementTimeoutMs is not allowed for target ${result.target}`,
+        message: isDbOperatorLeaseTarget(result.target)
+          ? `statementTimeoutMs is required for target ${result.target}`
+          : `statementTimeoutMs is not allowed for target ${result.target}`,
       });
     }
   });

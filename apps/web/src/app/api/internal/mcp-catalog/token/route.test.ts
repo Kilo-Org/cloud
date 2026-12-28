@@ -14,6 +14,7 @@ import {
 import type * as StsContracts from '@kilocode/sts-contracts';
 import type * as WebConstants from '@kilocode/web-shared/lib/constants';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { internalBotUserEmail } from '@kilocode/uts-contracts';
 
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
@@ -44,7 +45,6 @@ jest.mock('@kilocode/web-shared/lib/constants', () => {
 
 beforeEach(() => {
   process.env = { ...originalEnv };
-  delete process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
   process.env.MCP_CATALOG_TOKEN_SECRET = 'catalog-secret';
@@ -105,6 +105,9 @@ function eligibleAccount(overrides: Record<string, unknown> = {}) {
     api_token_pepper: 'pepper',
     blocked_at: null,
     blocked_reason: null,
+    is_admin: false,
+    is_super_admin: false,
+    google_user_email: internalBotUserEmail('benchmark'),
     ...overrides,
   };
 }
@@ -165,7 +168,7 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       scope = work.scope,
       audience = work.audience,
       issuer = LOCAL_STS_ISSUER as string,
-      environment = 'staging',
+      environment = 'development',
       expiresIn = 60,
       key = signingKey,
     } = {}) {
@@ -187,16 +190,9 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       return { authorization: `Bearer ${token}` };
     }
 
-    it('leaves STS off by default and does not reach account lookup', async () => {
-      const res = await POST(createRequest(await bearer()));
-      expect(res.status).toBe(401);
-      expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
-    });
-
     it.each([...callers, 'legacy'])(
-      'preserves the mint contract in dual mode for %s',
+      'preserves the mint contract outside production for %s',
       async caller => {
-        process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
         const user = eligibleAccount();
         mockRows.push(user);
         mockMembershipRows.push({ role: 'member' });
@@ -231,7 +227,6 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       ['wrong environment', { environment: 'production' }, 401],
       ['expired', { expiresIn: -120 }, 401],
     ] as const)('refuses %s before account lookup', async (_test, claims, status) => {
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       const res = await POST(
         createRequest({
           ...(await bearer(claims)),
@@ -244,7 +239,6 @@ describe('POST /api/internal/mcp-catalog/token', () => {
     });
 
     it('refuses a forged signature and mixed credentials before account lookup', async () => {
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       const forged = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
       const res = await POST(createRequest(await bearer({ key: forged.privateKey })));
       expect(res.status).toBe(401);
@@ -258,29 +252,9 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
     });
 
-    it('under sts never reads the shared secret, including when presented with it', async () => {
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'sts';
-      const previousRead = globalThis.__kilocodeServerSecretRead;
-      const read = jest.fn(async () => 'catalog-secret');
-      installServerSecretRead(read);
-      try {
-        const legacy = await POST(createRequest({ authorization: 'Bearer catalog-secret' }));
-        expect(legacy.status).toBe(401);
-        expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
-        mockRows.push(eligibleAccount());
-        mockMembershipRows.push({ role: 'member' });
-        const sts = await POST(createRequest(await bearer()));
-        expect(sts.status).toBe(200);
-        expect(read).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = previousRead;
-      }
-    });
-
-    it('refuses the shared secret on the production target whatever the switch says', async () => {
+    it('refuses the shared secret without reading it on the production target', async () => {
       process.env.VERCEL_ENV = 'production';
       process.env.VERCEL_TARGET_ENV = 'production';
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       const previousRead = globalThis.__kilocodeServerSecretRead;
       const read = jest.fn(async () => 'catalog-secret');
       installServerSecretRead(read);
@@ -295,10 +269,9 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       }
     });
 
-    it.each(callers)('admits %s on the production target with the switch on dual', async caller => {
+    it.each(callers)('admits %s on the production target', async caller => {
       process.env.VERCEL_ENV = 'production';
       process.env.VERCEL_TARGET_ENV = 'production';
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       mockRows.push(eligibleAccount());
       mockMembershipRows.push({ role: 'member' });
 
@@ -371,6 +344,14 @@ describe('POST /api/internal/mcp-catalog/token', () => {
     ['blocked_reason is set', { blocked_reason: 'manual block' }, 'blocked'],
     ['the pepper is empty', { api_token_pepper: '  ' }, 'no API token pepper'],
     ['the pepper is null', { api_token_pepper: null }, 'no API token pepper'],
+    ['is_admin is true', { is_admin: true }, 'staff user'],
+    ['is_super_admin is true', { is_super_admin: true }, 'staff user'],
+    [
+      'the email is not canonical',
+      { google_user_email: 'someone@example.com' },
+      'not the canonical internal bot email',
+    ],
+    ['the id is malformed', { id: 'bot-internal-Not_Valid' }, 'not an internal bot user id'],
   ])('returns 403 when %s', async (_label, overrides, message) => {
     mockRows.push(eligibleAccount(overrides));
     mockMembershipRows.push({ role: 'owner' });
@@ -438,7 +419,12 @@ describe('POST /api/internal/mcp-catalog/token', () => {
         },
       },
     });
-    mockRows.push(eligibleAccount({ id: userId }));
+    mockRows.push(
+      eligibleAccount({
+        id: userId,
+        google_user_email: internalBotUserEmail('catalog'),
+      })
+    );
     mockMembershipRows.push({ role: 'member' });
 
     const res = await POST(createRequest({ authorization: 'Bearer catalog-secret' }));
@@ -448,7 +434,10 @@ describe('POST /api/internal/mcp-catalog/token', () => {
     expect(json.userId).toBe(userId);
     expect(json.organizationId).toBe(organizationId);
     expect(mockGenerateApiToken).toHaveBeenCalledWith(
-      eligibleAccount({ id: userId }),
+      eligibleAccount({
+        id: userId,
+        google_user_email: internalBotUserEmail('catalog'),
+      }),
       {
         tokenSource: 'mcp-catalog',
         organizationId,

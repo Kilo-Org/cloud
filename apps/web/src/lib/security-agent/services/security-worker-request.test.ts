@@ -4,8 +4,11 @@ import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import {
   isDefinitiveSecurityWorkerRejection,
   postSecurityWorkerJson,
+  postSecurityWorkerRoute,
   SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
+  securityWorkerRejectionError,
 } from './security-worker-request';
+import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
 
 jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
   readInternalApiSecret: async () => 'test-internal-secret',
@@ -148,6 +151,103 @@ describe('postSecurityWorkerJson', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('postSecurityWorkerRoute', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('throws the not-configured precondition before any fetch when the Worker URL is empty', async () => {
+    const worker = {
+      ...params.worker,
+      url: '',
+    };
+
+    await expect(
+      postSecurityWorkerRoute({ ...params, worker, path: '/internal/test' })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('posts to the Worker URL plus the route path', async () => {
+    mockFetch.mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+    await postSecurityWorkerRoute({
+      ...params,
+      worker: { ...params.worker, url: 'https://security-auto-analysis.test' },
+      path: '/internal/manual-analysis-start',
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://security-auto-analysis.test/internal/manual-analysis-start',
+      expect.anything()
+    );
+  });
+});
+
+describe('securityWorkerRejectionError', () => {
+  const base = {
+    route: 'analysis/manual-analysis-start',
+    service: 'analysis' as const,
+    rejectionMessage: 'Security analysis service request was rejected',
+    ambiguousMessage: 'Security analysis Worker request failed with 500. Try again.',
+    mapAuthRejectionToNotConfigured: true,
+    logRejection: true,
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('keeps an ambiguous 5xx as BAD_GATEWAY with the exact retry sentence', () => {
+    const error = securityWorkerRejectionError({ ...base, status: 500, body: { error: 'boom' } });
+
+    expect(error.code).toBe('BAD_GATEWAY');
+    expect(error.message).toBe(base.ambiguousMessage);
+  });
+
+  it('maps a 401 to the not-configured precondition and logs the capped body note', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const notes = 'internal secret mismatch '.repeat(20);
+
+    const error = securityWorkerRejectionError({
+      ...base,
+      status: 401,
+      body: { error: notes },
+    });
+
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).toBe(SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE);
+    expect(errorSpy).toHaveBeenCalledWith('Security analysis Worker rejected the request', {
+      route: base.route,
+      status: 401,
+      notes: notes.slice(0, 200),
+    });
+  });
+
+  it('keeps a sync-shaped definitive rejection unlogged and unmapped', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const message = 'Security sync service request failed (status 503).';
+
+    const error = securityWorkerRejectionError({
+      route: '/internal/sync',
+      service: 'sync',
+      status: 503,
+      body: { success: false, error: 'Sync Worker routing is disabled' },
+      disabledRoutingError: 'Sync Worker routing is disabled',
+      requireSuccessFalse: true,
+      rejectionMessage: message,
+      ambiguousMessage: `${message} Try again.`,
+    });
+
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).toBe(message);
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });
 

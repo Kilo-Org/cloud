@@ -12,6 +12,17 @@ afterEach(() => {
 });
 
 describe('createUserVercelAiGatewayProvider', () => {
+  test('does not serve generateContent', () => {
+    expect(VERCEL_AI_GATEWAY.supportedChatApis).toEqual([
+      'chat_completions',
+      'responses',
+      'messages',
+    ]);
+    expect(createUserVercelAiGatewayProvider('key').supportedChatApis).not.toContain(
+      'generate_content'
+    );
+  });
+
   test('serves the Vercel AI Gateway with the supplied key and the singleton routing', () => {
     const provider: Provider = createUserVercelAiGatewayProvider('factory-test-key');
 

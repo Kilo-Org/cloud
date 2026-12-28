@@ -995,7 +995,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     initialViewedService,
     JSON.stringify(enabledGroupIds),
   ];
-  const dashboardCmd = `tsx dev/local/dashboard.tsx ${dashboardArgs.map(a => JSON.stringify(a)).join(' ')}`;
+  const dashboardCmd = `node --import tsx dev/local/dashboard.tsx ${dashboardArgs.map(a => JSON.stringify(a)).join(' ')}`;
   sendKeys(sessionName, 0, dashboardCmd, 0);
 
   selectPane(sessionName, 0, 0);

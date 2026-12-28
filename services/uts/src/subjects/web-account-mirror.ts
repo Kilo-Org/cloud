@@ -1,45 +1,60 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type {
-  AccountImportAnswer,
-  UtsEnvironment,
-  WebMirrorImportRequest,
+import {
+  OrgRoleSchema,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+  type AccountImportAnswer,
+  type UtsEnvironment,
+  type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
   authorityHolds,
   credentialRemovalFences,
-  orgMemberships,
   passkeyCredentials,
-  pendingMailboxMoves,
   signInMethods,
-  ssoConnections,
-  ssoDomains,
   subjectTombstones,
   webAccountMirrors,
-  webOrganizationAuthorityDomains,
-  webOrganizationAuthorityHolds,
+  webInvalidationFloors,
 } from '../db/schema';
-import type { FeedEntry } from '../revocation/entries';
-import { feedEntriesOfTransaction } from '../revocation/store';
+import {
+  FeedEntriesSchema,
+  StatementFeedEntriesSchema,
+  type FeedEntry,
+} from '../revocation/entries';
+import { feedEntriesOfTransaction, verifiedFeedEntries } from '../revocation/store';
+import {
+  absentAccountLacksReplacement,
+  absentAccountSsoReplacementNeeded,
+  tombstoneRevocationCutoff,
+} from './account-import';
 import { recordImportReceipts } from './account-import-receipts';
-import { lockSsoDomain, lockSubject, tryLockOrganizationAuthorityShared } from './authority-locks';
+import { lockSsoDomain, lockSubject } from './authority-locks';
+import type { OrgAuthority } from '../sso-authority/ports';
 import {
   identityRef,
   importBytes,
   lockMailboxes,
+  mailboxConflicts,
   mailboxDomain,
   passkeyRef,
-  requiredSsoOrganization,
+  workosAnswerOf,
+  workosConnectionQualifies,
+  type RequiredSso,
+  type SsoRequirement,
+  type UnmirroredWorkos,
 } from './credential-authority';
-import { syncCredentialRemoval } from './credential-removal';
-import { syncPrimaryEmail } from './mailbox-sync';
-import { syncOrgMembership } from './membership-sync';
+import { removeMirroredCredentials } from './credential-removal';
 import { rejectAuthorityEffect } from './held-effects';
-import { readWebInvalidationFloor } from './web-invalidation-floor';
-import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
+import { replayFeedEntries } from './operation-receipts';
+import {
+  applySubjectOperation,
+  revokeForMirrorNarrowing,
+  unblockWaitSeconds,
+} from './revoke-store';
 
 export type MirrorImportRow =
   | { outcome: 'imported' | 'already_imported'; feedEntries: FeedEntry[] }
@@ -47,6 +62,9 @@ export type MirrorImportRow =
   | Extract<AccountImportAnswer, { outcome: 'retry_later' }>
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' };
+
+// Mirror requests use the restricted account-import binding, not the app DB role.
+const mirrorFeedMode = 'conservative';
 
 type LiveSnapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const a = accounts;
@@ -62,49 +80,116 @@ const conflict = refuse('mirror_conflict');
 const stale = refuse('stale');
 const deleted = refuse('deleted');
 
+/** One combined snapshot row: floor, previous mirror receipt and tombstones from one statement. */
+const mirrorSnapshotRow = z.object({
+  floorVersion: z.string(),
+  previousVersion: z.string().nullable(),
+  previousHashHex: z.string().nullable(),
+  previousDeleted: z.boolean().nullable(),
+  previousFeedEntries: z.unknown(),
+  tombstones: z.array(
+    z.object({
+      operation: z.string(),
+      reason: z.string().nullable(),
+      sourceVersion: z.string(),
+      createdAt: z.string(),
+    })
+  ),
+});
+
 function methodKey(provider: string, subject: string) {
   return `${provider}\0${subject}`;
 }
 
-function snapshotHash(request: WebMirrorImportRequest) {
+function snapshotHash(request: WebMirrorImportRequest, previousHash?: Buffer): Buffer | undefined {
+  const digest = (state: unknown[]) => createHash('sha256').update(JSON.stringify(state)).digest();
+  const matches = (hash: Buffer) => previousHash === undefined || previousHash.equals(hash);
+  if (request.status === 'deleted') {
+    const hash = digest([request.status]);
+    return matches(hash) ? hash : undefined;
+  }
   // Assertion state and display names change outside the Web credential revision.
-  const state =
-    request.status === 'deleted'
-      ? [request.status]
-      : [
-          request.status,
-          request.primary_email,
-          request.passkeys.length === 0 ? null : request.rp_id,
-          request.sso_authority,
-          request.verified_identities
-            .map(({ continuity: _proof, ...identity }) => JSON.stringify(identity))
-            .sort(),
-          request.passkeys
-            .map(({ sign_count: _counter, backed_up: _backup, name: _name, ...key }) =>
-              JSON.stringify(key)
-            )
-            .sort(),
-        ];
-  return createHash('sha256').update(JSON.stringify(state)).digest();
+  const identities = request.verified_identities
+    .map(({ continuity: _proof, ...identity }) => JSON.stringify(identity))
+    .sort();
+  const passkeys = request.passkeys
+    .map(({ sign_count: _counter, backed_up: _backup, name: _name, ...key }) => JSON.stringify(key))
+    .sort();
+  const hashOf = (sso: LiveSnapshot['sso_authority']) =>
+    digest([
+      request.status,
+      request.primary_email,
+      passkeys.length === 0 ? null : request.rp_id,
+      sso,
+      identities,
+      passkeys,
+    ]);
+  if (request.sso_authority === null) {
+    const hash = hashOf(null);
+    return matches(hash) ? hash : undefined;
+  }
+  const { app_organization_id, workos_organization_id, workos_connection_id, role } =
+    request.sso_authority;
+  // Preserve the historical wire key order and keep a matching receipt byte-for-byte, so a replay
+  // cannot rewrite a legacy receipt into one a legacy reader rejects after rollback.
+  const ids = { app_organization_id, workos_organization_id, workos_connection_id };
+  if (role !== undefined) {
+    const legacy = hashOf({ ...ids, role });
+    if (matches(legacy)) return legacy;
+  }
+  const roleFree = hashOf(ids);
+  if (matches(roleFree)) return roleFree;
+  // A role change does not advance the credential revision. Only the role can differ from the
+  // historical receipt, regardless of which wire format the retry uses.
+  if (
+    previousHash !== undefined &&
+    OrgRoleSchema.options.some(
+      candidate => candidate !== role && previousHash.equals(hashOf({ ...ids, role: candidate }))
+    )
+  )
+    return previousHash;
+  return undefined;
+}
+
+/**
+ * The live answers a mirror statement needs, read before its transaction: the domain's SSO policy,
+ * where the snapshot names a connection that connection's live authority, and every WorkOS
+ * connection the account's methods or the snapshot name, so a settlement never asks Web.
+ */
+export type MirrorAuthority = {
+  required: RequiredSso;
+  connection: OrgAuthority | null;
+  unmirrored: UnmirroredWorkos;
+};
+
+/**
+ * Carries the WebAuthn counters of retained passkeys forward without ever lowering one: the
+ * replay path and the new-snapshot path share this update, and only this update.
+ */
+async function advancePasskeyCounters(
+  tx: UtsDb,
+  subject: string,
+  rpId: string,
+  rows: readonly { id: string; name: string; signCount: string }[]
+): Promise<void> {
+  if (rows.length === 0) return;
+  await tx.execute(sql`
+    UPDATE ${k} AS passkey
+    SET name = incoming.name,
+      sign_count = greatest(passkey.sign_count, incoming.sign_count)
+    FROM unnest(${sql.param(rows.map(row => row.id))}::uuid[],
+      ${sql.param(rows.map(row => row.name))}::text[],
+      ${sql.param(rows.map(row => row.signCount))}::bigint[])
+      AS incoming (id, name, sign_count)
+    WHERE passkey.id = incoming.id
+      AND passkey.account_id = ${subject}
+      AND passkey.rp_id = ${rpId}
+  `);
 }
 
 async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnapshot) {
-  const orgId = request.sso_authority?.app_organization_id.toLowerCase();
-  if (orgId !== undefined) {
-    if (!(await tryLockOrganizationAuthorityShared(tx, orgId))) rejectAuthorityEffect('40001');
-    const h = webOrganizationAuthorityHolds;
-    const [held] = await tx
-      .select({ id: h.intentId })
-      .from(h)
-      .where(and(eq(h.orgId, orgId), eq(h.state, 'prepared')))
-      .limit(1);
-    if (held) rejectAuthorityEffect('40001');
-  }
   const domain = mailboxDomain(request.primary_email);
   await lockSsoDomain(tx, domain, 'shared');
-  const d = webOrganizationAuthorityDomains;
-  const [reservation] = await tx.select({ domain: d.domain }).from(d).where(eq(d.domain, domain));
-  if (reservation) rejectAuthorityEffect('40001');
   const h = authorityHolds;
   const [held] = await tx
     .select({ id: h.intentId })
@@ -119,32 +204,89 @@ export async function reconcileWebAccount(
   tx: UtsDb,
   request: WebMirrorImportRequest,
   environment: UtsEnvironment,
-  rpId: string
+  rpId: string,
+  authority: MirrorAuthority
 ): Promise<MirrorImportRow> {
   const { app_user_id: subject, source_version: sourceVersion } = request;
   const version = String(sourceVersion);
   await lockSubject(tx, subject);
-  if ((await readWebInvalidationFloor(tx, subject)) > BigInt(version)) return stale;
-  const [previous] = await tx.select().from(w).where(eq(w.subject, subject));
+  // One statement reads the invalidation floor, the previous mirror receipt and every
+  // tombstone on the same snapshot, after the subject lock and before any other lock.
+  // Versions stay text (bigint ::text), the snapshot hash stays exact bytes (hex encoded
+  // here, decoded below), and tombstone order is source_version DESC, id DESC as before.
+  const {
+    rows: [snapshotRow],
+  } = await tx.execute(sql`
+    WITH prev AS (
+      SELECT source_version, snapshot_hash, deleted, feed_entries
+      FROM ${w}
+      WHERE subject = ${subject}
+    ),
+    tombs AS (
+      SELECT COALESCE(
+        jsonb_agg(
+          jsonb_build_object(
+            'operation', ordered.operation,
+            'reason', ordered.reason,
+            'sourceVersion', ordered.source_version_text,
+            'createdAt', ordered.created_at_text
+          )
+          ORDER BY ordered.source_version DESC, ordered.id DESC
+        ),
+        '[]'::jsonb
+      ) AS rows
+      FROM (
+        SELECT operation::text AS operation, reason, source_version, id,
+          source_version::text AS source_version_text, created_at::text AS created_at_text
+        FROM ${t}
+        WHERE subject = ${subject}
+      ) AS ordered
+    )
+    SELECT
+      COALESCE(
+        (SELECT source_version::text FROM ${webInvalidationFloors} WHERE subject = ${subject}),
+        '0'
+      ) AS "floorVersion",
+      prev.source_version::text AS "previousVersion",
+      encode(prev.snapshot_hash, 'hex') AS "previousHashHex",
+      prev.deleted AS "previousDeleted",
+      prev.feed_entries AS "previousFeedEntries",
+      tombs.rows AS tombstones
+    FROM (SELECT 1 AS one) AS present
+    LEFT JOIN prev ON true
+    CROSS JOIN tombs
+  `);
+  const snapshot = mirrorSnapshotRow.parse(snapshotRow);
+  if (BigInt(snapshot.floorVersion) > BigInt(version)) return stale;
+  const previous =
+    snapshot.previousVersion === null
+      ? undefined
+      : {
+          sourceVersion: snapshot.previousVersion,
+          snapshotHash: Buffer.from(snapshot.previousHashHex ?? '', 'hex'),
+          deleted: snapshot.previousDeleted ?? false,
+          feedEntries: snapshot.previousFeedEntries,
+        };
   if (previous && BigInt(previous.sourceVersion) > BigInt(version)) return stale;
-  const hash = snapshotHash(request);
   const replay = previous?.sourceVersion === version ? previous : undefined;
-  if (replay && !replay.snapshotHash.equals(hash)) return conflict;
+  const hash = snapshotHash(request, replay?.snapshotHash);
+  if (hash === undefined) return conflict;
   if (previous?.deleted && request.status !== 'deleted') return deleted;
 
-  const tombstones = await tx
-    .select({
-      operation: t.operation,
-      reason: t.reason,
-      sourceVersion: t.sourceVersion,
-      createdAt: t.createdAt,
-    })
-    .from(t)
-    .where(eq(t.subject, subject))
-    .orderBy(desc(t.sourceVersion), desc(t.id));
+  const tombstones = snapshot.tombstones;
   const absentPermanently = tombstones.some(row => row.reason === 'account_deleted');
   if (absentPermanently && request.status !== 'deleted') return deleted;
   if (tombstones[0] && BigInt(tombstones[0].sourceVersion) > BigInt(version)) return stale;
+  // A replay republishes only entries re-read from live revocation rows, never receipt JSON.
+  // Stored candidates are untrusted JSON: parse either stored shape, and a malformed receipt
+  // republishes nothing (the feed backfill reads the live rows itself). Computed only after
+  // the deleted/stale returns above, so those answers never depend on stored candidates.
+  const replayCandidates = replay
+    ? (StatementFeedEntriesSchema.safeParse(replay.feedEntries).data ??
+      FeedEntriesSchema.safeParse(replay.feedEntries).data ??
+      [])
+    : [];
+  const replayVerified = replay ? await verifiedFeedEntries(tx, replayCandidates) : [];
   if (request.status !== 'deleted') await lockMirrorAuthority(tx, subject, request);
   const [account] = await tx
     .select({
@@ -153,6 +295,7 @@ export async function reconcileWebAccount(
       statusVersion: a.statusVersion,
       emailVersion: a.emailVersion,
       credentialImportVersion: a.credentialImportVersion,
+      unblockWait: unblockWaitSeconds(a.blockedAt),
       credentialRecoveryRequired: a.credentialRecoveryRequired,
       importedAt: a.importedAt,
     })
@@ -166,6 +309,16 @@ export async function reconcileWebAccount(
       BigInt(account.credentialImportVersion ?? 0) > BigInt(version))
   )
     return stale;
+  if (!account) {
+    // The import update policy hides native, bot and unmanaged rows from FOR UPDATE. A plain
+    // read still sees them, so distinguish an absent subject from an existing unmanaged one.
+    const [existing] = await tx.select({ id: a.id }).from(a).where(eq(a.id, subject));
+    if (existing) {
+      if (request.status === 'deleted' && (subject.startsWith('uts_') || /^bot-/.test(subject)))
+        rejectAuthorityEffect('22023');
+      return conflict;
+    }
+  }
 
   const operation = {
     environment,
@@ -174,7 +327,15 @@ export async function reconcileWebAccount(
     subject,
     actor: 'system:web',
     sourceVersion,
+    mirrorReconciliation: true,
   };
+  // `mark` writes every column of web_account_mirrors (subject, sourceVersion,
+  // snapshotHash, deleted, feedEntries) from these closures, and nothing else in this
+  // transaction writes that table. Once the early mark([]) below has run, a final
+  // mark([]) in the same transaction would upsert the identical row, so it is skipped
+  // only when the reconciled feed entries are still empty. The deleted path never runs
+  // the early mark, so its save() always marks.
+  let mirrorMarkedEmpty = false;
   const mark = async (feedEntries: FeedEntry[]) => {
     const values = {
       sourceVersion: version,
@@ -189,24 +350,24 @@ export async function reconcileWebAccount(
   };
   const save = async (): Promise<MirrorImportRow> => {
     const feedEntries = await feedEntriesOfTransaction(tx);
-    await mark(feedEntries);
+    if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
-    if (replay && !account) return { outcome: 'already_imported', feedEntries: replay.feedEntries };
-    const result = await applySubjectOperation(tx, {
-      ...operation,
-      operation: 'revoke',
-      reason: 'account_deleted',
-    });
+    if (replay && !account) return { outcome: 'already_imported', feedEntries: replayVerified };
+    const result = await applySubjectOperation(
+      tx,
+      { ...operation, operation: 'revoke', reason: 'account_deleted' },
+      mirrorFeedMode
+    );
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
     return save();
   }
   if (account?.credentialRecoveryRequired)
     return {
-      ...refuse('credential_recovery_required'),
-      ...(replay ? { feedEntries: replay.feedEntries } : {}),
+      ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED),
+      ...(replay ? { feedEntries: replayVerified } : {}),
     };
   if (account && account.importedAt === null) return conflict;
   if (request.passkeys.length !== 0 && request.rp_id !== rpId) return conflict;
@@ -218,21 +379,18 @@ export async function reconcileWebAccount(
     passkeys,
   } = request;
   const domain = mailboxDomain(email);
-  const p = pendingMailboxMoves;
-  const pending = await tx
-    .select({ subject: p.subject })
-    .from(p)
-    .where(or(eq(p.subject, subject), eq(p.primaryEmail, email)));
-  if (pending.some(row => row.subject !== subject)) return refuse('email_taken');
-  if (pending.length !== 0) return refuse('credential_recovery_required');
-  const [holder] = await tx
-    .select({ id: a.id })
-    .from(a)
-    .where(and(eq(a.primaryEmail, email), ne(a.id, subject)))
-    .limit(1);
-  if (holder) return refuse('email_taken');
+  // Read strictly after lockMirrorAuthority acquired the mailbox lock above. Refusal precedence:
+  // other-subject pending, then any pending, then holder.
+  const mailbox = await mailboxConflicts(tx, subject, email);
+  if (mailbox.otherPending) return refuse('email_taken');
+  if (mailbox.anyPending) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
+  // Another account's email sign-in method answers for this mailbox as its primary address does.
+  if (mailbox.holder || mailbox.otherMethod) return refuse('email_taken');
 
-  const required = await requiredSsoOrganization(tx, email);
+  const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
+  const ssoRequired = required !== undefined;
+  const requirement: SsoRequirement =
+    authority.required.kind === 'required' ? authority.required : { kind: 'not_required' };
   const orgId = sso?.app_organization_id.toLowerCase();
   const workos = identities.filter(identity => identity.provider === 'workos');
   if (
@@ -241,52 +399,19 @@ export async function reconcileWebAccount(
     workos.some(identity => identity.workos_connection_id !== sso?.workos_connection_id)
   )
     return ssoMismatch;
-  let connectionId: string | null = null;
-  let membershipNeedsSync = false;
   if (sso !== null) {
-    const c = ssoConnections;
-    const [connection] = await tx
-      .select({ id: c.id, org: c.orgId, status: c.status, organization: c.workosOrganizationId })
-      .from(c)
-      .where(eq(c.workosConnectionId, sso.workos_connection_id));
-    if (!connection) return { outcome: 'retry_later', error: 'sso_connection_unknown' };
+    const connection = authority.connection;
+    if (connection === null) return { outcome: 'retry_later', error: 'sso_connection_unknown' };
+    if (connection.kind === 'unavailable')
+      return { outcome: 'retry_later', error: 'sso_connection_unknown' };
     if (
-      connection.org !== orgId ||
-      connection.organization !== sso.workos_organization_id ||
-      connection.status !== 'active'
+      connection.kind !== 'ok' ||
+      connection.appOrganizationId !== orgId ||
+      connection.workosOrganizationId !== sso.workos_organization_id ||
+      !connection.workosConnectionIds.includes(sso.workos_connection_id) ||
+      !connection.verifiedDomains.includes(domain)
     )
       return ssoMismatch;
-    const d = ssoDomains;
-    const [verified] = await tx
-      .select({ id: d.id })
-      .from(d)
-      .where(and(eq(d.orgId, connection.org), eq(d.domain, domain), eq(d.status, 'verified')));
-    if (!verified) return ssoMismatch;
-    const o = orgMemberships;
-    const [membership] = await tx
-      .select({ status: o.status, role: o.role, eventVersion: o.eventVersion })
-      .from(o)
-      .where(and(eq(o.orgId, connection.org), eq(o.accountId, subject)));
-    const membershipChanged = membership?.status !== 'active' || membership.role !== sso.role;
-    if (
-      membership &&
-      (BigInt(membership.eventVersion) > BigInt(version) ||
-        (membership.eventVersion === version && membershipChanged))
-    )
-      return stale;
-    if (replay && membershipChanged) return conflict;
-    if (!replay && membership?.eventVersion !== version) {
-      // Only a planned hold effect can change membership after a committed hold.
-      const h = authorityHolds;
-      const [committed] = await tx
-        .select({ id: h.intentId })
-        .from(h)
-        .where(and(eq(h.subject, subject), eq(h.state, 'committed')))
-        .limit(1);
-      if (committed && membershipChanged) rejectAuthorityEffect('40001');
-      membershipNeedsSync = committed === undefined;
-    }
-    connectionId = connection.id;
   }
   if (
     identities.some(
@@ -308,7 +433,7 @@ export async function reconcileWebAccount(
         provider: identity.provider,
         providerSubject: identity.provider_subject,
         verifiedEmail: identity.verified_email,
-        ssoConnectionId: identity.provider === 'workos' ? connectionId : null,
+        workosConnectionId: identity.provider === 'workos' ? identity.workos_connection_id : null,
         legacyCredentialRef: identityRef(
           identity.provider,
           identity.legacy_provider_subject ?? identity.provider_subject
@@ -341,21 +466,59 @@ export async function reconcileWebAccount(
     })
   );
   if (wantedKeys.size !== passkeys.length) return conflict;
-  const refs = [...wantedMethods.values()].map(row => row.legacyCredentialRef);
+  const refs = [...wantedMethods.values()].flatMap(row => {
+    const canonical = identityRef(row.provider, row.providerSubject);
+    return canonical.equals(row.legacyCredentialRef)
+      ? [row.legacyCredentialRef]
+      : [row.legacyCredentialRef, canonical];
+  });
   for (const row of wantedKeys.values()) refs.push(passkeyRef(row.credentialId));
   const f = credentialRemovalFences;
   const fences = await tx
-    .select({ version: f.sourceVersion, ref: f.targetRef })
+    .select({
+      version: f.sourceVersion,
+      ref: f.targetRef,
+      effectiveRef: f.effectiveRef,
+      legacyClass: f.legacyClass,
+    })
     .from(f)
     .where(eq(f.subject, subject));
   if (
     fences.some(
       fence =>
         BigInt(fence.version) > BigInt(version) ||
-        (fence.version === version && refs.some(ref => ref.equals(fence.ref)))
+        // A removal recorded under either a legacy alias or the canonical subject fences the
+        // canonical row it actually deleted: a same-version snapshot presenting either one must
+        // not re-insert the removed method.
+        (fence.version === version &&
+          refs.some(
+            ref =>
+              ref.equals(fence.ref) ||
+              (fence.effectiveRef !== null && ref.equals(fence.effectiveRef))
+          ))
     )
   )
     return stale;
+  if (!account) {
+    // An absent account has no state to compare a fence with, so the snapshot must still carry the
+    // strength a removed credential proved: the same absent-account check as the import statement.
+    if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
+      return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
+    if (absentAccountSsoReplacementNeeded(fences, ssoRequired)) {
+      const qualified = identities.filter(
+        identity =>
+          identity.provider === 'workos' &&
+          sso !== null &&
+          authority.connection !== null &&
+          workosConnectionQualifies(
+            workosAnswerOf(authority.connection, sso.workos_connection_id),
+            identity.verified_email ?? email,
+            requirement
+          )
+      );
+      if (qualified.length === 0) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
+    }
+  }
 
   const methods = await tx
     .select({
@@ -365,7 +528,7 @@ export async function reconcileWebAccount(
       providerSubject: m.providerSubject,
       legacyCredentialRef: m.legacyCredentialRef,
       verifiedEmail: m.verifiedEmail,
-      ssoConnectionId: m.ssoConnectionId,
+      workosConnectionId: m.workosConnectionId,
     })
     .from(m)
     .where(
@@ -413,20 +576,28 @@ export async function reconcileWebAccount(
     narrowed: boolean;
   }> = [];
   const adoptMethods = async () => {
-    for (const adoption of adoptions) {
-      await tx
-        .update(m)
-        .set({ legacyCredentialRef: adoption.ref, verifiedEmail: adoption.email })
-        .where(eq(m.id, adoption.id));
+    if (adoptions.length !== 0) {
+      await tx.execute(sql`
+        UPDATE ${m} AS method
+        SET legacy_credential_ref = incoming.ref::uts.sha256,
+          verified_email = incoming.email::uts.email
+        FROM unnest(
+          ${sql.param(adoptions.map(adoption => adoption.id))}::uuid[],
+          ${sql.param(adoptions.map(adoption => adoption.ref))}::bytea[],
+          ${sql.param(adoptions.map(adoption => adoption.email))}::text[]
+        ) AS incoming(id, ref, email)
+        WHERE method.id = incoming.id
+          AND method.account_id = ${subject}
+      `);
+      await recordImportReceipts(tx, subject, adoptions);
     }
-    await recordImportReceipts(tx, subject, adoptions);
   };
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
     const desired = wantedMethods.get(key);
     if (row.legacyCredentialRef === null) {
       if (desired) {
-        if (row.ssoConnectionId !== desired.ssoConnectionId) return conflict;
+        if (row.workosConnectionId !== desired.workosConnectionId) return conflict;
         const narrowed = row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail;
         if (replay && narrowed) return conflict;
         adoptions.push({
@@ -447,7 +618,7 @@ export async function reconcileWebAccount(
       replay &&
       (!desired ||
         row.verifiedEmail !== desired.verifiedEmail ||
-        row.ssoConnectionId !== desired.ssoConnectionId)
+        row.workosConnectionId !== desired.workosConnectionId)
     )
       return conflict;
     if (!desired) removeMethods.push(row);
@@ -482,7 +653,17 @@ export async function reconcileWebAccount(
     )
       return conflict;
     await adoptMethods();
-    return { outcome: 'already_imported', feedEntries: replay.feedEntries };
+    // A same-revision replay still carries WebAuthn counters the Web side advanced: apply the
+    // same monotonic update as the normal path, or clone detection loses the advance.
+    const replayKeys = keys.flatMap(row => {
+      const desired = wantedKeys.get(row.credentialId.toString('hex'));
+      return desired === undefined
+        ? []
+        : [{ id: row.id, name: desired.name, signCount: desired.signCount }];
+    });
+    await advancePasskeyCounters(tx, subject, rpId, replayKeys);
+    const feedEntries = await replayFeedEntries(tx, subject, replayVerified, account.status);
+    return { outcome: 'already_imported', feedEntries };
   }
 
   const lastStatus = tombstones.find(
@@ -495,18 +676,33 @@ export async function reconcileWebAccount(
     (account?.emailVersion === version && account.primaryEmail !== email)
   )
     return conflict;
-  if (account && account.status !== request.status) {
+  // Only the mailbox subject operation can revoke credentials derived from the old mailbox.
+  if (account && account.primaryEmail !== email) return { outcome: 'unavailable' };
+  // A block applies at once. An unblock is deferred until after the credential removals
+  // below: when a removal lands the account in credential recovery, no unblocked_account
+  // row is ever written beside the recovery block in the same transaction (both would
+  // stamp in the same millisecond and the feed could merge them either way), and the
+  // final status the snapshot asked for never briefly holds.
+  const unblockDeferred =
+    account && account.status !== request.status && request.status !== 'blocked'
+      ? ({ ...operation, operation: 'unblock', reason: 'access_unblock' } as const)
+      : null;
+  // An unblock inside the 60-second wait after the block would only retry later; answer
+  // that before any write, exactly as the early status change did, so no mirror receipt
+  // or credential write from this snapshot is committed ahead of the unblock.
+  if (unblockDeferred !== null && (account?.unblockWait ?? 0) > 0)
+    return { outcome: 'unavailable' };
+  if (account && account.status !== request.status && request.status === 'blocked') {
     const result = await applySubjectOperation(
       tx,
-      request.status === 'blocked'
-        ? { ...operation, operation: 'revoke', reason: 'access_block' }
-        : { ...operation, operation: 'unblock', reason: 'access_unblock' }
+      { ...operation, operation: 'revoke', reason: 'access_block' },
+      mirrorFeedMode
     );
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
   }
   if (!account) {
-    const cutoff = tombstones.find(row => row.operation === 'revoke')?.createdAt;
+    const cutoff = tombstoneRevocationCutoff(tombstones);
     await tx.execute(sql`
       INSERT INTO ${a} (id, primary_email, status, blocked_at, status_version,
         email_version, credential_import_version, imported_at, revoked_before)
@@ -521,7 +717,7 @@ export async function reconcileWebAccount(
         const desired = wantedMethods.get(methodKey(row.provider, row.providerSubject));
         return (
           desired &&
-          (row.ssoConnectionId !== desired.ssoConnectionId ||
+          (row.workosConnectionId !== desired.workosConnectionId ||
             (row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail))
         );
       });
@@ -530,47 +726,66 @@ export async function reconcileWebAccount(
     }
   }
   await mark([]);
+  mirrorMarkedEmpty = true;
   await adoptMethods();
   const updatedMethods: { provider: typeof m.$inferSelect.provider; providerSubject: string }[] =
     [];
+  const refreshed: {
+    id: string;
+    verifiedEmail: string | null;
+    workosConnectionId: string | null;
+  }[] = [];
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
     const desired = wantedMethods.get(key);
     if (!desired) continue;
     if (
-      row.ssoConnectionId !== desired.ssoConnectionId ||
+      row.workosConnectionId !== desired.workosConnectionId ||
       row.verifiedEmail !== desired.verifiedEmail
     ) {
-      await tx
-        .update(m)
-        .set({ verifiedEmail: desired.verifiedEmail, ssoConnectionId: desired.ssoConnectionId })
-        .where(eq(m.id, row.id));
+      refreshed.push({
+        id: row.id,
+        verifiedEmail: desired.verifiedEmail,
+        workosConnectionId: desired.workosConnectionId,
+      });
       updatedMethods.push(desired);
     }
     wantedMethods.delete(key);
   }
+  if (refreshed.length !== 0) {
+    await tx.execute(sql`
+      UPDATE ${m} AS method
+      SET verified_email = incoming.verified_email::uts.email,
+        workos_connection_id = incoming.workos_connection_id
+      FROM unnest(
+        ${sql.param(refreshed.map(row => row.id))}::uuid[],
+        ${sql.param(refreshed.map(row => row.verifiedEmail))}::text[],
+        ${sql.param(refreshed.map(row => row.workosConnectionId))}::text[]
+      ) AS incoming(id, verified_email, workos_connection_id)
+      WHERE method.id = incoming.id
+        AND method.account_id = ${subject}
+    `);
+  }
+  const retainedKeys: { id: string; name: string; signCount: string }[] = [];
   for (const row of keys) {
     const key = row.credentialId.toString('hex');
     const desired = wantedKeys.get(key);
     if (!desired) continue;
-    await tx
-      .update(k)
-      .set({
-        name: desired.name,
-        signCount: sql`greatest(${k.signCount}, ${desired.signCount}::bigint)`,
-      })
-      .where(eq(k.id, row.id));
+    retainedKeys.push({ id: row.id, name: desired.name, signCount: desired.signCount });
     wantedKeys.delete(key);
   }
+  // One statement carries every retained passkey: the row, its subject and its RP stay the
+  // guards, and the live counter never moves backwards.
+  await advancePasskeyCounters(tx, subject, rpId, retainedKeys);
   if (wantedMethods.size !== 0)
     await tx.execute(sql`
-    INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, sso_connection_id,
+    INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id,
       legacy_credential_ref, added_at)
     VALUES ${sql.join(
       [...wantedMethods.values()].map(
         row => sql`(${subject}, ${row.provider},
-      ${row.providerSubject}, ${row.verifiedEmail}, ${row.ssoConnectionId}, ${row.legacyCredentialRef},
-      ${row.addedAt})`
+      ${row.providerSubject}, ${row.verifiedEmail}, ${row.workosConnectionId},
+      ${row.legacyCredentialRef}, ${row.addedAt})`
       ),
       sql`, `
     )}
@@ -590,76 +805,40 @@ export async function reconcileWebAccount(
       sql`, `
     )}
   `);
-  if (sso && orgId && membershipNeedsSync) {
-    await syncOrgMembership(tx, {
-      ...operation,
-      operationId: randomUUID(),
-      orgId,
-      role: sso.role,
-    });
-  }
-  if (account && account.primaryEmail !== email) {
-    // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
-    const result = await syncPrimaryEmail(tx, {
-      ...operation,
-      operationId: randomUUID(),
-      primaryEmail: email,
-    });
-    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
-    if (result.outcome === 'refused') {
-      await mark(result.feedEntries);
-      return { ...refuse('credential_recovery_required'), feedEntries: result.feedEntries };
-    }
-  }
   if (account) {
     await tx
       .update(a)
       .set({ credentialImportVersion: version, updatedAt: now })
       .where(eq(a.id, subject));
   }
-  let recovery = false;
-  for (const row of removeMethods) {
-    const result = await syncCredentialRemoval(
-      tx,
-      {
-        workload: 'web',
-        environment,
-        request: {
-          operation_id: randomUUID(),
-          subject,
-          actor: operation.actor,
-          source_version: sourceVersion,
-          credential: {
-            kind: 'identity',
-            provider: row.provider,
-            provider_subject: row.providerSubject,
-          },
-          assurance: { kind: 'not_attested' },
-        },
-      },
-      row.legacyCredentialRef ?? undefined
-    );
-    if (result.outcome === 'refused') recovery = true;
-  }
-  for (const row of removeKeys) {
-    const result = await syncCredentialRemoval(tx, {
-      workload: 'web',
-      environment,
-      request: {
-        operation_id: randomUUID(),
-        subject,
-        actor: operation.actor,
-        source_version: sourceVersion,
-        credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
-        assurance: { kind: 'not_attested' },
-      },
-    });
-    if (result.outcome === 'refused') recovery = true;
-  }
-  if (recovery) {
-    const feedEntries = await feedEntriesOfTransaction(tx);
-    await mark(feedEntries);
-    return { ...refuse('credential_recovery_required'), feedEntries };
+  const recovery = await removeMirroredCredentials(tx, {
+    environment,
+    subject,
+    actor: operation.actor,
+    email,
+    sourceVersion,
+    required: requirement,
+    unmirrored: authority.unmirrored,
+    feedMode: mirrorFeedMode,
+    methods: removeMethods.flatMap(row =>
+      row.legacyCredentialRef === null
+        ? []
+        : [
+            {
+              provider: row.provider,
+              providerSubject: row.providerSubject,
+              legacyCredentialRef: row.legacyCredentialRef,
+            },
+          ]
+    ),
+    keys: removeKeys.map(row => ({ credentialId: row.credentialId })),
+  });
+  if (unblockDeferred !== null && !recovery) {
+    const result = await applySubjectOperation(tx, unblockDeferred, mirrorFeedMode);
+    // Past the early wait check this can only race the boundary: roll the whole snapshot
+    // back (a committed receipt would poison the replay) and let the caller retry it.
+    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
+    if (result.outcome === 'refused') return conflict;
   }
   await writeAuditEvent(tx, {
     environment,
@@ -670,11 +849,17 @@ export async function reconcileWebAccount(
     activityId: 1,
     outcome: 'success',
     attributes: {
-      status: request.status,
+      status: recovery ? 'blocked' : request.status,
       identities: identities.length,
       passkeys: passkeys.length,
       sourceVersion,
+      ...(recovery ? { recoveryRequired: true } : {}),
     },
   });
+  if (recovery) {
+    const feedEntries = await feedEntriesOfTransaction(tx);
+    if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
+    return { ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED), feedEntries };
+  }
   return save();
 }

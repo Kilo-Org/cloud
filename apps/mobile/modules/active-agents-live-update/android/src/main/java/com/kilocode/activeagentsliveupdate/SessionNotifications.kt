@@ -47,6 +47,8 @@ internal object SessionNotifications {
   private const val KEY_PREFIX = "session:"
   /** Superseded asks of one session that a later pass still has to retire. */
   private const val RETIRING_PREFIX = "retiring:"
+  /** Marks a session whose earlier-build records were already retired. */
+  private const val LEGACY_RETIRED_PREFIX = "legacy-retired:"
   private const val CHANNEL_ID = "followed-sessions-lock-screen"
 
   private fun state(context: Context) =
@@ -91,7 +93,9 @@ internal object SessionNotifications {
    * retired together: the notification, its quiet alarm, and the Open, Approve
    * and Dismiss records all go with the session, so nothing of a session that is
    * no longer followed stays behind. The card a released build posted is
-   * retired here too; see [cancelLegacy].
+   * retired here too; see [cancelLegacy]. Cancelling a session always retires
+   * the earlier build's records and clears the retirement marker, so following
+   * it again retires them once more.
    */
   fun cancel(context: Context, sessionId: String) {
     // Read the card first: its own deep link and approval key are what name the
@@ -104,6 +108,7 @@ internal object SessionNotifications {
     state(context)
       .edit()
       .remove(KEY_PREFIX + sessionId)
+      .remove(LEGACY_RETIRED_PREFIX + sessionId)
       .commitOrReport("Cannot forget the cancelled session card")
     alarms(context).cancel(quietIntent(context, sessionId, 0))
     cancelActions(context, sessionId, card)
@@ -162,8 +167,8 @@ internal object SessionNotifications {
    * Retire the card record an earlier app version posted for this session, and
    * the records of its own actions. An update posts the card under the identity
    * above, so the record from the version before it is retired here — from
-   * `post` as well as from `cancel` — or the same session would be drawn twice
-   * until it ends.
+   * `post` once per followed session, and always from `cancel` — or the same
+   * session would be drawn twice until it ends.
    *
    * That version gave one session one card and one record per action, and they
    * are retired together here as they are in [cancelActions]: its Open record
@@ -268,8 +273,15 @@ internal object SessionNotifications {
       .putString(KEY_PREFIX + card.sessionId, stored.toString())
       .commitOrReport("Cannot persist the followed session card")
     // Retire the earlier build's records before this post builds its own, so
-    // the retirement can only act on what the earlier build left behind.
-    cancelLegacy(context, card.sessionId, card)
+    // the retirement can only act on what the earlier build left behind. The
+    // per-session marker skips the repeated no-op cleanup on later updates.
+    if (!state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)) {
+      cancelLegacy(context, card.sessionId, card)
+      state(context)
+        .edit()
+        .putBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, true)
+        .commitOrReport("Cannot record the retired legacy card")
+    }
     try {
       val builder = builder(context, card.shownAt(nowMs))
       if (timeoutMs > 0 && Build.VERSION.SDK_INT >= 26) {
@@ -415,7 +427,12 @@ internal object SessionNotifications {
   private fun restoreStored(context: Context, sessionId: String, previousJson: String?) {
     val editor = state(context).edit()
     if (previousJson == null) {
+      // No card survives, so the retirement marker must not either: it is only
+      // tied to a stored card and would otherwise be orphaned, never reached by
+      // the card scan. A later post retires the legacy records again, which is
+      // an idempotent no-op.
       editor.remove(KEY_PREFIX + sessionId)
+      editor.remove(LEGACY_RETIRED_PREFIX + sessionId)
     } else {
       editor.putString(KEY_PREFIX + sessionId, previousJson)
     }

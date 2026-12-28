@@ -1,15 +1,24 @@
 'use client';
 
+import { useState } from 'react';
 import { Loader2, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
-  useProfile,
+  useProfileOverview,
+  useProfileVars,
+  useProfileCommands,
+  useProfileMcpServers,
+  useProfileSkills,
+  useProfileAgents,
+  useProfileKiloCommands,
+  useProfileInstructions,
   type useProfileMutations,
   type useCombinedProfileMutations,
 } from '@/hooks/useCloudAgentProfiles';
 import type { ProfileOwnerType } from '@kilocode/cloud-agent-profile';
 import { OverviewTab } from './OverviewTab';
+import { getActiveProfileCollection } from './profile-tab-collections';
 import { VarsTab } from './VarsTab';
 import { CommandsTab } from './CommandsTab';
 import { McpServersTab } from './McpServersTab';
@@ -33,6 +42,23 @@ type ProfileDetailPaneProps = {
     | ReturnType<typeof useCombinedProfileMutations>;
 };
 
+function TabLoading() {
+  return (
+    <div className="flex items-center justify-center p-8">
+      <Loader2 className="h-5 w-5 animate-spin" />
+    </div>
+  );
+}
+
+function TabError({ message }: { message: string }) {
+  return (
+    <div className="text-destructive flex flex-col items-center justify-center gap-2 p-8 text-sm">
+      <AlertCircle className="h-5 w-5" />
+      {message}
+    </div>
+  );
+}
+
 export function ProfileDetailPane({
   profileId,
   ownerType,
@@ -43,7 +69,37 @@ export function ProfileDetailPane({
   isDeleting,
   mutations,
 }: ProfileDetailPaneProps) {
-  const { data: profile, isLoading, error } = useProfile(profileId, { organizationId });
+  const [activeTab, setActiveTab] = useState('overview');
+  const activeCollection = getActiveProfileCollection(activeTab);
+  const { data: overview, isLoading, error } = useProfileOverview(profileId, { organizationId });
+  const varsQuery = useProfileVars(profileId, {
+    organizationId,
+    enabled: activeCollection === 'vars',
+  });
+  const commandsQuery = useProfileCommands(profileId, {
+    organizationId,
+    enabled: activeCollection === 'commands',
+  });
+  const mcpsQuery = useProfileMcpServers(profileId, {
+    organizationId,
+    enabled: activeCollection === 'mcpServers',
+  });
+  const skillsQuery = useProfileSkills(profileId, {
+    organizationId,
+    enabled: activeCollection === 'skills',
+  });
+  const agentsQuery = useProfileAgents(profileId, {
+    organizationId,
+    enabled: activeCollection === 'agents',
+  });
+  const kiloCommandsQuery = useProfileKiloCommands(profileId, {
+    organizationId,
+    enabled: activeCollection === 'kiloCommands',
+  });
+  const instructionsQuery = useProfileInstructions(profileId, {
+    organizationId,
+    enabled: activeCollection === 'instructions',
+  });
   const { data: permissions } = useCloudAgentSettingsCanManage(
     ownerType === 'organization' ? { organizationId } : {}
   );
@@ -61,7 +117,7 @@ export function ProfileDetailPane({
     );
   }
 
-  if (error || !profile) {
+  if (error || !overview) {
     return (
       <div className="text-destructive flex h-full flex-col items-center justify-center gap-2 text-sm">
         <AlertCircle className="h-5 w-5" />
@@ -71,10 +127,10 @@ export function ProfileDetailPane({
   }
 
   return (
-    <Tabs defaultValue="overview" className="flex h-full min-w-0 flex-col">
+    <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full min-w-0 flex-col">
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between border-b px-4 py-2.5">
-        <h3 className="truncate text-sm font-semibold">{profile.name}</h3>
+        <h3 className="truncate text-sm font-semibold">{overview.name}</h3>
         {onProfileSelect && (
           <Button variant="outline" size="sm" onClick={onProfileSelect}>
             Use for next task
@@ -93,23 +149,23 @@ export function ProfileDetailPane({
           {(
             [
               { id: 'overview', label: 'Overview', count: null },
-              { id: 'vars', label: 'Variables', count: profile.vars.length },
+              { id: 'vars', label: 'Variables', count: overview.varCount },
               {
                 id: 'commands',
                 label: 'Setup',
-                count: profile.commands.length,
+                count: overview.commandCount,
                 title: 'Setup Commands',
               },
               {
                 id: 'kilo-commands',
                 label: 'Slash Cmds',
-                count: profile.kiloCommands.length,
+                count: overview.kiloCommandCount,
                 title: 'Slash Commands',
               },
-              { id: 'mcps', label: 'MCP', count: profile.mcpServers.length, title: 'MCP servers' },
-              { id: 'skills', label: 'Skills', count: profile.skills.length },
-              { id: 'agents', label: 'Agents', count: profile.agents.length },
-              { id: 'instructions', label: 'Instructions', count: profile.instructions.length },
+              { id: 'mcps', label: 'MCP', count: overview.mcpServerCount, title: 'MCP servers' },
+              { id: 'skills', label: 'Skills', count: overview.skillCount },
+              { id: 'agents', label: 'Agents', count: overview.agentCount },
+              { id: 'instructions', label: 'Instructions', count: overview.instructionCount },
               { id: 'import', label: 'Import', count: null },
             ] as const
           ).map(tab => (
@@ -134,7 +190,7 @@ export function ProfileDetailPane({
       <div className="min-h-0 flex-1 overflow-y-auto">
         <TabsContent value="overview" className="mt-0">
           <OverviewTab
-            profile={profile}
+            profile={overview}
             ownerType={ownerType}
             organizationId={organizationId}
             isEffectiveDefault={isEffectiveDefault}
@@ -145,57 +201,99 @@ export function ProfileDetailPane({
           />
         </TabsContent>
         <TabsContent value="vars" className="mt-0">
-          <VarsTab
-            profileId={profileId}
-            organizationId={organizationId}
-            vars={profile.vars}
-            mutations={mutations}
-            readOnly={readOnly}
-          />
+          {varsQuery.isLoading ? (
+            <TabLoading />
+          ) : varsQuery.error || !varsQuery.data ? (
+            <TabError message="Failed to load variables" />
+          ) : (
+            <VarsTab
+              profileId={profileId}
+              organizationId={organizationId}
+              vars={varsQuery.data}
+              mutations={mutations}
+              readOnly={readOnly}
+            />
+          )}
         </TabsContent>
         <TabsContent value="commands" className="mt-0">
-          <CommandsTab
-            profileId={profileId}
-            organizationId={organizationId}
-            commands={profile.commands}
-            mutations={mutations}
-            readOnly={readOnly}
-          />
+          {commandsQuery.isLoading ? (
+            <TabLoading />
+          ) : commandsQuery.error || !commandsQuery.data ? (
+            <TabError message="Failed to load setup commands" />
+          ) : (
+            <CommandsTab
+              profileId={profileId}
+              organizationId={organizationId}
+              commands={commandsQuery.data}
+              mutations={mutations}
+              readOnly={readOnly}
+            />
+          )}
         </TabsContent>
         <TabsContent value="mcps" className="mt-0">
-          <McpServersTab
-            profileId={profileId}
-            organizationId={organizationId}
-            mcpServers={profile.mcpServers}
-            readOnly={readOnly}
-          />
+          {mcpsQuery.isLoading ? (
+            <TabLoading />
+          ) : mcpsQuery.error || !mcpsQuery.data ? (
+            <TabError message="Failed to load MCP servers" />
+          ) : (
+            <McpServersTab
+              profileId={profileId}
+              organizationId={organizationId}
+              mcpServers={mcpsQuery.data}
+              readOnly={readOnly}
+            />
+          )}
         </TabsContent>
         <TabsContent value="skills" className="mt-0">
-          <SkillsTab
-            profileId={profileId}
-            organizationId={organizationId}
-            skills={profile.skills}
-            readOnly={readOnly}
-          />
+          {skillsQuery.isLoading ? (
+            <TabLoading />
+          ) : skillsQuery.error || !skillsQuery.data ? (
+            <TabError message="Failed to load skills" />
+          ) : (
+            <SkillsTab
+              profileId={profileId}
+              organizationId={organizationId}
+              skills={skillsQuery.data}
+              readOnly={readOnly}
+            />
+          )}
         </TabsContent>
         <TabsContent value="agents" className="mt-0">
-          <ProfileAgentsTab
-            profileId={profileId}
-            organizationId={organizationId}
-            agents={profile.agents}
-            readOnly={readOnly}
-          />
+          {agentsQuery.isLoading ? (
+            <TabLoading />
+          ) : agentsQuery.error || !agentsQuery.data ? (
+            <TabError message="Failed to load agents" />
+          ) : (
+            <ProfileAgentsTab
+              profileId={profileId}
+              organizationId={organizationId}
+              agents={agentsQuery.data}
+              readOnly={readOnly}
+            />
+          )}
         </TabsContent>
         <TabsContent value="kilo-commands" className="mt-0">
-          <KiloCommandsTab
-            profileId={profileId}
-            organizationId={organizationId}
-            kiloCommands={profile.kiloCommands}
-            readOnly={readOnly}
-          />
+          {kiloCommandsQuery.isLoading ? (
+            <TabLoading />
+          ) : kiloCommandsQuery.error || !kiloCommandsQuery.data ? (
+            <TabError message="Failed to load slash commands" />
+          ) : (
+            <KiloCommandsTab
+              profileId={profileId}
+              organizationId={organizationId}
+              kiloCommands={kiloCommandsQuery.data}
+              readOnly={readOnly}
+            />
+          )}
         </TabsContent>
         <TabsContent value="instructions" className="mt-0">
-          <InstructionsTab instructions={profile.instructions} />
+          {instructionsQuery.isLoading ? (
+            <TabLoading />
+          ) : instructionsQuery.error || !instructionsQuery.data ? (
+            <TabError message="Failed to load instructions" />
+          ) : (
+            <InstructionsTab instructions={instructionsQuery.data} />
+          )}
         </TabsContent>
         <TabsContent value="import" className="mt-0">
           <ImportConfigTab

@@ -1,8 +1,16 @@
 import { describe, test, expect } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
-import { MAX_PROFILE_VARS, profileVarColumns, setVar } from './profile-vars-service';
+import { MAX_PROFILE_VARS, profileVarColumns, setVar, setVars } from './profile-vars-service';
 import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
 import type { ProfileOwner } from './types';
+import {
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileVarAad,
+  GcpKmsTransientError,
+  parseGcpKmsEnvelope,
+} from '@kilocode/encryption';
+import { inMemoryKmsSealer } from './kms-test-double';
+import { createProfileWithContent } from './profile-create-service';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 const PUBLIC_KEY = '';
@@ -93,10 +101,14 @@ describe('setVar limits', () => {
 });
 
 describe('profileVarColumns', () => {
-  test('stores a plain variable as env delivery with no policy', () => {
-    expect(
-      profileVarColumns(RSA_PUBLIC_KEY, { key: 'PLAIN_VAR', value: 'plain-value', isSecret: false })
-    ).toEqual({
+  test('stores a plain variable as env delivery with no policy', async () => {
+    await expect(
+      profileVarColumns(RSA_PUBLIC_KEY, TEST_PROFILE_ID, {
+        key: 'PLAIN_VAR',
+        value: 'plain-value',
+        isSecret: false,
+      })
+    ).resolves.toEqual({
       key: 'PLAIN_VAR',
       value: 'plain-value',
       is_secret: false,
@@ -106,8 +118,8 @@ describe('profileVarColumns', () => {
     });
   });
 
-  test('encrypts a secret variable and keeps env delivery', () => {
-    const columns = profileVarColumns(RSA_PUBLIC_KEY, {
+  test('encrypts a secret variable and keeps env delivery', async () => {
+    const columns = await profileVarColumns(RSA_PUBLIC_KEY, TEST_PROFILE_ID, {
       key: 'SECRET_VAR',
       value: 'the-plaintext',
       isSecret: true,
@@ -128,8 +140,8 @@ describe('profileVarColumns', () => {
     });
   });
 
-  test('stores a policy-carrying variable as network delivery with its policy', () => {
-    const columns = profileVarColumns(RSA_PUBLIC_KEY, {
+  test('stores a policy-carrying variable as network delivery with its policy', async () => {
+    const columns = await profileVarColumns(RSA_PUBLIC_KEY, TEST_PROFILE_ID, {
       key: 'SERVICE_TOKEN',
       value: 'the-network-plaintext',
       isSecret: true,
@@ -154,14 +166,266 @@ describe('profileVarColumns', () => {
     });
   });
 
-  test('refuses a policy-carrying variable whose policy is invalid', () => {
-    expect(() =>
-      profileVarColumns(RSA_PUBLIC_KEY, {
+  test('refuses a policy-carrying variable whose policy is invalid', async () => {
+    await expect(
+      profileVarColumns(RSA_PUBLIC_KEY, TEST_PROFILE_ID, {
         key: 'SERVICE_TOKEN',
         value: 'value',
         isSecret: true,
         networkSecret: { allowedHosts: [], locations: ['header'] },
       })
-    ).toThrow();
+    ).rejects.toThrow();
+  });
+
+  test('seals with Cloud KMS under the profile AADs its reader derives', async () => {
+    const { sealer, decrypter } = inMemoryKmsSealer();
+
+    const env = await profileVarColumns(sealer, TEST_PROFILE_ID, {
+      key: 'SECRET_VAR',
+      value: 'the-plaintext',
+      isSecret: true,
+    });
+    const network = await profileVarColumns(sealer, TEST_PROFILE_ID, {
+      key: 'SERVICE_TOKEN',
+      value: 'the-network-plaintext',
+      isSecret: true,
+      networkSecret: { allowedHosts: ['registry.example.com'], locations: ['header'] },
+    });
+
+    await expect(
+      decrypter.decrypt(
+        parseGcpKmsEnvelope(env.value),
+        buildAgentProfileVarAad(TEST_PROFILE_ID, 'SECRET_VAR')
+      )
+    ).resolves.toBe('the-plaintext');
+    const { network: networkEnvelope } = JSON.parse(network.value) as { network: unknown };
+    await expect(
+      decrypter.decrypt(
+        parseGcpKmsEnvelope(networkEnvelope),
+        buildAgentProfileNetworkSecretAad(TEST_PROFILE_ID, 'SERVICE_TOKEN')
+      )
+    ).resolves.toBe('the-network-plaintext');
+  });
+
+  test('a profile create seals under its own profile id before taking the creation lock', async () => {
+    const { db, state } = createLimitTestDb(0);
+    const { sealer: kms, decrypter } = inMemoryKmsSealer();
+    const sealed: Array<{ aad: string; locksHeld: number; envelope: unknown }> = [];
+    const sealer = {
+      async seal(plaintext: string, aad: string) {
+        const locksHeld = state.advisoryLocks + state.lockCalls;
+        const envelope = await kms.seal(plaintext, aad);
+        sealed.push({ aad, locksHeld, envelope });
+        return envelope;
+      },
+    };
+
+    const { id } = await createProfileWithContent(db, sealer, OWNER, OWNER.id, {
+      name: 'KMS',
+      vars: [{ key: 'SECRET_VAR', value: 'the-plaintext', isSecret: true }],
+    });
+
+    expect(sealed).toHaveLength(1);
+    expect(sealed[0]?.locksHeld).toBe(0);
+    expect(state.advisoryLocks).toBe(1);
+    await expect(
+      decrypter.decrypt(
+        parseGcpKmsEnvelope(sealed[0]?.envelope),
+        buildAgentProfileVarAad(id, 'SECRET_VAR')
+      )
+    ).resolves.toBe('the-plaintext');
+  });
+
+  test('a secret write to a profile the caller does not hold makes no Cloud KMS call', async () => {
+    const { db, state } = createLimitTestDb(
+      0,
+      [],
+      [{ id: TEST_PROFILE_ID, ownerType: 'user', ownerId: 'someone-else', isDefault: false }]
+    );
+    let seals = 0;
+    const sealer = {
+      seal() {
+        seals += 1;
+        return Promise.reject(new Error('Cloud KMS must not be called'));
+      },
+    };
+
+    await expect(
+      setVar(db, sealer, TEST_PROFILE_ID, 'SECRET_VAR', 'the-plaintext', true, OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(seals).toBe(0);
+    expect(state.upserts).toBe(0);
+  });
+
+  test('a Cloud KMS failure rejects with no RSA fallback', async () => {
+    const failing = { seal: () => Promise.reject(new GcpKmsTransientError('unavailable')) };
+
+    await expect(
+      profileVarColumns(failing, TEST_PROFILE_ID, {
+        key: 'SECRET_VAR',
+        value: 'the-plaintext',
+        isSecret: true,
+      })
+    ).rejects.toBeInstanceOf(GcpKmsTransientError);
+  });
+});
+
+describe('setVars batch writes', () => {
+  test('writes a batch in one transaction and one multi-row upsert', async () => {
+    const { db, state } = createLimitTestDb(0);
+
+    await setVars(
+      db,
+      PUBLIC_KEY,
+      TEST_PROFILE_ID,
+      [
+        { key: 'FIRST', value: 'one', isSecret: false },
+        { key: 'SECOND', value: 'two', isSecret: false },
+        { key: 'THIRD', value: 'three', isSecret: false },
+      ],
+      OWNER
+    );
+
+    expect(state.upserts).toBe(1);
+    expect(state.lockCalls).toBe(1);
+    expect(state.rowCount).toBe(3);
+  });
+
+  test('updates existing keys at the cap without counting them as new', async () => {
+    const keys = storedKeys(MAX_PROFILE_VARS);
+    const { db, state } = createLimitTestDb(MAX_PROFILE_VARS, keys);
+
+    await setVars(
+      db,
+      PUBLIC_KEY,
+      TEST_PROFILE_ID,
+      [
+        { key: keys[0]!, value: 'rotated-a', isSecret: false },
+        { key: keys[1]!, value: 'rotated-b', isSecret: false },
+      ],
+      OWNER
+    );
+
+    expect(state.upserts).toBe(1);
+    expect(state.lockCalls).toBe(1);
+    expect(state.rowCount).toBe(MAX_PROFILE_VARS);
+  });
+
+  test('rejects a batch whose net-new keys exceed the cap and writes nothing', async () => {
+    const keys = storedKeys(MAX_PROFILE_VARS - 1);
+    const { db, state } = createLimitTestDb(MAX_PROFILE_VARS - 1, keys);
+
+    await expect(
+      setVars(
+        db,
+        PUBLIC_KEY,
+        TEST_PROFILE_ID,
+        [
+          { key: keys[0]!, value: 'rotated', isSecret: false },
+          { key: 'NEW_ONE', value: 'one', isSecret: false },
+          { key: 'NEW_TWO', value: 'two', isSecret: false },
+        ],
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    expect(state.upserts).toBe(0);
+    expect(state.lockCalls).toBe(1);
+    expect(state.rowCount).toBe(MAX_PROFILE_VARS - 1);
+  });
+
+  test('rejects duplicate keys before touching Postgres', async () => {
+    const { db, state } = createLimitTestDb(0);
+
+    await expect(
+      setVars(
+        db,
+        PUBLIC_KEY,
+        TEST_PROFILE_ID,
+        [
+          { key: 'DUPLICATE', value: 'one', isSecret: false },
+          { key: 'DUPLICATE', value: 'two', isSecret: false },
+        ],
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(state.upserts).toBe(0);
+    expect(state.lockCalls).toBe(0);
+    expect(state.advisoryLocks).toBe(0);
+    expect(state.rowCount).toBe(0);
+  });
+
+  test('validates every new key before writing any row', async () => {
+    const { db, state } = createLimitTestDb(0);
+
+    await expect(
+      setVars(
+        db,
+        PUBLIC_KEY,
+        TEST_PROFILE_ID,
+        [
+          { key: 'VALID_KEY', value: 'one', isSecret: false },
+          { key: 'api key', value: 'two', isSecret: false },
+        ],
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(state.upserts).toBe(0);
+    expect(state.lockCalls).toBe(1);
+    expect(state.rowCount).toBe(0);
+  });
+
+  test('refuses delivery-mode changes for existing keys', async () => {
+    const { db, state } = createLimitTestDb(1, ['API_KEY']);
+
+    await expect(
+      setVars(
+        db,
+        RSA_PUBLIC_KEY,
+        TEST_PROFILE_ID,
+        [
+          {
+            key: 'API_KEY',
+            value: 'secret',
+            isSecret: true,
+            networkSecret: { allowedHosts: ['registry.example.com'], locations: ['header'] },
+          },
+        ],
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(state.upserts).toBe(0);
+    expect(state.rowCount).toBe(1);
+  });
+
+  test('seals every secret before opening the transaction', async () => {
+    const { db, state } = createLimitTestDb(0);
+    const { sealer: kms } = inMemoryKmsSealer();
+    const locksHeld: number[] = [];
+    const sealer = {
+      async seal(plaintext: string, aad: string) {
+        locksHeld.push(state.advisoryLocks + state.lockCalls);
+        return kms.seal(plaintext, aad);
+      },
+    };
+
+    await setVars(
+      db,
+      sealer,
+      TEST_PROFILE_ID,
+      [
+        { key: 'SECRET_ONE', value: 'one', isSecret: true },
+        { key: 'SECRET_TWO', value: 'two', isSecret: true },
+      ],
+      OWNER
+    );
+
+    expect(locksHeld).toEqual([0, 0]);
+    expect(state.lockCalls).toBe(1);
+    expect(state.upserts).toBe(1);
+    expect(state.rowCount).toBe(2);
   });
 });

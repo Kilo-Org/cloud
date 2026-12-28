@@ -1,11 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, createHmac, hkdfSync, randomUUID } from 'crypto';
 import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const client = {
+    set: jest.fn(async () => 'OK'),
+    multi: jest.fn(() => {
+      const chain = {
+        set: () => chain,
+        exec: async () => ['OK', 'OK'],
+      };
+      return chain;
+    }),
+  };
+  return { getRedisClient: async () => client };
+});
 jest.mock('next/headers', () => ({
   headers: async () => {
-    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const headers = new Headers({
+      [process.env.VERCEL ? 'x-vercel-forwarded-for' : 'x-forwarded-for']: '203.0.113.7',
+    });
     const cookie = [...cookieStore.values()]
       .map(({ name, value }) => `${name}=${value}`)
       .join('; ');
@@ -100,8 +115,17 @@ import {
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { auth_audit_logs, user_auth_provider, type User } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  kilocode_users,
+  openai_chatgpt_connections,
+  organization_memberships,
+  organizations,
+  user_auth_provider,
+  type User,
+} from '@kilocode/db/schema';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
@@ -111,7 +135,12 @@ import {
   setAuthActionSinkForTest,
   type AuthActionEvent,
 } from '@/lib/auth/auth-audit';
-import { utsAuthMethodReceipt } from '@/lib/auth/uts-account-import';
+import {
+  noteUtsAuthMethodReceipt,
+  observeUtsAuthMethod,
+  recordAcceptedUtsAccountImport,
+  utsAuthMethodReceipt,
+} from '@/lib/auth/uts-account-import';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockLinkAccountToExistingUser = jest.mocked(linkAccountToExistingUser);
@@ -127,16 +156,16 @@ beforeAll(async () => {
 const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> = params =>
   authOptions.callbacks!.signIn!(params);
 
-/** The organization a shared-services linking session targets. */
-const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
-
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
-    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, getEnvVariable('NEXTAUTH_SECRET'), {
-      algorithm: 'HS256',
-      expiresIn: '5m',
-    }),
+    value: jwt.sign(
+      { guid: randomUUID(), ip: '203.0.113.7' },
+      Buffer.from(
+        hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
+      ),
+      { algorithm: 'HS256', keyid: 'hkdf-v1', expiresIn: '5m' }
+    ),
   });
 }
 
@@ -202,18 +231,19 @@ function openAiLinkCallback(email: string, subject: string): SignInParams {
 const originalEnv = process.env;
 beforeEach(() => {
   mockCredentialSession = null;
-  process.env = { ...originalEnv };
-  delete process.env.VERCEL;
-  delete process.env.VERCEL_ENV;
-  // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
-  // The deployment still serves UTS, so the account-import receipts are recorded as before.
-  delete process.env.UTS_BROWSER_SESSIONS;
+  process.env = {
+    ...originalEnv,
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  };
 });
 afterEach(() => {
   process.env = originalEnv;
 });
 
 describe('authOptions.callbacks.signIn auto-link wiring', () => {
+  const kms = useFakeByokKms();
   beforeEach(() => {
     cookieStore.clear();
     mockCreateOrUpdateUser.mockReset().mockResolvedValue({
@@ -231,7 +261,20 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     });
   });
 
-  it('passes autoLink=true for a Google profile that asserts email_verified', async () => {
+  it('passes autoLink=true for a Workspace Google profile that asserts email_verified', async () => {
+    setValidTurnstileCookie();
+
+    const result = await signIn({
+      user: { id: 'x', email: 'cb-google@example.com', name: 'CB Google', image: '' },
+      account: { provider: 'google', providerAccountId: 'cb-google-sub', type: 'oauth' },
+      profile: { email_verified: true, email: 'cb-google@example.com', hd: 'example.com' },
+    } as never);
+
+    expect(result).toBe(true);
+    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(true);
+  });
+
+  it('passes autoLink=false for a consumer Google profile on a non-Gmail address', async () => {
     setValidTurnstileCookie();
 
     const result = await signIn({
@@ -241,7 +284,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     } as never);
 
     expect(result).toBe(true);
-    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(true);
+    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(false);
   });
 
   it('passes autoLink=false for a GitHub profile without an email_verified claim', async () => {
@@ -448,6 +491,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-org',
+      workosOrganizationId: null,
     });
 
     const result = await signIn({
@@ -478,6 +522,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-org',
+      workosOrganizationId: null,
     });
 
     const result = await signIn({
@@ -523,6 +568,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
@@ -549,6 +595,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
@@ -592,6 +639,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
@@ -694,10 +742,11 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
   });
 
   it('sends a refused organization connect back to its BYOK card', async () => {
+    const sharedServicesOrgId = '00000000-0000-4000-8000-000000000002';
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: 'existing-user',
       targetProvider: 'openai',
-      organizationId: SHARED_SERVICES_ORGANIZATION_ID,
+      organizationId: sharedServicesOrgId,
       chatGptScope: 'shared_services',
     } as never);
     await setSessionCookie('other-user');
@@ -715,20 +764,22 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       profile: { sub: 'openai-org-mismatch-sub', email: 'org-mismatch@example.com' },
     } as never);
 
-    // The organization's BYOK card reads `openai_error`, so a refused
-    // organization connect returns there, like the shared-services re-check.
+    // The shared-services card reads its scoped error parameter, so a refused
+    // organization connect returns there.
     expect(result).toBe(
-      `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
+      `/organizations/${sharedServicesOrgId}/byok?openai_shared_services_error=LINKING-FAILED`
     );
     expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
   it('carries the linking session organization onto the profile and returns to its BYOK page', async () => {
     const owner = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', owner.id, 0);
+    mockGetUserOrgMemberships.mockResolvedValueOnce([{ orgId: org.id, role: 'member' }]);
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'openai',
-      organizationId: '00000000-0000-4000-8000-000000000001',
+      organizationId: org.id,
       webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
     } as never);
     mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
@@ -737,7 +788,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     // keeps as the callback URL.
     cookieStore.set('next-auth.callback-url', {
       name: 'next-auth.callback-url',
-      value: 'http://localhost:3000/organizations/00000000-0000-4000-8000-000000000001/byok',
+      value: `http://localhost:3000/organizations/${org.id}/byok`,
     });
 
     const profile: Record<string, unknown> = {
@@ -750,8 +801,42 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       profile,
     } as never);
 
-    expect(result).toBe('/organizations/00000000-0000-4000-8000-000000000001/byok');
-    expect(profile.openAiChatGptOrganizationId).toBe('00000000-0000-4000-8000-000000000001');
+    expect(result).toBe(`/organizations/${org.id}/byok`);
+    // The organization row is persisted from the server-derived link-session
+    // owner, never from a profile field.
+    expect(profile.openAiChatGptOrganizationId).toBeUndefined();
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(row?.kilo_user_id).toBe(owner.id);
+    expect(row?.encrypted_connection_envelope).not.toBeNull();
+  });
+
+  it('refuses a removed organization member before linking OpenAI or writing credentials', async () => {
+    const owner = await insertLinkOwner();
+    const otherOwner = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', otherOwner.id, 0);
+    mockGetUserOrgMemberships.mockResolvedValueOnce([]);
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      organizationId: org.id,
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+      createdAt: Date.now(),
+    });
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner });
+    await setOwnerSessionCookie(owner);
+
+    await expect(
+      signIn(openAiLinkCallback('removed-member@example.com', 'openai-removed-member-sub'))
+    ).resolves.toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+    const rows = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(rows).toEqual([]);
   });
 
   it('never redirects a completed link off the site', async () => {
@@ -774,14 +859,16 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
   });
 
   // The link start authorized the connect, but the OpenAI consent round-trip
-  // can outlive that role, so the callback re-reads the current membership
-  // before it stores the organization's shared-services connection.
-  async function openAiSharedServicesSignIn() {
-    const owner = await insertLinkOwner();
+  // can outlive that role, so the callback re-reads the current effective
+  // membership — direct or inherited from the parent — before it stores the
+  // organization's shared-services connection, and re-authorizes again inside
+  // the credential write transaction.
+  async function openAiSharedServicesSignIn(organizationId: string, connector?: User) {
+    const owner = connector ?? (await insertLinkOwner());
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'openai',
-      organizationId: SHARED_SERVICES_ORGANIZATION_ID,
+      organizationId,
       chatGptScope: 'shared_services',
       webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
     } as never);
@@ -793,43 +880,198 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     );
   }
 
-  it('refuses the shared-services connect when the connector role was revoked', async () => {
-    mockGetUserOrgMemberships.mockResolvedValueOnce([
-      { orgId: SHARED_SERVICES_ORGANIZATION_ID, role: 'member' },
-    ]);
-    mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
+  /** A child organization whose parent is `parentId`, created by someone else. */
+  async function insertChildOrganization(parentId: string) {
+    const creator = await insertLinkOwner();
+    const child = await createTestOrganization('OpenAI BYOK child org', creator.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parentId })
+      .where(eq(organizations.id, child.id));
+    return child;
+  }
 
-    const result = await openAiSharedServicesSignIn();
+  it('refuses the shared-services connect before linking when the connector role was revoked', async () => {
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'member',
+    });
 
-    // NextAuth stops before the jwt callback when the `signIn` callback returns
-    // a redirect string, so the refused connect writes no connection row. The
-    // redirect is the organization BYOK page, whose card renders the code.
+    const result = await openAiSharedServicesSignIn(org.id, connector);
+
     expect(result).toBe(
-      `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
     );
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+    const rows = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(rows).toEqual([]);
+  });
+
+  it('refuses at the credential write after preflight when the connector became blocked, leaving no link or credential', async () => {
+    // Run the real single-transaction `linkAccountToExistingUser` with the
+    // callback's write-boundary authorization hook: when the connector became
+    // blocked after preflight, the transaction rolls back before writing either
+    // `user_auth_provider` or `openai_chatgpt_connections`.
+    const { linkAccountToExistingUser: realLink } =
+      jest.requireActual<typeof UserModule>('@/lib/user');
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'admin',
+    });
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'Fixture access block' })
+      .where(eq(kilocode_users.id, connector.id));
+
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: connector.id,
+      targetProvider: 'openai',
+      organizationId: org.id,
+      chatGptScope: 'shared_services',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockImplementationOnce(realLink);
+    await setOwnerSessionCookie(connector);
+
+    const result = await signIn(
+      openAiLinkCallback('shared-services@example.com', 'openai-shared-services-blocked') as never
+    );
+
+    expect(result).toBe(
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
+    );
+    const connections = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(connections).toEqual([]);
+    const links = await db
+      .select()
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, connector.id));
+    expect(links.filter(row => row.provider === 'openai')).toEqual([]);
+  });
+
+  it('aborts an organization connect without committing a provider link when KMS sealing fails', async () => {
+    const { linkAccountToExistingUser: realLink } =
+      jest.requireActual<typeof UserModule>('@/lib/user');
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK KMS-fail org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'admin',
+    });
+    kms.fail('/data-key');
+
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: connector.id,
+      targetProvider: 'openai',
+      organizationId: org.id,
+      chatGptScope: 'shared_services',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockImplementationOnce(realLink);
+    await setOwnerSessionCookie(connector);
+
+    const result = await signIn(
+      openAiLinkCallback('shared-services@example.com', 'openai-shared-services-kms-fail') as never
+    );
+
+    expect(result).toBe(
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
+    );
+    const connections = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(connections).toEqual([]);
+    const links = await db
+      .select()
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, connector.id));
+    expect(links.filter(row => row.provider === 'openai')).toEqual([]);
   });
 
   it('admits the shared-services connect while the connector still manages the organization', async () => {
-    mockGetUserOrgMemberships.mockResolvedValueOnce([
-      { orgId: SHARED_SERVICES_ORGANIZATION_ID, role: 'admin' },
-    ]);
-    mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'admin',
+    });
 
-    await expect(openAiSharedServicesSignIn()).resolves.toBe('/connected-accounts?linked=openai');
+    await expect(openAiSharedServicesSignIn(org.id, connector)).resolves.toBe(
+      '/connected-accounts?linked=openai'
+    );
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(row?.is_shared_services).toBe(true);
+    expect(row?.created_by).toBe(connector.id);
   });
 
   it('admits the shared-services connect for a manager of the parent organization', async () => {
     // The link start grants this through the organization-access helper, which
     // inherits parent-organization management roles, so the callback must not
     // refuse a connect the start admitted.
-    mockGetUserOrgMemberships.mockResolvedValueOnce([
-      { orgId: '00000000-0000-4000-8000-000000000003', role: 'owner' },
-    ]);
-    mockGetOrganizationById.mockResolvedValueOnce({
-      parent_organization_id: '00000000-0000-4000-8000-000000000003',
-    } as never);
+    const connector = await insertLinkOwner();
+    const parent = await createTestOrganization('OpenAI BYOK parent org', connector.id, 0);
+    const child = await insertChildOrganization(parent.id);
 
-    await expect(openAiSharedServicesSignIn()).resolves.toBe('/connected-accounts?linked=openai');
+    await expect(openAiSharedServicesSignIn(child.id, connector)).resolves.toBe(
+      '/connected-accounts?linked=openai'
+    );
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, child.id));
+    expect(row?.is_shared_services).toBe(true);
+    expect(row?.created_by).toBe(connector.id);
+  });
+
+  it('admits a non-scoped per-member connect for a parent-organization manager with no direct child row', async () => {
+    const connector = await insertLinkOwner();
+    const parent = await createTestOrganization('OpenAI BYOK parent org', connector.id, 0);
+    const child = await insertChildOrganization(parent.id);
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: connector.id,
+      targetProvider: 'openai',
+      organizationId: child.id,
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({
+      success: true,
+      user: connector,
+    } as never);
+    await setOwnerSessionCookie(connector);
+
+    const result = await signIn(
+      openAiLinkCallback('inherited-manager@example.com', 'openai-inherited-manager-sub') as never
+    );
+
+    expect(result).toBe('/connected-accounts?linked=openai');
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, child.id));
+    expect(row?.kilo_user_id).toBe(connector.id);
+    expect(row?.is_shared_services).toBe(false);
   });
 
   it('refuses the shared-services connect for a platform admin without a managing membership', async () => {
@@ -838,23 +1080,13 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       web_session_pepper: randomUUID(),
       is_admin: true,
     });
-    mockGetAccountLinkingSession.mockResolvedValueOnce({
-      existingUserId: admin.id,
-      targetProvider: 'openai',
-      organizationId: SHARED_SERVICES_ORGANIZATION_ID,
-      chatGptScope: 'shared_services',
-      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
-    } as never);
-    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: admin } as never);
-    mockGetUserOrgMemberships.mockResolvedValueOnce([]);
-    mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
-    await setOwnerSessionCookie(admin);
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
 
-    await expect(
-      signIn(openAiLinkCallback('shared-admin@example.com', 'openai-shared-admin-sub') as never)
-    ).resolves.toBe(
-      `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
+    await expect(openAiSharedServicesSignIn(org.id, admin)).resolves.toBe(
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
     );
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 });
 
@@ -965,6 +1197,7 @@ describe('Claude explicit linking persistence', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ssoOrganizationId,
+      workosOrganizationId: null,
     });
   });
 
@@ -1215,7 +1448,9 @@ describe('the NextAuth callback for an account link', () => {
 
     expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
       owner.id,
-      expect.objectContaining({ provider: 'fake-login' })
+      expect.objectContaining({ provider: 'fake-login' }),
+      undefined,
+      { ssoAuthority: { status: 'not_required', domain: 'example.com' } }
     );
     expect(setsSessionCookie(response)).toBe(false);
     expect(new URL(response.headers.get('location') ?? '', 'http://localhost:3000').pathname).toBe(
@@ -1274,7 +1509,9 @@ describe('sign-in audit rows', () => {
   }
 
   it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
-    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
     const subject = randomUUID();
@@ -1300,18 +1537,14 @@ describe('sign-in audit rows', () => {
         profile: claims,
       };
     };
-    const stalled = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const settled = { success: true, user, isNew: false } as const;
-    mockCreateOrUpdateUser
-      .mockImplementationOnce(async () => {
-        stalled.resolve();
-        await release.promise;
-        return settled;
-      })
-      .mockResolvedValueOnce(settled);
     const older = callback('example.test');
     const newer = callback();
+    // In production UTS always serves browser sign-in, so a bare NextAuth signIn callback without
+    // a browser attempt is refused instead of settling directly.
+    setValidTurnstileCookie();
+    await expect(signIn(older)).resolves.toBe('/users/sign_in?error=SIGN-IN-UNFINISHED');
+
+    const method = { provider: 'google' as const, provider_account_id: subject };
     const fixedTime = new Date().toISOString();
     const clock = jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime);
     const allowReservation = Promise.withResolvers<void>();
@@ -1321,35 +1554,60 @@ describe('sign-in audit rows', () => {
       .mockImplementationOnce((...args) =>
         allowReservation.promise.then(() => transaction(...args))
       );
-    setValidTurnstileCookie();
-    const olderResult = signIn(older);
+    let olderReceiptId: string | undefined;
     try {
-      await stalled.promise;
+      olderReceiptId = noteUtsAuthMethodReceipt(older.account ?? null);
+      expect(olderReceiptId).toBeDefined();
       expect(holdReservation).toHaveBeenCalledTimes(1);
       holdReservation.mockRestore();
-      setValidTurnstileCookie();
-      await expect(signIn(newer)).resolves.toBe(true);
-      await issueSession(newer);
+
+      const newerReceiptId = noteUtsAuthMethodReceipt(newer.account ?? null);
+      expect(newerReceiptId).toBeDefined();
       const newerReceipt = newer.account && (await utsAuthMethodReceipt(newer.account));
       expect(newerReceipt).toMatchObject({
         observedAt: fixedTime,
         receiptOrder: expect.any(String),
       });
+      await recordAcceptedUtsAccountImport(
+        user.id,
+        method,
+        async () =>
+          newerReceipt && newer.account
+            ? observeUtsAuthMethod(
+                method,
+                newer.account,
+                newer.profile,
+                async () => [],
+                newerReceipt
+              )
+            : undefined,
+        newerReceiptId
+      );
+
       allowReservation.resolve();
       const olderReceipt = older.account && (await utsAuthMethodReceipt(older.account));
       if (!olderReceipt?.receiptOrder || !newerReceipt?.receiptOrder)
         throw Error('Missing receipts');
       expect(BigInt(olderReceipt.receiptOrder)).toBeGreaterThan(BigInt(newerReceipt.receiptOrder));
+      await recordAcceptedUtsAccountImport(
+        user.id,
+        method,
+        async () =>
+          older.account
+            ? observeUtsAuthMethod(
+                method,
+                older.account,
+                older.profile,
+                async () => [],
+                olderReceipt
+              )
+            : undefined,
+        olderReceiptId
+      );
     } finally {
       holdReservation.mockRestore();
       allowReservation.resolve();
-      release.resolve();
-      try {
-        await expect(olderResult).resolves.toBe(true);
-        await issueSession(older);
-      } finally {
-        clock.mockRestore();
-      }
+      clock.mockRestore();
     }
     expect(
       await db.query.user_auth_provider.findFirst({
@@ -1394,7 +1652,9 @@ describe('sign-in audit rows', () => {
         action: 'auth.sign_in',
         outcome: 'success',
         userId: account.id,
-        ip: '203.0.113.7',
+        ipHash: createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+          .update('auth-audit-ip:v1:203.0.113.0/24')
+          .digest('base64url'),
       }),
     ]);
     expect(JSON.stringify({ rows, events })).not.toContain(account.google_user_email.split('@')[0]);
@@ -1575,7 +1835,9 @@ describe('OAuth callback refusals before the signIn callback', () => {
         method: 'github',
         failureReason: 'provider_error',
         stored: false,
-        ip: '203.0.113.7',
+        ipHash: createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+          .update('auth-audit-ip:v1:203.0.113.0/24')
+          .digest('base64url'),
       }),
     ]);
     const logged = JSON.stringify(events);

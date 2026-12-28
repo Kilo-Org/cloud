@@ -13,6 +13,7 @@ import { fetchKiloServer, kiloClientConfig, type KiloServer } from '../kilo-serv
 import { restoreSession, seedSessionIngestRegistration } from '../restore-session.js';
 import { reportRestoreIncomplete } from '../restore-incomplete.js';
 import type { Harness } from './harness.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { kiloActivityReads } from './kilo-message-activity.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
@@ -25,6 +26,8 @@ export type KiloHarnessOptions = {
   onTerminalDiagnostic?: ControlDiagnosticReporter;
   server: KiloServer;
   directory: string;
+  /** Unprivileged workload identity used for session restore commands. */
+  workload?: WorkloadIdentity;
   client?: WrapperKiloClient;
   restore?: typeof restoreSession;
   seedRegistration?: typeof seedSessionIngestRegistration;
@@ -82,7 +85,8 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
       await (options.seedRegistration ?? seedSessionIngestRegistration)(
         input.sessionId,
         input.env,
-        signal
+        signal,
+        options.workload === undefined ? {} : { workload: options.workload }
       );
       // Every prepare passes through here, whether it reuses the record or
       // restores history: settle a ruleset that a committed record still owes
@@ -98,6 +102,10 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
       ) {
         return true;
       }
+      if (input.freshAllocation) {
+        await client.ensureSession(input.sessionId, input.directory, signal);
+        return true;
+      }
       input.onRestore();
       const telemetry = input.snapshotRestore;
       if (telemetry) telemetry.startedAt = performance.now();
@@ -109,6 +117,7 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
           env: input.env,
           signal,
           restoreFiles: input.restoreFiles,
+          ...(options.workload === undefined ? {} : { workload: options.workload }),
           ...(telemetry === undefined ? {} : { timings: telemetry.timings }),
           ...(input.roots === undefined ? {} : { roots: input.roots }),
         }
@@ -117,8 +126,8 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
         telemetry.durationMs = Math.round(performance.now() - telemetry.startedAt);
         telemetry.result = restored.ok
           ? { outcome: restored.diffs.skipped > 0 ? 'partial' : 'restored' }
-          : restored.code === 404 || restored.emptySnapshot
-            ? { outcome: 'fallback', reason: restored.emptySnapshot ? 'empty' : 'not_found' }
+          : restored.code === 404
+            ? { outcome: 'fallback', reason: 'not_found' }
             : { outcome: 'failed', reason: restored.step };
       }
       if (restored.ok) {
@@ -134,7 +143,7 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
         await client.settleOutstandingRuleset(input.sessionId, input.directory, signal);
         return true;
       }
-      if (restored.code !== 404 && !restored.emptySnapshot) {
+      if (restored.code !== 404) {
         throw new WrapperBootstrapError({
           code: 'WORKSPACE_SETUP_FAILED',
           subtype: restored.subtype ?? 'kilo_import_failed',
@@ -275,8 +284,15 @@ async function releaseKiloSessionTree(
         continue;
       }
       for (const child of children) {
-        if (child.directory === input.directory && !visited.has(child.id))
-          queue.push({ id: child.id, depth: next.depth + 1 });
+        if (signal.aborted) break;
+        if (visited.has(child.id)) continue;
+        // Kilo records canonical paths, so a route reached through a symlink
+        // still owns the children stored under its real directory.
+        const compared = await attempt(async () => {
+          if (await sameDirectory(child.directory, input.directory))
+            queue.push({ id: child.id, depth: next.depth + 1 });
+        });
+        if (!compared) failures++;
       }
     }
     return {

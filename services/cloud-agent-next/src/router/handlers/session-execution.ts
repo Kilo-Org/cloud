@@ -38,15 +38,19 @@ import type { QueueAckResponse } from '../schemas.js';
 import { preflightPreparedInitialPromptModel } from '../../session/model-preflight.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import {
   authorizeBotSession,
   botDependencyUnavailable,
   botGrantDenied,
 } from '../../bot-work-grant.js';
-import { fetchSessionMetadata } from '../../session/metadata.js';
+import { fetchSessionMetadata, parseFetchedSessionMetadata } from '../../session/metadata.js';
+import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { dispatchedKilocodeModelId } from '../../persistence/model-utils.js';
 import type { TRPCContext } from '../../types.js';
+import { readBotRuntimeCheck } from '../../sandbox-session/session-rpc.js';
 
 export async function authorizeBotExecution(
   ctx: TRPCContext,
@@ -57,15 +61,19 @@ export async function authorizeBotExecution(
 ) {
   const grant = ctx.botWorkGrant;
   if (!grant) return;
-  const live = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId)
-    .hasLiveBotRuntime(grant.binding)
-    .catch(() => {
-      throw botDependencyUnavailable();
-    });
-  if (!live && !('requestId' in grant.binding && grant.launch?.sessionId !== sessionId))
+  let runtime: Awaited<ReturnType<typeof readBotRuntimeCheck>>;
+  try {
+    runtime = await readBotRuntimeCheck(
+      getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
+      grant.binding
+    );
+  } catch {
+    throw botDependencyUnavailable();
+  }
+  if (!runtime.live && !('requestId' in grant.binding && grant.launch?.sessionId !== sessionId))
     throw botGrantDenied();
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
-  if (!metadata || (metadata.identity.orgId ?? null) !== grant.binding.organizationId)
+  const metadata = parseFetchedSessionMetadata(ctx.userId, sessionId, runtime.metadata);
+  if (!metadata || !sameOrganizationId(metadata.identity.orgId, grant.binding.organizationId))
     throw botGrantDenied();
   const modelId =
     command || phase === 'health'
@@ -107,16 +115,33 @@ export function createSessionExecutionV2Handlers() {
           }
           logger.setTags({ userId: ctx.userId, sessionId, preparedSession: true });
           logger.info('Initiating V2 session from prepared session');
+          const replayBudget = createDOReplayBudget(signal);
+          const metadataRead = ctx.botWorkGrant
+            ? undefined
+            : fetchSessionMetadata(ctx.env, ctx.userId, sessionId, replayBudget).then(
+                metadata => ({ ok: true as const, metadata }),
+                (error: unknown) => ({ ok: false as const, error })
+              );
           await requireCurrentSessionAccess({
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
             expectedOrganizationId: ctx.botWorkGrant
               ? ctx.botWorkGrant.binding.organizationId
-              : ctx.utsSessionReaderOrganizationId,
+              : expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
-          const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
+          let prefetchedMetadata: SessionMetadata | null;
+          if (metadataRead) {
+            const result = await metadataRead;
+            if (!result.ok) throw result.error;
+            prefetchedMetadata = result.metadata;
+          } else {
+            const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
+            prefetchedMetadata =
+              botMetadata ??
+              (await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, replayBudget));
+          }
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
           const admissionContext = {
             env: ctx.env,
@@ -124,12 +149,14 @@ export function createSessionExecutionV2Handlers() {
             userId: ctx.userId,
             botId: ctx.botId,
             authToken: ctx.authToken,
-            replayBudget: createDOReplayBudget(signal),
+            replayBudget,
+            prefetchedMetadata,
+            signal,
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           } satisfies QueueMessageContext;
           let discordRunStreamReference: string | undefined;
           if (input.discordRunStream && grant) {
-            const initialMessageId = botMetadata?.initialMessage?.id;
+            const initialMessageId = prefetchedMetadata?.initialMessage?.id;
             if (!initialMessageId) throw botGrantDenied();
             discordRunStreamReference = await getSandboxSessionStub(
               ctx.env,
@@ -153,6 +180,7 @@ export function createSessionExecutionV2Handlers() {
               cloudAgentSessionId: input.cloudAgentSessionId,
               procedure: 'initiateFromKilocodeSessionV2',
               replayBudget: admissionContext.replayBudget,
+              metadata: prefetchedMetadata,
             });
           }
 
@@ -175,7 +203,7 @@ export function createSessionExecutionV2Handlers() {
             cloudAgentSessionId: input.cloudAgentSessionId,
             expectedOrganizationId: ctx.botWorkGrant
               ? ctx.botWorkGrant.binding.organizationId
-              : ctx.utsSessionReaderOrganizationId,
+              : expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
@@ -222,7 +250,13 @@ export function createSessionExecutionV2Handlers() {
           } else {
             throw new Error('sendMessageV2 payload is missing a prompt or command turn');
           }
-          await authorizeBotExecution(ctx, sessionId, 'continue', agent, turn.type === 'command');
+          const botMetadata = await authorizeBotExecution(
+            ctx,
+            sessionId,
+            'continue',
+            agent,
+            turn.type === 'command'
+          );
 
           const queuedMessage = {
             cloudAgentSessionId: input.cloudAgentSessionId,
@@ -241,6 +275,8 @@ export function createSessionExecutionV2Handlers() {
             authToken: ctx.authToken,
             botModelAuthorized: ctx.botWorkGrant !== undefined,
             replayBudget: createDOReplayBudget(signal),
+            signal,
+            ...(botMetadata === undefined ? {} : { prefetchedMetadata: botMetadata }),
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
           const ack = await preflightAndQueuePromptMessage(

@@ -20,7 +20,21 @@ const MANAGE_USAGE_LABEL = 'Manage usage';
  * connection is live can render it: the usage page through `ChatGptUsageLink`
  * below, and the BYOK card in its connected state.
  */
-export function ChatGptUsageLinkView() {
+export function ChatGptUsageLinkView({ compact = false }: { compact?: boolean } = {}) {
+  if (compact) {
+    return (
+      <a
+        href={CHATGPT_USAGE_SETTINGS_URL}
+        target="_blank"
+        rel="noreferrer noopener"
+        title={USAGE_LINK_SUMMARY}
+        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring pointer-coarse:min-h-11 inline-flex items-center gap-1 rounded-sm text-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
+      >
+        {MANAGE_USAGE_LABEL}
+        <ExternalLink className="size-3.5" aria-hidden />
+      </a>
+    );
+  }
   return (
     <div className="border-border flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
       <div className="flex items-center gap-2">

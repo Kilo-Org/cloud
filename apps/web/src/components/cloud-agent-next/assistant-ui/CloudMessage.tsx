@@ -20,7 +20,6 @@ import {
 import { getAssistantErrorMessage, isAssistantInterruptError } from '../message-error';
 import { getDeliveryBadge } from '../delivery-badge';
 import { isCompactionPart, isFilePart, isTextPart } from '../types';
-import { getVisibleAssistantParts } from '../message-presentation';
 import { parseWorktreeReviewMessage } from '../worktree-review';
 import { parseRuntimeContinuation } from '../runtime-continuation';
 import { RuntimeContinuationCard } from '../RuntimeContinuationCard';
@@ -41,26 +40,27 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
   const presentation = useCloudMessagePresentation();
   const actions = useCloudPresentationActions();
   const first = presentation.sources[0];
-  if (!first) return null;
+  const last = presentation.sources.at(-1);
+  if (!first || !last) return null;
   const parts = presentation.parts.map(part => part.source);
   const isUser = first.info.role === 'user';
-  const text = isUser ? getUserTextContent(parts) : getAssistantTextContent(parts);
+  const userText = isUser ? getUserTextContent(parts) : '';
   const compaction = parts.find(isCompactionPart);
   const compactionSummary = parts.find(isCompactionSummaryPart);
-  const error = first.info.role === 'assistant' ? first.info.error : undefined;
+  const error = presentation.error;
   const showError = !presentation.isStreaming && error != null;
   const interrupted = error != null && isAssistantInterruptError(error);
   const errorMessage = error != null && !interrupted ? getAssistantErrorMessage(error) : undefined;
   const statusClass = interrupted ? 'text-muted-foreground' : 'text-destructive';
-  const review = isUser ? parseWorktreeReviewMessage(text) : null;
-  const callback = isUser ? parseChildSessionCallbackPrompt(text) : null;
+  const review = isUser ? parseWorktreeReviewMessage(userText) : null;
+  const callback = isUser ? parseChildSessionCallbackPrompt(userText) : null;
   const isUnconfirmed = 'synthetic' in first.info && first.info.synthetic === true;
   const continuation = isUser && !isUnconfirmed ? parseRuntimeContinuation(parts) : null;
-  const userCopyText = callback ? (callback.result ?? callback.errorMessage) : text;
+  const userCopyText = callback ? (callback.result ?? callback.errorMessage) : userText;
   const files = parts.filter(isFilePart);
   const imageCount = files.filter(part => part.mime.startsWith('image/')).length;
   const badge = getDeliveryBadge(presentation.deliveryState, { sending: presentation.isSending });
-  const hasAssistantContent = getVisibleAssistantParts(parts).length > 0;
+  const hasAssistantContent = presentation.visibleParts.length > 0;
   const visible = child || isUser || hasAssistantContent || showError;
 
   return (
@@ -92,20 +92,20 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
                     ? 'interrupted'
                     : error != null
                       ? 'failed'
-                      : first.info.role === 'assistant' && first.info.time.completed === undefined
+                      : last.info.role === 'assistant' && last.info.time.completed === undefined
                         ? presentation.isStreaming
                           ? 'running'
                           : 'interrupted'
                         : 'completed'
                 }
               />
-              {first.info.role === 'assistant' &&
-                first.info.time.completed !== undefined &&
+              {last.info.role === 'assistant' &&
+                last.info.time.completed !== undefined &&
                 !error && <CompactionSummary text={compactionSummary?.text} />}
               {errorMessage && errorMessage !== 'Context compaction failed' && (
                 <p className="text-destructive text-sm">{errorMessage}</p>
               )}
-              {(isUser ? parts : getVisibleAssistantParts(parts)).map((part, index) =>
+              {presentation.visibleParts.map((part, index) =>
                 isCompactionPart(part) || isCompactionSummaryPart(part) ? null : (
                   <CloudMessagePartByIndex key={part.id} index={index} />
                 )
@@ -143,9 +143,9 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
                 ) : continuation ? (
                   <RuntimeContinuationCard continuation={continuation} />
                 ) : (
-                  text && (
+                  userText && (
                     <p className="overflow-wrap-anywhere text-sm leading-relaxed wrap-break-word whitespace-pre-wrap">
-                      <TextWithLinks text={text} />
+                      <TextWithLinks text={userText} />
                     </p>
                   )
                 )}
@@ -178,14 +178,14 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
                   {interrupted ? 'Interrupted' : 'Failed'}
                 </span>
               )}
-              {getVisibleAssistantParts(parts).some(isTextPart) && (
+              {presentation.visibleParts.some(isTextPart) && (
                 <div
                   className={cn(
                     'mt-1 flex items-center gap-2 opacity-0 transition-opacity motion-reduce:transition-none group-focus-within/msg:opacity-100 group-hover/msg:opacity-100',
                     presentation.isStreaming && 'invisible'
                   )}
                 >
-                  <CopyMessageButton getText={() => text} />
+                  <CopyMessageButton getText={() => getAssistantTextContent(parts)} />
                   <TimeAgo
                     timestamp={presentation.displayTimestamp}
                     className="text-muted-foreground/70 text-xs"

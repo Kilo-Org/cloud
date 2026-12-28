@@ -2,7 +2,8 @@ import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
 import {
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
-} from '@kilocode/worker-utils/code-review-council';
+  REVIEW_SUMMARY_MARKER,
+} from '@kilocode/app-shared/code-review';
 import { getCurrentReviewSummaryForContext, stripReviewSummaryHistory } from './history';
 import { stripReviewSummaryFooter } from './usage-footer';
 import {
@@ -16,8 +17,6 @@ import {
   stripGitLabPublicationMarker,
 } from './gitlab-publication-marker';
 
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
-
 export type CodeReviewPublicationObservation =
   | { kind: 'not_applicable' }
   | { kind: 'unknown' }
@@ -28,13 +27,23 @@ export type CodeReviewPublicationObservation =
       previousSummaryObserved: boolean | null;
     };
 
-const COUNCIL_VERDICT_BLOCK_PATTERN = new RegExp(
-  `${COUNCIL_VERDICT_BLOCK_START}[\\s\\S]*?${COUNCIL_VERDICT_BLOCK_END}`,
-  'g'
-);
+function stripCouncilVerdictBlocks(body: string): string {
+  let result = '';
+  let cursor = 0;
+  while (true) {
+    const start = body.indexOf(COUNCIL_VERDICT_BLOCK_START, cursor);
+    if (start === -1) break;
+    const end = body.indexOf(COUNCIL_VERDICT_BLOCK_END, start + COUNCIL_VERDICT_BLOCK_START.length);
+    if (end === -1) break;
+    result += body.slice(cursor, start);
+    cursor = end + COUNCIL_VERDICT_BLOCK_END.length;
+  }
+  if (cursor === 0) return body;
+  return result + body.slice(cursor);
+}
 
 function normalizeSummaryBody(body: string): string {
-  return getCurrentReviewSummaryForContext(body.replace(COUNCIL_VERDICT_BLOCK_PATTERN, '')).trim();
+  return getCurrentReviewSummaryForContext(stripCouncilVerdictBlocks(body)).trim();
 }
 
 export function classifyCodeReviewPublication(
@@ -50,7 +59,7 @@ export function classifyCodeReviewPublication(
 
   const { summaryBody, previousSummaryBody, previousSummaryObserved } = observation;
 
-  if (summaryBody === null || !summaryBody.includes(KILO_REVIEW_MARKER)) {
+  if (summaryBody === null || !summaryBody.includes(REVIEW_SUMMARY_MARKER)) {
     return CodeReviewPublicationStatus.Missing;
   }
 
@@ -88,7 +97,7 @@ export function classifyCodeReviewPublication(
  */
 function currentSummarySection(body: string): string {
   return stripReviewSummaryFooter(
-    stripReviewSummaryHistory(body.replace(COUNCIL_VERDICT_BLOCK_PATTERN, ''))
+    stripReviewSummaryHistory(stripCouncilVerdictBlocks(body))
   ).trim();
 }
 
@@ -104,13 +113,24 @@ const AUTHORED_SUMMARY_SECTIONS = new Set(
  * proves no publication.
  */
 function isGenuineCurrentReviewSummary(section: string): boolean {
-  if (!section.startsWith(KILO_REVIEW_MARKER)) return false;
+  if (!section.startsWith(REVIEW_SUMMARY_MARKER)) return false;
   const current = stripGitLabPublicationMarker(
-    section.slice(KILO_REVIEW_MARKER.length).trim()
+    section.slice(REVIEW_SUMMARY_MARKER.length).trim()
   ).trim();
   if (current.length === 0) return false;
   if (current.includes(REVIEW_SUMMARY_NOT_PUBLISHED_MARKER)) return false;
   return !AUTHORED_SUMMARY_SECTIONS.has(current);
+}
+
+/**
+ * Whether a summary comment body carries a real current summary rather than a
+ * marker-only comment or one of Kilo's own notices.
+ *
+ * The GitHub publication re-read uses this before it credits a comment the first
+ * read did not see. The first-read classifier keeps its existing behaviour.
+ */
+export function hasGenuineCurrentReviewSummary(body: string): boolean {
+  return isGenuineCurrentReviewSummary(currentSummarySection(body));
 }
 
 /** Why a GitLab summary observation could not be resolved either way. */
@@ -153,7 +173,7 @@ export function verifyGitLabReviewSummaryPublication(params: {
 
   if (latest !== undefined && isGenuineCurrentReviewSummary(section)) {
     const marker = readGitLabPublicationMarker(
-      section.slice(KILO_REVIEW_MARKER.length).trimStart()
+      section.slice(REVIEW_SUMMARY_MARKER.length).trimStart()
     );
     const attemptMarker =
       params.attemptId === null ? null : gitLabPublicationMarker(params.attemptId);

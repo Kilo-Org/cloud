@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { ByokPrivateModelSchema } from '@kilocode/db/schema-types';
+import { ByokPrivateModelBaseSchema } from '@kilocode/db/schema-types';
 import { parseByokPrivateProviderModelsResponse } from './private-provider-models';
 import { toByokPrivateModelId } from './private-provider-model-id';
 
@@ -68,7 +68,12 @@ const MISTRAL = {
     {
       id: 'codestral-2508',
       object: 'model',
-      capabilities: { completion_chat: true, function_calling: true, vision: false },
+      capabilities: {
+        completion_chat: true,
+        function_calling: true,
+        reasoning: false,
+        vision: false,
+      },
       name: 'codestral-2508',
       max_context_length: 256000,
       type: 'base',
@@ -76,7 +81,7 @@ const MISTRAL = {
     {
       id: 'mistral-medium-2508',
       object: 'model',
-      capabilities: { completion_chat: true, vision: true },
+      capabilities: { completion_chat: true, reasoning: true, vision: true },
       name: 'mistral-medium-2508',
       max_context_length: 131072,
       type: 'base',
@@ -179,7 +184,8 @@ describe('parseByokPrivateProviderModelsResponse', () => {
     ]);
   });
 
-  test('reads Mistral capabilities', () => {
+  test('reads Mistral capabilities, including whether a model reasons', () => {
+    // Mistral rejects reasoning_effort for models without reasoning, so the flag is read, not guessed.
     expect(parseByokPrivateProviderModelsResponse(MISTRAL)).toEqual([
       {
         id: 'codestral-2508',
@@ -187,8 +193,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         name: 'codestral-2508',
         context_length: 256000,
         max_completion_tokens: 32000,
-        flags: ['reasoning'],
-        guessed: ['max_completion_tokens', 'reasoning'],
+        guessed: ['max_completion_tokens'],
       },
       {
         id: 'mistral-medium-2508',
@@ -197,7 +202,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
         context_length: 131072,
         max_completion_tokens: 32000,
         flags: ['reasoning', 'vision'],
-        guessed: ['max_completion_tokens', 'reasoning'],
+        guessed: ['max_completion_tokens'],
       },
     ]);
   });
@@ -346,7 +351,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
       data: [{ id: 'huge', context_length: 1e300 }, { id: 'valid' }],
     });
 
-    expect(models.every(model => ByokPrivateModelSchema.safeParse(model).success)).toBe(true);
+    expect(models.every(model => ByokPrivateModelBaseSchema.safeParse(model).success)).toBe(true);
   });
 
   test('trusts an explicit chat signal over the id', () => {
@@ -358,6 +363,17 @@ describe('parseByokPrivateProviderModelsResponse', () => {
     });
 
     expect(models.map(model => model.internal_id)).toEqual(['embed-chat-a', 'embed-chat-b']);
+  });
+
+  test("reads Azure's chat_completion capability", () => {
+    const models = parseByokPrivateProviderModelsResponse({
+      data: [
+        { id: 'ada', capabilities: { chat_completion: false, completion: true } },
+        { id: 'gpt-4.1', capabilities: { chat_completion: true } },
+      ],
+    });
+
+    expect(models.map(model => model.internal_id)).toEqual(['gpt-4.1']);
   });
 
   test('accepts a bare array and keeps max output within a small context', () => {

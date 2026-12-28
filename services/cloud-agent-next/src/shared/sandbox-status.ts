@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { WORKSPACE_SESSION_ID_PREFIX } from './kilo-session-id';
 import { SESSION_ID_RE } from './protocol';
 import { PROVIDER_DESCRIPTORS, parseAgentSandboxProvider } from './sandbox-provider';
 
@@ -19,7 +20,7 @@ export const SandboxRuntimeAwsInstanceTypeSchema = z.enum(SANDBOX_RUNTIME_AWS_IN
 export const SandboxStatusSessionIdSchema = z
   .string()
   .regex(SESSION_ID_RE, 'Invalid session ID format')
-  .startsWith('workspace_', 'Sandbox status requires a control-plane session');
+  .startsWith(WORKSPACE_SESSION_ID_PREFIX, 'Sandbox status requires a control-plane session');
 
 export const SandboxLifecycleStatusSchema = z.enum([
   'active',
@@ -51,6 +52,16 @@ export type SandboxProviderLabel = z.infer<typeof SandboxProviderLabelSchema>;
 export function getSandboxProviderLabel(provider: unknown): SandboxProviderLabel {
   const known = typeof provider === 'string' ? parseAgentSandboxProvider(provider) : undefined;
   return known === undefined ? 'Unknown' : PROVIDER_DESCRIPTORS[known].label;
+}
+
+/**
+ * Whether a snapshot describes an allocated sandbox. No provider descriptor uses the
+ * `Unknown` label, so the projection reports it exactly when there is no allocation.
+ */
+export function sandboxStatusHasAllocation(
+  snapshot: Pick<SandboxStatusSnapshot, 'provider'>
+): boolean {
+  return snapshot.provider !== 'Unknown';
 }
 
 export const SandboxStatusDetailCodeSchema = z.enum([

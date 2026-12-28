@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+  FEED_MAX_HEAD_AGE_MS,
   FEED_RETRY_MS,
   FEED_WAIT_AFTER_MS,
   createVerifier,
@@ -282,6 +282,38 @@ describe('checkBrowserSession', () => {
   });
 });
 
+describe('checkUtsPatRecord', () => {
+  const patRecord = { sub: SUB, patId: 'pat-1' };
+
+  it.each([
+    ['an empty patId', { ...patRecord, patId: '' }],
+    ['an empty sub', { ...patRecord, sub: '' }],
+    ['an oversized patId', { ...patRecord, patId: 'x'.repeat(256) }],
+    ['a missing sub', { patId: 'pat-1' }],
+    ['a non-string patId', { ...patRecord, patId: 42 }],
+  ])('refuses %s without touching the feed', async (_name, record) => {
+    await expect(
+      h.verifier.checkUtsPatRecord(record as { sub: string; patId: string }, h.ctx)
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'invalid_record' });
+    expect(h.feed.calls).toBe(0);
+  });
+
+  it('accepts a live PAT and refuses a revoked one or a blocked account', async () => {
+    h.feed.headIssuedAt = Date.now() - 4_000;
+    await expect(h.verifier.checkUtsPatRecord(patRecord, h.ctx)).resolves.toEqual({ ok: true });
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    list(h, { revokedPatIds: new Set(['pat-1']) });
+    await expect(
+      h.verifier.checkUtsPatRecord(patRecord, { ...h.ctx, feed: 'refresh' })
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'revoked_pat' });
+    h.feed.headIssuedAt = Date.now();
+    list(h, { blockedAccounts: new Set([SUB]) });
+    await expect(
+      h.verifier.checkUtsPatRecord(patRecord, { ...h.ctx, feed: 'refresh' })
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'account_blocked' });
+  });
+});
+
 describe('checkUtsTokenRecord', () => {
   describe('the session rule', () => table(utsToken, sessionRule));
   describe('validation', () => table(utsToken, validation));
@@ -374,7 +406,7 @@ describe.each([browser, utsToken])('$name fails closed', method => {
     h = await harness();
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     h.feed.mode = 'fail';
-    vi.setSystemTime(Date.now() + FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS);
+    vi.setSystemTime(Date.now() + FEED_MAX_HEAD_AGE_MS);
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     vi.setSystemTime(Date.now() + 1);
     expect(await method.check(h, method.record(h))).toEqual(UNAVAILABLE);
@@ -400,6 +432,39 @@ describe.each([browser, utsToken])('$name fails closed', method => {
     const fetches = [h.utsJwks.calls, h.feed.calls];
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     expect([h.utsJwks.calls, h.feed.calls]).toEqual(fetches);
+  });
+});
+
+describe('checkBrowserSession allowHeldDenialOnRefreshFailure', () => {
+  it('returns held denial by default on refresh failure, and 503 when disabled', async () => {
+    list(h, { revokedSids: new Set([SID]) });
+    const record = browser.record(h) as BrowserSessionRecord;
+    // Prime the held feed with a signed denial.
+    expect(await h.verifier.checkBrowserSession(record, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    // Simulate a feed refresh outage.
+    h.feed.mode = 'fail';
+    expect(await h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'refresh' })).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    expect(
+      await h.verifier.checkBrowserSession(record, {
+        ...h.ctx,
+        feed: 'refresh',
+        allowHeldDenialOnRefreshFailure: false,
+      })
+    ).toEqual(UNAVAILABLE);
+    // Held-only read still surfaces the cached denial directly.
+    expect(await h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'held-only' })).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
   });
 });
 

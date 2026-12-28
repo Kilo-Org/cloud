@@ -1,6 +1,11 @@
 import {
   backfillSearchableDisplayName,
+  isEmailLocalPartFallback,
   isSearchableDisplayName,
+  MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+  preferredProfileDisplayName,
+  syncSsoDisplayName,
+  validateEditableDisplayName,
   validHttpsImageUrl,
 } from './profile-image-url';
 
@@ -136,6 +141,12 @@ describe('isSearchableDisplayName', () => {
     ['zero-width space format char', 'Ada\u200bLovelace'],
     ['bidi override format char', 'Ada\u202eLovelace'],
     ['BOM format char', 'Ada\ufeffLovelace'],
+    ['leading Hangul filler', '\u3164Admin'],
+    ['all invisible blank fillers', '\u3164\u2800'],
+    ['trailing Braille blank', 'Ada\u2800'],
+    ['embedded Hangul choseong filler', 'Ada\u115fLovelace'],
+    ['embedded Hangul jungseong filler', 'Ada\u1160Lovelace'],
+    ['trailing halfwidth Hangul filler', 'Ada\uffa0'],
     ['WorkOS placeholder "undefined"', 'undefined'],
     ['WorkOS placeholder "null"', 'null'],
     ['WorkOS placeholder "undefined undefined"', 'undefined undefined'],
@@ -162,6 +173,9 @@ describe('backfillSearchableDisplayName', () => {
     expect(backfillSearchableDisplayName('a'.repeat(201), 'Ada Lovelace', 'ada@example.com')).toBe(
       'Ada Lovelace'
     );
+    expect(backfillSearchableDisplayName('\u3164\u2800', 'Ada Lovelace', 'ada@example.com')).toBe(
+      'Ada Lovelace'
+    );
   });
 
   test('never overwrites an already-searchable display name', () => {
@@ -175,6 +189,7 @@ describe('backfillSearchableDisplayName', () => {
     expect(backfillSearchableDisplayName('', 'null null', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'ada@example.com', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'Ada\u200bLovelace', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', '\u3164Admin', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'a'.repeat(201), 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 123 as unknown, 'ada@example.com')).toBeNull();
   });
@@ -192,5 +207,184 @@ describe('backfillSearchableDisplayName', () => {
     expect(backfillSearchableDisplayName('', 'Ada Lovelace', 'ada@example.com')).toBe(
       'Ada Lovelace'
     );
+  });
+
+  test('upgrades an existing email local-part fallback to a real full name', () => {
+    expect(backfillSearchableDisplayName('wcoyote', 'Wile E. Coyote', 'wcoyote@example.com')).toBe(
+      'Wile E. Coyote'
+    );
+    expect(
+      backfillSearchableDisplayName('  RRUNNER  ', '  Road Runner  ', 'rrunner@example.com')
+    ).toBe('Road Runner');
+    expect(
+      backfillSearchableDisplayName('ada.lovelace', 'Ada Lovelace', [
+        'primary@example.com',
+        'ada.lovelace@example.com',
+      ])
+    ).toBe('Ada Lovelace');
+    expect(backfillSearchableDisplayName('wcoyote', 'wcoyote', ['wcoyote@example.com'])).toBeNull();
+    expect(
+      backfillSearchableDisplayName('wcoyote', 'linked.alias', [
+        'wcoyote@example.com',
+        'linked.alias@other.example',
+      ])
+    ).toBeNull();
+    expect(
+      backfillSearchableDisplayName('wcoyote', 'octo-dev', 'wcoyote@example.com', 'octo-dev')
+    ).toBeNull();
+    expect(
+      backfillSearchableDisplayName('wcoyote', 'Wile E. Coyote', 'wcoyote@example.com', 'octo-dev')
+    ).toBe('Wile E. Coyote');
+  });
+});
+
+describe('isEmailLocalPartFallback', () => {
+  test('matches single or multiple email local parts case-insensitively', () => {
+    expect(isEmailLocalPartFallback('wcoyote', 'wcoyote@example.com')).toBe(true);
+    expect(isEmailLocalPartFallback('  WCOYOTE  ', 'wcoyote@example.com')).toBe(true);
+    expect(isEmailLocalPartFallback('rrunner', ['other@example.com', 'RRunner@example.com'])).toBe(
+      true
+    );
+    expect(isEmailLocalPartFallback('Wile E. Coyote', 'wcoyote@example.com')).toBe(false);
+    expect(isEmailLocalPartFallback('', 'wcoyote@example.com')).toBe(false);
+    expect(isEmailLocalPartFallback('wcoyote', null)).toBe(false);
+  });
+});
+
+describe('preferredProfileDisplayName', () => {
+  test('prefers fullName over email or local-part name claims', () => {
+    expect(preferredProfileDisplayName('wcoyote', 'Wile E. Coyote', 'wcoyote@example.com')).toBe(
+      'Wile E. Coyote'
+    );
+    expect(
+      preferredProfileDisplayName('wcoyote@example.com', 'Wile E. Coyote', 'wcoyote@example.com')
+    ).toBe('Wile E. Coyote');
+    expect(
+      preferredProfileDisplayName('undefined undefined', 'Wile E. Coyote', 'wcoyote@example.com')
+    ).toBe('Wile E. Coyote');
+  });
+
+  test('preserves a real searchable name claim over fullName', () => {
+    expect(
+      preferredProfileDisplayName('Ada Lovelace', 'Ada Augusta Lovelace', 'ada@example.com')
+    ).toBe('Ada Lovelace');
+  });
+
+  test('falls back to local-part name when no better fullName is present', () => {
+    expect(preferredProfileDisplayName('wcoyote', '', 'wcoyote@example.com')).toBe('wcoyote');
+    expect(preferredProfileDisplayName('wcoyote@example.com', '', 'wcoyote@example.com')).toBe('');
+  });
+});
+
+describe('syncSsoDisplayName', () => {
+  test('syncs IdP renames and placeholder upgrades when the user has not customized their name', () => {
+    expect(
+      syncSsoDisplayName('Ada Byron', '  Ada Lovelace  ', 'ada@example.com', { userEdited: false })
+    ).toBe('Ada Lovelace');
+    expect(
+      syncSsoDisplayName('ddupeyron', 'Denis Dupeyron', 'ddupeyron@anaconda.com', {
+        userEdited: false,
+      })
+    ).toBe('Denis Dupeyron');
+    expect(
+      syncSsoDisplayName('Ada Lovelace', 'Ada Lovelace', 'ada@example.com', { userEdited: false })
+    ).toBeNull();
+  });
+
+  test('never regresses to an email, placeholder, local-part, or handle during SSO sync', () => {
+    expect(
+      syncSsoDisplayName('Ada Lovelace', 'ada@example.com', 'ada@example.com', {
+        userEdited: false,
+      })
+    ).toBeNull();
+    expect(
+      syncSsoDisplayName('Ada Lovelace', 'ada', 'ada@example.com', { userEdited: false })
+    ).toBeNull();
+    expect(
+      syncSsoDisplayName('Ada Lovelace', 'octo-ada', 'ada@example.com', {
+        userEdited: false,
+        incomingHandle: 'octo-ada',
+      })
+    ).toBeNull();
+    expect(
+      syncSsoDisplayName('Ada Lovelace', 'undefined undefined', 'ada@example.com', {
+        userEdited: false,
+      })
+    ).toBeNull();
+  });
+
+  test('preserves a user-edited display name across SSO renames (including local-part choices) while still repairing unsearchable names', () => {
+    expect(
+      syncSsoDisplayName('Ada Custom', 'Ada Lovelace', 'ada@example.com', { userEdited: true })
+    ).toBeNull();
+    expect(
+      syncSsoDisplayName('ada', 'Ada Lovelace', 'ada@example.com', { userEdited: true })
+    ).toBeNull();
+    expect(
+      syncSsoDisplayName('ada@example.com', 'Ada Lovelace', 'ada@example.com', {
+        userEdited: true,
+      })
+    ).toBe('Ada Lovelace');
+  });
+});
+
+describe('validateEditableDisplayName', () => {
+  test('trims and accepts valid self-serve display names', () => {
+    expect(validateEditableDisplayName('  Ada Lovelace  ')).toEqual({
+      ok: true,
+      value: 'Ada Lovelace',
+    });
+    expect(validateEditableDisplayName('홍길동')).toEqual({
+      ok: true,
+      value: '홍길동',
+    });
+    expect(validateEditableDisplayName('a'.repeat(MAX_SELF_SERVE_DISPLAY_NAME_LENGTH))).toEqual({
+      ok: true,
+      value: 'a'.repeat(MAX_SELF_SERVE_DISPLAY_NAME_LENGTH),
+    });
+  });
+
+  test('rejects blank, invisible-blank, overlong, email-like, and placeholder names', () => {
+    expect(validateEditableDisplayName('   ')).toEqual({
+      ok: false,
+      error: 'Display name is required',
+    });
+    expect(validateEditableDisplayName('\u3164\u2800')).toEqual({
+      ok: false,
+      error: 'Enter a valid display name',
+    });
+    expect(validateEditableDisplayName('!!!')).toEqual({
+      ok: false,
+      error: 'Enter a valid display name',
+    });
+    expect(validateEditableDisplayName('a'.repeat(MAX_SELF_SERVE_DISPLAY_NAME_LENGTH + 1))).toEqual(
+      {
+        ok: false,
+        error: `Display name must be ${MAX_SELF_SERVE_DISPLAY_NAME_LENGTH} characters or fewer`,
+      }
+    );
+    expect(validateEditableDisplayName('ada@example.com')).toEqual({
+      ok: false,
+      error: 'Display name cannot contain @',
+    });
+    expect(validateEditableDisplayName('undefined undefined')).toEqual({
+      ok: false,
+      error: 'Enter a valid display name',
+    });
+  });
+
+  test.each([
+    ['leading Hangul filler', '\u3164Admin'],
+    ['trailing Braille blank', 'Ada\u2800'],
+    ['embedded Hangul choseong filler', 'Ada\u115fLovelace'],
+    ['embedded Hangul jungseong filler', 'Ada\u1160Lovelace'],
+    ['trailing halfwidth Hangul filler', 'Ada\uffa0'],
+    ['all Hangul choseong/jungseong fillers', '\u115f\u1160'],
+    ['all halfwidth Hangul filler', '\uffa0'],
+  ])('rejects invisible blank filler characters (%s)', (_label, input) => {
+    expect(validateEditableDisplayName(input)).toEqual({
+      ok: false,
+      error: 'Enter a valid display name',
+    });
   });
 });

@@ -1,21 +1,38 @@
 import {
+  getModelVariants,
+  type OpenRouterCatalogPricing,
+  type OpenRouterClientCatalogModel,
+  type OpenRouterClientModelsResponse,
+  OpenRouterClientModelsResponseSchema,
+} from '@kilocode/app-shared/model-variants';
+import {
+  encodeOrganizationPathSegment,
+  ORGANIZATION_MODEL_AUDIENCES,
+  type OrganizationDefaultsResponse,
+  OrganizationDefaultsResponseSchema,
   type OrganizationModelAudience,
   organizationModelsPath,
 } from '@kilocode/app-shared/organizations';
 import { type Effort } from '@kilocode/harness-sdk';
-import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { type QueryCache, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import * as z from 'zod';
+import { z } from 'zod';
 
 import { WEB_BASE_URL } from '@/lib/config';
 import { i18n } from '@/i18n';
 import { collator } from '@/lib/intl-cache';
 import { formatShortModelDisplayName } from '@/lib/model-display-name';
 import { catalogVariantEfforts } from '@/lib/chat/effort';
+import {
+  gatewayModelFields,
+  gatewayModelInput,
+  type GatewayModelInput,
+  replaceGatewayModelCatalog,
+} from '@/lib/chat/gateway-model-catalog';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
-import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
-import { isExpectedHttpStatus } from '@/lib/telemetry/network-errors';
+import { lookup } from '@/lib/utils';
+import { ModelCatalogFetchError, parseCatalogResponse } from './model-catalog-read';
 
 const THINKING_EFFORT_KEYS = {
   none: 'models.thinkingEffort.none',
@@ -29,20 +46,10 @@ const THINKING_EFFORT_KEYS = {
   on: 'securityAgent.settingsOverview.on',
 } satisfies Record<string, string>;
 
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
-
 // ── Types ─────────────────────────────────────────────────────────────
 
 /** US dollars per token, as decimal strings, the way the catalog sends them. */
-export type ModelPricing = {
-  prompt?: string;
-  completion?: string;
-  input_cache_read?: string;
-  input_cache_write?: string;
-};
+export type ModelPricing = OpenRouterCatalogPricing;
 
 export type ModelOption = {
   id: string;
@@ -58,26 +65,10 @@ export type ModelOption = {
   pricing?: ModelPricing;
   /** The catalog lists image input for this model. */
   supportsImages?: boolean;
+  /** The catalog lists the `tools` parameter for this model; absent when it omits the list. */
+  supportsTools?: boolean;
   /** The `yyyy-MM-dd` the model retires, when the catalog entry dates it. */
   retires_on?: string;
-};
-
-type ModelResponse = {
-  data: {
-    id: string;
-    name: string;
-    isFree?: boolean;
-    mayTrainOnYourPrompts?: boolean;
-    hasUserByokAvailable?: boolean;
-    context_length?: number | null;
-    preferredIndex?: number;
-    pricing?: ModelPricing;
-    architecture?: { input_modalities?: string[] };
-    opencode?: {
-      variants?: Record<string, unknown>;
-    };
-    retires_on?: string;
-  }[];
 };
 
 // ── Pure model-option helpers ─────────────────────────────────────────
@@ -112,28 +103,39 @@ function retirementDay(value: string | undefined): string | undefined {
   return value !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
 }
 
-export function toModelOptions(data: ModelResponse | undefined, language: string): ModelOption[] {
+type ProjectedModelOption = ModelOption & {
+  isPreferred: boolean;
+  preferredIndex?: number;
+};
+
+function projectModel(model: OpenRouterClientCatalogModel): ProjectedModelOption {
+  const variants = getModelVariants(model.opencode, model.id) ?? {};
+  const fields = gatewayModelFields(model);
+  return {
+    id: model.id,
+    name: formatShortModelDisplayName(model.name),
+    variants: Object.keys(variants),
+    variantEfforts: catalogVariantEfforts(variants),
+    isPreferred: model.preferredIndex !== undefined,
+    isFree: model.isFree,
+    mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
+    hasUserByokAvailable: model.hasUserByokAvailable,
+    pricing: model.pricing,
+    context_length: fields.context_length,
+    supportsImages: fields.supportsImages,
+    supportsTools: fields.supportsTools,
+    retires_on: retirementDay(model.retires_on),
+    ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
+  };
+}
+
+export function toModelOptions(
+  data: OpenRouterClientModelsResponse | undefined,
+  language: string
+): ModelOption[] {
   if (!data?.data) {
     return [];
   }
-
-  const projected = data.data.map(
-    (model): ModelOption & { isPreferred: boolean; preferredIndex?: number } => ({
-      id: model.id,
-      name: formatShortModelDisplayName(model.name),
-      variants: Object.keys(model.opencode?.variants ?? {}),
-      variantEfforts: catalogVariantEfforts(model.opencode?.variants ?? {}),
-      isPreferred: model.preferredIndex !== undefined,
-      isFree: model.isFree,
-      mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-      hasUserByokAvailable: model.hasUserByokAvailable,
-      pricing: model.pricing,
-      context_length: model.context_length ?? null,
-      supportsImages: model.architecture?.input_modalities?.includes('image') === true,
-      retires_on: retirementDay(model.retires_on),
-      ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
-    })
-  );
 
   // `sortModelOptions` orders preferred rows first and the rest by `name`;
   // the projection carries every field the option exposes, so the sorted
@@ -141,7 +143,7 @@ export function toModelOptions(data: ModelResponse | undefined, language: string
   // `ModelOption` shape on purpose: the declared interface is what callers
   // read, and the index is the comparator's private ordering input — adding
   // it to the interface would invite re-sorting by it outside this helper.
-  return sortModelOptions(projected, language);
+  return sortModelOptions(data.data.map(projectModel), language);
 }
 
 export function thinkingEffortLabel(variant: string): string {
@@ -152,93 +154,10 @@ export function thinkingEffortLabel(variant: string): string {
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /**
- * Wire contract for the openrouter / org models endpoints. The response is a
- * `data` array of model descriptors matching the `ModelResponse` fields.
+ * Wire contract for the openrouter / org models endpoints, shared with the gateway
+ * through `@kilocode/app-shared/model-variants`.
  */
-export const OpenRouterModelsResponseSchema = z.object({
-  data: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      isFree: z.boolean().optional(),
-      mayTrainOnYourPrompts: z.boolean().optional(),
-      hasUserByokAvailable: z.boolean().optional(),
-      context_length: z.number().nullable().optional(),
-      preferredIndex: z.number().optional(),
-      pricing: z
-        .object({
-          prompt: z.string().optional(),
-          completion: z.string().optional(),
-          input_cache_read: z.string().optional(),
-          input_cache_write: z.string().optional(),
-        })
-        .optional(),
-      opencode: z.object({ variants: z.record(z.string(), z.unknown()).optional() }).optional(),
-      architecture: z.object({ input_modalities: z.array(z.string()).optional() }).optional(),
-      // A value off the contract drops only the note, never the catalog body: any non-string reads
-      // as absent here, and `toModelOptions` keeps only the date-only shape.
-      retires_on: z
-        .string()
-        .optional()
-        .or(z.unknown().transform(() => undefined)),
-    })
-  ),
-});
-
-/**
- * Wire contract for the organization defaults endpoint.
- */
-export const OrganizationDefaultsResponseSchema = z.object({ defaultModel: z.string() });
-
-/** The model-catalog endpoints this module reads. */
-type ModelCatalogEndpoint = 'models' | 'org-defaults';
-
-/**
- * A non-ok answer from a model-catalog read.
- *
- * It declares its own telemetry so the failure is attributed to this read
- * instead of the app-wide catch-all `app-error` grouping: the expected statuses
- * the shared network policy treats as answers (a locked keychain or a
- * sign-out teardown, no credits, a stale id, a rate limit) are warnings, every
- * other status is an error, and the fingerprint names the endpoint, the status
- * and, for the models list, the audience. The global fetch wrapper already owns
- * every error-status response (one event for a status that names a defect, a
- * breadcrumb for an expected one), so this declares `report: 'none'`: a second
- * record here would duplicate it.
- */
-class ModelCatalogFetchError extends Error {
-  readonly [TELEMETRY_DESCRIPTION_KEY]: TelemetryDescription;
-  /** The answer's HTTP status, so failure classifiers can name the server answer. */
-  readonly status: number;
-
-  constructor(args: {
-    endpoint: ModelCatalogEndpoint;
-    status: number;
-    statusText: string;
-    audience?: OrganizationModelAudience;
-    message: string;
-  }) {
-    super(args.message);
-    this.name = 'ModelCatalogFetchError';
-    this.status = args.status;
-    const expected = isExpectedHttpStatus(args.status);
-    this[TELEMETRY_DESCRIPTION_KEY] = {
-      level: expected ? 'warning' : 'error',
-      report: 'none',
-      fingerprint: [
-        'models-fetch',
-        args.endpoint,
-        `http.${args.status}`,
-        ...(args.audience === undefined ? [] : [args.audience]),
-      ],
-      tags: {
-        'error.subsystem': 'model-catalog',
-        'error.operation': args.endpoint,
-        'http.status': args.status,
-      },
-    };
-  }
-}
+export const OpenRouterModelsResponseSchema = OpenRouterClientModelsResponseSchema;
 
 /**
  * The catalogue is a small static list from our own API, and the row that
@@ -251,7 +170,7 @@ class ModelCatalogFetchError extends Error {
 export async function fetchModels(
   organizationId: string | undefined,
   audience: OrganizationModelAudience
-): Promise<ModelResponse> {
+): Promise<OpenRouterClientModelsResponse> {
   const response = organizationId
     ? await fetchOrganizationModels(organizationId, audience)
     : await fetchPersonalModels();
@@ -265,7 +184,12 @@ export async function fetchModels(
     });
   }
 
-  return OpenRouterModelsResponseSchema.parse(await response.json());
+  return parseCatalogResponse({
+    response,
+    schema: OpenRouterModelsResponseSchema,
+    endpoint: 'models',
+    audience,
+  });
 }
 
 /** The personal catalog on the AI gateway origin, under the gateway inference scope. */
@@ -292,15 +216,20 @@ async function fetchOrganizationModels(
   });
 }
 
-export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
+export async function fetchOrgDefaults(
+  organizationId: string
+): Promise<OrganizationDefaultsResponse> {
   const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
   const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
   const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
-  const response = await fetch(`${WEB_BASE_URL}/api/organizations/${organizationId}/defaults`, {
-    credentials: 'omit',
-    redirect: 'error',
-    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
-  });
+  const response = await fetch(
+    `${WEB_BASE_URL}/api/organizations/${encodeOrganizationPathSegment(organizationId)}/defaults`,
+    {
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    }
+  );
   if (!response.ok) {
     throw new ModelCatalogFetchError({
       endpoint: 'org-defaults',
@@ -309,7 +238,83 @@ export async function fetchOrgDefaults(organizationId: string): Promise<{ defaul
       message: `Failed to fetch org defaults: ${response.status} ${response.statusText}`,
     });
   }
-  return OrganizationDefaultsResponseSchema.parse(await response.json());
+  return parseCatalogResponse({
+    response,
+    schema: OrganizationDefaultsResponseSchema,
+    endpoint: 'org-defaults',
+  });
+}
+
+// ── Gateway catalog ──────────────────────────────────────────────────
+
+export function availableModelsQueryKey(
+  organizationId: string | undefined,
+  audience: OrganizationModelAudience = 'member'
+) {
+  return ['available-models', organizationId, audience] as const;
+}
+
+const availableModelsScopeSchema = z.string().nullable().optional();
+const availableModelsAudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES);
+
+type AvailableModelsScope = {
+  readonly organizationId: string | undefined;
+  readonly audience: OrganizationModelAudience;
+};
+
+function availableModelsScope(key: unknown): AvailableModelsScope | undefined {
+  if (!Array.isArray(key) || key[0] !== 'available-models') {
+    return undefined;
+  }
+  const organizationId = availableModelsScopeSchema.safeParse(key[1]);
+  const audience = availableModelsAudienceSchema.safeParse(key[2]);
+  return organizationId.success && audience.success
+    ? { organizationId: organizationId.data ?? undefined, audience: audience.data }
+    : undefined;
+}
+
+const observedModelCatalogs = new WeakSet<QueryCache>();
+
+export function ensureAvailableModelsCatalogObserver(queryCache: QueryCache): void {
+  if (observedModelCatalogs.has(queryCache)) {
+    return;
+  }
+  observedModelCatalogs.add(queryCache);
+  observeAvailableModelsCatalog(queryCache);
+}
+
+/**
+ * Keeps the gateway capability catalog in step with the `available-models`
+ * query cache. One observer per QueryCache hydrates whatever is already cached,
+ * follows every update (including manual setState writes), and drops a scope
+ * when its query is removed or the cache is cleared.
+ */
+export function observeAvailableModelsCatalog(queryCache: QueryCache): () => void {
+  const sync = () => {
+    const modelsByOrganization = new Map<string | undefined, readonly GatewayModelInput[]>();
+    for (const query of queryCache.getAll()) {
+      const scope = availableModelsScope(query.queryKey);
+      const data = query.state.data as OpenRouterClientModelsResponse | undefined;
+      // Gateway capabilities describe chat runs, which read the `member` catalog.
+      // The `shared_services` catalog tags BYOK models differently and must not
+      // replace the member list for the same organization.
+      if (scope?.audience === 'member' && data?.data !== undefined) {
+        modelsByOrganization.set(scope.organizationId, data.data.map(gatewayModelInput));
+      }
+    }
+    replaceGatewayModelCatalog(modelsByOrganization);
+  };
+  const unsubscribe = queryCache.subscribe(event => {
+    if (event.type !== 'added' && event.type !== 'updated' && event.type !== 'removed') {
+      return;
+    }
+    if (availableModelsScope(event.query.queryKey)?.audience !== 'member') {
+      return;
+    }
+    sync();
+  });
+  sync();
+  return unsubscribe;
 }
 
 // ── Hooks ────────────────────────────────────────────────────────────
@@ -360,9 +365,13 @@ export function useAvailableModels(
   audience: OrganizationModelAudience = 'member',
   options: { enabled?: boolean } = {}
 ) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    ensureAvailableModelsCatalogObserver(queryClient.getQueryCache());
+  }, [queryClient]);
   const { data, isLoading, isError, isFetching, fetchStatus, isFetched, error, refetch } = useQuery(
     {
-      queryKey: ['available-models', organizationId, audience] as const,
+      queryKey: availableModelsQueryKey(organizationId, audience),
       queryFn: fetchModels.bind(null, organizationId, audience),
       enabled: options.enabled ?? true,
       staleTime: 60_000,

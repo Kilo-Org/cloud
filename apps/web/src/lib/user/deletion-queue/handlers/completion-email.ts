@@ -1,45 +1,24 @@
-import { and, eq } from 'drizzle-orm';
-import { user_deletion_steps } from '@kilocode/db/schema';
 import {
   UserDeletionCompletionEmailState,
-  UserDeletionStepStatus,
+  UserDeletionStepKey,
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
 import { sendAccountDeletionCompletedEmail } from '@kilocode/web-shared/lib/email';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   USER_DELETION_PROVIDER_TIMEOUT_MS,
   USER_DELETION_STOP_STARTING_RESERVE_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-import type {
-  DeletionHandlerContext,
-  DeletionHandlerOutcome,
+import {
+  deletionNotifyChannelForTicket,
+  deletionNotifyStepSkipped,
+  type DeletionHandlerContext,
 } from '@/lib/user/deletion-queue/deletion-types';
 import {
   continueIfLowTime,
   requireTargetEmail,
+  saveProgress,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
-
-async function saveProgress(
-  context: DeletionHandlerContext,
-  progress: UserDeletionTaskProgress
-): Promise<DeletionHandlerOutcome | null> {
-  const [updated] = await db
-    .update(user_deletion_steps)
-    .set({ progress_json: progress })
-    .where(
-      and(
-        eq(user_deletion_steps.request_id, context.requestId),
-        eq(user_deletion_steps.step_key, context.stepKey),
-        eq(user_deletion_steps.claim_token, context.claimToken),
-        eq(user_deletion_steps.status, UserDeletionStepStatus.Running)
-      )
-    )
-    .returning({ id: user_deletion_steps.id });
-  if (updated) return null;
-  return { kind: 'retry', errorCode: 'claim_lost', httpStatusClass: 'error' };
-}
 
 function withState(
   progress: UserDeletionTaskProgress,
@@ -85,7 +64,8 @@ async function sendWithProviderTimeout(
 }
 
 export const handleCompletionEmail: DeletionHandler = async ({ request, step, context }) => {
-  if (request.pylon_ticket_ref) {
+  const channel = deletionNotifyChannelForTicket(request.pylon_ticket_ref);
+  if (deletionNotifyStepSkipped(UserDeletionStepKey.CompletionEmail, channel)) {
     return { kind: 'not_applicable' };
   }
 

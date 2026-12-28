@@ -3,12 +3,16 @@ import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import { AWS_EC2_TIER_SUPPORT_OUTPUT } from '@kilocode/worker-utils/aws-ec2';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
+  AWS_EC2_STACK_PARAMETER_METADATA,
+  AWS_EC2_STACK_PARAMETERS,
   assertAwsEc2Stack,
   awsEc2StackSupportsTiers,
   awsEc2TierSupport,
+  parseAwsEc2StackConfiguration,
   readAwsEc2StackForTiers,
+  resolveAwsEc2Stack,
+  validateAwsEc2Stack,
 } from './aws-ec2-stack.js';
-
 const config = {
   region: 'us-east-1' as const,
   roleArn: 'arn:aws:iam::123456789012:role/customer',
@@ -46,6 +50,52 @@ function stack(outputs: Record<string, string>): AwsStack {
   };
 }
 
+describe('AWS EC2 stack contract catalogs', () => {
+  it('defines one metadata entry per CloudFormation parameter', () => {
+    expect(Object.keys(AWS_EC2_STACK_PARAMETER_METADATA).sort()).toEqual(
+      Object.values(AWS_EC2_STACK_PARAMETERS).sort()
+    );
+  });
+
+  it('preserves every Quick-Create parameter during Change Set updates', () => {
+    for (const [name, metadata] of Object.entries(AWS_EC2_STACK_PARAMETER_METADATA)) {
+      if (metadata.quickCreate !== 'never')
+        expect(metadata.preserveOnUpdate, name).not.toBe('never');
+    }
+  });
+
+  it('maps canonical stack outputs and pinned output drift', () => {
+    const base = {
+      region: config.region,
+      roleArn: config.roleArn,
+      externalId: config.externalId,
+      stackId: config.stackId,
+      installation: config.installation,
+    };
+    const pins = {
+      artifactBucket: config.bucket,
+      privateSubnetId: config.subnetId,
+      hostSecurityGroupId: config.securityGroupId,
+      launchTemplateId: config.launchTemplateId,
+    };
+    const resolved = parseAwsEc2StackConfiguration({ stack: stack({}), base, pins });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.configuration.bucket).toBe(config.bucket);
+    expect(resolved.configuration.launchTemplateId).toBe(config.launchTemplateId);
+    expect(resolved.configuration.launchTemplateVersion).toBe(config.launchTemplateVersion);
+
+    const drifted = parseAwsEc2StackConfiguration({
+      stack: stack({ ArtifactBucket: 'other-bucket' }),
+      base,
+      pins,
+    });
+    expect(drifted.ok).toBe(false);
+    if (drifted.ok) return;
+    expect(drifted.failures).toContain('pinned_output_mismatch');
+  });
+});
+
 describe('AWS EC2 sandbox stack contract', () => {
   it('accepts a stack created before sandbox size tiers and reports one size', () => {
     expect(() => assertAwsEc2Stack(stack({}), config)).not.toThrow();
@@ -74,10 +124,83 @@ describe('AWS EC2 sandbox stack contract', () => {
     expect(awsEc2TierSupport(stack({ [AWS_EC2_TIER_SUPPORT_OUTPUT]: '1' }))).toBe('supported');
   });
 
-  it('rejects a stack whose launch template differs from the stored configuration', () => {
-    expect(() => assertAwsEc2Stack(stack({ LaunchTemplateVersion: '5' }), config)).toThrow(
+  it('resolves live mutable TemplateVersion, HostAmiId, and numbered LaunchTemplateVersion across in-place stack updates', () => {
+    const updated = assertAwsEc2Stack(
+      stack({
+        TemplateVersion: '2',
+        HostAmiId: 'ami-fedcba98765432100',
+        LaunchTemplateVersion: '5',
+        EgressAllocationId: 'eipalloc-0123456789abcdef0',
+        KmsKeyArn: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-4333-8444-555555555555',
+      }),
+      config
+    );
+    expect(updated.templateVersion).toBe(2);
+    expect(updated.imageId).toBe('ami-fedcba98765432100');
+    expect(updated.launchTemplateVersion).toBe(5);
+    expect(updated.egressAllocationId).toBe('eipalloc-0123456789abcdef0');
+  });
+
+  it('preserves the stored egress IP when resolving live stack outputs', async () => {
+    const pinned = { ...config, egressIp: '203.0.113.10' };
+    const resolved = assertAwsEc2Stack(stack({}), pinned);
+    expect(resolved.egressIp).toBe('203.0.113.10');
+    expect(resolveAwsEc2Stack(stack({}), pinned, config.imageId).egressIp).toBe('203.0.113.10');
+    const validated = await validateAwsEc2Stack({
+      config: pinned,
+      approvedImages: config.imageId,
+      read: async () => stack({}),
+      validateTemplate: async () => {},
+    });
+    expect(validated.config.egressIp).toBe('203.0.113.10');
+  });
+
+  it('rejects non-numeric launch template version, LaunchTemplateId drift, pinned EIP/KMS drift, and unsupported template versions', () => {
+    expect(() => assertAwsEc2Stack(stack({ LaunchTemplateVersion: '$Latest' }), config)).toThrow(
       'byoc_aws_connection_changed'
     );
+    expect(() =>
+      assertAwsEc2Stack(stack({ LaunchTemplateId: 'lt-fedcba98765432100' }), config)
+    ).toThrow('byoc_aws_connection_changed');
+    expect(() => assertAwsEc2Stack(stack({ TemplateVersion: '3' }), config)).toThrow(
+      'byoc_aws_stack_outdated'
+    );
+    const pinned = {
+      ...config,
+      egressAllocationId: 'eipalloc-0123456789abcdef0',
+      kmsKeyArn: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-4333-8444-555555555555',
+    };
+    expect(() =>
+      assertAwsEc2Stack(stack({ EgressAllocationId: 'eipalloc-fedcba98765432100' }), pinned)
+    ).toThrow('byoc_aws_connection_changed');
+    expect(() =>
+      assertAwsEc2Stack(
+        stack({
+          EgressAllocationId: pinned.egressAllocationId,
+          KmsKeyArn: 'arn:aws:kms:us-east-1:123456789012:key/99999999-2222-4333-8444-555555555555',
+        }),
+        pinned
+      )
+    ).toThrow('byoc_aws_connection_changed');
+  });
+
+  it('validates approvedImages against the live HostAmiId so stacks can upgrade off a retired stored AMI', async () => {
+    const newAmi = 'ami-fedcba98765432100';
+    let validatedVersion: number | undefined;
+    const { config: resolved } = await validateAwsEc2Stack({
+      config, // stored imageId is ami-0123456789abcdef0 (retired)
+      approvedImages: newAmi,
+      read: async () => stack({ HostAmiId: newAmi, LaunchTemplateVersion: '6' }),
+      validateTemplate: async live => {
+        validatedVersion = live.launchTemplateVersion;
+      },
+    });
+    expect(resolved.imageId).toBe(newAmi);
+    expect(resolved.launchTemplateVersion).toBe(6);
+    expect(validatedVersion).toBe(6);
+    expect(() =>
+      resolveAwsEc2Stack(stack({ HostAmiId: 'ami-00000000000000000' }), config, newAmi)
+    ).toThrow('byoc_aws_not_ready');
   });
 });
 

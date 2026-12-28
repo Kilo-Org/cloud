@@ -19,15 +19,15 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { formatMs, SLO_OPTIONS } from '@/app/admin/alerting-ttfb/utils';
+import { BaselineCell } from '@/app/admin/alerting/BaselineCell';
 import type { TtfbAlertingDraft, TtfbBaseline } from '@/app/admin/alerting-ttfb/types';
-import type { BaselineState } from '@/app/admin/alerting/types';
+import type { BaselineEntry } from '@/app/admin/alerting/types';
 import { Info } from 'lucide-react';
 
 type TtfbAlertingTableProps = {
   configs: Array<{ model: string }>;
   drafts: Record<string, TtfbAlertingDraft>;
-  baselineByModel: Record<string, TtfbBaseline | null>;
-  baselineStatus: Record<string, BaselineState>;
+  baselines: Record<string, BaselineEntry<TtfbBaseline>>;
   savingAll: boolean;
   deletingModelId: string | null;
   onToggleEnabled: (modelId: string, enabled: boolean) => void;
@@ -42,8 +42,7 @@ type TtfbAlertingTableProps = {
 export function TtfbAlertingTable({
   configs,
   drafts,
-  baselineByModel,
-  baselineStatus,
+  baselines,
   savingAll,
   deletingModelId,
   onToggleEnabled,
@@ -86,8 +85,8 @@ export function TtfbAlertingTable({
             configs.map(config => {
               const modelId = config.model;
               const draft = drafts[modelId];
-              const baseline = baselineByModel[modelId];
-              const status = baselineStatus[modelId]?.status ?? 'idle';
+              const entry = baselines[modelId];
+              const status = entry?.status;
               const isDeleting = deletingModelId === modelId;
               const isDisabled = savingAll || isDeleting;
 
@@ -142,22 +141,17 @@ export function TtfbAlertingTable({
                     />
                   </TableCell>
                   <TableCell>
-                    {status === 'loading' ? (
-                      <div className="text-muted-foreground text-sm">Loading…</div>
-                    ) : status === 'error' ? (
-                      <div className="text-destructive text-xs">Failed to load</div>
-                    ) : baseline ? (
-                      <div className="text-muted-foreground text-xs">
-                        <div>p50: {formatMs(baseline.p50Ttfb3d)}</div>
-                        <div>p95: {formatMs(baseline.p95Ttfb3d)}</div>
-                        <div>p99: {formatMs(baseline.p99Ttfb3d)}</div>
-                        <div className="mt-0.5">{baseline.requests3d.toLocaleString()} reqs</div>
-                      </div>
-                    ) : baseline === null ? (
-                      <div className="text-muted-foreground text-xs">No data</div>
-                    ) : (
-                      <div className="text-muted-foreground text-xs">Not loaded</div>
-                    )}
+                    <BaselineCell
+                      entry={entry}
+                      renderBaseline={baseline => (
+                        <div className="text-muted-foreground text-xs">
+                          <div>p50: {formatMs(baseline.p50Ttfb3d)}</div>
+                          <div>p95: {formatMs(baseline.p95Ttfb3d)}</div>
+                          <div>p99: {formatMs(baseline.p99Ttfb3d)}</div>
+                          <div className="mt-0.5">{baseline.requests3d.toLocaleString()} reqs</div>
+                        </div>
+                      )}
+                    />
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">

@@ -1,6 +1,7 @@
 import { Effect, Option, Ref, Stream } from 'effect';
-import type { ModelError, ModelUsage } from './model.js';
-import { appendTurn, sinceSummary } from './session.js';
+import { ModelError, type ModelUsage, type StopReason } from './model.js';
+import { sessionRequest } from './request.js';
+import { appendTurn } from './session.js';
 import { onStore, type StoreError } from './storage.js';
 import { countUsage } from './usage.js';
 import { makeTurn } from './turn.js';
@@ -34,7 +35,7 @@ const instruction =
   'Summarise the conversation above so it can continue without the earlier messages. ' +
   'Keep every fact, decision, name, number, identifier, file path, and open question ' +
   'that a later turn could need. Write compact notes, not prose. ' +
-  'Add nothing that was not said, and do not answer anything.';
+  'Add nothing that was not said, do not answer anything, and do not call any tools.';
 
 /** How the summary is introduced, so the model reads it as the record, not as a question. */
 const heading = 'Summary of the conversation so far:';
@@ -71,6 +72,24 @@ const isFull = (wiring: Wiring): Effect.Effect<boolean> =>
   );
 
 /**
+ * Checks that a summary reply is one, rather than an empty record or a tool
+ * request that would drop the earlier conversation from the model's context.
+ */
+const checkedSummary = (said: string, stop: StopReason): Effect.Effect<string, ModelError> => {
+  if (stop === 'tools') {
+    return Effect.fail(
+      new ModelError({ reason: 'stream', cause: 'the summariser asked for a tool' })
+    );
+  }
+  if (said.length === 0) {
+    return Effect.fail(
+      new ModelError({ reason: 'stream', cause: 'the summariser returned no text' })
+    );
+  }
+  return Effect.succeed(said);
+};
+
+/**
  * Asks the model to summarise what the session holds now.
  *
  * The counts go into the session's total. A summary is a call like any other
@@ -80,34 +99,25 @@ const isFull = (wiring: Wiring): Effect.Effect<boolean> =>
  */
 const summaryOf = (wiring: Wiring): Effect.Effect<string, ModelError> =>
   Effect.flatMap(Ref.get(wiring.state), session => {
-    const prompt = wiring.assembler.assemble({
-      system: wiring.system,
-      turns: sinceSummary(session.turns),
+    const request = sessionRequest(wiring, session, {
+      maxTokens: wiring.summaryTokens ?? defaultSummaryTokens,
+      instruction,
     });
-    return wiring.client
-      .stream({
-        prompt: {
-          system: prompt.system,
-          messages: [
-            ...prompt.messages,
-            { role: 'user', parts: [{ kind: 'text', text: instruction }], cache: false },
-          ],
-        },
-        model: wiring.model,
-        maxTokens: wiring.summaryTokens ?? defaultSummaryTokens,
-        ...(wiring.effort === undefined ? {} : { effort: wiring.effort }),
-        /* The same key every other call of this session carries. The gateway
-           reads it as the session, so without it the summary routes on its own
-           and pays full price for a prefix the session already has cached. */
-        cacheKey: wiring.id,
-      })
-      .pipe(
-        Stream.tap(event => (event.kind === 'done' ? countUsage(wiring, event) : Effect.void)),
-        Stream.runFold(
-          () => '',
-          (held, event) => (event.kind === 'delta' ? held + event.text : held)
-        )
-      );
+    return wiring.client.stream(request).pipe(
+      Stream.tap(event => (event.kind === 'done' ? countUsage(wiring, event) : Effect.void)),
+      Stream.runFold(
+        (): { said: string; stop: StopReason } => ({ said: '', stop: 'unknown' }),
+        (held, event) => {
+          if (event.kind === 'delta') {
+            held.said += event.text;
+          } else if (event.kind === 'done') {
+            held.stop = event.stop;
+          }
+          return held;
+        }
+      ),
+      Effect.flatMap(({ said, stop }) => checkedSummary(said, stop))
+    );
   });
 
 /**
@@ -132,13 +142,28 @@ const compactSession = (wiring: Wiring): Effect.Effect<void, ModelError | StoreE
       role: 'user',
       parts: [{ kind: 'summary', body: `${heading}\n\n${said}` }],
     });
-    yield* Ref.update(wiring.state, session => appendTurn(session, turn));
     /* The next request starts from the summary, so what the last one cost says
-       nothing about what the next one will, in memory and in the store alike. */
-    yield* onStore(wiring.store, plugin =>
-      plugin.append({ sessionId: wiring.id, turns: [turn], prompted: 0 })
+       nothing about what the next one will, in memory and in the store alike.
+       Persist first: a failed append must not leave a summary in memory that
+       the store rejected. The append and the memory update share one
+       uninterruptible region: store writes are asynchronous and commit even
+       after the fiber is interrupted, so interruption must not land between
+       the store committing the summary and memory applying it. */
+    yield* Effect.uninterruptible(
+      Effect.flatMap(
+        onStore(wiring.store, plugin =>
+          plugin.append({ sessionId: wiring.id, turns: [turn], prompted: 0 })
+        ),
+        () =>
+          Effect.all(
+            [
+              Ref.update(wiring.state, session => appendTurn(session, turn)),
+              Ref.set(wiring.prompted, 0),
+            ],
+            { discard: true }
+          )
+      )
     );
-    yield* Ref.set(wiring.prompted, 0);
   });
 
 /** Compacts when the last call filled the window, and does nothing otherwise. */

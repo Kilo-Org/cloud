@@ -29,6 +29,34 @@
       "when": 1791914277576,
       "tag": "0003_quick_chat_titles",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1794532038490,
+      "tag": "0004_mushy_bloodstrike",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1794583901888,
+      "tag": "0005_sad_famine",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1794583901889,
+      "tag": "0006_ssh_account_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798156800000,
+      "tag": "0007_kv_scope_updated_at",
+      "breakpoints": true
     }
   ]
 }

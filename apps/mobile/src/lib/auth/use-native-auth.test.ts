@@ -7,18 +7,12 @@ import { act, TestRenderer } from '@/test/renderer';
 import { getAdmission } from '@/lib/auth/admission';
 import type * as AdmissionTypes from '@/lib/auth/admission';
 import type * as AuthFetchTypes from '@/lib/auth/auth-fetch';
+import type * as PasskeyClient from '@/lib/auth/passkey-client';
+import { type EmailCodeVerifyResult } from '@/lib/auth/use-native-auth';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
 
-import {
-  buildChallengeEntry,
-  type ChallengeEntry,
-  parseEmailCodeResponse,
-  parseTokenPair,
-  parseTokenResponse,
-  type PendingLinkOffer,
-  selectChallengeId,
-} from '@/lib/auth/native-auth-contract';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 
 // The hook's sign-in call is the observable end of every provider path.
 const authMock = vi.hoisted(() => ({ signInWithUts: vi.fn(), signInWithUtsSession: vi.fn() }));
@@ -92,7 +86,10 @@ vi.mock('@/lib/auth/auth-context', () => ({
 
 // The passkey ceremony itself is covered by passkey-client.test.ts; only the
 // hook's wiring over its result is under test here.
-vi.mock('@/lib/auth/passkey-client', () => ({ authenticateWithPasskey: vi.fn() }));
+vi.mock('@/lib/auth/passkey-client', async importOriginal => ({
+  ...(await importOriginal<typeof PasskeyClient>()),
+  authenticateWithPasskey: vi.fn(),
+}));
 
 // The issuer's native endpoints are a network boundary; the hook's mapping of
 // their answers is what these cases drive.
@@ -157,76 +154,6 @@ const { GoogleSignin } = await import('@react-native-google-signin/google-signin
 describe('Google sign-in configuration', () => {
   it('GOOGLE_WEB_CLIENT_ID equals the expected web client ID', () => {
     expect(GOOGLE_WEB_CLIENT_ID).toBe('web-client-id');
-  });
-});
-
-// ── Contract utility tests ───────────────────────────────────────────────
-
-describe('native-auth-contract (used by use-native-auth)', () => {
-  describe('parseEmailCodeResponse', () => {
-    it('accepts a response without challengeId (backward-compatible with older servers)', () => {
-      const result = parseEmailCodeResponse({ success: true });
-      expect(result).toEqual({ success: true, challengeId: undefined });
-    });
-
-    it('accepts a response with a valid challengeId', () => {
-      const result = parseEmailCodeResponse({
-        success: true,
-        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
-      });
-      expect(result).toEqual({
-        success: true,
-        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
-      });
-    });
-
-    it('rejects an invalid challengeId format', () => {
-      expect(parseEmailCodeResponse({ success: true, challengeId: 'not-a-uuid' })).toBeNull();
-    });
-
-    it('rejects a non-success response', () => {
-      expect(parseEmailCodeResponse({ success: false })).toBeNull();
-    });
-
-    it('rejects null/undefined', () => {
-      expect(parseEmailCodeResponse(null)).toBeNull();
-      expect(parseEmailCodeResponse(undefined)).toBeNull();
-    });
-  });
-
-  describe('parseTokenResponse', () => {
-    it('parses a valid token', () => {
-      expect(parseTokenResponse({ token: 'jwt-token' })).toEqual({ token: 'jwt-token' });
-    });
-
-    it('rejects missing token', () => {
-      expect(parseTokenResponse({})).toBeNull();
-    });
-
-    it('rejects null', () => {
-      expect(parseTokenResponse(null)).toBeNull();
-    });
-  });
-
-  describe('parseTokenPair', () => {
-    it('parses a full token pair with refresh (Apple/Google/Email after supportsRefresh:true)', () => {
-      const result = parseTokenPair({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-      expect(result).toEqual({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-    });
-
-    it('parses a token-only response (legacy server without refresh)', () => {
-      const result = parseTokenPair({ token: 'at' });
-      expect(result).toEqual({ token: 'at' });
-    });
-
-    it('returns null when token is missing', () => {
-      expect(parseTokenPair({ refreshToken: 'rt' })).toBeNull();
-    });
-
-    it('returns null for non-objects', () => {
-      expect(parseTokenPair(null)).toBeNull();
-      expect(parseTokenPair(undefined)).toBeNull();
-    });
   });
 });
 
@@ -324,41 +251,6 @@ describe('resolveAdmission', () => {
 
     await expect(resolveAdmission()).rejects.toThrow('admission_challenge_failed');
     expect(toast.error).toHaveBeenCalledWith(retryableAdmissionError());
-  });
-});
-
-// ── Challenge binding ───────────────────────────────────────────────────
-
-describe('challenge binding', () => {
-  const email = 'user@example.com';
-  const challengeId = 'c0000000-0000-4000-8000-000000000001';
-
-  describe('buildChallengeEntry', () => {
-    it('stores the challenge for the email after OTP success', () => {
-      const entry = buildChallengeEntry({ success: true, challengeId }, email);
-      expect(entry).toEqual({ email, challengeId });
-    });
-
-    it('returns null when the server returns no challengeId', () => {
-      const entry = buildChallengeEntry({ success: true, challengeId: undefined }, email);
-      expect(entry).toBeNull();
-    });
-  });
-
-  describe('selectChallengeId', () => {
-    const entry: ChallengeEntry = { email, challengeId };
-
-    it('returns the challengeId when the email matches', () => {
-      expect(selectChallengeId(entry, email)).toBe(challengeId);
-    });
-
-    it('returns undefined when the email changed', () => {
-      expect(selectChallengeId(entry, 'other@example.com')).toBeUndefined();
-    });
-
-    it('returns undefined when the entry is null (no server challenge)', () => {
-      expect(selectChallengeId(null, email)).toBeUndefined();
-    });
   });
 });
 
@@ -511,6 +403,16 @@ describe('useNativeAuth apple sign-in', () => {
 
     expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
   });
+
+  it('keeps the email-confirmation copy when OAuth sign-in needs the mailbox step-up', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('email_unverified'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('authErrors.emailUnverified'));
+  });
 });
 
 describe('useNativeAuth google sign-in', () => {
@@ -526,7 +428,10 @@ describe('useNativeAuth google sign-in', () => {
       await mounted(resultRef).signInWithGoogle();
     });
 
-    expect(authMock.signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    expect(authMock.signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'provider',
+      provider: 'google',
+    });
     // The pinned native Google SDK cannot inject the issuer's OpenID Connect nonce.
     expect(GoogleSignin.signIn).not.toHaveBeenCalled();
     expect(mockCompleteSignIn).not.toHaveBeenCalled();
@@ -595,6 +500,39 @@ describe('useNativeAuth passkey sign-in', () => {
 
     expect(mockCompleteSignIn).not.toHaveBeenCalled();
     expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when the person dismisses the Face ID sheet', async () => {
+    mockAuthenticateWithPasskey.mockRejectedValue(
+      Object.assign(new Error('The operation was cancelled'), { name: 'UserCancelledException' })
+    );
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('names a missing passkey instead of the generic refusal', async () => {
+    mockAuthenticateWithPasskey.mockRejectedValue(new Error('NoCredentials'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.passkeyNotFound'));
+  });
+
+  it('does not classify downstream token-exchange errors as a passkey cancel', async () => {
+    mockCompleteSignIn.mockRejectedValue(new Error('upstream request cancelled'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
   });
 });
 
@@ -676,10 +614,22 @@ describe('useNativeAuth email code', () => {
     expect(mockStartEmailSignIn).toHaveBeenCalledWith('person@example.com');
   });
 
+  it('names the emailed link when codes are stopped for the address', async () => {
+    mockStartEmailSignIn.mockResolvedValue({ withCode: false });
+    const resultRef = await mountNativeAuth();
+    let accepted = true;
+    await act(async () => {
+      accepted = await mounted(resultRef).requestEmailCode('person@example.com');
+    });
+
+    expect(accepted).toBe(false);
+    expect(mounted(resultRef).emailErrorKey).toBe('authErrors.emailLinkSent');
+  });
+
   it('verifies the code and signs in with the returned session', async () => {
     mockCompleteSignIn.mockResolvedValue(SESSION);
     const resultRef = await mountNativeAuth();
-    let result: Awaited<ReturnType<NativeAuthResult['verifyEmailCode']>> | undefined = undefined;
+    let result: EmailCodeVerifyResult | undefined = undefined;
     await act(async () => {
       result = await mounted(resultRef).verifyEmailCode('Person@Example.com', '123456');
     });
@@ -693,16 +643,111 @@ describe('useNativeAuth email code', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('refuses a rejected code with the refusal copy', async () => {
+  it('refuses a rejected code with the code copy and its options control', async () => {
     mockCompleteSignIn.mockRejectedValue(new MobileUtsError('invalid_code'));
     const resultRef = await mountNativeAuth();
-    let result: Awaited<ReturnType<NativeAuthResult['verifyEmailCode']>> | undefined = undefined;
+    let result: EmailCodeVerifyResult | undefined = undefined;
     await act(async () => {
       result = await mounted(resultRef).verifyEmailCode('person@example.com', '000000');
     });
 
-    expect(result).toEqual({ ok: false, message: i18n.t('login.couldNotCompleteSignIn') });
+    expect(result).toEqual({
+      ok: false,
+      message: i18n.t('authErrors.invalidCode'),
+      recovery: 'options',
+    });
     expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+  });
+
+  it('names a fresh code when the code is exhausted', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('code_locked'));
+    const resultRef = await mountNativeAuth();
+    let result: EmailCodeVerifyResult | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('person@example.com', '000000');
+    });
+
+    expect(result).toEqual({ ok: false, message: i18n.t('authErrors.tooManyAttempts') });
+  });
+
+  it('names the emailed link, with the options control, when codes are stopped', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('codes_stopped'));
+    const resultRef = await mountNativeAuth();
+    let result: EmailCodeVerifyResult | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('person@example.com', '000000');
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      message: i18n.t('authErrors.emailCodesStopped'),
+      recovery: 'options',
+      deadEnd: true,
+    });
+  });
+
+  it.each(['email_unverified', 'method_in_use'] as const)(
+    'points an existing account at the methods control (%s) without offering another code',
+    async code => {
+      mockCompleteSignIn.mockRejectedValue(new MobileUtsError(code));
+      const resultRef = await mountNativeAuth();
+      let result: EmailCodeVerifyResult | undefined = undefined;
+      await act(async () => {
+        result = await mounted(resultRef).verifyEmailCode('person@example.com', '123456');
+      });
+
+      expect(result).toEqual({
+        ok: false,
+        message: i18n.t('authErrors.differentOauth'),
+        recovery: 'options',
+        deadEnd: true,
+      });
+    }
+  );
+
+  it('asks the person to wait when the code route rate-limits', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('rate_limited'));
+    const resultRef = await mountNativeAuth();
+    let result: EmailCodeVerifyResult | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('person@example.com', '123456');
+    });
+
+    expect(result).toEqual({ ok: false, message: i18n.t('authErrors.tooManySignInAttempts') });
+  });
+
+  it('keeps the refusal copy for a code with no copy of its own', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('temporarily_unavailable'));
+    const resultRef = await mountNativeAuth();
+    let result: EmailCodeVerifyResult | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('person@example.com', '123456');
+    });
+
+    expect(result).toEqual({ ok: false, message: i18n.t('login.couldNotCompleteSignIn') });
+  });
+
+  it('names the rate limit when sending the code is refused', async () => {
+    mockStartEmailSignIn.mockRejectedValue(new MobileUtsError('rate_limited'));
+    const resultRef = await mountNativeAuth();
+    let accepted = true;
+    await act(async () => {
+      accepted = await mounted(resultRef).requestEmailCode('person@example.com');
+    });
+
+    expect(accepted).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('authErrors.tooManySignInAttempts'));
+  });
+
+  it('names a blocked account when the code is refused for it', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('account_blocked'));
+    const resultRef = await mountNativeAuth();
+    let result: EmailCodeVerifyResult | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('person@example.com', '123456');
+    });
+
+    expect(result).toEqual({ ok: false, message: i18n.t('authErrors.blocked') });
   });
 });
 

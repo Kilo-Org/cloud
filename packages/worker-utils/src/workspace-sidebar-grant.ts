@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  grantSubjectSchema as subject,
+  grantUuidSchema as uuid,
+  grantWorkspaceSessionIdSchema as workspace,
+  grantWorktreeIdSchema as worktree,
+} from './grant-schemas';
 
 export const WORKSPACE_PARENT_SCOPE = 'cloud-agent-next:workspaces.parent.register';
 export const SIDEBAR_GRANT_PATH = '/internal/workspace-sidebar-grants';
@@ -8,16 +14,13 @@ export const SIDEBAR_OPERATION_SCOPES = {
   move: 'cloud-agent-next:sidebar.worktree.move',
 } as const;
 
-const workspace = z.templateLiteral(['workspace_', z.uuid()]);
-const worktree = z.templateLiteral(['worktree_', z.uuid()]);
-
 export const WorkspaceParentBindingSchema = z.strictObject({
-  grantId: z.uuid(),
-  authorizationId: z.uuid(),
+  grantId: uuid,
+  authorizationId: uuid,
   workspaceSessionId: workspace,
   worktreeId: worktree,
-  ownerId: z.string().min(1).max(255),
-  organizationId: z.uuid().nullable(),
+  ownerId: subject,
+  organizationId: uuid.nullable(),
   deadline: z.number().int().positive().max(253402300799),
 });
 
@@ -44,7 +47,13 @@ export const SidebarGrantRequestSchema = z.discriminatedUnion('action', [
     parent: WorkspaceParentBindingSchema,
     operation: SidebarOperationSchema,
   }),
+  // A no-proof read of the same live predicate `derive` applies. It mints
+  // nothing and writes no audit event, so a caller can ask whether a sidebar
+  // operation would be allowed without spending one.
+  z.strictObject({ action: z.literal('status'), parent: WorkspaceParentBindingSchema }),
 ]);
+
+export const SidebarGrantStatusSchema = z.strictObject({ allowed: z.boolean() });
 
 export const SidebarGrantProofSchema = z.strictObject({ token: z.string().min(1).max(8192) });
 

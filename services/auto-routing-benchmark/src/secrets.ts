@@ -1,9 +1,17 @@
 import {
   SecretUnavailableError,
-  workerSecretsFor,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-sender';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
+
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'auto-routing-benchmark',
+  env => env.STS_ENVIRONMENT
+);
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -14,7 +22,7 @@ import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-se
  * both.
  *
  * `INTERNAL_API_SECRET` has no production read: the non-production legacy gateway arm
- * (`BENCHMARK_CASE_GATEWAY_AUTH=legacy`, local `pnpm dev`) reads it from its local STS bundle and
+ * reads it from its local STS bundle and
  * signs the gateway assignment with it. It never verifies a case capability; only
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.
@@ -27,7 +35,7 @@ export const BINDINGS = {
 
 export type AutoRoutingBenchmarkSecretName = keyof typeof BINDINGS;
 
-export type AutoRoutingBenchmarkSecretsEnv = {
+export type AutoRoutingBenchmarkSecretsEnv = StsBrokerEnv & {
   /** The one `STS` binding: `service: "sts"`, entrypoint `SecretsBroker`. */
   STS?: StsBinding;
 };
@@ -45,17 +53,16 @@ export { honoExecutionCtx as requestContext };
  * queue batch or container Durable Object): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export async function readAutoRoutingBenchmarkSecret(
-  env: AutoRoutingBenchmarkSecretsEnv,
-  name: AutoRoutingBenchmarkSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
-  return workerSecretsFor(binding).get(name, ctx);
-}
+export const readAutoRoutingBenchmarkSecret = createWorkerSecretReader<
+  AutoRoutingBenchmarkSecretsEnv,
+  AutoRoutingBenchmarkSecretName
+>({
+  source: () => 'sts',
+  unsupportedSourceMessage: 'the STS service binding is missing',
+  bindingName: name => name,
+  brokerProof: stsBrokerProof,
+  missingStsBindingMessage: 'the STS service binding is missing',
+});
 
 /**
  * Reads a secret a deployment may not serve yet, as during a split's rolling cutover. A name

@@ -1,4 +1,5 @@
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -8,17 +9,25 @@ import {
 import {
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
+  DeviceSessionOwnerUnavailableError,
 } from '@/lib/auth/device-sessions';
 import {
-  requireAdmissionPayload,
   countAdmissionCondition,
   reportAttestedKeyCollision,
-  verifyAdmissionAsync,
   KeyCollisionError,
-  type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
-import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
-import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
+import {
+  nativeAdmissionRefusalResponse,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
+import {
+  checkNativeTokenUserRateLimit,
+  isNativeTokenAddressRateLimited,
+} from '@/lib/auth/native-token-rate-limit';
+import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -88,44 +97,68 @@ async function exchangeForDeviceSession(
   // count this rule at this point. Only a rule that answered `allowed`
   // proceeds: a rule that is not configured refuses here.
   if (await isNativeTokenAddressRateLimited(request)) {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
-  const body = await request.json().catch(() => undefined);
-  const admissionPayload = requireAdmissionPayload(
-    body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
-  );
-  if (!admissionPayload) {
-    countAdmissionCondition('native_admission_missing');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-  }
-
-  let verification: VerifyAdmissionOk;
+  let exchangeBody: unknown;
   try {
-    const verified = await verifyAdmissionAsync(admissionPayload);
-    if (!verified.ok) {
-      countAdmissionCondition('native_admission_refused');
-      return NextResponse.json({ error: verified.errorCode }, { status: 403 });
-    }
-    verification = verified;
-  } catch {
-    captureMessage('native_admission_unavailable');
-    return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 });
+    exchangeBody = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
+  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody, {
+    callerAddress: callerAddressFromHeaders(request.headers),
+  });
+  if (!admission.ok) return admission.response;
+  const { verification } = admission;
 
   const auth = request.headers.has('authorization')
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
     : await getSessionAuth(request);
 
+  if (auth.user) {
+    attempt.userId = auth.user.id;
+    attempt.email = auth.user.google_user_email;
+  } else if (auth.refusedAccount) {
+    attempt.userId = auth.refusedAccount.id;
+    attempt.email = auth.refusedAccount.email;
+  }
+
   if (auth.authFailedResponse) {
+    if (auth.refusalReason) {
+      attempt.failureReason = auth.refusalReason;
+    }
     return auth.authFailedResponse;
   }
 
   if (!auth.user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  attempt.userId = auth.user.id;
-  attempt.email = auth.user.google_user_email;
+
+  // An exchange mints the same credentials as a native sign-in, so it re-runs
+  // the sign-in gates the token route applies: the resolved account's domain
+  // eligibility (mandatory SSO included) and the per-account issuance budget.
+  // The presented bearer/session stays valid either way, so a refusal here is
+  // a retryable no-mint, never a lockout.
+  const eligibility = await checkDomainSignInEligibility(auth.user.google_user_email, {
+    knownExistingUser: { google_user_email: auth.user.google_user_email },
+  });
+  if (!eligibility.ok) {
+    return NextResponse.json(
+      {
+        error: eligibility.errorCode,
+        ...(eligibility.ssoOrganizationId
+          ? { ssoOrganizationId: eligibility.ssoOrganizationId }
+          : {}),
+      },
+      { status: eligibility.status }
+    );
+  }
+  const userLimitRefusal = firewallRateLimitRefusal(
+    await checkNativeTokenUserRateLimit(request, auth.user.id)
+  );
+  if (userLimitRefusal) return userLimitRefusal;
 
   const userAgent = request.headers.get('user-agent') ?? undefined;
 
@@ -135,7 +168,7 @@ async function exchangeForDeviceSession(
   if (verification.existingKeyUserId && verification.existingKeyUserId !== auth.user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+    return nativeAdmissionRefusalResponse();
   }
 
   // Android verification and the non-production sentinel carry no key id, so
@@ -147,8 +180,7 @@ async function exchangeForDeviceSession(
         user: auth.user,
         verification,
       });
-      // The attested session and its signed pair are committed before this response exists.
-      const response = NextResponse.json(
+      return NextResponse.json(
         {
           token: combined.token,
           refreshToken: combined.refreshToken,
@@ -156,15 +188,13 @@ async function exchangeForDeviceSession(
         },
         { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
-      const record = credentialIssuanceRecorder();
-      if (record) {
-        await record({ route: 'native_exchange', returnedRefresh: true });
-      }
-      return response;
     } catch (error) {
       if (error instanceof KeyCollisionError) {
         reportAttestedKeyCollision();
-        return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+        return nativeAdmissionRefusalResponse();
+      }
+      if (error instanceof DeviceSessionOwnerUnavailableError) {
+        return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
       }
       // Without the key row the client would hold an id the server cannot
       // assert. The long-lived token stays valid, so refuse and retry later.
@@ -173,26 +203,27 @@ async function exchangeForDeviceSession(
     }
   }
 
-  const credentials = await createDeviceSessionWithCredentials({
-    userId: auth.user.id,
-    userAgent,
-    user: auth.user,
-  });
+  try {
+    const credentials = await createDeviceSessionWithCredentials({
+      userId: auth.user.id,
+      userAgent,
+      user: auth.user,
+    });
 
-  // The device session and its signed pair are committed before this response exists.
-  const response = NextResponse.json(
-    {
-      token: credentials.token,
-      refreshToken: credentials.refreshToken,
-      expiresIn: credentials.expiresIn,
-    },
-    { status: 200, headers: { 'Cache-Control': 'no-store' } }
-  );
-  const record = credentialIssuanceRecorder();
-  if (record) {
-    await record({ route: 'native_exchange', returnedRefresh: true });
+    return NextResponse.json(
+      {
+        token: credentials.token,
+        refreshToken: credentials.refreshToken,
+        expiresIn: credentials.expiresIn,
+      },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+    );
+  } catch (error) {
+    if (error instanceof DeviceSessionOwnerUnavailableError) {
+      return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+    }
+    throw error;
   }
-  return response;
 }
 
 async function getSessionAuth(request: Request) {
@@ -201,6 +232,8 @@ async function getSessionAuth(request: Request) {
     return {
       user: null,
       authFailedResponse: NextResponse.json({ error: 'Invalid origin' }, { status: 403 }),
+      refusedAccount: undefined,
+      refusalReason: undefined,
     };
   }
 

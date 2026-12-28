@@ -9,6 +9,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   findOrganizationMembers,
   ORGANIZATION_MEMBER_SEARCH_LIMIT,
+  OrganizationMemberSearchEmailSchema,
   OrganizationMemberSearchQuerySchema,
 } from './organization-member-search';
 
@@ -25,6 +26,34 @@ async function organizationWithOwner(): Promise<{ organization: Organization; ow
 }
 
 const names = (members: { name: string }[] | null) => members?.map(member => member.name);
+
+interface MockSelectQuery {
+  from: () => MockSelectQuery;
+  innerJoin: () => MockSelectQuery;
+  where: () => MockSelectQuery;
+  orderBy: () => MockSelectQuery;
+  limit: () => Promise<unknown>;
+}
+
+function mockSelectQueries({
+  membership,
+  rows,
+}: {
+  membership: () => Promise<unknown>;
+  rows: () => Promise<unknown>;
+}) {
+  return jest.spyOn(db, 'select').mockImplementation(((fields: Record<string, unknown>) => {
+    const outcome = Object.keys(fields).length === 1 ? membership : rows;
+    const query: MockSelectQuery = {
+      from: jest.fn(() => query),
+      innerJoin: jest.fn(() => query),
+      where: jest.fn(() => query),
+      orderBy: jest.fn(() => query),
+      limit: jest.fn(() => outcome()),
+    };
+    return query;
+  }) as unknown as typeof db.select);
+}
 
 describe('findOrganizationMembers', () => {
   describe('who may search', () => {
@@ -206,6 +235,119 @@ describe('findOrganizationMembers', () => {
     });
   });
 
+  describe('concurrent query failures', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('throws the membership error when both queries reject', async () => {
+      const membershipError = new Error('membership failed');
+      const rowsError = new Error('rows failed');
+      mockSelectQueries({
+        membership: () => Promise.reject(membershipError),
+        rows: () => Promise.reject(rowsError),
+      });
+
+      await expect(
+        findOrganizationMembers('searcher-id', 'organization-id', { query: 'ol' })
+      ).rejects.toBe(membershipError);
+    });
+
+    it('returns null without surfacing the rows error when the searcher is not a member', async () => {
+      const rowsError = new Error('rows failed');
+      mockSelectQueries({
+        membership: () => Promise.resolve([]),
+        rows: () => Promise.reject(rowsError),
+      });
+
+      expect(await findOrganizationMembers('searcher-id', 'organization-id', { query: 'ol' })).toBe(
+        null
+      );
+    });
+
+    it('throws the rows error when the searcher is a member', async () => {
+      const rowsError = new Error('rows failed');
+      mockSelectQueries({
+        membership: () => Promise.resolve([{ id: 'membership-id' }]),
+        rows: () => Promise.reject(rowsError),
+      });
+
+      await expect(
+        findOrganizationMembers('searcher-id', 'organization-id', { query: 'ol' })
+      ).rejects.toBe(rowsError);
+    });
+  });
+
+  describe('lookup by exact email', () => {
+    it('matches an active direct member case-insensitively and hides outsiders, bots, blocked, and non-searchable names', async () => {
+      const { organization, owner } = await organizationWithOwner();
+      const { organization: elsewhere } = await organizationWithOwner();
+      const denis = await memberOf(organization, {
+        google_user_name: 'ddupeyron',
+        google_user_email: 'ddupeyron@anaconda.test',
+        google_user_image_url: 'https://example.com/denis.png',
+      });
+      await memberOf(organization, {
+        google_user_name: 'Email Bot',
+        google_user_email: 'bot@anaconda.test',
+        is_bot: true,
+      });
+      await memberOf(organization, {
+        google_user_name: 'Blocked Member',
+        google_user_email: 'blocked@anaconda.test',
+        blocked_at: new Date().toISOString(),
+      });
+      await memberOf(organization, {
+        google_user_name: 'unsearchable@anaconda.test',
+        google_user_email: 'unsearchable@anaconda.test',
+      });
+      await memberOf(elsewhere, {
+        google_user_name: 'Outside Person',
+        google_user_email: 'outside@anaconda.test',
+      });
+
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, {
+          email: ' DDUPEYRON@ANACONDA.TEST ',
+        })
+      ).toEqual([{ id: denis.id, name: 'ddupeyron', image_url: 'https://example.com/denis.png' }]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, {
+          email: 'ddupeyron+alias@anaconda.test',
+        })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, { email: 'bot@anaconda.test' })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, { email: 'blocked@anaconda.test' })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, {
+          email: 'unsearchable@anaconda.test',
+        })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, { email: 'outside@anaconda.test' })
+      ).toEqual([]);
+    });
+
+    it('refuses a non-member searcher on email lookup', async () => {
+      const { organization } = await organizationWithOwner();
+      await memberOf(organization, {
+        google_user_name: 'Denis Dupeyron',
+        google_user_email: 'ddupeyron-refuse@anaconda.test',
+      });
+      const outsider = await insertTestUser();
+
+      expect(
+        await findOrganizationMembers(outsider.id, organization.id, {
+          email: 'ddupeyron-refuse@anaconda.test',
+        })
+      ).toBe(null);
+    });
+  });
+
   describe('resolve by id', () => {
     it('confirms an active member and nobody else', async () => {
       const { organization, owner } = await organizationWithOwner();
@@ -243,4 +385,20 @@ describe('OrganizationMemberSearchQuerySchema', () => {
   it.each(['', 'j', '  j  ', 'x'.repeat(101)])('refuses %j', query => {
     expect(OrganizationMemberSearchQuerySchema.safeParse(query).success).toBe(false);
   });
+});
+
+describe('OrganizationMemberSearchEmailSchema', () => {
+  it.each([
+    ['  Denis@Example.COM  ', 'denis@example.com'],
+    ['d.dupeyron+work@anaconda.com', 'd.dupeyron+work@anaconda.com'],
+  ])('accepts %j as %j', (email, expected) => {
+    expect(OrganizationMemberSearchEmailSchema.parse(email)).toBe(expected);
+  });
+
+  it.each(['', 'denis', 'denis@', '@anaconda.com', 'denis@localhost', 'a b@example.com'])(
+    'refuses %j',
+    email => {
+      expect(OrganizationMemberSearchEmailSchema.safeParse(email).success).toBe(false);
+    }
+  );
 });

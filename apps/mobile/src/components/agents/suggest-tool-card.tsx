@@ -15,6 +15,7 @@ import { resolveSuggestionPresentation, suggestionToolInputSchema } from './sugg
 import { toolPartHasDetails } from './tool-card-display';
 import { toolStatusLabel } from './tool-status-label';
 import { GenericToolCardBody } from './tool-cards/generic-tool-card';
+import { ToolErrorText } from './tool-cards/tool-error-text';
 import { useToolDisplay } from './use-tool-display';
 
 // The session preview renders transcript rows without a live session, so it
@@ -88,9 +89,7 @@ export function SuggestToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
       {part.state.status === 'completed' && part.state.output ? (
         <MonoScrollBlock content={part.state.output} textClassName="text-foreground" />
       ) : null}
-      {part.state.status === 'error' ? (
-        <SelectableText className="text-xs text-destructive">{part.state.error}</SelectableText>
-      ) : null}
+      <ToolErrorText error={part.state.status === 'error' ? part.state.error : undefined} />
     </View>
   );
 }

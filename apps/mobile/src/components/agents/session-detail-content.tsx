@@ -1,10 +1,15 @@
 /* eslint-disable max-lines -- Session orchestration and its render paths are kept together. */
 import {
+  type AssociatedPrData,
   type KiloSessionId,
   type MessageDeliveryState,
   type PreparationAttempt,
   type StoredMessage,
 } from '@kilocode/cloud-agent-sdk';
+import {
+  createRemoteModelOverride,
+  revalidateLegacyGatewayOverride,
+} from '@kilocode/cloud-agent-sdk/session-model-options';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import {
@@ -85,7 +90,10 @@ import {
 } from '@/components/agents/session-goal-collapse';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
-import { resolveSelectionModelDisplay } from '@/components/agents/session-model-display';
+import {
+  resolveModelDisplay,
+  resolveSelectionModelDisplay,
+} from '@/components/agents/session-model-display';
 import { SessionFollowButton } from '@/components/agents/session-follow-button';
 import {
   canAutoApprovePermissions,
@@ -97,7 +105,10 @@ import {
 import { SessionPrBadge } from '@/components/agents/session-pr-badge';
 import { SessionTasksChip, SessionTasksRow } from '@/components/agents/session-tasks-indicator';
 import { VisibleSessionPublisher } from '@/components/agents/visible-session-publisher';
-import { selectSessionTodoSummary } from '@/components/agents/session-todo-summary';
+import {
+  createSessionTodoSummaryTracker,
+  type SessionTodoSummaryTracker,
+} from '@/components/agents/session-todo-summary';
 import { selectSessionCostInputs } from '@/components/agents/session-list-helpers';
 import { buildRemoteAttachmentParts } from '@/components/agents/mobile-session-manager-helpers';
 import { isCancelQueuedUpgradeRequired } from '@/components/agents/mobile-session-manager';
@@ -120,6 +131,7 @@ import {
 } from '@/components/agents/session-working-state';
 import {
   countInFlightMessages,
+  indexMessagesById,
   lastVisibleMessageFailure,
   resolveRetryPrompt,
   resolveRetryTarget,
@@ -160,6 +172,11 @@ import { getLanguageSnapshot } from '@/i18n';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { composerInsetForSession } from '@/components/agents/session-message-list-anchor';
 import {
+  resolveSessionMessageListOpenMode,
+  useSessionListOpenSettleState,
+} from '@/components/agents/use-session-list-open-settle';
+import {
+  clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
@@ -215,8 +232,7 @@ import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { useUserWebConnectionHealth } from '@/lib/hooks/use-user-web-connection-state';
 import { useCliAgents } from '@/lib/hooks/use-cli-agents';
-import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
-import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
+import { useModelSelectionPreference } from '@/lib/hooks/use-model-selection-preference';
 import { agentComposerDraftKey } from '@/lib/persist/drafts';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { useKeepScreenOnPreference } from '@/lib/hooks/use-keep-screen-on-preference';
@@ -225,11 +241,7 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 import { useHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-preference';
 import { useReasoningPreference } from '@/lib/hooks/use-reasoning-preference';
 import { useCondenseToolCallsPreference } from '@/lib/hooks/use-condense-tool-calls-preference';
-import {
-  createRemoteModelOverride,
-  revalidateLegacyGatewayOverride,
-  useSessionModelOptions,
-} from '@/lib/hooks/use-session-model-options';
+import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
 import { useRemoteModelCatalogRetry } from '@/lib/hooks/use-remote-model-catalog-retry';
 import { useAppActiveAndFocused } from '@/lib/hooks/use-app-active-and-focused';
 import { computeChargesMicrodollars, sessionTotalMicrodollars } from '@/lib/session-compute-total';
@@ -283,6 +295,16 @@ const ANCHOR_PUBLISH_DEBOUNCE_MS = 500;
 type SessionDetailContentProps = {
   sessionId: KiloSessionId;
   displayScope: ContextDisplayScope;
+  /**
+   * Route-owned refresh used so route foreground and focus refreshes share one
+   * `getWithRuntimeState` request and both route metadata and PR badge update
+   * from its result. Standalone mounts fall back to the direct query.
+   */
+  refreshSessionMetadata?: () => Promise<SessionMetadataRefreshResult>;
+  /** Receives every coordinated metadata refresh result for this session. */
+  subscribeSessionMetadata?: (
+    listener: (result: SessionMetadataRefreshResult) => void
+  ) => () => void;
   openedVia?: 'push' | 'app';
   /** Share-gate delivery id; threaded to the composer for one-shot prefill. */
   shareId?: string;
@@ -296,6 +318,10 @@ type SessionDetailContentProps = {
   openStartedAt?: number;
   /** Message id the opening `?at=` deep link named; the list scrolls to it. */
   resumeAt?: string | null;
+};
+
+type SessionMetadataRefreshResult = {
+  associatedPr: AssociatedPrData | null;
 };
 
 type CancelQueuedStatus = {
@@ -324,6 +350,8 @@ const EMPTY_IDS: ReadonlySet<string> = new Set();
 
 export function SessionDetailContent({
   sessionId,
+  refreshSessionMetadata,
+  subscribeSessionMetadata,
   openedVia = 'app',
   shareId,
   autoSend,
@@ -406,13 +434,19 @@ export function SessionDetailContent({
   }, []);
 
   const messages = useAtomValue(manager.atoms.messagesList);
-  // The live list behind a stable identity for the callbacks the transcript
+  const messagesById = useMemo(() => indexMessagesById(messages), [messages]);
+  // The id index behind a stable identity for the callbacks the transcript
   // hands to its memoized rows. `renderItem` and `handleRetryMessage` read the
-  // current list through this ref instead of capturing `messages`, so neither
-  // changes identity on a streaming publish. Assigned during render, the same
-  // way `liveModelPickerSelectionScopeRef` below is.
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  // current index through this ref instead of capturing it, so neither changes
+  // identity on a streaming publish. Assigned during render, the same way
+  // `liveModelPickerSelectionScopeRef` below is.
+  const messagesByIdRef = useRef(messagesById);
+  messagesByIdRef.current = messagesById;
+  // Per-screen incremental tracker for the header's todo chip. Kept in a ref so
+  // mounted screens never share the retained snapshot and unmounting drops it.
+  const todoSummaryTrackerRef = useRef<SessionTodoSummaryTracker | null>(null);
+  const todoSummaryTracker = todoSummaryTrackerRef.current ?? createSessionTodoSummaryTracker();
+  todoSummaryTrackerRef.current = todoSummaryTracker;
   const isLoading = useAtomValue(manager.atoms.isLoading);
   const error = useAtomValue(manager.atoms.error);
   // The typed kind of the transcript-read failure that set `error`, when the
@@ -544,28 +578,6 @@ export function SessionDetailContent({
   const handleAnchorChange = useCallback((messageId: string) => {
     setAnchor(messageId);
   }, []);
-  // The transcript's open gate holds its rows back until their position is
-  // final and paints the skeleton in the meantime. That verdict decides the
-  // chrome around the transcript too: a finished footer, composer, or header
-  // pill beside a loading body is the screen showing two states at once. Keyed
-  // by session, so a verdict from the previous one cannot leak into this one,
-  // and absent a verdict for this session the chrome stays settled: a host
-  // whose list never reports keeps the behavior it had before this hand-off.
-  const [openSettledReport, setOpenSettledReport] = useState<{
-    sessionId: string;
-    settled: boolean;
-  } | null>(null);
-  const handleOpenSettledChange = useCallback((reportedSessionId: string, settled: boolean) => {
-    setOpenSettledReport(previous =>
-      previous?.sessionId === reportedSessionId && previous.settled === settled
-        ? previous
-        : { sessionId: reportedSessionId, settled }
-    );
-  }, []);
-  const transcriptOpenSettled =
-    openSettledReport === null ||
-    openSettledReport.sessionId !== sessionId ||
-    openSettledReport.settled;
   // The route's `at` is the position this screen resumes at. A resume link
   // dedupes onto an already-mounted route and updates its params instead of
   // remounting, so the position is adopted when the live param changes — unless
@@ -793,10 +805,6 @@ export function SessionDetailContent({
   );
   useCliSessionPresence(presenceSessionId);
 
-  const { saveModel: savePersistedModel } = usePersistedAgentModel();
-  const { setLastSelected: persistServerLastSelected } = useModelPreferences(organizationId, {
-    enabled: sessionDataLoaded,
-  });
   const { defaultExpanded: reasoningDefaultExpanded } = useReasoningPreference();
   const { hideThinking, hasLoaded: hideThinkingLoaded } = useHideThinkingPreference();
   const { keepScreenOn, hasLoaded: keepScreenOnLoaded } = useKeepScreenOnPreference();
@@ -828,6 +836,10 @@ export function SessionDetailContent({
   // empty, or errored; the hook bounds itself to those events.
   useRemoteModelCatalogRetry({ activeSessionType, manager, remoteModelState });
   const modelOptions = sessionModels.options;
+  const { saveModel: savePersistedModel } = useModelSelectionPreference(organizationId, {
+    enabled: sessionDataLoaded,
+    models: modelOptions,
+  });
   const contextInfo = useMemo(
     () => resolveSessionContextInfo(contextUsage, sessionModels.options),
     [contextUsage, sessionModels.options]
@@ -861,14 +873,7 @@ export function SessionDetailContent({
     []
   );
 
-  const {
-    currentMode,
-    currentModel,
-    currentVariant,
-    setCurrentMode,
-    setCurrentModel,
-    setCurrentVariant,
-  } = useSessionConfigSync({
+  const { currentMode, currentModel, currentVariant, setCurrentMode } = useSessionConfigSync({
     activeSessionType,
     fetchedData,
     sessionConfig,
@@ -935,20 +940,7 @@ export function SessionDetailContent({
     if (!contextInfo) {
       return resolveSelectionModelDisplay(displayModel, modelOptionsForToolbar);
     }
-    const match = modelOptionsForToolbar.find(
-      option =>
-        (option.modelRef?.providerID === contextInfo.providerID &&
-          option.modelRef.modelID === contextInfo.modelID) ||
-        (contextInfo.providerID === 'kilo' &&
-          option.showGatewayMetadata &&
-          option.id === contextInfo.modelID)
-    );
-    return {
-      model: match?.name ?? match?.displayId ?? contextInfo.modelID,
-      provider:
-        match?.provider?.name ??
-        (contextInfo.providerID === 'kilo' ? 'Kilo' : contextInfo.providerID),
-    };
+    return resolveModelDisplay(contextInfo.providerID, contextInfo.modelID, modelOptionsForToolbar);
   }, [contextInfo, displayModel, modelOptionsForToolbar]);
   const setSessionConfig = useSetAtom(manager.atoms.sessionConfig);
 
@@ -1023,34 +1015,61 @@ export function SessionDetailContent({
   // decision gets one 4s follow-up refetch — no polling loop.
   // The first focus on a session id is owned by `manager.switchSession`, which
   // already fetches the session metadata (including `associatedPr`). Every
-  // later focus refetches; this ref tracks which id has been seeded.
+  // later focus refetches through the route-owned coordinator when mounted so
+  // foreground and focus refreshes share one request; this ref tracks which id
+  // has been seeded.
   const seededSessionIdRef = useRef<string | null>(null);
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
       let pendingTimeout: ReturnType<typeof setTimeout> | null = null;
-      let unsubscribe: (() => void) | null = null;
+      let unsubscribeData: (() => void) | null = null;
+      let unsubscribeMetadata: (() => void) | null = null;
+      let followUpScheduled = false;
 
-      const refetch = async (scheduleFollowUp: boolean) => {
+      function scheduleFollowUp(associatedPr: AssociatedPrData | null) {
+        if (cancelled || followUpScheduled || !associatedPr?.reviewDecisionPending) {
+          return;
+        }
+        followUpScheduled = true;
+        pendingTimeout = setTimeout(() => {
+          pendingTimeout = null;
+          void refetch(false);
+        }, 4000);
+      }
+
+      function applyResult(result: SessionMetadataRefreshResult) {
+        if (cancelled) {
+          return;
+        }
+        manager.updateFetchedAssociatedPr(result.associatedPr);
+        scheduleFollowUp(result.associatedPr);
+      }
+
+      const fetchMetadata = () =>
+        refreshSessionMetadata
+          ? refreshSessionMetadata()
+          : trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+
+      async function refetch(allowFollowUp: boolean) {
         try {
-          const result = await trpcClient.cliSessionsV2.getWithRuntimeState.query({
-            session_id: sessionId,
-          });
-          if (cancelled) {
+          const result = await fetchMetadata();
+          if (cancelled || subscribeSessionMetadata) {
             return;
           }
           manager.updateFetchedAssociatedPr(result.associatedPr);
-          if (scheduleFollowUp && result.associatedPr?.reviewDecisionPending) {
-            pendingTimeout = setTimeout(() => {
-              pendingTimeout = null;
-              void refetch(false);
-            }, 4000);
+          if (allowFollowUp) {
+            scheduleFollowUp(result.associatedPr);
           }
         } catch {
           // Ignore a failed refetch: the badge keeps its current state and a
           // later focus refetches again.
         }
-      };
+      }
+
+      if (subscribeSessionMetadata) {
+        unsubscribeMetadata = subscribeSessionMetadata(applyResult);
+      }
 
       // Check the current `fetchedSessionData` and, when a review decision is
       // pending, schedule the one-shot 4s follow-up. Runs once against the
@@ -1064,14 +1083,9 @@ export function SessionDetailContent({
         if (fetched?.kiloSessionId !== sessionId) {
           return false;
         }
-        unsubscribe?.();
-        unsubscribe = null;
-        if (fetched.associatedPr?.reviewDecisionPending) {
-          pendingTimeout = setTimeout(() => {
-            pendingTimeout = null;
-            void refetch(false);
-          }, 4000);
-        }
+        unsubscribeData?.();
+        unsubscribeData = null;
+        scheduleFollowUp(fetched.associatedPr);
         return true;
       };
 
@@ -1084,7 +1098,7 @@ export function SessionDetailContent({
         // at most one follow-up and stops listening.
         seededSessionIdRef.current = sessionId;
         if (!checkAndSchedule()) {
-          unsubscribe = store.sub(manager.atoms.fetchedSessionData, () => {
+          unsubscribeData = store.sub(manager.atoms.fetchedSessionData, () => {
             checkAndSchedule();
           });
         }
@@ -1094,12 +1108,13 @@ export function SessionDetailContent({
 
       return () => {
         cancelled = true;
-        unsubscribe?.();
+        unsubscribeData?.();
+        unsubscribeMetadata?.();
         if (pendingTimeout !== null) {
           clearTimeout(pendingTimeout);
         }
       };
-    }, [manager, sessionId, store])
+    }, [manager, sessionId, store, refreshSessionMetadata, subscribeSessionMetadata])
   );
 
   useEffect(() => {
@@ -1407,16 +1422,23 @@ export function SessionDetailContent({
   // FlashList's viewport anchor survives. The effect refreshes the map after the
   // commit, so the render that first shows the change still reads the old one.
   const carriedTranscriptKeysByPartRef = useRef<TranscriptItemKeysByPart | null>(null);
-  const transcript = useMemo(
-    () =>
-      condenseToolCalls
-        ? condenseTranscriptToolRuns(
-            baseTranscript,
-            carriedTranscriptKeysByPartRef.current ?? undefined
-          )
-        : baseTranscript,
-    [condenseToolCalls, baseTranscript]
-  );
+  // The condensed prefix cache is module-global and strongly retains each
+  // cached transcript's message/part graphs. Drop it before a session's first
+  // condense rather than after the commit, so the previous session's graphs go
+  // without discarding the transcript just built.
+  const condenseSessionIdRef = useRef<KiloSessionId | null>(null);
+  const transcript = useMemo(() => {
+    if (condenseSessionIdRef.current !== sessionId) {
+      condenseSessionIdRef.current = sessionId;
+      clearCondenseTranscriptCache();
+    }
+    return condenseToolCalls
+      ? condenseTranscriptToolRuns(
+          baseTranscript,
+          carriedTranscriptKeysByPartRef.current ?? undefined
+        )
+      : baseTranscript;
+  }, [condenseToolCalls, baseTranscript, sessionId]);
   // Only the condensed build reads the map back, so while condensing is off the
   // walk over every content-rendering part and its `Map` allocation would be
   // dead work on every streaming update. The guard skips both; the map is
@@ -1427,6 +1449,9 @@ export function SessionDetailContent({
     }
     carriedTranscriptKeysByPartRef.current = collectTranscriptItemKeysByPart(transcript);
   }, [condenseToolCalls, transcript]);
+  // Unmounting drops the cache for the same reason; the account boundary also
+  // clears it in case the last session screen never unmounted.
+  useEffect(() => clearCondenseTranscriptCache, []);
 
   // The list branch must never mount with zero items: a zero-item FlashList
   // paints blank dead space with no loading and no empty state (mobile-app
@@ -1447,6 +1472,14 @@ export function SessionDetailContent({
       void manager.loadOlderMessages();
     }
   }, [transcriptView, isLoadingOlderMessages, manager]);
+
+  // Resolving the open mode here keeps the host-owned settle state and the list
+  // reading the same decision; the state itself is created below, once the
+  // render gates that decide whether the list is mounted are known.
+  const transcriptOpenMode = useMemo(
+    () => resolveSessionMessageListOpenMode(resumeAnchor, transcript, hasOlderMessages),
+    [resumeAnchor, transcript, hasOlderMessages]
+  );
 
   // Render-phase state adjustment: hold queued ids across queue → dequeue
   // transitions while streaming so the badge row never unmounts and bubble
@@ -1641,7 +1674,7 @@ export function SessionDetailContent({
       if (store.get(manager.atoms.isReadOnly) || !store.get(manager.atoms.canSend)) {
         return;
       }
-      const target = resolveRetryTarget(message, messagesRef.current);
+      const target = resolveRetryTarget(message, messagesByIdRef.current);
       if (target === null) {
         return;
       }
@@ -1883,9 +1916,9 @@ export function SessionDetailContent({
           ? pendingMessages.get(item.message.info.id)
           : undefined;
       // Suppress Retry on an assistant failure with no preceding user row.
-      // Read the live list through the ref: capturing `messages` here would
-      // change this callback's identity on every streaming publish.
-      const retryPrompt = resolveRetryPrompt(item.message, messagesRef.current);
+      // Read the live id index through the ref: capturing it here would change
+      // this callback's identity on every streaming publish.
+      const retryPrompt = resolveRetryPrompt(item.message, messagesByIdRef.current);
       const bubble = (
         <MessageBubble
           message={item.message}
@@ -2003,21 +2036,9 @@ export function SessionDetailContent({
         model: value,
         ...(variant ? { variant } : {}),
       });
-      setCurrentModel(value);
-      setCurrentVariant(variant);
-      savePersistedModel(organizationId, { model: value, variant });
-      persistServerLastSelected({ model: value, ...(variant ? { variant } : {}) });
+      savePersistedModel({ model: value, ...(variant ? { variant } : {}) });
     },
-    [
-      activeSessionType,
-      manager,
-      modelOptions,
-      organizationId,
-      persistServerLastSelected,
-      savePersistedModel,
-      setCurrentModel,
-      setCurrentVariant,
-    ]
+    [activeSessionType, manager, modelOptions, savePersistedModel]
   );
 
   const shouldShowLoading =
@@ -2217,6 +2238,27 @@ export function SessionDetailContent({
     terminalRetryPending && messages.length === 0 && !hasFailedPreparation
       ? (terminalError ?? terminalRetry.error)
       : terminalError;
+  // The transcript's open gate holds its rows back until their position is
+  // final and paints the skeleton in the meantime. The same verdict decides the
+  // chrome around the transcript: a finished footer, composer, or header pill
+  // beside a loading body is the screen showing two states at once. Owning the
+  // state here lets the gate and that chrome switch in the same commit instead
+  // of one update behind. It only counts the list as visible when renderContent
+  // actually reaches <SessionMessageList>; while a terminal error, the slow
+  // card, the loading skeleton, or older-page loading owns the body the state
+  // stays settled and clears its timers, so its cap cannot fire before a list
+  // exists. It resets per session and whenever the list becomes visible.
+  const showsTranscriptList =
+    transcriptView === 'list' &&
+    shownTerminalError === null &&
+    sessionLoadPhase !== 'slow' &&
+    !shouldBlockMessages;
+  const transcriptOpenSettle = useSessionListOpenSettleState({
+    sessionId,
+    followTailAtMount: transcriptOpenMode.followTailAtMount,
+    visible: showsTranscriptList,
+  });
+  const transcriptOpenSettled = transcriptOpenSettle.openSettled;
   const handleTerminalRetry = (failure: SessionTerminalError): void => {
     if (terminalRetryPending) {
       return;
@@ -2249,7 +2291,7 @@ export function SessionDetailContent({
     () =>
       lastVisibleMessageFailure({
         displayedMessages,
-        messages,
+        messages: messagesById,
         pendingMessages,
         canceledQueuedMessages,
         dropUnrenderableUserRows,
@@ -2257,7 +2299,7 @@ export function SessionDetailContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the captured copy is language-driven, not message-derived
     [
       displayedMessages,
-      messages,
+      messagesById,
       pendingMessages,
       canceledQueuedMessages,
       dropUnrenderableUserRows,
@@ -2380,7 +2422,7 @@ export function SessionDetailContent({
   // pill's value slots and the bottom slot — keeps its loading shape until the
   // body is painted. A failure, an agent status, or a pending ask is the
   // session speaking, and each keeps the chrome it already has.
-  const transcriptRowsHidden = transcriptView === 'list' && !transcriptOpenSettled;
+  const transcriptRowsHidden = showsTranscriptList && !transcriptOpenSettled;
   const isSessionChromePending =
     (shouldShowLoading || transcriptView === 'older-loading' || transcriptRowsHidden) &&
     terminalError === null &&
@@ -2441,7 +2483,10 @@ export function SessionDetailContent({
   const prBadge = associatedPr ? <SessionPrBadge pr={associatedPr} loading={false} /> : null;
   // The model's latest todo list. With a goal it is a chip under the PR pill;
   // without one it is a one-line row under the header.
-  const todoSummary = useMemo(() => selectSessionTodoSummary(messages), [messages]);
+  const todoSummary = useMemo(
+    () => todoSummaryTracker.select(messages),
+    [messages, todoSummaryTracker]
+  );
   const goalTrailing =
     prBadge || todoSummary ? (
       <>
@@ -3006,6 +3051,11 @@ export function SessionDetailContent({
   // The sheet can render `content` before hydration reports ready (live child
   // rows already exist), so default every non-ready state.
   const openChildSessionId = childSessionSheet.sheet?.sessionId ?? null;
+  const openChildSessionStreaming = useMemo(
+    () =>
+      openChildSessionId === null ? false : getChildSessionStreaming(messages, openChildSessionId),
+    [messages, openChildSessionId]
+  );
   const openChildHydrationState =
     openChildSessionId === null ? null : getChildSessionHydrationState(openChildSessionId);
   const childHasOlderMessages =
@@ -3124,6 +3174,8 @@ export function SessionDetailContent({
               visible={sheetMountState.visible}
               info={sheetMountState.info}
               sessionId={sessionId}
+              cloudAgentSessionId={cloudAgentSessionId}
+              organizationId={organizationId}
               anchorMessageId={anchor ?? resumeAnchor}
               sessionTitle={rename.title}
               activeSessionType={activeSessionType}
@@ -3131,14 +3183,13 @@ export function SessionDetailContent({
               modelDisplay={contextModelAndProvider.model}
               providerDisplay={contextModelAndProvider.provider}
               totalCostMicrodollars={totalMicrodollars}
-              cloudAgentSessionId={cloudAgentSessionId}
-              organizationId={organizationId}
               breakdownCostUsd={breakdownCostUsd}
               messages={messages}
               modelOptions={modelOptions}
               connectionDisplay={connectionDisplay}
               onRetryConnection={retrySessionConnection}
               cloudStatusType={cloudStatus?.type ?? null}
+              isReadOnly={isReadOnly}
               autoApproveState={autoApproveState}
               onAutoApproveChange={enabled => {
                 setSessionAutoApproveEnabled(sessionId, enabled);
@@ -3184,7 +3235,7 @@ export function SessionDetailContent({
               getIndicatorMessages={getChildMessages}
               hydrationState={getChildSessionHydrationState(childSessionSheet.sheet.sessionId)}
               sessionError={getChildSessionError(childSessionSheet.sheet.sessionId)}
-              isStreaming={getChildSessionStreaming(messages, childSessionSheet.sheet.sessionId)}
+              isStreaming={openChildSessionStreaming}
               hasOlderMessages={childHasOlderMessages}
               isLoadingOlderMessages={childIsLoadingOlderMessages}
               olderMessagesError={childOlderMessagesError}
@@ -3220,6 +3271,9 @@ export function SessionDetailContent({
               maxLength={SESSION_TITLE_MAX_LENGTH}
               onSave={handleRenameSave}
               onClose={handleRenameClose}
+              // The shared rename mutation toasts and announces the failure;
+              // the inline copy stays visible without a second announcement.
+              announceError={false}
             />
           ) : null}
 
@@ -3360,6 +3414,7 @@ export function SessionDetailContent({
               permission={activePermission.permission}
               patterns={activePermission.patterns}
               metadata={activePermission.metadata}
+              always={activePermission.always}
               onRespond={response => {
                 void handleRespondToPermission(response);
               }}
@@ -3652,7 +3707,7 @@ export function SessionDetailContent({
           manager.trimRetainedHistory();
         }}
         onAnchorChange={handleAnchorChange}
-        onOpenSettledChange={handleOpenSettledChange}
+        openSettle={transcriptOpenSettle}
         renderItem={renderItem}
         resumeAt={resumeAnchor}
         followTailNonce={followTailNonce}

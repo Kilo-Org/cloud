@@ -7,6 +7,7 @@ import { Bell, Mail } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { SpendingAlertsModal } from './SpendingAlertsModal';
+import { getSpendingAlertRecipientCount } from './spending-alerts-form';
 
 type Props = {
   organizationId: string;
@@ -61,12 +62,7 @@ export function OrganizationEmailPreferencesCard({ organizationId }: Props) {
   }
 
   const settings = data.settings;
-  // Low-balance alerts are "on" only when both a threshold and at least one
-  // recipient are configured (matches SpendingAlertsModal's enabled check).
-  const spendingRecipientCount =
-    settings?.minimum_balance !== undefined
-      ? (settings?.minimum_balance_alert_email?.length ?? 0)
-      : 0;
+  const spendingRecipientCount = getSpendingAlertRecipientCount(settings);
   return (
     <Card>
       <CardHeader>

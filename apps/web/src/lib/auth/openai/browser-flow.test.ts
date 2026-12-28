@@ -97,7 +97,7 @@ jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
   isEmailBlacklisted: async () => false,
 }));
 jest.mock('@/lib/auth/sign-in-method-change', () => ({
-  isSignInMethodLinkAllowed: async () => true,
+  authorizeSignInMethodChange: async () => ({ refusal: null, ssoAuthority: null }),
 }));
 jest.mock('@/lib/auth/auth-audit', () => ({
   ...jest.requireActual('@/lib/auth/auth-audit'),
@@ -105,6 +105,10 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
+  effectiveMembershipRole: jest.fn(
+    (rows: { role: string }[], roles?: readonly string[]) =>
+      rows.find(row => !roles || roles.includes(row.role))?.role ?? null
+  ),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store'),
@@ -228,6 +232,7 @@ beforeEach(() => {
       ...init,
     };
     continuations.set(key, continuation);
+    return true;
   });
   browser.readBrowserContinuation.mockImplementation(async (key, kind) => {
     const row = continuations.get(key);
@@ -446,7 +451,15 @@ test.each([undefined, org])(
       expect.objectContaining({
         provider: 'openai',
         provider_account_id: `${OPENAI_ISSUER}#verified-subject`,
-      })
+      }),
+      organizationId
+        ? expect.objectContaining({
+            beforeTx: expect.any(Function),
+            assertAuthorized: expect.any(Function),
+            afterLinkInTx: expect.any(Function),
+          })
+        : undefined,
+      { ssoAuthority: null }
     );
     expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledWith(
       organizationId
@@ -456,7 +469,10 @@ test.each([undefined, org])(
         access_token: openAiAccount.access_token,
         refresh_token: openAiAccount.refresh_token,
       }),
-      user.id
+      user.id,
+      organizationId
+        ? expect.objectContaining({ assertAuthorized: expect.any(Function) })
+        : undefined
     );
     const claimOrder = browser.consumeOpenAiConnectIntent.mock.invocationCallOrder[0];
     expect(
@@ -742,8 +758,15 @@ test.each([
     });
   const response = await finish(started);
   expect(response.status).toBe(302);
+  // When the linking session itself is gone or changed, its scope is unavailable
+  // and the legacy personal error parameter remains the backward-compatible default.
+  // Every other refusal still has the scoped linking session and reports there.
+  const errorParam =
+    fault === 'changed linking cookie' || fault === 'expired or absent linking cookie'
+      ? 'openai_error'
+      : 'openai_shared_services_error';
   expect(response.headers.get('location')).toMatch(
-    new RegExp(`^/organizations/${org}/byok\\?openai_error=`)
+    new RegExp(`^/organizations/${org}/byok\\?${errorParam}=`)
   );
   expect(response.headers.getSetCookie()).toEqual([]);
   expect(accounts.createOrUpdateUser).not.toHaveBeenCalled();
@@ -805,7 +828,7 @@ test.each(['browser end', 'legacy session expiry'] as const)(
       await finishing;
     }
     expect((await finishing).headers.get('location')).toBe(
-      `/organizations/${org}/byok?openai_error=LINKING-FAILED`
+      `/organizations/${org}/byok?openai_shared_services_error=LINKING-FAILED`
     );
     expect(sessions.getUserFromSessionForCredentialIssuance.mock.calls).toEqual(
       refusal === 'legacy session expiry' ? [[{ includeVerifiedExpiry: true }]] : [[]]
@@ -869,7 +892,7 @@ test.each([false, true])(
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(
       connect
-        ? `/organizations/${org}/byok?openai_error=OAuthCallback`
+        ? `/organizations/${org}/byok?openai_shared_services_error=OAuthCallback`
         : '/api/auth/error?error=OAuthCallback'
     );
     expect(browser.replaceOAuthStartWithVerification).not.toHaveBeenCalled();
@@ -878,6 +901,40 @@ test.each([false, true])(
     assertNoConnectionEffects();
   }
 );
+
+test('provider refusal ignores a linking cookie overwritten by another connect flow', async () => {
+  await authorizeLink('connect');
+  const started = await start(new URLSearchParams({ openAiIntent: 'connect' }));
+  expect(started.status).toBe(200);
+  // Another tab starts a shared-services connect, replacing the linking cookie.
+  await authorizeLink('connect', org);
+  const response = await callbackRoute(
+    new NextRequest(`${callback}?error=access_denied&state=${state}`, {
+      headers: { cookie: [binding, ...authorizationCookies(started)].join('; ') },
+    }),
+    {}
+  );
+  expect(response.status).toBe(302);
+  expect(response.headers.get('location')).toBe('/byok?openai_error=OAuthCallback');
+});
+
+test('preview callback error redirect uses the intent-bound linking session scope', async () => {
+  Object.assign(process.env, { VERCEL_TARGET_ENV: 'preview' });
+  await authorizeLink('connect', org);
+  sessions.getUserFromSession.mockResolvedValue(user);
+  const response = await callbackRoute(
+    new NextRequest(`${callback}?error=access_denied&state=${state}`, {
+      headers: { cookie: binding },
+    }),
+    {}
+  );
+  expect(response.status).toBe(307);
+  const location = new URL(response.headers.get('location') ?? '');
+  expect(location.pathname).toBe(`/organizations/${org}/byok`);
+  expect(location.searchParams.get('openai_shared_services_error')).toBe('access_denied');
+  expect(location.searchParams.get('openai_error')).toBeNull();
+  expect(cookieStore.has('account-linking-session')).toBe(true);
+});
 
 test('declining delegated scope leaves the existing connection untouched', async () => {
   await authorizeLink('connect');
@@ -898,11 +955,8 @@ test('an OpenAI JWT issuance is rejected outright on the scoped arm', async () =
   assertNoConnectionEffects();
 });
 
-test.each([
-  ['with the switch off', { UTS_BROWSER_SESSIONS: 'off' }],
-  ['without a UTS browser callback', { VERCEL_TARGET_ENV: 'preview' }],
-])('a deployment %s keeps the raw NextAuth OpenAI sign-in', async (_case, env) => {
-  Object.assign(process.env, env);
+test('a deployment without a UTS browser callback keeps the raw NextAuth OpenAI sign-in', async () => {
+  Object.assign(process.env, { VERCEL_TARGET_ENV: 'preview' });
   const request = new NextRequest(
     `${app}/api/auth/signin/openai?scope=legacy&force_reconsent=true`,
     { method: 'POST', body: new URLSearchParams({ callbackUrl: '/profile' }) }

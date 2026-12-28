@@ -8,15 +8,18 @@ import {
   type PrivilegedActor,
   type PrivilegedTarget,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
+
 import { differentOperationError } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   requireStaffAuthority,
   type StaffAuthorityContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
+  userCanAccessKFactory,
   userCanExportApiRequestLogs,
+  userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
 } from '@/lib/admin/admin-permissions';
@@ -27,7 +30,8 @@ export type PrivilegedPermission =
   | 'superadmin'
   | 'credit_manager'
   | 'session_viewer'
-  | 'api_request_log_exporter';
+  | 'api_request_log_exporter'
+  | 'internal_read_proxy_user';
 
 type GuardContext = StaffAuthorityContext & { tokenSource?: string | null };
 
@@ -51,6 +55,10 @@ const permissionRules: Record<
   api_request_log_exporter: {
     allowed: user => userCanExportApiRequestLogs(user),
     message: 'API request log export access required',
+  },
+  internal_read_proxy_user: {
+    allowed: user => userCanUseInternalReadProxy(user),
+    message: 'Internal read proxy permission required',
   },
 };
 
@@ -103,11 +111,13 @@ export async function requirePrivilegedActor(
     // measures it for its own action and target.
     stepUp = await runStepUpGuard({
       userId: currentUser.id,
-      credential: 'session',
+      credential: ctx.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
       webSessionId: ctx.webSessionId,
+      utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
       actionClass: params.actionClass,
       target,
       enabled: isAdminStepUpEnabled(),
+
       route: ctx.trpcPath ?? null,
       method: ctx.trpcType ?? null,
       surface: 'trpc',
@@ -123,6 +133,8 @@ export async function requirePrivilegedActor(
         canViewSessions: userCanViewSessions(currentUser),
         canManageCredits: userCanManageCredits(currentUser),
         canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
+        canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
+        canAccessFactory: userCanAccessKFactory(currentUser),
       },
       stepUp,
     }),

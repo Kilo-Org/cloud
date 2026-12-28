@@ -20,7 +20,7 @@ function draft(
     commands: ['npm install'],
     startCommands: [],
     configurationRevision: 1,
-    sandboxAllocation: 'vercel-small',
+    sandboxAllocation: 'aws-ec2-4g',
     egressMode: null,
     egressAllowlist: null,
     egressRequiredHosts: [],
@@ -49,9 +49,9 @@ describe('assertDraftPublishable', () => {
     );
   });
 
-  it('allows a multi-repository draft on Vercel', () => {
+  it('allows a multi-repository draft on a dedicated sandbox', () => {
     const multiRepository = draft({
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
       repositories,
     });
 

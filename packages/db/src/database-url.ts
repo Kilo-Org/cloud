@@ -1,5 +1,14 @@
 import type { ClientConfig } from 'pg';
 
+export class DatabaseTlsPolicyError extends Error {
+  constructor() {
+    super(
+      'Remote production PostgreSQL requires verified TLS: set DATABASE_CA or sslmode=verify-full'
+    );
+    this.name = 'DatabaseTlsPolicyError';
+  }
+}
+
 /** The variable that holds the primary connection URL for the current mode. */
 export function selectedPostgresUrlVariable(): 'POSTGRES_URL' | 'POSTGRES_URL_PRODUCTION' {
   return process.env.USE_PRODUCTION_DB === 'true' ? 'POSTGRES_URL_PRODUCTION' : 'POSTGRES_URL';
@@ -82,7 +91,10 @@ export function postgresConnectionTarget(connection: string | URL): PostgresConn
  * handed to `pg.Pool` without one, so the escapes must be decoded before they reach the server. A
  * malformed escape throws `URIError`, matching `pg-connection-string`.
  */
-export function getDatabaseClientConfig(postgresUrl: string): ClientConfig {
+export function getDatabaseClientConfig(
+  postgresUrl: string,
+  sslOverride?: false | { ca: string } | ((local: boolean) => false | { ca?: string })
+): ClientConfig {
   const databaseUrl = new URL(postgresUrl);
   // This single parse feeds the target fields, the password and the sslmode below, so the config
   // cannot disagree with itself about which connection it describes.
@@ -95,14 +107,29 @@ export function getDatabaseClientConfig(postgresUrl: string): ClientConfig {
     database,
   };
 
-  if (process.env.DATABASE_CA) {
+  // An explicit pool policy or configured CA takes precedence over URL modes.
+  const local = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  const override = typeof sslOverride === 'function' ? sslOverride(local) : sslOverride;
+  const ca = override === undefined ? process.env.DATABASE_CA : override && override.ca;
+  if (ca) {
     clientConfig.ssl = {
-      ca: process.env.DATABASE_CA.replace(/\\n/g, '\n'),
+      ca: ca.replace(/\\n/g, '\n'),
+      minVersion: 'TLSv1.3',
       rejectUnauthorized: true,
       servername: host,
     };
+  } else if (override) {
+    clientConfig.ssl = { minVersion: 'TLSv1.3', rejectUnauthorized: true };
   } else {
-    clientConfig.ssl = resolveSslFromSslmode(databaseUrl);
+    clientConfig.ssl = override ?? resolveSslFromSslmode(databaseUrl);
+  }
+
+  if (
+    (process.env.NODE_ENV === 'production' || process.env.USE_PRODUCTION_DB === 'true') &&
+    !local &&
+    (typeof clientConfig.ssl !== 'object' || !clientConfig.ssl.rejectUnauthorized)
+  ) {
+    throw new DatabaseTlsPolicyError();
   }
 
   return clientConfig;
@@ -141,5 +168,5 @@ function resolveSslFromSslmode(databaseUrl: URL): ClientConfig['ssl'] {
     throw new Error(`Unsupported sslmode in database URL: ${sslmode}`);
   }
 
-  return { rejectUnauthorized: VERIFY_CERTIFICATE_BY_SSLMODE[sslmode] };
+  return { minVersion: 'TLSv1.3', rejectUnauthorized: VERIFY_CERTIFICATE_BY_SSLMODE[sslmode] };
 }

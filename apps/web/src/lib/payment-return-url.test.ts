@@ -10,9 +10,11 @@ jest.mock('next/headers', () => {
   };
 });
 
+import { cookies } from 'next/headers';
 import {
   getAndClearPaymentReturnUrl,
   getSafeReturnUrlPath,
+  readPaymentReturnUrl,
   setPaymentReturnUrl,
 } from './payment-return-url';
 
@@ -130,6 +132,23 @@ describe('payment return URL cookie', () => {
     await getAndClearPaymentReturnUrl();
 
     await expect(getAndClearPaymentReturnUrl()).resolves.toBeNull();
+  });
+
+  it('should read the stored path without clearing it', async () => {
+    await setPaymentReturnUrl('/claw');
+
+    await expect(readPaymentReturnUrl()).resolves.toBe('/claw');
+    await expect(readPaymentReturnUrl()).resolves.toBe('/claw');
+
+    await getAndClearPaymentReturnUrl();
+  });
+
+  it('should return null for an invalid stored path', async () => {
+    const cookieStore = await cookies();
+    cookieStore.set('payment-return-url', '//evil.example');
+
+    await expect(readPaymentReturnUrl()).resolves.toBeNull();
+    await getAndClearPaymentReturnUrl();
   });
 
   it('should not store a value outside the application origin', async () => {

@@ -32,18 +32,33 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+// Wrapped so a test can prove a request without a credential never reads a signing secret.
+jest.mock('@kilocode/web-shared/lib/tokens', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/tokens');
+  return { ...actual, readKiloBearerSecret: jest.fn(actual.readKiloBearerSecret) };
+});
+
+// Wrapped so one test can present a stale replica row for the token admission read.
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/user/find-user-by-id');
+  return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
+
 import { afterEach, beforeEach, describe, test, expect } from '@jest/globals';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
 import {
   getUserUUID,
   uuidSchema,
   getUserFromAuth,
+  getUserFromAuthOrRedirect,
   getUserFromSession,
   getUserFromBearerForCredentialExchange,
   getUserFromAccountBearer,
   getUserFromSessionForCredentialIssuance,
   getUserFromSessionForCredentialIssuanceOrRedirect,
   getUserFromSessionForStepUp,
+  userOrRedirect,
+  type GetAuthResponse,
 } from './server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -64,12 +79,17 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
+import { revokeWebSessionById } from '@kilocode/web-shared/lib/web-session-revocation';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import {
   signTestApiToken,
   signTestInternalServiceToken,
 } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { readKiloBearerSecret } from '@kilocode/web-shared/lib/tokens';
 import { eq } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import jwt from 'jsonwebtoken';
@@ -78,6 +98,9 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { contextAuthRefusal } from '@kilocode/web-shared/lib/trpc/init';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
@@ -93,6 +116,32 @@ import {
 
 // Same namespace UUID used in user.server.ts
 const USER_UUID_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+
+const DEPLOYMENT_VARIABLES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+
+function saveDeployment(): () => void {
+  const vercel = process.env.VERCEL;
+  const env = process.env.VERCEL_ENV;
+  const target = process.env.VERCEL_TARGET_ENV;
+  return () => {
+    if (vercel === '1') process.env.VERCEL = '1';
+    else delete process.env.VERCEL;
+    if (env === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = env;
+    if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = target;
+  };
+}
+
+function useUnregisteredDeployment(): void {
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
+}
+
+function useDevelopmentDeployment(): void {
+  for (const name of DEPLOYMENT_VARIABLES) delete process.env[name];
+}
 
 beforeEach(() => {
   mockHeaders.mockReset();
@@ -550,6 +599,14 @@ describe('getUserFromAuth', () => {
       if (caller.kind !== 'rejected') return;
       expect(caller.response).toBe(auth.authFailedResponse);
       expect(caller.response.status).toBe(503);
+      expect(caller.response.headers.get('retry-after')).toBe('60');
+      expect(auth.authorizationRefused).toBe(true);
+      expect(auth.credentialsRejected).toBe(false);
+      expect(auth.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      const refusal = contextAuthRefusal(auth, null);
+      expect(refusal?.code).toBe('SERVICE_UNAVAILABLE');
+      expect(refusal?.cause).toBeInstanceOf(SessionCheckUnavailableError);
+      expect(refusal?.cause).not.toBeInstanceOf(AuthContextError);
       await expect(caller.response.json()).resolves.toEqual({
         success: false,
         error: 'Token verification unavailable',
@@ -569,6 +626,44 @@ describe('getUserFromAuth', () => {
     expect(result.user).toBeNull();
     expect(result.credentialsRejected).toBe(false);
     expect(result.authorizationRefused).toBe(false);
+  });
+
+  test.each(['Bearer anonymous', 'bEaReR anonymous'])(
+    'answers %j as no credential without decoding it or reading a signing secret',
+    async header => {
+      mockHeaders.mockResolvedValue(
+        new Headers({ authorization: header, cookie: 'next-auth.session-token=session' })
+      );
+      jest.mocked(readKiloBearerSecret).mockClear();
+      const decode = jest.spyOn(jwt, 'decode');
+
+      const result = await getUserFromAuth({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(401);
+      await expect(result.authFailedResponse?.json()).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized - authentication required',
+      });
+      expect(result.credentialsRejected).toBe(false);
+      expect(result.authorizationRefused).toBe(false);
+      expect(readKiloBearerSecret).not.toHaveBeenCalled();
+      expect(decode).not.toHaveBeenCalled();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
+
+  test('refuses an anonymous bearer padded by an extra space as a presented credential', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ authorization: 'Bearer  anonymous' }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.credentialsRejected).toBe(true);
   });
 
   test('returns 401 when the session read throws on malformed cookies', async () => {
@@ -792,6 +887,7 @@ describe('getUserFromAuth', () => {
       const refused = await getUserFromAuth({ adminOnly: false });
       expect(refused.user).toBeNull();
       expect(refused.refusalReason).toBe('email_domain_blocked');
+      expect(refused.refusedAccount).toEqual({ id: user.id, email: user.google_user_email });
 
       const admitted = await getUserFromAuth({
         adminOnly: false,
@@ -822,6 +918,7 @@ describe('getUserFromAuth', () => {
     expect(refused.user).toBeNull();
     expect(refused.authorizationRefused).toBe(true);
     expect(refused.refusalReason).toBe('account_blocked');
+    expect(refused.refusedAccount).toEqual({ id: user.id, email: user.google_user_email });
 
     // The same admission the domain refusal gets: sign-out has to end the
     // session and delete the device's own token rows while the block stands.
@@ -871,6 +968,72 @@ describe('getUserFromAuth', () => {
     } finally {
       await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, blockedDomain));
     }
+  });
+
+  test('refuses an admin-only token request whose stale replica role flags the primary revoked', async () => {
+    const user = await insertTestUser({
+      is_admin: false,
+      is_super_admin: false,
+      api_token_pepper: 'primary-admin-overlay-pepper',
+    });
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        Authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
+      })
+    );
+    // The replica still shows the role flags; the primary row (the same row
+    // this fixture inserted) says both are false.
+    jest
+      .mocked(findUserById)
+      .mockImplementationOnce(async () => ({ ...user, is_admin: true, is_super_admin: true }));
+
+    const result = await getUserFromAuth({ adminOnly: true });
+
+    expect(result.authFailedResponse).not.toBeNull();
+    expect(result.authFailedResponse?.status).toBe(403);
+    await expect(result.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (nonadmin)',
+    });
+    expect(result.user).toBeNull();
+  });
+
+  test('overrides stale replica privilege flags with the primary values', async () => {
+    const user = await insertTestUser({
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      can_access_factory: false,
+      api_token_pepper: 'primary-privilege-overlay-pepper',
+    });
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        Authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
+      })
+    );
+    // The replica still shows every privilege flag; the primary row (the same
+    // row this fixture inserted) says all are false.
+    jest.mocked(findUserById).mockImplementationOnce(async () => ({
+      ...user,
+      can_view_sessions: true,
+      can_manage_credits: true,
+      can_export_api_request_logs: true,
+      can_use_internal_read_proxy: true,
+      can_access_factory: true,
+    }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user).toMatchObject({
+      id: user.id,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      can_access_factory: false,
+    });
   });
 
   test('admits a blocked account whose block timestamp is set for its own session cleanup', async () => {
@@ -1475,6 +1638,46 @@ describe('credential issuance authentication guards', () => {
     expect(result.authFailedResponse?.status).toBe(401);
   });
 
+  test('a locally revoked scoped session no longer resolves, another session still does', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    const revokedSessionId = crypto.randomUUID();
+    const liveSessionId = crypto.randomUUID();
+    await revokeWebSessionById(
+      user.id,
+      revokedSessionId,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    );
+
+    await mockBrowserSession(user, { webSessionId: revokedSessionId });
+    const replayed = await getUserFromSessionForCredentialIssuance();
+    expect(replayed.user).toBeNull();
+    expect(replayed.authFailedResponse?.status).toBe(401);
+
+    await mockBrowserSession(user, { webSessionId: liveSessionId });
+    const live = await getUserFromSessionForCredentialIssuance();
+    expect(live.user?.id).toBe(user.id);
+    expect(live.webSessionId).toBe(liveSessionId);
+  });
+
+  test('a locally revoked unscoped session no longer resolves, another session still does', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    const revokedSessionId = crypto.randomUUID();
+    const liveSessionId = crypto.randomUUID();
+    await revokeWebSessionById(
+      user.id,
+      revokedSessionId,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    );
+    await mockBrowserSession(user, { webSessionId: revokedSessionId });
+    const replayed = await getUserFromAuth({ adminOnly: false });
+    expect(replayed.user).toBeNull();
+    expect(replayed.authFailedResponse?.status).toBe(401);
+
+    await mockBrowserSession(user, { webSessionId: liveSessionId });
+    const live = await getUserFromAuth({ adminOnly: false });
+    expect(live.user?.id).toBe(user.id);
+  });
+
   test('does not authorize blocked users for credential issuance', async () => {
     const user = await insertTestUser({ blocked_reason: 'blocked for test' });
     await mockBrowserSession(user);
@@ -1497,6 +1700,133 @@ describe('credential issuance authentication guards', () => {
 
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(403);
+  });
+
+  test('reads a legacy session from supplied request headers without ambient request APIs', async () => {
+    const restoreDeployment = saveDeployment();
+    useUnregisteredDeployment();
+    try {
+      const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockImplementation(async () => {
+        throw new Error('headers() must not be read when requestHeaders are supplied');
+      });
+      mockGetServerSession.mockResolvedValue({
+        kiloUserId: user.id,
+        webSessionPepper: 'current-web-session-pepper',
+      });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+        requestHeaders,
+      });
+
+      expect(result.user?.id).toBe(user.id);
+      expect(mockGetServerSession).toHaveBeenCalledTimes(1);
+      const call = mockGetServerSession.mock.calls[0] ?? [];
+      // NextAuth's one-argument overload reads ambient headers instead of the captured request.
+      expect(call).toHaveLength(3);
+      expect(call[0]).toMatchObject({
+        headers: { cookie: 'next-auth.session-token=test-session' },
+      });
+    } finally {
+      restoreDeployment();
+    }
+  });
+
+  test('captures request headers once for a legacy session read without ambient request APIs', async () => {
+    const restoreDeployment = saveDeployment();
+    useUnregisteredDeployment();
+    try {
+      const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockImplementation(async () => {
+        throw new Error('headers() must not be read after the initial capture');
+      });
+      mockHeaders.mockResolvedValueOnce(requestHeaders);
+      mockGetServerSession.mockResolvedValue({
+        kiloUserId: user.id,
+        webSessionPepper: 'current-web-session-pepper',
+      });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+      });
+
+      expect(result.user?.id).toBe(user.id);
+      expect(mockHeaders).toHaveBeenCalledTimes(1);
+      expect(mockGetServerSession).toHaveBeenCalledTimes(1);
+      const call = mockGetServerSession.mock.calls[0] ?? [];
+      expect(call).toHaveLength(3);
+      expect(call[0]).toMatchObject({
+        headers: { cookie: 'next-auth.session-token=test-session' },
+      });
+    } finally {
+      restoreDeployment();
+    }
+  });
+
+  test('treats a retired NextAuth cookie from captured request headers without ambient request APIs', async () => {
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockResolvedValueOnce(requestHeaders).mockImplementation(async () => {
+        throw new Error('headers() must not be read after the initial capture');
+      });
+      mockGetServerSession.mockResolvedValue({ kiloUserId: 'unused' });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+      });
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(401);
+      expect(mockHeaders).toHaveBeenCalledTimes(1);
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      restoreDeployment();
+    }
+  });
+
+  test('treats a retired NextAuth cookie from supplied request headers without ambient request APIs', async () => {
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockImplementation(async () => {
+        throw new Error('headers() must not be read when requestHeaders are supplied');
+      });
+      mockGetServerSession.mockResolvedValue({ kiloUserId: 'unused' });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+        requestHeaders,
+      });
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(401);
+      expect(mockHeaders).not.toHaveBeenCalled();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      restoreDeployment();
+    }
   });
 
   test('leaves generic bearer authentication available', async () => {
@@ -1903,6 +2233,47 @@ describe('credential exchange bearer authentication guard', () => {
     expect(result.deviceSessionId).toBe(session!.id);
   });
 
+  test('refuses to exchange after a revocation another instance wrote, without waiting out the cache', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'cache-window-exchange-pepper' });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id })
+      .returning({ id: device_sessions.id });
+    const now = Math.floor(Date.now() / 1000);
+    const token = signPolicyClaims({
+      version: 3,
+      kiloUserId: user.id,
+      apiTokenPepper: user.api_token_pepper,
+      env: process.env.NODE_ENV,
+      iat: now,
+      exp: now + 157_680_000,
+      deviceSessionId: session!.id,
+    });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+
+    // The first exchange admits the live session (and would populate the
+    // per-instance device-session cache on the cached read path).
+    const first = await getUserFromBearerForCredentialExchange(headers, {
+      legacy: 'five-year-api',
+    });
+    expect(first.user?.id).toBe(user.id);
+
+    // Revoke as another instance would: a primary write with no local
+    // cache invalidation on this instance.
+    await db
+      .update(device_sessions)
+      .set({ revoked_at: new Date().toISOString(), revoked_reason: 'logout' })
+      .where(eq(device_sessions.id, session!.id));
+
+    const second = await getUserFromBearerForCredentialExchange(headers, {
+      legacy: 'five-year-api',
+    });
+
+    expect(second.authFailedResponse?.status).toBe(401);
+    expect(second.user).toBeNull();
+    expect(second.credentialsRejected).toBe(true);
+  });
+
   test('refuses to exchange a five-year bearer token whose device session is revoked', async () => {
     const user = await insertTestUser({ api_token_pepper: 'revoked-exchange-pepper' });
     const [session] = await db
@@ -2057,8 +2428,15 @@ describe('credential exchange bearer authentication guard', () => {
   });
 });
 
+function setAdminStepUpEnabled(enabled: boolean): void {
+  setAdminStepUpEnabledForTest(enabled);
+}
+
+function restoreAdminStepUpRuntime(): void {
+  setAdminStepUpEnabledForTest(undefined);
+}
+
 describe('binary step-up enforcement (REST)', () => {
-  const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
   let evaluateStepUp: jest.Mock;
 
   beforeAll(() => {
@@ -2068,8 +2446,9 @@ describe('binary step-up enforcement (REST)', () => {
   });
 
   afterEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+    restoreAdminStepUpRuntime();
     evaluateStepUp.mockClear();
+
     mockHeaders.mockReset();
     mockGetServerSession.mockReset();
   });
@@ -2087,7 +2466,7 @@ describe('binary step-up enforcement (REST)', () => {
       admin,
       { webSessionId },
       {
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
         ...headers,
       }
     );
@@ -2099,7 +2478,8 @@ describe('binary step-up enforcement (REST)', () => {
   }
 
   it('does not evaluate or deny when the switch is off', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setAdminStepUpEnabled(false);
+
     const admin = await sessionAdmin();
 
     const result = await getUserFromAuth({ adminOnly: true });
@@ -2110,7 +2490,8 @@ describe('binary step-up enforcement (REST)', () => {
   });
 
   it('allows a session with a fresh proof when on', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     const admin = await sessionAdmin();
     evaluateStepUp.mockResolvedValueOnce({
       state: {
@@ -2135,7 +2516,8 @@ describe('binary step-up enforcement (REST)', () => {
     [{ status: 'expired', verifiedAt: new Date().toISOString() }, 'MFA_EXPIRED'],
     [{ status: 'session_unbound' }, 'SESSION_UNBOUND'],
   ] as const)('denies %j with %s when on', async (state, code) => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     await sessionAdmin();
     evaluateStepUp.mockResolvedValueOnce({ state, proof: null, passkeyCount: 0 });
 
@@ -2158,7 +2540,8 @@ describe('binary step-up enforcement (REST)', () => {
   });
 
   it('denies a bearer credential with BEARER_NOT_ALLOWED when on', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     const admin = await insertTestUser({
       google_user_email: `step-up-bearer-${crypto.randomUUID()}@kilocode.ai`,
       hosted_domain: 'kilocode.ai',
@@ -2168,7 +2551,7 @@ describe('binary step-up enforcement (REST)', () => {
     mockHeaders.mockResolvedValue(
       new Headers({
         Authorization: `Bearer ${signTestApiToken(admin, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
       })
     );
 
@@ -2184,7 +2567,8 @@ describe('binary step-up enforcement (REST)', () => {
   });
 
   it('fails closed with STEP_UP_UNAVAILABLE when evaluation errors', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     await sessionAdmin();
     evaluateStepUp.mockRejectedValueOnce(new Error('relation does not exist'));
 
@@ -2199,7 +2583,8 @@ describe('binary step-up enforcement (REST)', () => {
   });
 
   it('enforces step-up on a server-component page and reports the requirement', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     // `proxy.ts` forwards the page request's path and method, so a page render
     // is an admin read.
     await sessionAdmin({ 'x-pathname': '/admin', 'x-http-method': 'GET' });
@@ -2228,7 +2613,8 @@ describe('binary step-up enforcement (REST)', () => {
   });
 
   it('refuses a bearer credential with BEARER_NOT_ALLOWED when off', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setAdminStepUpEnabled(false);
+
     const admin = await insertTestUser({
       google_user_email: `step-up-bearer-off-${crypto.randomUUID()}@kilocode.ai`,
       hosted_domain: 'kilocode.ai',
@@ -2238,7 +2624,7 @@ describe('binary step-up enforcement (REST)', () => {
     mockHeaders.mockResolvedValue(
       new Headers({
         Authorization: `Bearer ${signTestApiToken(admin, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
       })
     );
 
@@ -2254,7 +2640,8 @@ describe('binary step-up enforcement (REST)', () => {
   });
 
   it('returns the primary row for an admin browser session', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setAdminStepUpEnabled(false);
+
     const admin = await sessionAdmin();
 
     const result = await getUserFromAuth({ adminOnly: true });
@@ -2267,12 +2654,11 @@ describe('binary step-up enforcement (REST)', () => {
 describe('admin network allowlist (REST)', () => {
   const originalVercel = process.env.VERCEL;
   const originalNetworks = process.env.ADMIN_ALLOWED_NETWORKS;
-  const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
 
   beforeEach(() => {
     process.env.VERCEL = '1';
     process.env.ADMIN_ALLOWED_NETWORKS = '203.0.113.0/24';
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setAdminStepUpEnabled(false);
     resetAdminNetworkConfigForTest();
   });
 
@@ -2281,11 +2667,11 @@ describe('admin network allowlist (REST)', () => {
     for (const [key, value] of [
       ['VERCEL', originalVercel],
       ['ADMIN_ALLOWED_NETWORKS', originalNetworks],
-      ['ADMIN_STEP_UP_ENABLED', originalSwitch],
     ] as const) {
       if (value === undefined) delete env[key];
       else env[key] = value;
     }
+    restoreAdminStepUpRuntime();
     resetAdminNetworkConfigForTest();
     mockHeaders.mockReset();
     mockGetServerSession.mockReset();
@@ -2454,8 +2840,8 @@ describe('admin network allowlist (REST)', () => {
 });
 
 describe('step-up refusal telemetry (REST)', () => {
-  const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
   let evaluateStepUp: jest.Mock;
+
   let runStepUpGuard: jest.Mock;
   let events: AdminAccessEvent[];
 
@@ -2475,7 +2861,7 @@ describe('step-up refusal telemetry (REST)', () => {
 
   afterEach(() => {
     setAdminAccessSinkForTest(null);
-    process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+    restoreAdminStepUpRuntime();
     evaluateStepUp.mockClear();
   });
 
@@ -2508,7 +2894,8 @@ describe('step-up refusal telemetry (REST)', () => {
   }
 
   test('records one denied privileged_access event for a refused API token', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     const admin = await bearerAdmin();
 
     const result = await getUserFromAuth({ adminOnly: true, requestMethod: 'GET' });
@@ -2537,7 +2924,8 @@ describe('step-up refusal telemetry (REST)', () => {
   });
 
   test('refuses an API token with the switch off as well', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setAdminStepUpEnabled(false);
+
     const admin = await bearerAdmin();
 
     const result = await getUserFromAuth({ adminOnly: true, requestMethod: 'GET' });
@@ -2560,7 +2948,8 @@ describe('step-up refusal telemetry (REST)', () => {
   });
 
   test('refuses an API token on the support user lookup, which has no exemption', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     runStepUpGuard.mockClear();
     await bearerAdmin('/api/private/users');
 
@@ -2580,7 +2969,8 @@ describe('step-up refusal telemetry (REST)', () => {
   });
 
   test('reports the bearer requirement to a server-component page', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     runStepUpGuard.mockClear();
     await bearerAdmin('/admin');
 
@@ -2595,7 +2985,8 @@ describe('step-up refusal telemetry (REST)', () => {
   });
 
   test('still reports wouldBlock true on both events for a guarded bearer request', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setAdminStepUpEnabled(false);
+
     await bearerAdmin();
 
     await getUserFromAuth({ adminOnly: true, requestMethod: 'GET' });
@@ -2607,7 +2998,8 @@ describe('step-up refusal telemetry (REST)', () => {
   });
 
   test('carries the arriving surface through both events of one request', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setAdminStepUpEnabled(false);
+
     await bearerAdmin('/admin');
 
     const result = await getUserFromAuth({
@@ -2629,7 +3021,8 @@ describe('step-up refusal telemetry (REST)', () => {
   });
 
   test('fails closed on an unexpected guard throw and keeps the admin guard event', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     await sessionAdmin();
     runStepUpGuard.mockRejectedValueOnce(new Error('unexpected guard failure'));
 
@@ -2653,7 +3046,8 @@ describe('step-up refusal telemetry (REST)', () => {
   });
 
   test('leaves a session step-up refusal on the admin guard event', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabled(true);
+
     await sessionAdmin();
     evaluateStepUp.mockResolvedValueOnce({
       state: { status: 'not_enrolled' },
@@ -2793,5 +3187,79 @@ describe('getUserFromAuth admin_access telemetry (REST)', () => {
 
     expect(result.user?.id).toBe(admin.id);
     expect(events).toHaveLength(0);
+  });
+});
+
+describe('userOrRedirect', () => {
+  test('uses the caller-supplied request headers on the redirect path without reading ambient headers', async () => {
+    const requestHeaders = new Headers({
+      'x-pathname': '/profile',
+      'x-search': '?source=vscode',
+    });
+    const auth = {
+      user: null,
+      authFailedResponse: { status: 401 },
+    } as unknown as GetAuthResponse;
+
+    await expect(userOrRedirect(auth, '/users/sign_in', { requestHeaders })).rejects.toThrow(
+      'NEXT_REDIRECT:/users/sign_in?callbackPath=%2Fprofile%3Fsource%3Dvscode'
+    );
+    expect(mockHeaders).not.toHaveBeenCalled();
+  });
+
+  test('redirects a supplied retired NextAuth cookie to reconnect without reading ambient headers', async () => {
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
+    try {
+      const requestHeaders = new Headers({
+        'x-pathname': '/profile',
+        cookie: 'next-auth.session-token=retired-session',
+      });
+      const auth = {
+        user: null,
+        authFailedResponse: { status: 401 },
+      } as unknown as GetAuthResponse;
+
+      await expect(userOrRedirect(auth, '/users/sign_in', { requestHeaders })).rejects.toThrow(
+        'NEXT_REDIRECT:/users/reconnect?callbackPath=%2Fprofile'
+      );
+      expect(mockHeaders).not.toHaveBeenCalled();
+    } finally {
+      restoreDeployment();
+    }
+  });
+
+  test('getUserFromAuthOrRedirect captures headers once for auth and redirect', async () => {
+    let headerReads = 0;
+    mockHeaders.mockImplementation(async () => {
+      headerReads += 1;
+      if (headerReads > 1) {
+        throw new Error('headers() must not be read after the auth promise settles');
+      }
+      return new Headers({ 'x-pathname': '/profile' });
+    });
+    mockGetServerSession.mockResolvedValue(null);
+
+    await expect(getUserFromAuthOrRedirect()).rejects.toThrow(
+      'NEXT_REDIRECT:/users/sign_in?callbackPath=%2Fprofile'
+    );
+    expect(headerReads).toBe(1);
+  });
+
+  test('getUserFromSessionForCredentialIssuanceOrRedirect captures headers once for auth and redirect', async () => {
+    let headerReads = 0;
+    mockHeaders.mockImplementation(async () => {
+      headerReads += 1;
+      if (headerReads > 1) {
+        throw new Error('headers() must not be read after the auth promise settles');
+      }
+      return new Headers({ 'x-pathname': '/profile' });
+    });
+    mockGetServerSession.mockResolvedValue(null);
+
+    await expect(getUserFromSessionForCredentialIssuanceOrRedirect()).rejects.toThrow(
+      'NEXT_REDIRECT:/users/sign_in?callbackPath=%2Fprofile'
+    );
+    expect(headerReads).toBe(1);
   });
 });

@@ -1,4 +1,3 @@
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -6,17 +5,21 @@ import {
   type StaffAuthorityContext,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { code_indexing_search, code_indexing_manifest, organizations } from '@kilocode/db/schema';
+import { code_indexing_search, code_indexing_manifest } from '@kilocode/db/schema';
+
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, getTableName, sql } from 'drizzle-orm';
+import { getTableName, sql } from 'drizzle-orm';
 import {
+  assertSignedOrganizationScope,
   resolveOrganizationAccessAndFetchOrg,
   StaffRequestRefusal,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   adminAuditErrorCode,
   organizationActionTarget,
@@ -28,16 +31,16 @@ import {
   ORGANIZATION_MANAGE_ROLES,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
-import {
-  elevateViaKiloAdmin,
-  organizationTarget,
-  userTarget,
-} from '@kilocode/web-shared/lib/admin/admin-access-log';
+
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { codeIndexingAdminRouter } from './code-indexing-admin-router';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
+import {
+  CodebaseIndexingManifestResponseSchema,
+  CodebaseIndexingSearchResponseSchema,
+} from '@/lib/code-indexing/types';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
-import { findUserByEmail } from '@/lib/user';
+
 import {
   chunkCountToSizeKbSql,
   isManuallyEnabledForUser,
@@ -48,6 +51,7 @@ import {
   CODE_INDEXING_GONE_MESSAGE,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { codeIndexingSsoContext } from '@/lib/code-indexing/uts';
 import {
   trackCodeIndexingSearch,
   trackCodeIndexingDelete,
@@ -95,23 +99,16 @@ const CodebaseIndexingStatsSchema = z.object({
   overrideUser: z.string().optional(),
 });
 
-const CodebaseIndexingSearchResponseSchema = z.array(
-  z.object({
-    id: z.string(),
-    filePath: z.string(),
-    startLine: z.number().min(1),
-    endLine: z.number().min(1),
-    score: z.number(),
-    gitBranch: z.string(),
-    fromPreferredBranch: z.boolean(),
-  })
-);
+/** Largest per-file delete an organization member may request on one branch. */
+const MAX_MEMBER_DELETE_FILE_PATHS = 20;
+/** Hard cap on the delete filter list sent to Milvus and PostgreSQL. */
+const MAX_DELETE_FILE_PATHS = 1000;
 
 export const CodebaseIndexingDeleteRequestSchema = z.object({
   organizationId: z.uuid().nullable().optional(),
   projectId: z.string(),
   gitBranch: z.string().optional(),
-  filePaths: z.array(z.string()).optional(),
+  filePaths: z.array(z.string().min(1)).max(MAX_DELETE_FILE_PATHS).optional(),
 });
 
 const CodebaseIndexingDeleteBeforeDateRequestSchema = z.object({
@@ -125,25 +122,13 @@ const CodebaseIndexingManifestRequestSchema = z.object({
   gitBranch: z.string(),
 });
 
-const CodebaseIndexingManifestResponseSchema = z.object({
-  organizationId: z.uuid(),
-  projectId: z.string(),
-  gitBranch: z.string(),
-  files: z.record(z.string(), z.string()), // Map of fileHash to filePath
-  totalFiles: z.number(),
-  lastUpdated: z.string(),
-  totalLines: z.number(),
-  totalAILines: z.number(),
-  percentageOfAILines: z.number(),
-});
-
 const CodebaseIndexingProjectFilesRequestSchema = z.object({
   organizationId: z.uuid().nullable().optional(),
   projectId: z.string(),
   gitBranch: z.string().optional(),
   fileSearch: z.string().optional(),
-  page: z.number().min(1).default(1),
-  pageSize: z.number().min(1).max(50).default(20),
+  page: z.number().int().min(1).default(1),
+  pageSize: z.number().int().min(1).max(50).default(20),
   overrideUser: z.string().optional(),
 });
 
@@ -257,6 +242,15 @@ type CodeIndexAccessResolution = {
   staffTarget: AdminActionTarget | null;
 };
 
+function requestedCodeIndexOrganizationId(ctx: CodeIndexContext, input: Input) {
+  // A verified UTS bearer already bound the request's organization at the gate, in canonical
+  // spelling. The index namespace is a case-sensitive string key, so every index operation uses
+  // that spelling; a personal UTS token and every legacy credential keep the request's own value.
+  return ctx.userBearerFamily === 'uts'
+    ? (ctx.organizationId ?? input.organizationId)
+    : input.organizationId;
+}
+
 async function resolveCodeIndexOrganization(
   ctx: CodeIndexContext,
   input: Input,
@@ -266,22 +260,24 @@ async function resolveCodeIndexOrganization(
     throw codeIndexingNotAvailable();
   }
 
-  // A verified UTS bearer already bound the request's organization at the gate, in canonical
-  // spelling. The index namespace is a case-sensitive string key, so every index operation uses
-  // that spelling; a personal UTS token and every legacy credential keep the request's own value.
-  const organizationId =
-    ctx.userBearerFamily === 'uts'
-      ? (ctx.organizationId ?? input.organizationId)
-      : input.organizationId;
+  const organizationId = requestedCodeIndexOrganizationId(ctx, input) || undefined;
+  assertSignedOrganizationScope(ctx, organizationId);
   if (organizationId) {
-    const resolved = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
-      roles: access.roles,
-      auditReason: 'organization_fetch',
-      membershipRows: await loadEffectiveMembershipRowsWithOrganization(
-        ctx.user.id,
-        organizationId
-      ),
-    });
+    // Membership and live SSO policy resolve against the canonical UUID, while the index
+    // namespace keeps the credential's own spelling.
+    const resolvedOrganizationId = organizationId.toLowerCase();
+    const resolved = await resolveOrganizationAccessAndFetchOrg(
+      codeIndexingSsoContext(ctx),
+      resolvedOrganizationId,
+      {
+        roles: access.roles,
+        auditReason: 'organization_fetch',
+        membershipRows: await loadEffectiveMembershipRowsWithOrganization(
+          ctx.user.id,
+          resolvedOrganizationId
+        ),
+      }
+    );
     if (resolved.organization.settings.code_indexing_enabled === false) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -292,7 +288,7 @@ async function resolveCodeIndexOrganization(
     return {
       organizationId,
       staffTarget:
-        resolved.access.kind === 'member' ? null : organizationActionTarget(organizationId),
+        resolved.access.kind === 'member' ? null : organizationActionTarget(resolvedOrganizationId),
     };
   }
 
@@ -338,8 +334,8 @@ async function recordCodeIndexStaffAction(
 /**
  * Deletes indexed files of one project, for `codeIndexing.delete` and for
  * `POST /api/code-indexing/delete` with that route's own REST context. An
- * ordinary failure answers `{ success: false }`; a staff refusal is rethrown
- * so the transport answers with it.
+ * ordinary failure answers `{ success: false }`; bulk organization role denials
+ * and staff refusals reach the transport as typed errors.
  */
 export async function deleteCodeIndexFiles(
   ctx: CodeIndexContext,
@@ -348,6 +344,11 @@ export async function deleteCodeIndexFiles(
   // Resolved once: a second resolution would ask a REST staff caller for a
   // second proof and record a second elevation.
   let resolution: CodeIndexAccessResolution | undefined;
+  const bulkOrganizationDelete =
+    !!requestedCodeIndexOrganizationId(ctx, input) &&
+    (!input.gitBranch?.trim() ||
+      !input.filePaths?.length ||
+      input.filePaths.length > MAX_MEMBER_DELETE_FILE_PATHS);
   const auditMetadata = {
     projectId: input.projectId,
     gitBranch: input.gitBranch,
@@ -355,8 +356,29 @@ export async function deleteCodeIndexFiles(
   try {
     resolution = await resolveCodeIndexOrganization(ctx, input, {
       actionClass: 'platform_write',
+      roles: bulkOrganizationDelete ? ORGANIZATION_MANAGE_ROLES : undefined,
     });
     const organizationId = resolution.organizationId;
+
+    // Recorded before the delete: a failed audit write aborts with nothing
+    // deleted, so no bulk delete can complete unaudited.
+    if (bulkOrganizationDelete) {
+      await createAuditLog({
+        organization_id: organizationId,
+        action: 'organization.code_index.delete',
+        actor_id: ctx.user.id,
+        actor_email: ctx.user.google_user_email,
+        actor_name: ctx.user.google_user_name,
+        details: {
+          id: 'codeIndex.deleteRequested',
+          projectId: input.projectId,
+          ...(input.gitBranch ? { gitBranch: input.gitBranch } : {}),
+        },
+        message: `Requested deletion of indexed files from project ${input.projectId}${
+          input.gitBranch ? ` on branch ${input.gitBranch}` : ''
+        }`,
+      });
+    }
 
     const deletedFiles = await getStorage().delete({
       organizationId,
@@ -366,11 +388,10 @@ export async function deleteCodeIndexFiles(
     });
 
     trackCodeIndexingDelete({
-      distinctId: ctx.user.google_user_email,
       organizationId,
       userId: ctx.user.id,
       projectId: input.projectId,
-      gitBranch: input.gitBranch,
+      hasGitBranch: Boolean(input.gitBranch),
       filePathsCount: input.filePaths?.length,
       deletedFiles,
       success: true,
@@ -386,9 +407,29 @@ export async function deleteCodeIndexFiles(
 
     return { success: true, deletedFiles };
   } catch (e) {
-    // A staff guard refusal reaches the client as a typed error; the
-    // ordinary failures below keep returning `{ success: false }`.
     if (isStaffAuthorityRefusal(e)) throw e;
+    if (
+      e instanceof TRPCError &&
+      (e.code === 'SERVICE_UNAVAILABLE' ||
+        (e.code === 'FORBIDDEN' && e.message === 'This organization requires SSO sign-in'))
+    ) {
+      throw e;
+    }
+    if (
+      e instanceof TRPCError &&
+      e.code === 'FORBIDDEN' &&
+      e.message === 'Organization does not match the credential'
+    ) {
+      throw e;
+    }
+    if (
+      bulkOrganizationDelete &&
+      !resolution &&
+      e instanceof TRPCError &&
+      e.code === 'UNAUTHORIZED'
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: e.message, cause: e });
+    }
     if (e instanceof Error) {
       errorLogger(e.message);
     } else {
@@ -406,11 +447,10 @@ export async function deleteCodeIndexFiles(
 
     if (resolution?.organizationId !== undefined) {
       trackCodeIndexingDelete({
-        distinctId: ctx.user.google_user_email,
         organizationId: resolution.organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
-        gitBranch: input.gitBranch,
+        hasGitBranch: Boolean(input.gitBranch),
         filePathsCount: input.filePaths?.length,
         deletedFiles: 0,
         success: false,
@@ -421,23 +461,7 @@ export async function deleteCodeIndexFiles(
   }
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * The audit target for an `overrideUser` UUID. The UUID names an index
- * namespace: an organization id, or the id a personal index is stored under
- * (`getUserUUID`). Runs only after staff admission.
- */
-async function overrideIndexTarget(indexId: string): Promise<string> {
-  const [organization] = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(eq(organizations.id, indexId))
-    .limit(1);
-  return organization ? organizationTarget(organization.id) : userTarget(indexId);
-}
-
-/** Resolves the index a stats query reads, including a staff `overrideUser` read. */
+/** Resolves the index a stats query reads. */
 async function resolveOrganizationIdWithOverride(
   ctx: TRPCContext,
   input: { organizationId?: string | null | undefined; overrideUser?: string }
@@ -449,40 +473,9 @@ async function resolveOrganizationIdWithOverride(
         message: 'Only admins can use overrideUser parameter',
       });
     }
-    if (isSupportAccessEnabled()) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'overrideUser is disabled while support access is enforced',
-      });
-    }
-
-    // Admitted before any lookup the override names, so a refused caller
-    // learns nothing about which accounts or organizations exist. A support
-    // read is a session-class proof, which binds no target.
-    await requireStaffAuthority(ctx, {
-      actionClass: 'support_read',
-      target: { kind: 'none', id: null },
-    });
-
-    if (UUID_PATTERN.test(input.overrideUser)) {
-      return await elevateViaKiloAdmin(ctx, {
-        reason: 'code_index_user_override',
-        target: await overrideIndexTarget(input.overrideUser),
-        grant: input.overrideUser,
-      });
-    }
-
-    const user = await findUserByEmail(input.overrideUser);
-    if (!user) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: `User not found with email: ${input.overrideUser}`,
-      });
-    }
-    return await elevateViaKiloAdmin(ctx, {
-      reason: 'code_index_user_override',
-      target: userTarget(user.id),
-      grant: getUserUUID(user),
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
     });
   }
 
@@ -523,14 +516,13 @@ export const codeIndexingRouter = createTRPCRouter({
       });
 
       trackCodeIndexingSearch({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
-        query: input.query,
-        path: input.path,
-        preferBranch: input.preferBranch,
-        fallbackBranch: input.fallbackBranch,
+        hasQuery: Boolean(input.query),
+        hasPath: Boolean(input.path),
+        hasPreferBranch: Boolean(input.preferBranch),
+        hasFallbackBranch: Boolean(input.fallbackBranch),
         excludeFilesCount: input.excludeFiles.length,
         resultsCount: finalResults.length,
         hasResults: finalResults.length > 0,
@@ -556,11 +548,10 @@ export const codeIndexingRouter = createTRPCRouter({
       });
 
       trackCodeIndexingManifest({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
-        gitBranch: input.gitBranch,
+        hasGitBranch: Boolean(input.gitBranch),
         totalFiles: manifest.totalFiles,
       });
 
@@ -596,30 +587,42 @@ export const codeIndexingRouter = createTRPCRouter({
       const manifestTableName = getTableName(code_indexing_manifest);
 
       const { rows } = await db.execute(sql`
-        WITH branch_stats AS (
+        WITH grouped AS MATERIALIZED (
             SELECT
                 project_id,
                 git_branch,
+                GROUPING(git_branch) as is_project_total,
                 MAX(created_at) as last_modified,
                 COUNT(DISTINCT file_path)::int as file_count,
-                SUM(chunk_count)::int as branch_chunk_count
+                SUM(chunk_count)::int as chunk_count
             FROM ${sql.identifier(manifestTableName)}
             WHERE organization_id = ${organizationId}
-            GROUP BY project_id, git_branch
+            GROUP BY GROUPING SETS ((project_id, git_branch), (project_id))
         ),
-        project_file_stats AS (
+        branch_stats AS (
             SELECT
                 project_id,
-                COUNT(DISTINCT file_path)::int as total_file_count
-            FROM ${sql.identifier(manifestTableName)}
-            WHERE organization_id = ${organizationId}
-            GROUP BY project_id
+                git_branch,
+                last_modified,
+                file_count,
+                chunk_count as branch_chunk_count
+            FROM grouped
+            WHERE is_project_total = 0
+        ),
+        project_stats AS (
+            SELECT
+                project_id,
+                last_modified,
+                file_count as total_file_count,
+                chunk_count
+            FROM grouped
+            WHERE is_project_total = 1
         ),
         org_stats AS (
             SELECT
-                bs.project_id,
-                SUM(bs.branch_chunk_count)::int as chunk_count,
-                pfs.total_file_count as file_count,
+                ps.project_id,
+                ps.chunk_count,
+                ps.total_file_count as file_count,
                 JSON_AGG(
                     JSON_BUILD_OBJECT(
                         'branch_name', bs.git_branch,
@@ -629,27 +632,20 @@ export const codeIndexingRouter = createTRPCRouter({
                         'size_kb', ${chunkCountToSizeKbSql(sql.raw('bs.branch_chunk_count'))}
                     ) ORDER BY bs.last_modified DESC
                 ) as branches,
-                MAX(bs.last_modified) as last_modified
-            FROM branch_stats bs
-            JOIN project_file_stats pfs ON bs.project_id = pfs.project_id
-            GROUP BY bs.project_id, pfs.total_file_count
-        ),
-        org_total AS (
-            SELECT
-                SUM(chunk_count) as total_chunks
-            FROM ${sql.identifier(manifestTableName)}
-            WHERE organization_id = ${organizationId}
+                ps.last_modified
+            FROM project_stats ps
+            JOIN branch_stats bs ON ps.project_id = bs.project_id
+            GROUP BY ps.project_id, ps.chunk_count, ps.total_file_count, ps.last_modified
         )
         SELECT
             os.project_id,
             os.chunk_count::int,
             os.file_count::int,
-            ROUND((os.chunk_count * 100.0 / NULLIF(ot.total_chunks, 0))::numeric, 2) as percentage_of_org,
+            ROUND((os.chunk_count * 100.0 / NULLIF(SUM(os.chunk_count) OVER (), 0))::numeric, 2) as percentage_of_org,
             ${chunkCountToSizeKbSql(sql.raw('os.chunk_count'))} as size_kb,
             os.last_modified,
             os.branches
         FROM org_stats os
-        CROSS JOIN org_total ot
         ORDER BY os.chunk_count DESC;
       `);
 
@@ -674,7 +670,6 @@ export const codeIndexingRouter = createTRPCRouter({
       const totalSizeKb = result.reduce((sum, p) => sum + p.size_kb, 0);
 
       trackCodeIndexingStats({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectsCount: result.length,
@@ -700,51 +695,53 @@ export const codeIndexingRouter = createTRPCRouter({
         ? sql`AND file_path ILIKE ${'%' + input.fileSearch + '%'}`
         : sql``;
 
-      // Use a subquery to get unique file stats to avoid double-counting when a file exists in multiple branches
-      const countResult = await db.execute(sql`
-        SELECT
-          COUNT(*)::int as total,
-          COALESCE(SUM(total_lines), 0)::int as total_lines,
-          COALESCE(SUM(total_ai_lines), 0)::int as total_ai_lines
-        FROM (
-          SELECT DISTINCT ON (file_path)
+      // Both queries read the same manifest slice and do not depend on each other.
+      const [countResult, { rows }] = await Promise.all([
+        // Use a subquery to get unique file stats to avoid double-counting when a file exists in multiple branches
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int as total,
+            COALESCE(SUM(total_lines), 0)::int as total_lines,
+            COALESCE(SUM(total_ai_lines), 0)::int as total_ai_lines
+          FROM (
+            SELECT DISTINCT ON (file_path)
+              file_path,
+              total_lines,
+              total_ai_lines
+            FROM ${sql.identifier(manifestTableName)}
+            WHERE organization_id = ${organizationId}
+              AND project_id = ${input.projectId}
+              ${branchFilter}
+              ${fileSearchFilter}
+            ORDER BY file_path, created_at DESC
+          ) unique_files
+        `),
+        // Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
+        db.execute(sql`
+          SELECT
             file_path,
-            total_lines,
-            total_ai_lines
+            SUM(chunk_count)::int as chunk_count,
+            ${chunkCountToSizeKbSql(sql.raw('SUM(chunk_count)'))} as size_kb,
+            ARRAY_AGG(DISTINCT git_branch ORDER BY git_branch) as branches,
+            COALESCE(MAX(total_lines), 0)::int as total_lines,
+            COALESCE(MAX(total_ai_lines), 0)::int as total_ai_lines
           FROM ${sql.identifier(manifestTableName)}
           WHERE organization_id = ${organizationId}
             AND project_id = ${input.projectId}
             ${branchFilter}
             ${fileSearchFilter}
-          ORDER BY file_path, created_at DESC
-        ) unique_files
-      `);
+          GROUP BY file_path
+          ORDER BY SUM(chunk_count) DESC
+          LIMIT ${input.pageSize}
+          OFFSET ${offset}
+        `),
+      ]);
 
       const total = Number(countResult.rows[0]?.total || 0);
       const totalPages = Math.ceil(total / input.pageSize);
       const totalLines = Number(countResult.rows[0]?.total_lines || 0);
       const totalAILines = Number(countResult.rows[0]?.total_ai_lines || 0);
       const percentageOfAILines = totalLines > 0 ? (totalAILines / totalLines) * 100 : 0;
-
-      // Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
-      const { rows } = await db.execute(sql`
-        SELECT
-          file_path,
-          SUM(chunk_count)::int as chunk_count,
-          ${chunkCountToSizeKbSql(sql.raw('SUM(chunk_count)'))} as size_kb,
-          ARRAY_AGG(DISTINCT git_branch ORDER BY git_branch) as branches,
-          COALESCE(MAX(total_lines), 0)::int as total_lines,
-          COALESCE(MAX(total_ai_lines), 0)::int as total_ai_lines
-        FROM ${sql.identifier(manifestTableName)}
-        WHERE organization_id = ${organizationId}
-          AND project_id = ${input.projectId}
-          ${branchFilter}
-          ${fileSearchFilter}
-        GROUP BY file_path
-        ORDER BY SUM(chunk_count) DESC
-        LIMIT ${input.pageSize}
-        OFFSET ${offset}
-      `);
 
       const files = rows.map(row => {
         const fileTotalLines = Number(row.total_lines || 0);
@@ -774,7 +771,6 @@ export const codeIndexingRouter = createTRPCRouter({
       };
 
       trackCodeIndexingProjectFiles({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
@@ -814,7 +810,6 @@ export const codeIndexingRouter = createTRPCRouter({
       }
 
       trackCodeIndexingDeleteBeforeDate({
-        distinctId: ctx.user.google_user_email,
         organizationId: resolution.organizationId,
         userId: ctx.user.id,
         beforeDate: input.beforeDate.toISOString(),

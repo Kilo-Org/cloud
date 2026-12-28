@@ -3,6 +3,8 @@ export const ALARM_FAILURE_BACKOFF_MS = 5_000;
 
 /** Every obligation the sandbox alarm can run or wake for. */
 export const SANDBOX_ALARM_OBLIGATIONS = {
+  factoryStop: 'factory-stop',
+  workspaceLeaseStop: 'workspace-lease-stop',
   reconcileProviderLaunch: 'reconcile-provider-launch',
   expireUnboundSockets: 'expire-unbound-sockets',
   redispatchWorkspaceStops: 'redispatch-workspace-stops',
@@ -17,6 +19,11 @@ export const SANDBOX_ALARM_OBLIGATIONS = {
   workspaceSnapshotCapture: 'workspace-snapshot-capture',
   retainedWorkspaceDeletion: 'retained-workspace-deletion',
   workspaceArtifactSweep: 'workspace-artifact-sweep',
+  workspaceDeletion: 'workspace-deletion',
+  workspacePrepareDeadline: 'workspace-prepare-deadline',
+  workspaceProcessSignals: 'workspace-process-signals',
+  workspacePrepareGrant: 'workspace-prepare-grant',
+  workspaceScmGrant: 'workspace-scm-grant',
 } as const;
 
 export type SandboxAlarmObligation =
@@ -24,12 +31,16 @@ export type SandboxAlarmObligation =
 
 /** Every obligation the session alarm can run or wake for. */
 export const SESSION_ALARM_OBLIGATIONS = {
+  factoryStop: 'factory-stop',
+  factoryGrant: 'factory-grant',
   loadMessages: 'load-messages',
+  hostedPrecreate: 'hosted-precreate',
   repairOutboxes: 'repair-outboxes',
   retireSandboxGrants: 'retire-sandbox-grants',
   messageBackstops: 'message-backstops',
   transportRecovery: 'transport-recovery',
   cloudWakeups: 'cloud-wakeups',
+  backgroundActivity: 'background-activity',
   pruneEvents: 'prune-events',
 } as const;
 

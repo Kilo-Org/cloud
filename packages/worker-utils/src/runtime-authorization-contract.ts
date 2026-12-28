@@ -18,8 +18,9 @@ export function runtimeAuthorizationMaximumLifetimeMs(resourceKind: RuntimeResou
 export const RuntimeAdmissionSourceSchema = z.enum(['user', 'automation']);
 export type RuntimeAdmissionSource = z.infer<typeof RuntimeAdmissionSourceSchema>;
 
-export const RuntimeAdmissionSchema = z.object({
+export const RuntimeAdmissionSchema = z.strictObject({
   source: RuntimeAdmissionSourceSchema,
+  factoryGrantId: z.uuid().optional(),
   authorizationUserId: z.string().min(1),
   authorizationPepper: z.string().nullable(),
 });
@@ -40,8 +41,10 @@ export function resolveRuntimeEnvironment(value: string | undefined): RuntimeEnv
 }
 
 /**
- * The services that receive a Cloud Agent runtime token. Each destination gets
- * its own token, so the token one service accepts is refused by the others.
+ * The services that receive a Cloud Agent runtime token. In `per-destination`
+ * mode each destination gets its own token, so the token one service accepts
+ * is refused by the others; in the default `combined` mode one multi-audience
+ * token is supplied to every destination and accepted by all of them.
  */
 export const RuntimeTokenDestinationSchema = z.enum(['kilo-api', 'kilo-gateway', 'session-ingest']);
 export type RuntimeTokenDestination = z.infer<typeof RuntimeTokenDestinationSchema>;
@@ -128,6 +131,7 @@ export const RuntimeAuthorizationSchema = z
          * keeps its own lifetime; see `requireBindings`.
          */
         deviceSessionId: z.string().min(1).optional(),
+        factoryGrantId: z.uuid().optional(),
       })
       .strict(),
     source: z

@@ -22,6 +22,7 @@ import {
 
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
+  isPushDataPreferenceEnabled,
   raiseIdForWaitingRow,
   sanitizeTitle,
   type UserNotificationPreferences,
@@ -186,7 +187,13 @@ export async function dispatchAgentSessionNotificationPush(
   } catch {
     return { dispatched: false, reason: 'failed' };
   }
-  if (!prefs.agentAttentionEnabled) {
+  if (
+    !isPushDataPreferenceEnabled(prefs, {
+      type: 'cloud_agent_session',
+      cliSessionId: parsed.cliSessionId,
+      category: 'attention',
+    })
+  ) {
     return { dispatched: false, reason: 'suppressed_preference' };
   }
 

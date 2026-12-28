@@ -1,20 +1,18 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
+  admitPasskeyManagementCaller,
   collectPasskeyManagementSsoGrant,
-  hasActiveNativeDeviceSession,
-  passkeyManagementBindingOf,
   readPasskeyManagementSsoRequest,
+  resolveRequiredPasskeyManagementSsoOrganization,
 } from '@/lib/auth/passkey-management';
 
 const COLLECT_PATH = '/api/auth/passkey/management/sso/collect';
+const MAX_COLLECT_BODY_BYTES = 16 * 1024;
 
 const requestSchema = z.object({
   requestId: z.string().uuid(),
@@ -29,33 +27,19 @@ const requestSchema = z.object({
  * surface: `SSO_APPROVAL_PENDING` means "the browser has not approved yet".
  */
 export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
-  const auth = await getUserFromAuth({
-    adminOnly: false,
-    requestHeaders: request.headers,
-    requestPathname: COLLECT_PATH,
-    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
-  });
-  if (auth.authFailedResponse) {
-    return auth.authFailedResponse;
-  }
-  if (!auth.user) {
-    return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
-  }
-  const binding = passkeyManagementBindingOf(auth);
-  if (binding === null) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
-  }
-  if (
-    binding.kind === 'device-session' &&
-    !(await hasActiveNativeDeviceSession({
-      deviceSessionId: binding.deviceSessionId,
-      userId: auth.user.id,
-    }))
-  ) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
-  }
+  const caller = await admitPasskeyManagementCaller(request, COLLECT_PATH);
+  if (!caller.ok) return caller.response;
+  const { user, binding } = caller;
 
-  const rawBody: unknown = await request.json().catch(() => undefined);
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_COLLECT_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
@@ -66,7 +50,7 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
   // collected, or was started elsewhere reads as absent.
   const pending = await readPasskeyManagementSsoRequest({
     requestId: parsed.data.requestId,
-    userId: auth.user.id,
+    userId: user.id,
     binding,
   });
   if (!pending) {
@@ -76,24 +60,18 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
     return NextResponse.json({ error: 'SSO_APPROVAL_PENDING' }, { status: 425 });
   }
 
-  // The policy that authorized the approval must still be the live one: a
-  // domain that stopped requiring SSO, or moved to another organization,
-  // must not yield a grant recorded under the old one.
-  const domain = getLowerDomainFromEmail(auth.user.google_user_email);
-  const authority = domain
-    ? await resolveSsoAuthorityForDomain(domain)
-    : ({ status: 'not_required' } as const);
-  if (
-    authority.status !== 'required' ||
-    !pending.ssoOrganizationId ||
-    authority.sourceOrganizationId !== pending.ssoOrganizationId
-  ) {
+  // The domain must still require SSO for the approved organization.
+  const requiredOrganizationId = await resolveRequiredPasskeyManagementSsoOrganization(
+    user.google_user_email,
+    pending.ssoOrganizationId
+  );
+  if (!requiredOrganizationId) {
     return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });
   }
 
   const grant = await collectPasskeyManagementSsoGrant({
     requestId: parsed.data.requestId,
-    userId: auth.user.id,
+    userId: user.id,
     binding,
   });
   if (!grant) {

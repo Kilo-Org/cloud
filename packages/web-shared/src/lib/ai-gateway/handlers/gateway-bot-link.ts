@@ -1,47 +1,41 @@
 import 'server-only';
 import { z } from 'zod';
 import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
+import { UTS_BOT_LINK_PATH, type BotRuntimeLink } from '@kilocode/uts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   parseInternalServiceEndpoint,
   parseInternalServiceUrl,
 } from '@kilocode/web-shared/lib/internal-service-url';
-import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
+import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
+import {
+  isConfirmedVercelProduction,
+  stsIssuerOfDeployment,
+} from '@kilocode/web-shared/lib/sts-deployment';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const scope = STS_WEB_BOT_LINK_VALIDATE;
 const answer = z.strictObject({ valid: z.boolean() });
 
-export type GatewayBotLink = {
-  subject: string;
-  purpose: 'slack-bot' | 'github-bot';
-  target: string;
-  organizationId: string | null;
-  grantId: string;
-};
+export type GatewayBotLink = BotRuntimeLink;
 
 /**
  * The Web origin whose bot-link decision Gateway trusts, pinned per deployment so
  * `APP_URL_OVERRIDE` cannot redirect validation to an arbitrary HTTPS origin that
  * answers `{valid:true}`. Only a confirmed production deployment validates against
- * production Web: a preview mints a staging token, so sending it to `app.kilo.ai` would be
- * a staging credential at the production origin. A loopback `APP_URL` serves only outside a
+ * production Web: a preview must never send its token to `app.kilo.ai`. A loopback `APP_URL` serves only outside a
  * deployed environment (local development and tests).
  */
 function validatorBase(): string | null {
-  if (process.env.VERCEL_TARGET_ENV === 'staging') return 'https://staging-app.kilo.ai';
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
+  if (isConfirmedVercelProduction(process.env)) {
     return 'https://app.kilo.ai';
   }
   // Any other Vercel deployment (a preview, or a development deployment) has no pinned Web
   // origin, so it validates nothing rather than send its token to production.
   if (process.env.VERCEL !== undefined || process.env.VERCEL_ENV !== undefined) return null;
   const local = parseInternalServiceUrl(APP_URL);
-  return local !== null &&
-    (local.hostname === 'localhost' || local.hostname === '127.0.0.1' || local.hostname === '[::1]')
-    ? APP_URL
-    : null;
+  return local !== null && isLoopbackHostname(local.hostname) ? APP_URL : null;
 }
 
 export async function validateGatewayBotLink({
@@ -51,10 +45,7 @@ export async function validateGatewayBotLink({
   organizationId,
   grantId,
 }: GatewayBotLink): Promise<boolean | null> {
-  const url = parseInternalServiceEndpoint(
-    validatorBase(),
-    '/api/internal/work-grants/validate-bot-link'
-  );
+  const url = parseInternalServiceEndpoint(validatorBase(), UTS_BOT_LINK_PATH);
   if (!url) return null;
   try {
     const issuer = stsIssuerOfDeployment(process.env, STS_URL);

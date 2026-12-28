@@ -49,8 +49,11 @@ const paidBillingConfig: BillingConfig = {
   services: new Set(['cloud-agent-next']),
   userIds: new Set([userId]),
   orgIds: new Set([organizationId]),
-  cloudAgentUserIds: new Set([userId]),
-  cloudAgentOrgIds: new Set([organizationId]),
+  cloudAgentOrgIds: new Set(['*']),
+  cloudAgentExemptOrgIds: new Set(),
+  cloudAgentShadowUserIds: new Set(),
+  cloudAgentShadowOrgIds: new Set(),
+  cloudAgentConfigValid: true,
   warnRemainingMicrodollars: 10_000_000,
   enabled: true,
 };
@@ -124,6 +127,66 @@ describe('container usage PostgreSQL application', () => {
       await client.db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
     }
     await client.pool.end();
+  });
+
+  it('stores the workspace of a zero-chat interval and refuses another workspace', async () => {
+    const workspace = {
+      ...context,
+      instanceId: `workspace-${suffix}`,
+      workspaceId: 'worktree-a',
+      metadata: { origin: 'sandbox-v1' },
+    };
+    const id = `cloud-agent-next:${workspace.instanceId}:123`;
+    const workspaceFingerprint = await usageContextFingerprint(workspace);
+    await applyStartWithDb(
+      client.db,
+      {
+        ...workspace,
+        startEpochMs: 123,
+        idempotencyKey: startIdempotencyKey(workspace.service, workspace.instanceId, 123),
+      },
+      id,
+      workspaceFingerprint,
+      1_000
+    );
+    const [stored] = await client.db
+      .select({ metadata: container_usage_interval.metadata })
+      .from(container_usage_interval)
+      .where(eq(container_usage_interval.id, id));
+    expect(stored?.metadata).toEqual({ origin: 'sandbox-v1', billingWorkspaceId: 'worktree-a' });
+
+    const heartbeat = (seq: number, workspaceId: string) =>
+      applyHeartbeatWithDb(
+        client.db,
+        {
+          service: workspace.service,
+          instanceId: workspace.instanceId,
+          startEpochMs: 123,
+          idempotencyKey: heartbeatIdempotencyKey(
+            workspace.service,
+            workspace.instanceId,
+            123,
+            seq
+          ),
+          seq,
+          usageSinceLast: 0,
+          context: { ...workspace, workspaceId },
+        },
+        id,
+        workspaceFingerprint,
+        2_000
+      );
+    await expect(heartbeat(1, 'worktree-b')).rejects.toBeInstanceOf(UsageMutationConflictError);
+    await expect(heartbeat(1, 'worktree-a')).resolves.toMatchObject({ kind: 'applied' });
+
+    // An interval opened before the workspace was stored still accepts its own heartbeats.
+    await client.db
+      .update(container_usage_interval)
+      .set({ metadata: { origin: 'sandbox-v1' } })
+      .where(eq(container_usage_interval.id, id));
+    await expect(heartbeat(2, 'worktree-a')).resolves.toMatchObject({ kind: 'applied' });
+
+    await client.db.delete(container_usage_interval).where(eq(container_usage_interval.id, id));
   });
 
   it('applies start, unique segments, and stop without advisory locks', async () => {
@@ -1580,16 +1643,13 @@ describe('container usage PostgreSQL application', () => {
       .update(kilocode_users)
       .set({ total_microdollars_acquired: 20_000_000, microdollars_used: 0 })
       .where(eq(kilocode_users.id, userId));
-    const config = billingConfigFromEnv(
-      {
-        CONTAINER_BILLING_SERVICES: 'cloud-agent-next,gastown',
-        CONTAINER_BILLING_USER_IDS: userId,
-        CONTAINER_BILLING_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      },
-      '*'
-    );
+    const config = billingConfigFromEnv({
+      CONTAINER_BILLING_SERVICES: 'cloud-agent-next,gastown',
+      CONTAINER_BILLING_USER_IDS: userId,
+      CONTAINER_BILLING_ORG_IDS: '',
+      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '*',
+      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
+    });
     const startEpochMs = Date.now();
     const native = {
       ...context,

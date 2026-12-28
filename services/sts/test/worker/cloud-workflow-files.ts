@@ -1,22 +1,36 @@
 /**
- * Every workflow file in Kilo-Org/cloud's `.github/workflows`. `ci-cloud-policies.test.ts` presents
- * a token of each one to every cloud CI policy, so the list must match the directory: a PR that
- * adds or removes a workflow file updates it.
+ * Every workflow file in Kilo-Org/cloud's `.github/workflows` plus any workflow file a shipped
+ * cloud policy names. `ci-cloud-policies.test.ts` presents a token of each one to every cloud CI
+ * policy, so a PR that adds or removes a workflow file updates it.
  */
 export const CLOUD_WORKFLOW_FILES = [
+  'byoc-image-release.yml',
+  'byoc-proxy-release.yml',
+  'cancel-destroyed-merge-group.yml',
   'check-deployment-changes.yml',
   'check-md-table-padding.yml',
+  'check-vercel-firewall-rules.yml',
   'ci.yml',
   'cloud-agent-runtime-publish.yml',
   'cloud-agent-sentry-sourcemaps.yml',
-  'decide-vercel-apps.yml',
   'codeql.yml',
+  'decide-vercel-apps.yml',
   'deploy-ai-gateway-secure-proxy.yml',
+  'deploy-audit-relay.yml',
+  'deploy-cloud-agent-next.yml',
+  'deploy-github-egress.yml',
+  'deploy-internal-read-proxy.yml',
   'deploy-production.yml',
+  'deploy-sts.yml',
+  'deploy-uts-feed.yml',
+  'deploy-uts.yml',
   'deploy-workers.yml',
   'explorer-ios-release.yml',
   'extension-ci.yml',
   'extension-store-release.yml',
+  'infra-apply.yml',
+  'infra-plan.yml',
+  'infra-self-serve-apply.yml',
   'install-vercel-cli.yml',
   'kilo-app-changelog-history.yml',
   'kilo-app-ci.yml',
@@ -30,6 +44,8 @@ export const CLOUD_WORKFLOW_FILES = [
   'notify-production-deploy-failure.yml',
   'prod-operator-script.yml',
   'promote-vercel-deployment.yml',
+  'publish-ci-pnpm-seed.yml',
+  'reconcile-env-vars.yml',
   'redeploy-web.yml',
   'sbom.yml',
   'setup-smoke.yml',
@@ -37,7 +53,9 @@ export const CLOUD_WORKFLOW_FILES = [
   'stale-prs.yaml',
   'sts-deployment-watch-health.yml',
   'sts-deployment-watch.yml',
+  'sync-env-vars.yml',
   'trufflehog.yml',
   'uts-production-migrations.yml',
+  'validate-env-vars.yml',
   'worker-version-deploy.yml',
 ] as const;

@@ -10,8 +10,11 @@ import {
   SIGN_IN_CODE_EXPIRY_MINUTES,
   type MagicLinkTokenWithPlaintext,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_EXPIRY_MINUTES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
+import { SERVICE_FEE_DESCRIPTION } from '@kilocode/web-shared/lib/service-fees/constants';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
@@ -144,16 +147,151 @@ function readTemplate(name: string, directory: 'emails' | 'marketing-emails'): s
   }
 }
 
+/**
+ * Dark-mode-injected `emails/` templates by name. Production templates never
+ * change at runtime, so the file read and style injection run once per
+ * template per instance; every other environment re-reads, keeping local
+ * template edits visible without a restart.
+ */
+const darkModeTemplateCache = new Map<string, string>();
+
+function readDarkModeTemplate(name: string): string {
+  if (process.env.NODE_ENV !== 'production') {
+    return injectDarkModeStyles(readTemplate(name, 'emails'), name);
+  }
+  const cached = darkModeTemplateCache.get(name);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const rendered = injectDarkModeStyles(readTemplate(name, 'emails'), name);
+  darkModeTemplateCache.set(name, rendered);
+  return rendered;
+}
+
+type SharedTemplateAlias = {
+  template: string;
+  variables: (name: string, vars: TemplateVars) => TemplateVars;
+};
+
+function requiredStringVar(name: string, vars: TemplateVars, key: string): string {
+  if (!(key in vars)) {
+    throw new Error(`Missing template variable '${key}' in email template '${name}'`);
+  }
+  const value = vars[key];
+  return value instanceof RawHtml ? value.html : value;
+}
+
+const OSS_SPONSORSHIP_NEW_OWNER_LEAD = new RawHtml(
+  `You've been added as the <strong class="kc-strong" style="color: #1a1a1a">Owner</strong> of a new Kilo Enterprise Organization. Your sponsorship includes:`
+);
+
+const OSS_SPONSORSHIP_EXISTING_ORG_LEAD = new RawHtml('Your sponsorship includes:');
+
+// Registered template names keep their subjects and Mailgun categories while
+// sharing one parameterized layout per message family.
+const SHARED_TEMPLATE_ALIASES: Record<string, SharedTemplateAlias> = {
+  clawSuspendedTrial: {
+    template: 'clawSuspended',
+    variables: (_name, vars) => ({
+      ...vars,
+      title: 'Trial Has Ended',
+      heading: 'Your Trial Has Ended',
+      intro:
+        'Your free KiloClaw trial has ended and your instance has been stopped. Subscribe to restore your instance.',
+      cta_label: 'Subscribe Now',
+    }),
+  },
+  clawSuspendedSubscription: {
+    template: 'clawSuspended',
+    variables: (_name, vars) => ({
+      ...vars,
+      title: 'Subscription Has Ended',
+      heading: 'Your Subscription Has Ended',
+      intro:
+        'Your KiloClaw subscription has ended and your instance has been stopped. Resubscribe to restore your instance.',
+      cta_label: 'Resubscribe',
+    }),
+  },
+  clawSuspendedPayment: {
+    template: 'clawSuspended',
+    variables: (_name, vars) => ({
+      ...vars,
+      title: 'Payment Overdue',
+      heading: 'Payment Overdue',
+      intro:
+        'Your KiloClaw payment has failed and your instance has been stopped. Update your payment method to restore access.',
+      cta_label: 'Update Payment',
+    }),
+  },
+  ossInviteNewUser: {
+    template: 'ossSponsorship',
+    variables: (name, vars) => ({
+      ...vars,
+      sponsorship_lead: OSS_SPONSORSHIP_NEW_OWNER_LEAD,
+      cta_intro: 'Sign in to access your organization:',
+      cta_label: 'Accept Invite',
+      cta_url: requiredStringVar(name, vars, 'accept_invite_url'),
+    }),
+  },
+  ossInviteExistingUser: {
+    template: 'ossSponsorship',
+    variables: (name, vars) => ({
+      ...vars,
+      sponsorship_lead: OSS_SPONSORSHIP_NEW_OWNER_LEAD,
+      cta_intro: 'Sign in to access your organization:',
+      cta_label: 'View Organization',
+      cta_url: requiredStringVar(name, vars, 'organization_url'),
+    }),
+  },
+  ossExistingOrgProvisioned: {
+    template: 'ossSponsorship',
+    variables: (name, vars) => ({
+      ...vars,
+      sponsorship_lead: OSS_SPONSORSHIP_EXISTING_ORG_LEAD,
+      cta_intro: 'View your upgraded Organization here:',
+      cta_label: 'View Organization',
+      cta_url: requiredStringVar(name, vars, 'organization_url'),
+    }),
+  },
+  securityFindingNew: {
+    template: 'securityFinding',
+    variables: (name, vars) => ({
+      ...vars,
+      heading: 'New Security Finding',
+      intro: `Security Agent found a new ${requiredStringVar(name, vars, 'severity')} severity finding in ${requiredStringVar(name, vars, 'repository_name')}.`,
+    }),
+  },
+  securityFindingSlaWarning: {
+    template: 'securityFinding',
+    variables: (name, vars) => ({
+      ...vars,
+      heading: 'SLA Warning',
+      intro: `A ${requiredStringVar(name, vars, 'severity')} severity Security Finding is approaching its SLA deadline.`,
+    }),
+  },
+  securityFindingSlaBreach: {
+    template: 'securityFinding',
+    variables: (name, vars) => ({
+      ...vars,
+      heading: 'SLA Breached',
+      intro: `A ${requiredStringVar(name, vars, 'severity')} severity Security Finding has reached or passed its SLA deadline.`,
+    }),
+  },
+};
+
 export function renderTemplate(
   name: string,
   vars: TemplateVars,
   directory: 'emails' | 'marketing-emails' = 'emails'
 ): string {
-  let html = readTemplate(name, directory);
-  if (directory === 'emails') {
-    html = injectDarkModeStyles(html, name);
-  }
-  const templateVars: TemplateVars = { ...vars, support_email: SUPPORT_EMAIL };
+  const alias = directory === 'emails' ? SHARED_TEMPLATE_ALIASES[name] : undefined;
+  const templateName = alias?.template ?? name;
+  const resolvedVars = alias ? alias.variables(name, vars) : vars;
+  const html =
+    directory === 'emails'
+      ? readDarkModeTemplate(templateName)
+      : readTemplate(templateName, directory);
+  const templateVars: TemplateVars = { ...resolvedVars, support_email: SUPPORT_EMAIL };
   return html.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, key: string) => {
     if (!(key in templateVars)) {
       throw new Error(`Missing template variable '${key}' in email template '${name}'`);
@@ -308,7 +446,7 @@ export async function sendKiloPassOrgBlockedEmail(
     to,
     templateName: 'kiloPassOrgBlocked',
     templateVars: {
-      organization_name: props.organizationName,
+      organization_name: renderNonAutolinkedText(props.organizationName),
       manage_url: `${NEXTAUTH_URL}/organizations/${props.organizationId}/subscriptions/kilo-pass`,
     },
   });
@@ -356,7 +494,7 @@ export async function sendOrganizationInviteEmail(
     templateName: 'orgInvitation',
     templateVars: {
       organization_name: renderNonAutolinkedText(data.organizationName),
-      inviter_name: data.inviterName,
+      inviter_name: renderNonAutolinkedText(data.inviterName),
       accept_invite_url: data.acceptInviteUrl,
     },
   });
@@ -372,7 +510,7 @@ export async function sendMagicLinkEmail(
     templateVars: {
       magic_link_url: getMagicLinkUrl(magicLink, callbackUrl),
       email: magicLink.email,
-      expires_in: '30 minutes',
+      expires_in: `${MAGIC_LINK_EXPIRY_MINUTES} minutes`,
       expires_at: new Date(magicLink.expires_at).toISOString(),
       app_url: NEXTAUTH_URL,
     },
@@ -529,9 +667,9 @@ export async function sendNewSignInMethodEmail(
       ...securityNoticeVars(email, request),
       ...newSignInMethodChangeVars(change),
       provider_name: providerName,
-      linked_identity: displayName
-        ? `${displayName} (${linkedIdentity.email})`
-        : linkedIdentity.email,
+      linked_identity: renderNonAutolinkedText(
+        displayName ? `${displayName} (${linkedIdentity.email})` : linkedIdentity.email
+      ),
     },
   });
 }
@@ -850,11 +988,11 @@ export async function sendBalanceAlertEmail(props: SendBalanceAlertEmailProps): 
     });
     if (result.sent) {
       logExceptInTest(
-        `[sendBalanceAlertEmail] Sent to ${email} for org ${organizationId} (threshold: $${minimum_balance})`
+        `[sendBalanceAlertEmail] Sent for org ${organizationId} (threshold: $${minimum_balance})`
       );
     } else {
       warnExceptInTest(
-        `[sendBalanceAlertEmail] Failed to send to ${email} for org ${organizationId}: reason=${result.reason}`
+        `[sendBalanceAlertEmail] Failed to send for org ${organizationId}: reason=${result.reason}`
       );
     }
     return result;
@@ -936,19 +1074,19 @@ export async function sendSpendAlertEmail(
       const result = await send({ to: email, templateName: 'spendAlert', templateVars });
       if (result.sent) {
         outcome.delivered.push(email);
-        logExceptInTest(`[sendSpendAlertEmail] Sent to ${email} for scope ${scopeId}`);
+        logExceptInTest(`[sendSpendAlertEmail] Sent for scope ${scopeId}`);
       } else {
         outcome.undeliverable.push(email);
         warnExceptInTest(
-          `[sendSpendAlertEmail] Failed to send to ${email} for scope ${scopeId}: reason=${result.reason}`
+          `[sendSpendAlertEmail] Failed to send for scope ${scopeId}: reason=${result.reason}`
         );
       }
     } catch (error) {
       outcome.retryable.push(email);
+      // The provider's message can quote the recipient, so log only the error's identity.
       warnExceptInTest(
-        `[sendSpendAlertEmail] Transport failure for ${email} on scope ${scopeId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`
+        `[sendSpendAlertEmail] Transport failure on scope ${scopeId}`,
+        sanitizedErrorDiagnostics(error)
       );
     }
   };
@@ -1101,11 +1239,13 @@ export async function sendAccountDeletionSupportNotification(
   userEmail: string,
   userId: string
 ): Promise<void> {
+  // An account email comes from an identity provider; a line break would add a mail header.
+  const email = userEmail.replace(/\p{Cc}/gu, '');
   await sendViaMailgun({
     to: SUPPORT_EMAIL,
-    subject: `Account Deletion Request — ${userEmail}`,
-    html: `<p>User <strong>${userEmail}</strong> (ID: <code>${userId}</code>) has requested account deletion from the mobile app.</p>`,
-    replyTo: userEmail,
+    subject: `Account Deletion Request — ${email}`,
+    html: `<p>User <strong>${escapeHtml(email)}</strong> (ID: <code>${escapeHtml(userId)}</code>) has requested account deletion from the mobile app.</p>`,
+    replyTo: email,
     category: 'accountDeletionSupport',
   });
 }
@@ -1201,7 +1341,7 @@ export function buildCreditsTopUpServiceFeeSection(params: {
   }
 
   return new RawHtml(
-    buildCreditsTopUpInfoRow('Service fee (5%)', `$${formatUsd(params.serviceFeeCents)} USD`) +
+    buildCreditsTopUpInfoRow(SERVICE_FEE_DESCRIPTION, `$${formatUsd(params.serviceFeeCents)} USD`) +
       buildCreditsTopUpInfoRow('Total paid', `$${formatUsd(params.grossPaidCents)} USD`)
   );
 }

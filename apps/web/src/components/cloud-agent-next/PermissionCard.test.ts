@@ -84,7 +84,11 @@ describe('PermissionCard display text', () => {
     domCleanup = undefined;
   });
 
-  function renderCard(metadata: Record<string, unknown>, patterns: string[]): HTMLElement {
+  function renderCard(
+    metadata: Record<string, unknown>,
+    patterns: string[],
+    always: string[] = []
+  ): HTMLElement {
     const dom = installLinkedomDom();
     domCleanup = dom.cleanup;
     root = createRoot(dom.container);
@@ -95,7 +99,7 @@ describe('PermissionCard display text', () => {
           permission: 'bash',
           patterns,
           metadata,
-          always: [],
+          always,
         })
       );
     });
@@ -120,6 +124,37 @@ describe('PermissionCard display text', () => {
     expect(text).toContain('git status');
     expect(text).not.toContain('\\u');
     expect(text).not.toContain('\\x');
+  });
+
+  it('renders the sanitized always-allow scope without claiming the permission is already allowed', () => {
+    const container = renderCard({}, [], ['bash', 'git *\u202e', '/tmp/\u0000/**']);
+    const text = container.textContent ?? '';
+
+    expect(text).toContain('Always Allow scope');
+    expect(text).toContain('bash');
+    expect(text).toContain('git *\\u202e');
+    expect(text).toContain('/tmp/\\x00/**');
+    expect(text).not.toContain('already in the always-allow list');
+    expect(text).not.toContain('\u202e');
+    expect(text).not.toContain('\u0000');
+    expect(
+      [...container.querySelectorAll('button')].some(b => b.textContent === 'Always Allow')
+    ).toBe(true);
+  });
+
+  it.each([
+    ['skillShell', { skillShell: true }],
+    ['sandboxEscalation', { sandboxEscalation: true }],
+  ])('hides Always Allow and its scope for %s requests', (_name, metadata) => {
+    const container = renderCard(metadata, [], ['bash *']);
+    const text = container.textContent ?? '';
+    const buttons = [...container.querySelectorAll('button')].map(b => b.textContent);
+
+    expect(buttons).toContain('Allow Once');
+    expect(buttons).toContain('Deny');
+    expect(buttons).not.toContain('Always Allow');
+    expect(text).not.toContain('Always Allow scope');
+    expect(text).not.toContain('bash *');
   });
 
   it('keeps the permission request answerable when runtime access has expired', async () => {

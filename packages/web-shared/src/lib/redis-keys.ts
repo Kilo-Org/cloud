@@ -21,8 +21,6 @@ export const LEGACY_BLACKLIST_DOMAINS_UPDATED_AT_REDIS_KEY = redisKey(
   'admin:blacklisted-domains:updated-at'
 );
 
-export const posthogQueryRedisKey = (name: string) => redisKey(`posthog-query:${name}`);
-
 export const codingPlanUsageRedisKey = (input: {
   userId: string;
   subscriptionId: string;
@@ -45,11 +43,12 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+export const autoFreeStickyModelRedisKey = (digest: string) =>
+  redisKey(`auto-free:sticky-model:v1:${digest}`);
+
 export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
   redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
-
-export const nonTrialEnterpriseRedisKey = (organizationId: string) =>
-  redisKey(`organization:non-trial-enterprise:${organizationId}`);
 
 /** Anonymized AI-adoption aggregates for an organization over one rounded date range. */
 export const organizationAIAdoptionRedisKey = (input: {
@@ -61,9 +60,15 @@ export const organizationAIAdoptionRedisKey = (input: {
     `organization:ai-adoption:v2:${input.organizationId}:${input.startDate}:${input.endDate}`
   );
 
-/** Whether a user made a successful autocomplete request in November 2026; see `notifications.ts`. */
-export const autocompleteUsedNovember2026RedisKey = (userId: string) =>
-  redisKey(`notification:autocomplete-used-nov-2026:v1:${userId}`);
+/** Single-flight lock coordinating computation of one organization's AI-adoption range. */
+export const organizationAIAdoptionLockRedisKey = (input: {
+  organizationId: string;
+  startDate: string;
+  endDate: string;
+}) =>
+  redisKey(
+    `organization:ai-adoption-lock:v1:${input.organizationId}:${input.startDate}:${input.endDate}`
+  );
 
 export const botIdentityRedisKey = (platform: string, teamId: string, userId: string) =>
   redisKey(`identity:${platform}:${teamId}:${userId}`);
@@ -84,10 +89,35 @@ export const watchPrCiInboxRedisKey = (input: {
   installationId: string;
   appType: 'standard' | 'lite';
   repositoryId: string;
-}) => redisKey(`watch-pr-ci:v1:${input.installationId}:${input.appType}:${input.repositoryId}`);
+  headSha: string;
+}) =>
+  redisKey(
+    `watch-pr-ci:v2:${input.installationId}:${input.appType}:${input.repositoryId}:${input.headSha.toLowerCase()}`
+  );
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
+
+/** Cooldown claim per monitored replication slot and risk state; see replication-health cron. */
+export const replicationHealthSlotAlertRedisKey = (slotName: string, riskState: string) =>
+  redisKey(`db-replication-health:slot-alert:v1:${slotName}:${riskState}`);
+
+export const USAGE_BACKFILL_HEALTH_KEY = redisKey('microdollar-usage-backfill:ingest:v1');
+
+/** Held while one Kilo Pass checkout request reconciles Stripe sessions for a user. */
+export const kiloPassCheckoutLockRedisKey = (userId: string) =>
+  redisKey(`kilo-pass:checkout-lock:v1:${userId}`);
+
+/** Held while organization seat quantities for one Stripe subscription are being updated. */
+export const stripeSeatUpdateLockRedisKey = (subscriptionStripeId: string) =>
+  redisKey(`stripe:seat-update-lock:v1:${subscriptionStripeId}`);
+
+/**
+ * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
+ * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.
+ */
+export const autoRoutingUsageHourRetryRedisKey = (hour: string) =>
+  redisKey(`auto-routing-usage-rollup:retry:v1:${hour}`);
 
 /**
  * One admin's rapid repeated content view of one stored session; see
@@ -99,3 +129,67 @@ export const adminSessionViewAuditRedisKey = (input: {
   sessionId: string;
 }) =>
   redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.sessionId}`);
+
+/**
+ * One admin's repeated Slack bot stats view of the same window; see the stats
+ * route's audit coalescing.
+ */
+export const adminSlackBotStatsViewAuditRedisKey = (input: {
+  adminUserId: string;
+  days: number;
+  limit: number;
+}) =>
+  redisKey(`admin:slack-bot-stats-view-audit:v1:${input.adminUserId}:${input.days}:${input.limit}`);
+
+/** Per-user fixed-window counter for self-serve profile avatar uploads. */
+export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
+  redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
+
+/** Fixed-window counter for one limited tRPC procedure; `digest` is a hex SHA-256 of the subject. */
+export const procedureRateLimitRedisKey = (operation: string, digest: string, bucket: number) =>
+  redisKey(`procedure-rate-limit:v1:${operation}:${digest}:${bucket}`);
+
+/** One fixed-window counter; `digest` is a hex SHA-256 over the subject. See `fixed-window-rate-limit.ts`. */
+export const fixedWindowRateLimitRedisKey = (name: string, digest: string, bucket: number) =>
+  redisKey(`rate-limit:v1:${name}:${digest}:${bucket}`);
+/** Per-user fixed-window counter for GitHub signing-key generation (AWS KMS CreateKey). */
+export const githubUserSigningKeyGenerationRateLimitRedisKey = (userId: string, bucket: number) =>
+  redisKey(`user:github-signing-key-generation:v1:${userId}:${bucket}`);
+
+/** Held while one user's GitHub signing-key generation provisions and stores a KMS key. */
+export const githubUserSigningKeyGenerationLockRedisKey = (userId: string) =>
+  redisKey(`user:github-signing-key-generation-lock:v1:${userId}`);
+
+/**
+ * Serializes a paid benchmark start against risky custom-router edits and deletes on one router;
+ * see `withRouterBenchmarkFence` in `auto-routing-custom-routers.ts`.
+ */
+export const autoRoutingCustomRouterBenchmarkLockRedisKey = (routerId: string) =>
+  redisKey(`auto-routing:custom-router-benchmark-lock:v1:${routerId}`);
+
+/** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
+export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
+  'leaderboard:provider-race:weeks:v1'
+);
+
+/** The single shared 30-day leaderboard window aggregate; see `leaderboard-window-usage.ts`. */
+export const LEADERBOARD_WINDOW_USAGE_REDIS_KEY = redisKey('leaderboard:window-usage:v1');
+
+/** Invalidation epoch guarding writes to the shared leaderboard window cache. */
+export const LEADERBOARD_WINDOW_USAGE_GENERATION_REDIS_KEY = redisKey(
+  'leaderboard:window-usage:generation:v1'
+);
+
+/**
+ * Single-use consumption of a `turnstile_jwt` guid in one scope (`discovery` or `auth`);
+ * an `auth` consumption also marks `discovery` spent. See `verify-turnstile-jwt.ts`.
+ */
+export const turnstileJwtConsumptionRedisKey = (guid: string, scope: 'discovery' | 'auth') =>
+  redisKey(`turnstile:used:v1:${guid}:${scope}`);
+
+/**
+ * Per-caller fixed-window counter for Play Integrity decodes; `digest` is a
+ * hex SHA-256 over the normalized caller address. See `native-admission.ts`.
+ */
+export const playIntegrityCallerDecodeRedisKey = (digest: string, bucket: number) =>
+  redisKey(`play-integrity:caller-decode:v1:${digest}:${bucket}`);

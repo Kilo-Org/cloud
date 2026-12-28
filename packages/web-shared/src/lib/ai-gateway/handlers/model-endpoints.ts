@@ -1,5 +1,4 @@
 import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getOpenRouterAliasTarget } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import {
@@ -11,19 +10,22 @@ import {
 import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { isUnavailableModel } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import type { Endpoint } from '@kilocode/db/schema-types';
-
-const CACHE_CONTROL = 'public, max-age=0, s-maxage=60, stale-while-revalidate=60';
+import {
+  catalogJsonResponse,
+  catalogRevisionKey,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 
 export async function handleModelEndpointsRequest(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ provider: string; model: string }> }
 ) {
   const { provider, model } = await params;
   const modelId = `${provider}/${model}`;
   if (await isUnavailableModel(modelId)) {
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       { error: { message: 'Not Found', code: 404 } },
-      { status: 404, headers: { 'Cache-Control': CACHE_CONTROL } }
+      { cacheScope: 'shared', status: 404 }
     );
   }
 
@@ -34,9 +36,10 @@ export async function handleModelEndpointsRequest(
   const storedModel = models[modelId];
 
   if (!storedModel) {
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       { error: { message: 'Not Found', code: 404 } },
-      { status: 404, headers: { 'Cache-Control': CACHE_CONTROL } }
+      { cacheScope: 'shared', status: 404 }
     );
   }
 
@@ -59,14 +62,24 @@ export async function handleModelEndpointsRequest(
     vercelModel?.endpoints ?? []
   );
 
-  return NextResponse.json(
+  return catalogJsonResponse(
+    request,
     {
       data: {
         ...modelMetadata,
         endpoints: [...openRouterEndpoints, ...vercelOnlyEndpoints],
       },
     },
-    { headers: { 'Cache-Control': CACHE_CONTROL } }
+    {
+      cacheScope: 'shared',
+      cacheRoute: `openrouter/models/${modelId}/endpoints`,
+      revisionKey: catalogRevisionKey(
+        'openrouter/models/endpoints',
+        storedModel,
+        servingModel,
+        vercelModel
+      ),
+    }
   );
 }
 

@@ -5,10 +5,21 @@ import { ErrorCode, type Purchase } from 'expo-iap';
 import { toast } from 'sonner-native';
 import { z } from 'zod';
 
+import {
+  APP_STORE_ACCOUNT_TOKEN_MISMATCH_MESSAGE,
+  APP_STORE_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE,
+  GOOGLE_PLAY_ACCOUNT_TOKEN_MISMATCH_MESSAGE,
+  GOOGLE_PLAY_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE,
+  STORE_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_MESSAGE,
+  STORE_PURCHASE_PENDING_MESSAGE,
+  STORE_PURCHASE_REFUNDED_MESSAGE,
+  STORE_PURCHASE_VERIFICATION_FAILED_MESSAGE,
+} from '@kilocode/app-shared/commerce';
 import { isStoreDeadlineError, withStoreDeadline } from '@/lib/iap/store-call-deadline';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { type CreditStorefront } from './storefront';
 import { type StoreCreditProduct } from './store-products';
-import { STORE_TIMEOUT_KEY, STORE_TIMEOUT_PLAY_KEY } from './store-products-loader';
+import { getStoreUnavailableCopyKeys } from './store-products-loader';
 
 /**
  * The purchase's outcome as the owner publishes it. `messageKey` is a catalog
@@ -52,8 +63,8 @@ export type CreditPurchaseCompletion =
  * store-unavailable card shows, chosen from the storefront this device buys
  * from, so one place decides which store the copy names.
  */
-export function creditStoreTimeoutKey(storefront: 'app_store' | 'play'): string {
-  return storefront === 'play' ? STORE_TIMEOUT_PLAY_KEY : STORE_TIMEOUT_KEY;
+export function creditStoreTimeoutKey(storefront: CreditStorefront): string {
+  return getStoreUnavailableCopyKeys(storefront).timeoutBodyKey;
 }
 
 /**
@@ -97,27 +108,6 @@ const errorMessageSchema = z.object({
   message: z.string(),
 });
 
-// Backend contract strings. The server sends these in English whatever the
-// app's language is, so they are matched, never shown, and never translated.
-// The first four are the account-token assertions shared with the Kilo Pass
-// store flow; the last is the credit-pack completion's already-credited
-// refusal (`apps/web/src/routers/credits-router.ts`).
-const APP_STORE_ACCOUNT_TOKEN_MISMATCH_MESSAGE =
-  'App Store purchase account token does not match the signed-in user.';
-const APP_STORE_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE =
-  "This App Store purchase isn't linked to your Kilo account. Make sure you're signed in to the Apple ID that made the purchase, then try again.";
-const GOOGLE_PLAY_ACCOUNT_TOKEN_MISMATCH_MESSAGE =
-  'Google Play purchase account token does not match the signed-in user.';
-const GOOGLE_PLAY_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE =
-  "This Google Play purchase isn't linked to your Kilo account. Make sure you're signed in to the Google account that made the purchase, then try again.";
-const STORE_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_MESSAGE =
-  'This purchase is already linked to another Kilo account.';
-// The credit-pack completion's retryable pending refusal
-// (`apps/web/src/routers/credits-router.ts`, `STORE_PURCHASE_PENDING_MESSAGE`).
-// Play has accepted the charge but not finished it — or the completion reached
-// Play's API before the store finished the charge — so the same token verifies
-// later. Matched, never shown, and never remembered as a terminal refusal.
-export const STORE_PURCHASE_PENDING_MESSAGE = 'This Google Play purchase is still pending.';
 const PURCHASE_ERROR_TOAST_DEDUPE_MS = 1500;
 
 type StoreCreditPurchaseRequest =
@@ -128,7 +118,7 @@ export type StoreCreditPurchaseActionsDeps = {
   // Which storefront this device buys from — the store the platform actually
   // has (see `storefront.ts`). The owner injects it so this module never
   // imports `react-native`.
-  storefront: 'app_store' | 'play';
+  storefront: CreditStorefront;
   // The account token the app attaches to the store purchase. It comes from the
   // backend catalog response (never from a store-fetched product), so recovery
   // and live purchase agree on the token even when the store fetch failed.
@@ -258,8 +248,8 @@ let unknownAccountCompletionSequence = 0;
  * only the messages naming the receipt itself are remembered.
  */
 const TERMINAL_PURCHASE_MESSAGES = {
-  'We could not verify this store purchase. Please try again.': true,
-  'This store purchase has been refunded, so Kilo cannot credit it.': true,
+  [STORE_PURCHASE_VERIFICATION_FAILED_MESSAGE]: true,
+  [STORE_PURCHASE_REFUNDED_MESSAGE]: true,
 };
 
 /**
@@ -362,7 +352,7 @@ export function isStorePendingPurchaseError(error: unknown): boolean {
  */
 export function getStoreCreditPurchaseErrorMessageKey(
   error: unknown,
-  storefront: 'app_store' | 'play'
+  storefront: CreditStorefront
 ): string | null {
   if (userCancelledPurchaseErrorSchema.safeParse(error).success) {
     return null;
@@ -432,6 +422,20 @@ function toCreditPurchaseCompletion(result: PurchaseCompletionResult): CreditPur
 }
 
 export function createStoreCreditPurchaseActions(deps: StoreCreditPurchaseActionsDeps) {
+  // The balance and credit-block refetch is cosmetic: it must never keep the
+  // completion result or the success announcement waiting on the network. Both
+  // synchronous throws and rejected promises are swallowed so a failed refresh
+  // cannot surface as an unhandled rejection.
+  function invalidateAfterCompletionInBackground() {
+    void (async () => {
+      try {
+        await deps.invalidateAfterCompletion();
+      } catch {
+        // The balance refresh is cosmetic; the screen refetches on focus.
+      }
+    })();
+  }
+
   async function completePurchase(
     purchase: Purchase,
     options: PurchaseCompletionOptions = {}
@@ -511,11 +515,7 @@ export function createStoreCreditPurchaseActions(deps: StoreCreditPurchaseAction
     // more right before it runs.
     const stale = staleAfterPost || !deps.isAccountCurrent();
     if (!stale && (options.invalidateAfterCompletion ?? true)) {
-      try {
-        await deps.invalidateAfterCompletion();
-      } catch {
-        // The balance refresh is cosmetic; the screen refetches on focus.
-      }
+      invalidateAfterCompletionInBackground();
     }
     return { status: 'completed', stale };
   }
@@ -682,7 +682,7 @@ export function createStoreCreditPurchaseActions(deps: StoreCreditPurchaseAction
       .filter(result => result.outcome.completion.status === 'completed' && !result.outcome.stale)
       .map(result => result.purchase);
     if (completedPurchases.length > 0) {
-      await deps.invalidateAfterCompletion();
+      invalidateAfterCompletionInBackground();
     }
     return completedPurchases;
   }

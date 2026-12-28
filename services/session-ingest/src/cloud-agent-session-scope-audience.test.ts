@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearSecretCacheForTest } from '@kilocode/worker-utils';
+import { invalidateKiloUserPepperCache } from './services/kilo-user-pepper';
 import type { Env } from './env';
 import {
   SESSION_INGEST_AUDIENCE,
@@ -60,6 +61,7 @@ vi.mock('./dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() 
 const { app } = await import('./app');
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   HYPERDRIVE: { connectionString: 'postgres://test' },
   STS: testSts({ NEXTAUTH_SECRET: JWT_SECRET, INTERNAL_API_SECRET: INTERNAL_SECRET }),
 } as Env;
@@ -101,6 +103,7 @@ const routes = [
 describe('Cloud Agent session scope audience authentication', () => {
   beforeEach(() => {
     clearSecretCacheForTest();
+    invalidateKiloUserPepperCache();
     userRows.clear();
     userRows.set(USER_ID, { pepper: PEPPER, blockedReason: null });
     getUserById.mockClear();

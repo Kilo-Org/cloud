@@ -1,16 +1,23 @@
 'use client';
 
-import React, { use, useState, useCallback } from 'react';
+import React, { use, useState, useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { format, formatDistanceToNow } from 'date-fns';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
 import type { EnrichedCapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
-import type { AdminWebhookRequestSummary } from '@/lib/webhook-agent/request-projection';
+import {
+  isActiveWebhookProcessStatus,
+  type WebhookProcessStatus,
+} from '@kilocode/worker-utils/webhook-trigger-target';
+import type {
+  AdminWebhookRequestSummary,
+  WebhookRequestSummary,
+} from '@/lib/webhook-agent/request-projection';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { WebhookRequestLogs } from './WebhookRequestLogs';
 
 import { Button } from '@/components/ui/button';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
@@ -49,6 +56,19 @@ import {
   Webhook,
 } from 'lucide-react';
 
+const WebhookRequestLogs = dynamic(
+  () => import('./WebhookRequestLogs').then(mod => mod.WebhookRequestLogs),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="text-muted-foreground flex items-center gap-2 text-sm">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Loading execution logs...
+      </div>
+    ),
+  }
+);
+
 type WebhookRequestsContentProps = {
   params: Promise<{ triggerId: string }>;
   organizationId?: string;
@@ -56,11 +76,35 @@ type WebhookRequestsContentProps = {
   adminUserId?: string;
 };
 
-type RequestStatus = 'captured' | 'inprogress' | 'success' | 'failed';
+const REQUESTS_POLL_INTERVAL_MS = 10_000;
+
+function getRequestsRefetchInterval(query: {
+  state: {
+    data?: readonly { processStatus: WebhookProcessStatus }[];
+    error: unknown;
+  };
+}): number | false {
+  if (query.state.error) return false;
+  const requests = query.state.data;
+  if (!requests || requests.length === 0) return false;
+  const hasActiveRequest = requests.some(request =>
+    isActiveWebhookProcessStatus(request.processStatus)
+  );
+  return hasActiveRequest ? REQUESTS_POLL_INTERVAL_MS : false;
+}
+
+function getRequestsRefetchOnMount(query: {
+  state: {
+    data?: readonly { processStatus: WebhookProcessStatus }[];
+    error: unknown;
+  };
+}): true | 'always' {
+  return getRequestsRefetchInterval(query) === false ? true : 'always';
+}
 
 /** Status badge configuration */
 const STATUS_CONFIG: Record<
-  RequestStatus,
+  WebhookProcessStatus,
   { icon: React.ComponentType<{ className?: string }>; label: string; className: string }
 > = {
   captured: {
@@ -82,7 +126,7 @@ const STATUS_CONFIG: Record<
 };
 
 /** Map status to badge styling */
-function getStatusBadge(status: RequestStatus) {
+function getStatusBadge(status: WebhookProcessStatus) {
   const config = STATUS_CONFIG[status];
   if (!config) {
     return <Badge variant="secondary">{status}</Badge>;
@@ -112,7 +156,7 @@ function formatTimestamp(isoString: string): { absolute: string; relative: strin
 }
 
 function isAdminSummary(
-  request: EnrichedCapturedRequest | AdminWebhookRequestSummary
+  request: EnrichedCapturedRequest | AdminWebhookRequestSummary | WebhookRequestSummary
 ): request is AdminWebhookRequestSummary {
   return 'bodyByteLength' in request;
 }
@@ -121,6 +165,111 @@ function headersForDisplay(request: EnrichedCapturedRequest | AdminWebhookReques
   return isAdminSummary(request)
     ? Object.fromEntries(request.headers.map(header => [header.name, header.valueMask]))
     : request.headers;
+}
+
+export function formatRequestBody(body: string): string {
+  try {
+    const parsed = JSON.parse(body);
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return body || '(empty)';
+  }
+}
+
+export function WebhookRequestDetails({
+  request,
+  defaultOpen = false,
+  loadedDetails = null,
+  detailsError = false,
+  onOpenChange,
+}: {
+  request: EnrichedCapturedRequest | AdminWebhookRequestSummary | WebhookRequestSummary;
+  defaultOpen?: boolean;
+  loadedDetails?: EnrichedCapturedRequest | null;
+  detailsError?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
+  const isScheduled = request.triggerSource === 'scheduled';
+  const adminSummary = isAdminSummary(request) ? request : null;
+  const fullRequest = adminSummary
+    ? null
+    : 'headers' in request && 'body' in request
+      ? (request as EnrichedCapturedRequest)
+      : loadedDetails;
+  const displayRequest = adminSummary ?? fullRequest;
+  const formattedHeaders = useMemo(
+    () =>
+      isOpen && !isScheduled && displayRequest
+        ? JSON.stringify(headersForDisplay(displayRequest), null, 2)
+        : null,
+    [isOpen, isScheduled, displayRequest]
+  );
+  const formattedBody = useMemo(() => {
+    if (!isOpen || isScheduled || adminSummary || !fullRequest) return null;
+    return formatRequestBody(fullRequest.body);
+  }, [isOpen, isScheduled, adminSummary, fullRequest]);
+
+  return (
+    <details
+      open={isOpen}
+      className="shrink-0 overflow-auto rounded-md border p-3 open:max-h-[35%]"
+      onToggle={event => {
+        const open = event.currentTarget.open;
+        setIsOpen(open);
+        onOpenChange?.(open);
+      }}
+    >
+      <summary className="cursor-pointer text-sm font-medium">Request details</summary>
+      <div className="mt-3 space-y-4">
+        {isScheduled ? (
+          /* Scheduled trigger — no meaningful headers/body */
+          <div className="text-muted-foreground text-sm">
+            <p>
+              Scheduled trigger fired at{' '}
+              <span className="font-mono">
+                {format(new Date(request.timestamp), 'MMM d, yyyy h:mm:ss a')}
+              </span>
+            </p>
+            <p className="mt-1 text-xs">
+              The rendered prompt sent to the bot is not currently stored.
+            </p>
+          </div>
+        ) : !displayRequest ? (
+          <p className="text-muted-foreground text-xs">
+            {detailsError ? 'Failed to load request details.' : 'Loading request details...'}
+          </p>
+        ) : (
+          <>
+            {/* Headers */}
+            <div>
+              <p className="mb-2 text-sm font-medium">Headers</p>
+              <pre tabIndex={0} className="bg-muted max-h-48 overflow-auto rounded-md p-3 text-xs">
+                <code>{formattedHeaders}</code>
+              </pre>
+            </div>
+
+            {/* Body */}
+            <div>
+              <p className="mb-2 text-sm font-medium">Body</p>
+              {adminSummary ? (
+                <p className="text-muted-foreground text-xs">
+                  Payload body length: {adminSummary.bodyByteLength} bytes
+                </p>
+              ) : (
+                <pre
+                  tabIndex={0}
+                  className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs"
+                >
+                  <code>{formattedBody}</code>
+                </pre>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </details>
+  );
 }
 
 export function WebhookRequestsContent({
@@ -133,7 +282,13 @@ export function WebhookRequestsContent({
   const trpc = useTRPC();
 
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const [detailsRequestId, setDetailsRequestId] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const closeRequestDialog = useCallback(() => {
+    setSelectedRequestId(null);
+    setDetailsRequestId(null);
+  }, []);
 
   // Build URLs based on context
   const routes = getWebhookRoutes(organizationId);
@@ -149,9 +304,6 @@ export function WebhookRequestsContent({
   const editHref = adminRoutes?.edit ?? routes.edit(triggerId);
 
   // Resolve admin scope — org or user, null when not in admin view.
-  // If admin view is active but neither ID is provided (should be impossible given
-  // caller constraints), adminScope stays null and the non-admin query paths run
-  // instead, which will surface a proper tRPC error in the existing error UI.
   const adminScope = !isAdminView
     ? null
     : organizationId
@@ -190,8 +342,9 @@ export function WebhookRequestsContent({
         })
   );
 
-  // Fetch requests with auto-refresh every 10 seconds. The admin query returns
-  // the server-side projection; the owner query returns raw captured requests.
+  // Fetch requests, refreshing every 10 seconds only while at least one request
+  // is still being processed. Both queries return server-side summary
+  // projections; raw headers and body load on demand when details expand.
   const {
     data: adminRequests,
     isLoading: isLoadingAdminRequests,
@@ -205,8 +358,8 @@ export function WebhookRequestsContent({
         : { scope: 'user', userId: '', triggerId, limit: 50 },
       { enabled: !!adminScope }
     ),
-    refetchOnMount: 'always', // Always fetch fresh data on navigation
-    refetchInterval: 10000, // Auto-refresh every 10 seconds
+    refetchOnMount: getRequestsRefetchOnMount,
+    refetchInterval: getRequestsRefetchInterval,
   });
   const {
     data: ownerRequests,
@@ -215,7 +368,7 @@ export function WebhookRequestsContent({
     error: ownerRequestsError,
     refetch: refetchOwnerRequests,
   } = useQuery({
-    ...trpc.webhookTriggers.listRequests.queryOptions(
+    ...trpc.webhookTriggers.listRequestSummaries.queryOptions(
       {
         triggerId,
         organizationId: organizationId ?? undefined,
@@ -224,8 +377,19 @@ export function WebhookRequestsContent({
       },
       { enabled: !adminScope }
     ),
-    refetchOnMount: 'always', // Always fetch fresh data on navigation
-    refetchInterval: 10000, // Auto-refresh every 10 seconds
+    refetchOnMount: getRequestsRefetchOnMount,
+    refetchInterval: getRequestsRefetchInterval,
+  });
+  const detailsQuery = useQuery({
+    ...trpc.webhookTriggers.getRequestDetails.queryOptions(
+      {
+        triggerId,
+        requestId: detailsRequestId ?? '00000000-0000-4000-8000-000000000001',
+        organizationId: organizationId ?? undefined,
+        includeLegacySessionIds: true,
+      },
+      { enabled: !adminScope && detailsRequestId !== null }
+    ),
   });
 
   const adminQueryActive = !!adminScope;
@@ -530,7 +694,10 @@ export function WebhookRequestsContent({
                     <TableCell>
                       <Dialog
                         open={selectedRequestId === request.id}
-                        onOpenChange={open => setSelectedRequestId(open ? request.id : null)}
+                        onOpenChange={open => {
+                          if (open) setSelectedRequestId(request.id);
+                          else closeRequestDialog();
+                        }}
                       >
                         <DialogTrigger asChild>
                           <Button variant="outline" size="sm" className="min-h-11 gap-2 sm:min-h-8">
@@ -560,7 +727,7 @@ export function WebhookRequestsContent({
                               variant="ghost"
                               size="icon"
                               aria-label="Close execution logs"
-                              onClick={() => setSelectedRequestId(null)}
+                              onClick={closeRequestDialog}
                             >
                               <X className="h-4 w-4" />
                             </Button>
@@ -582,68 +749,24 @@ export function WebhookRequestsContent({
                               Session viewer access is required to view execution logs.
                             </p>
                           )}
-                          <details className="shrink-0 overflow-auto rounded-md border p-3 open:max-h-[35%]">
-                            <summary className="cursor-pointer text-sm font-medium">
-                              Request details
-                            </summary>
-                            <div className="mt-3 space-y-4">
-                              {request.triggerSource === 'scheduled' ? (
-                                /* Scheduled trigger — no meaningful headers/body */
-                                <div className="text-muted-foreground text-sm">
-                                  <p>
-                                    Scheduled trigger fired at{' '}
-                                    <span className="font-mono">
-                                      {format(new Date(request.timestamp), 'MMM d, yyyy h:mm:ss a')}
-                                    </span>
-                                  </p>
-                                  <p className="mt-1 text-xs">
-                                    The rendered prompt sent to the bot is not currently stored.
-                                  </p>
-                                </div>
-                              ) : (
-                                <>
-                                  {/* Headers */}
-                                  <div>
-                                    <p className="mb-2 text-sm font-medium">Headers</p>
-                                    <pre
-                                      tabIndex={0}
-                                      className="bg-muted max-h-48 overflow-auto rounded-md p-3 text-xs"
-                                    >
-                                      <code>
-                                        {JSON.stringify(headersForDisplay(request), null, 2)}
-                                      </code>
-                                    </pre>
-                                  </div>
-
-                                  {/* Body */}
-                                  <div>
-                                    <p className="mb-2 text-sm font-medium">Body</p>
-                                    {isAdminSummary(request) ? (
-                                      <p className="text-muted-foreground text-xs">
-                                        Payload body length: {request.bodyByteLength} bytes
-                                      </p>
-                                    ) : (
-                                      <pre
-                                        tabIndex={0}
-                                        className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs"
-                                      >
-                                        <code>
-                                          {(() => {
-                                            try {
-                                              const parsed = JSON.parse(request.body);
-                                              return JSON.stringify(parsed, null, 2);
-                                            } catch {
-                                              return request.body || '(empty)';
-                                            }
-                                          })()}
-                                        </code>
-                                      </pre>
-                                    )}
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          </details>
+                          <WebhookRequestDetails
+                            request={request}
+                            loadedDetails={
+                              !isAdminView && detailsQuery.data?.id === request.id
+                                ? detailsQuery.data
+                                : null
+                            }
+                            detailsError={
+                              !isAdminView &&
+                              detailsRequestId === request.id &&
+                              detailsQuery.isError
+                            }
+                            onOpenChange={open => {
+                              if (!isAdminView && request.triggerSource !== 'scheduled') {
+                                setDetailsRequestId(open ? request.id : null);
+                              }
+                            }}
+                          />
                         </DialogContent>
                       </Dialog>
                     </TableCell>

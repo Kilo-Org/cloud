@@ -75,7 +75,8 @@ export function worktreeReviewRangeHighlightCSS(
   capture: WorktreeReviewCapture,
   path: string
 ): string {
-  const selectors: string[] = [];
+  const deletions = new Set<number>();
+  const nonDeletions = new Set<number>();
   for (const comment of comments) {
     if (
       comment.anchor.path !== path ||
@@ -84,12 +85,18 @@ export function worktreeReviewRangeHighlightCSS(
       continue;
     }
     for (const line of comment.anchor.quote.lines) {
-      selectors.push(
-        line.kind === 'deletion'
-          ? `[data-line-type="change-deletion"][data-line="${line.lineNumber}"]`
-          : `[data-code][data-unified] [data-line="${line.lineNumber}"]:not([data-line-type="change-deletion"]), [data-code][data-additions] [data-line="${line.lineNumber}"]:not([data-line-type="change-deletion"])`
-      );
+      (line.kind === 'deletion' ? deletions : nonDeletions).add(line.lineNumber);
     }
+  }
+  const selectors: string[] = [];
+  for (const lineNumber of [...deletions].sort((a, b) => a - b)) {
+    selectors.push(`[data-line-type="change-deletion"][data-line="${lineNumber}"]`);
+  }
+  for (const lineNumber of [...nonDeletions].sort((a, b) => a - b)) {
+    selectors.push(
+      `[data-code][data-unified] [data-line="${lineNumber}"]:not([data-line-type="change-deletion"])`,
+      `[data-code][data-additions] [data-line="${lineNumber}"]:not([data-line-type="change-deletion"])`
+    );
   }
   if (selectors.length === 0) return '';
   return `${selectors.join(',')} { background-color: color-mix(in srgb, var(--diffs-modified-base, #69b1ff) 22%, transparent); }`;

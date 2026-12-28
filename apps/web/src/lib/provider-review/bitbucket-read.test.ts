@@ -5,30 +5,43 @@ import { createSignedToken } from '@/lib/signed-token';
 import {
   getMergeRestrictions,
   getPullRequest,
-  getReviewStatus,
   getFileLines,
+  invalidateTaskEvidenceCache,
   listChangedFiles,
   listChecks,
   listDiscussions,
   listInbox,
+  MAX_CACHED_TASK_EVIDENCE_ENTRIES,
+  resetTaskEvidenceCacheForTest,
+  TASK_EVIDENCE_CACHE_TTL_MS,
   INBOX_CURSOR_MAX_CHARS,
 } from './bitbucket-read';
 import { BitbucketReviewError } from './bitbucket-authorization';
 import { FILE_LINES_MAX, FILE_READ_MAX_BYTES } from '@/lib/github-pr-review/dtos';
+import type * as BitbucketTestHarness from './bitbucket-test-harness';
+import {
+  ORG_OWNER,
+  WORKSPACE,
+  captureRejection,
+  jsonResponse,
+  mockGetBitbucketWorkspaceAccessTokenStatus,
+  mockReadCachedRepositories,
+  waitUntil,
+} from './bitbucket-test-harness';
 
-const mockGetBitbucketWorkspaceAccessTokenStatus = jest.fn();
-const mockReadCachedRepositories = jest.fn();
-
-jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
-  getBitbucketWorkspaceAccessTokenStatus: (...args: unknown[]) =>
-    mockGetBitbucketWorkspaceAccessTokenStatus(...args),
-  readCachedBitbucketWorkspaceAccessTokenRepositories: (input: unknown) =>
-    mockReadCachedRepositories(input),
-}));
+jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => {
+  const { createWorkspaceAccessTokenRepositoryCacheMock } = jest.requireActual(
+    './bitbucket-test-harness'
+  ) as typeof BitbucketTestHarness;
+  return createWorkspaceAccessTokenRepositoryCacheMock();
+});
 
 jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({
   ...jest.requireActual('@/lib/integrations/platforms/bitbucket/code-review-grant'),
-  liveBitbucketCodeReviewGrant: jest.fn(async () => ({ grantId: 'grant-fixture' })),
+  resolveBitbucketCodeReviewGrant: jest.fn(async () => ({
+    kind: 'bound',
+    grantId: 'grant-fixture',
+  })),
 }));
 
 jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
@@ -61,6 +74,8 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
                 displayName: 'Fixture',
                 workflowGrantId: '12345678-1234-4234-9234-123456789abc',
               },
+              createdByUserId: 'user_1',
+              member: true,
             },
           ],
         }),
@@ -78,14 +93,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: () => {},
   warnExceptInTest: () => {},
 }));
-
-const ORG_OWNER = {
-  type: 'organization' as const,
-  organizationId: 'org_1',
-  userId: 'user_1',
-};
-
-const WORKSPACE = { uuid: '12345678-1234-1234-1234-123456789012', slug: 'acme' };
 
 /** Recorded Bitbucket REST payload shapes (structure, not live data). */
 const prDetail = {
@@ -244,25 +251,9 @@ const branchRestrictionsFixture = {
 
 let fetchMock: jest.Mock;
 
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
-/** Await a rejection and return it typed, without a success-branch union. */
-async function captureRejection(promise: Promise<unknown>): Promise<BitbucketReviewError> {
-  try {
-    await promise;
-  } catch (reason) {
-    return reason as BitbucketReviewError;
-  }
-  throw new Error('Expected the call to reject.');
-}
-
 beforeEach(() => {
   jest.clearAllMocks();
+  resetTaskEvidenceCacheForTest();
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
     status: 'connected',
     integrationId: 'intg_1',
@@ -364,6 +355,67 @@ describe('getPullRequest', () => {
     expect(summary.state).toBe('merged');
   });
 
+  it('starts the diffstat scan concurrently with the PR detail fetch', async () => {
+    let detailStarted = false;
+    let diffstatStarted = false;
+    let releaseDetail!: () => void;
+    let releaseDiffstat!: () => void;
+    const detailGate = new Promise<void>(resolve => {
+      releaseDetail = resolve;
+    });
+    const diffstatGate = new Promise<void>(resolve => {
+      releaseDiffstat = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        diffstatStarted = true;
+        await diffstatGate;
+        return jsonResponse({ ...diffstatPage1, next: null });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        detailStarted = true;
+        await detailGate;
+        return jsonResponse(prDetail);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const pending = getPullRequest(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => detailStarted && diffstatStarted);
+    releaseDetail();
+    releaseDiffstat();
+    const summary = await pending;
+
+    expect(summary.changedFiles).toBe(2);
+    expect(summary.additions).toBe(5);
+  });
+
+  it('checks the PR detail error before the concurrent diffstat error', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        return new Response(null, { status: 403 });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        return new Response(null, { status: 404 });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(getPullRequest(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('not_found');
+  });
+
   it('follows a same-origin 302 the diffstat endpoint answers with', async () => {
     const redirectTarget =
       'https://api.bitbucket.org/2.0/repositories/acme/repo/diffstat/acme/repo:abc%0Ddef?pagelen=50&from_pullrequest_id=12&topic=true';
@@ -415,6 +467,33 @@ describe('getPullRequest', () => {
 
     expect(error.kind).toBe('retryable');
     expect(error.message).toBe('Bitbucket returned an unexpected error.');
+  });
+
+  it('refuses a same-origin 302 that changes the endpoint of a direct API request', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        return jsonResponse({ ...diffstatPage1, next: null });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments',
+          },
+        });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(getPullRequest(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('retryable');
   });
 });
 
@@ -494,6 +573,100 @@ describe('listChangedFiles — pagination', () => {
 
     expect(result.files).toHaveLength(1);
     expect(result.nextCursor).toBeNull();
+  });
+
+  it('ignores forged, tampered, expired, wrong-kind, and foreign-caller page cursors', async () => {
+    const page1 = await listChangedFiles(ORG_OWNER, 'acme', 'repo', 12);
+    const signed = page1.nextCursor ?? '';
+    const [encodedPayload, signature] = signed.split('.');
+    const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    const tampered = `${encodedPayload}.${signature.endsWith('A') ? 'B' : 'A'}`;
+    const wrongKind = await createSignedToken({ ...payload, kind: 'bitbucket-inbox-cursor' });
+    const foreignScope = await createSignedToken({ ...payload, scope: 'foreign-scope' });
+    const expiredEncoded = Buffer.from(
+      JSON.stringify({
+        ...payload,
+        iat: Math.floor(Date.now() / 1000) - 2 * 60 * 60,
+        nonce: 'expired-nonce',
+      })
+    ).toString('base64url');
+    const expiredSignature = crypto
+      .createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+      .update(expiredEncoded)
+      .digest('base64url');
+    const expired = `${expiredEncoded}.${expiredSignature}`;
+
+    const expectRestartsAtPageOne = async (cursor: string, owner: typeof ORG_OWNER = ORG_OWNER) => {
+      fetchMock.mockClear();
+      await listChangedFiles(owner, 'acme', 'repo', 12, cursor);
+      const diffstatCalls = fetchMock.mock.calls
+        .map(call => new URL(String(call[0])))
+        .filter(url => url.pathname.endsWith('/pullrequests/12/diffstat'));
+      expect(diffstatCalls).toHaveLength(1);
+      expect(diffstatCalls[0].searchParams.get('page')).toBeNull();
+    };
+
+    await expectRestartsAtPageOne(encodedPayload);
+    await expectRestartsAtPageOne(tampered);
+    await expectRestartsAtPageOne(expired);
+    await expectRestartsAtPageOne(wrongKind);
+    await expectRestartsAtPageOne(foreignScope);
+    await expectRestartsAtPageOne(signed, {
+      type: 'organization',
+      organizationId: ORG_OWNER.organizationId,
+      userId: 'user_2',
+    });
+  });
+
+  it.each([
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/other/pullrequests/12/diffstat?page=2',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/%2e%2e/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/%252e%252e/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/spec%2fextra',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/spec%00',
+  ])('ends pagination on an out-of-scope provider next link %s', async next => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      if (new URL(full).pathname.endsWith('/pullrequests/12/diffstat')) {
+        return jsonResponse({ pagelen: 1, values: [], next });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const result = await listChangedFiles(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(result.nextCursor).toBeNull();
+  });
+
+  it.each([
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/other/diffstat/spec',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/diffstat/%2e%2e/secret',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/diffstat/spec#fragment',
+    'https://user:pass' + '@api.bitbucket.org/2.0/repositories/acme/repo/diffstat/spec',
+    'https://api.bitbucket.org:8443/2.0/repositories/acme/repo/diffstat/spec',
+  ])('refuses a same-origin diffstat redirect to an out-of-scope target %s', async location => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      if (new URL(full).pathname.endsWith('/pullrequests/12/diffstat')) {
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listChangedFiles(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('retryable');
   });
 });
 
@@ -1033,6 +1206,323 @@ describe('listDiscussions', () => {
     // thread actions.
     expect(new Set(pageIds).size).toBe(pageIds.length);
     expect(secondPage.threads.map(thread => thread.threadId)).toEqual(['900:901']);
+  });
+
+  it('overlaps the comments page fetch with the task-evidence walk', async () => {
+    let commentsStarted = false;
+    let tasksStarted = false;
+    let releaseComments!: () => void;
+    let releaseTasks!: () => void;
+    const commentsGate = new Promise<void>(resolve => {
+      releaseComments = resolve;
+    });
+    const tasksGate = new Promise<void>(resolve => {
+      releaseTasks = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        commentsStarted = true;
+        await commentsGate;
+        return jsonResponse(commentFixture);
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        tasksStarted = true;
+        await tasksGate;
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const pending = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => commentsStarted && tasksStarted);
+    releaseComments();
+    releaseTasks();
+    const result = await pending;
+
+    expect(result.threads).toHaveLength(2);
+    expect(result.threads[0]).toMatchObject({ threadId: '101', resolved: false, taskCount: 1 });
+  });
+
+  it('checks the comments page error before the concurrent task-evidence error', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        return new Response(null, { status: 404 });
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        return new Response(null, { status: 500 });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listDiscussions(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('not_found');
+  });
+
+  it('reuses cached task evidence across paginated discussion requests', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12/comments')) {
+        if (parsed.searchParams.get('page') === '2') {
+          return jsonResponse({
+            pagelen: 50,
+            values: [
+              {
+                id: 201,
+                content: { raw: 'Second page root' },
+                created_on: '2026-09-02T14:00:00.000000+00:00',
+                user: { uuid: '{reviewer-uuid}', nickname: 'bob', display_name: 'Bob' },
+                deleted: false,
+              },
+            ],
+            next: null,
+          });
+        }
+        return jsonResponse({
+          ...commentFixture,
+          next: 'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments?pagelen=50&page=2',
+        });
+      }
+      if (parsed.pathname.endsWith('/pullrequests/12/tasks')) return jsonResponse(taskFixture);
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const firstPage = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const secondPage = await listDiscussions(
+      ORG_OWNER,
+      'acme',
+      'repo',
+      12,
+      firstPage.nextCursor ?? undefined
+    );
+
+    expect(firstPage.threads[0]).toMatchObject({
+      threadId: '101',
+      resolved: false,
+      taskCount: 1,
+    });
+    expect(secondPage.threads[0]).toMatchObject({
+      threadId: '201',
+      resolved: false,
+      taskCount: 0,
+    });
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('expires cached task evidence after the TTL', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(1);
+
+    now += TASK_EVIDENCE_CACHE_TTL_MS + 1;
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(2);
+  });
+
+  it('evicts the oldest cached entry at the size bound', async () => {
+    for (let prId = 1; prId <= MAX_CACHED_TASK_EVIDENCE_ENTRIES + 1; prId++) {
+      await listDiscussions(ORG_OWNER, 'acme', 'repo', prId);
+    }
+    const firstPrTaskCalls = () =>
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/1/tasks')
+      );
+    expect(firstPrTaskCalls()).toHaveLength(1);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 1);
+    expect(firstPrTaskCalls()).toHaveLength(2);
+  });
+
+  it('coalesces concurrent task-evidence walks for the same PR', async () => {
+    let commentsStarted = 0;
+    let tasksStarted = 0;
+    let releaseTasks!: () => void;
+    const tasksGate = new Promise<void>(resolve => {
+      releaseTasks = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        commentsStarted += 1;
+        return jsonResponse(commentFixture);
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        tasksStarted += 1;
+        await tasksGate;
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const first = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const second = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => commentsStarted === 2 && tasksStarted === 1);
+    releaseTasks();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(tasksStarted).toBe(1);
+    expect(firstResult.threads[0]).toMatchObject({ taskCount: 1 });
+    expect(secondResult.threads[0]).toMatchObject({ taskCount: 1 });
+  });
+
+  it('does not cache pre-invalidation evidence from an in-flight walk', async () => {
+    let taskCalls = 0;
+    let releaseFirstTask!: () => void;
+    const firstTaskGate = new Promise<void>(resolve => {
+      releaseFirstTask = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) return jsonResponse(commentFixture);
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        taskCalls += 1;
+        if (taskCalls === 1) {
+          await firstTaskGate;
+          return jsonResponse({
+            pagelen: 100,
+            values: [
+              { id: 7, resolved_on: '2026-09-04T00:00:00.000000+00:00', comment: { id: 101 } },
+            ],
+            next: null,
+          });
+        }
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const first = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => taskCalls === 1);
+    invalidateTaskEvidenceCache(
+      {
+        accessToken: 'at-mock-token',
+        workspace: WORKSPACE,
+        owner: ORG_OWNER,
+        repository: {
+          uuid: '87654321-4321-4321-4321-210987654321',
+          slug: 'repo',
+          fullName: 'acme/repo',
+        },
+      },
+      12
+    );
+    releaseFirstTask();
+    await first;
+
+    const afterInvalidation = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(taskCalls).toBe(2);
+    expect(afterInvalidation.threads[0]).toMatchObject({
+      threadId: '101',
+      resolved: false,
+      taskCount: 1,
+    });
+  });
+
+  it('does not cache transient task-evidence failures', async () => {
+    let taskCalls = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) return jsonResponse(commentFixture);
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        taskCalls += 1;
+        if (taskCalls === 1) return new Response(null, { status: 500 });
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listDiscussions(ORG_OWNER, 'acme', 'repo', 12));
+    expect(error.kind).toBe('retryable');
+
+    const result = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(taskCalls).toBe(2);
+    expect(result.threads[0]).toMatchObject({ threadId: '101', taskCount: 1 });
+  });
+
+  it('scopes cached task evidence by owner, repository identity, and PR id', async () => {
+    const otherOwner = {
+      type: 'organization' as const,
+      organizationId: 'org_2',
+      userId: 'user_2',
+    };
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(otherOwner, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(2);
+
+    mockReadCachedRepositories.mockResolvedValue({
+      status: 'available',
+      repositories: [
+        {
+          id: '99999999-9999-4999-8999-999999999999',
+          workspaceUuid: WORKSPACE.uuid,
+          name: 'repo',
+          fullName: 'acme/repo',
+          private: true,
+          defaultBranch: 'main',
+        },
+      ],
+      syncedAt: '2026-09-06T00:00:00.000Z',
+    });
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(3);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 13);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/13/tasks')
+      )
+    ).toHaveLength(1);
   });
 });
 
@@ -2332,57 +2822,130 @@ describe('getMergeRestrictions', () => {
     expect(state.approvalsRequired).toBe(0);
     expect(state.pipelineMustSucceed).toBe(false);
   });
-});
 
-describe('getReviewStatus', () => {
-  it('returns participants with approval state and REVIEWER role', async () => {
-    const status = await getReviewStatus(ORG_OWNER, 'acme', 'repo', 12);
-
-    expect(status.participants).toEqual([
-      {
-        login: 'bob',
-        avatarUrl: null,
-        approved: true,
-        reviewer: true,
-      },
-      {
-        login: 'alice',
-        avatarUrl: null,
-        approved: false,
-        reviewer: false,
-      },
-    ]);
-  });
-
-  it('carries the avatar link when the provider supplies one', async () => {
+  it('fetches the PR detail and branch restrictions concurrently', async () => {
+    let detailStarted = false;
+    let restrictionsStarted = false;
+    let releaseDetail!: () => void;
+    let releaseRestrictions!: () => void;
+    const detailGate = new Promise<void>(resolve => {
+      releaseDetail = resolve;
+    });
+    const restrictionsGate = new Promise<void>(resolve => {
+      releaseRestrictions = resolve;
+    });
     fetchMock.mockImplementation(async (url: string | URL) => {
       const full = url.toString();
       if (full.includes('token-service.example.com')) {
         return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
       }
-      if (new URL(full).pathname.endsWith('/pullrequests/12')) {
-        return jsonResponse({
-          ...prDetail,
-          participants: [
-            {
-              user: {
-                uuid: '{reviewer-uuid}',
-                nickname: 'bob',
-                display_name: 'Bob',
-                links: { avatar: { href: 'https://bitbucket.org/account/bob/avatar/32' } },
-              },
-              role: 'REVIEWER',
-              approved: true,
-              state: 'approved',
-            },
-          ],
-        });
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        detailStarted = true;
+        await detailGate;
+        return jsonResponse({ ...prDetail, task_count: 0 });
       }
-      return jsonResponse({ pagelen: 50, values: [], next: null });
+      if (pathname.endsWith('/branch-restrictions')) {
+        restrictionsStarted = true;
+        await restrictionsGate;
+        return jsonResponse({ pagelen: 10, values: [], next: null });
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
     });
 
-    const status = await getReviewStatus(ORG_OWNER, 'acme', 'repo', 12);
+    const pending = getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => detailStarted && restrictionsStarted);
+    releaseDetail();
+    releaseRestrictions();
+    const state = await pending;
 
-    expect(status.participants[0].avatarUrl).toBe('https://bitbucket.org/account/bob/avatar/32');
+    expect(state.canMerge).toBe(true);
+  });
+
+  it('overlaps the file-conflicts and conditional build-status checks', async () => {
+    let conflictsStarted = false;
+    let statusesStarted = false;
+    let releaseConflicts!: () => void;
+    let releaseStatuses!: () => void;
+    const conflictsGate = new Promise<void>(resolve => {
+      releaseConflicts = resolve;
+    });
+    const statusesGate = new Promise<void>(resolve => {
+      releaseStatuses = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...prDetail, task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        return jsonResponse(branchRestrictionsFixture);
+      }
+      if (pathname.includes('/file-conflicts/')) {
+        conflictsStarted = true;
+        await conflictsGate;
+        return jsonResponse({ pagelen: 100, values: [], next: null });
+      }
+      if (pathname.endsWith('/statuses')) {
+        statusesStarted = true;
+        await statusesGate;
+        return jsonResponse(buildStatusesFixture);
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const pending = getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => conflictsStarted && statusesStarted);
+    releaseConflicts();
+    releaseStatuses();
+    const state = await pending;
+
+    expect(state.pipelineMustSucceed).toBe(true);
+    expect(state.blockedReasons.map(reason => reason.code)).toContain('pending_pipeline');
+  });
+
+  it('short-circuits file-conflicts when merge_state already reports a conflict', async () => {
+    let conflictRequests = 0;
+    let statusRequests = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...prDetail, merge_state: 'UNCLEAN', task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        return jsonResponse({
+          pagelen: 10,
+          values: [{ kind: 'require_passing_builds_to_merge', value: null }],
+          next: null,
+        });
+      }
+      if (pathname.includes('/file-conflicts/')) {
+        conflictRequests += 1;
+        return jsonResponse({ pagelen: 100, values: [], next: null });
+      }
+      if (pathname.endsWith('/statuses')) {
+        statusRequests += 1;
+        return jsonResponse({
+          pagelen: 10,
+          values: [{ state: 'SUCCESSFUL', key: 'pipeline.build', name: 'Build', url: null }],
+          next: null,
+        });
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const state = await getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(state.conflicts).toBe(true);
+    expect(conflictRequests).toBe(0);
+    expect(statusRequests).toBe(1);
   });
 });

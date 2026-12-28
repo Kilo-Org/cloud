@@ -12,6 +12,7 @@ import {
   DEFAULT_CODE_REVIEW_MODEL,
   MAX_INLINE_COMMENT_BODY_CHARS,
 } from '@/lib/code-reviews/core/constants';
+import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import DEFAULT_PROMPT_TEMPLATE_BITBUCKET from '@/lib/code-reviews/prompts/default-prompt-template-bitbucket.json';
 import DEFAULT_PROMPT_TEMPLATE_GITHUB from '@/lib/code-reviews/prompts/default-prompt-template.json';
@@ -90,9 +91,35 @@ export const PromptTemplateSchema = z
 
 type PromptTemplate = z.infer<typeof PromptTemplateSchema>;
 
-const githubPromptTemplate = PromptTemplateSchema.parse(DEFAULT_PROMPT_TEMPLATE_GITHUB);
-const gitlabPromptTemplate = PromptTemplateSchema.parse(DEFAULT_PROMPT_TEMPLATE_GITLAB);
-const bitbucketPromptTemplate = PromptTemplateSchema.parse(DEFAULT_PROMPT_TEMPLATE_BITBUCKET);
+/**
+ * Replaces the marker placeholder in checked-in prompt templates with the
+ * canonical review-summary marker at load time. Works recursively so nested
+ * style overrides resolve the same placeholder as top-level fields.
+ */
+function resolveTemplateMarkers<T>(value: T): T {
+  if (typeof value === 'string') {
+    return value.replaceAll('{REVIEW_SUMMARY_MARKER}', REVIEW_SUMMARY_MARKER) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map(resolveTemplateMarkers) as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, resolveTemplateMarkers(entry)])
+    ) as T;
+  }
+  return value;
+}
+
+const githubPromptTemplate = PromptTemplateSchema.parse(
+  resolveTemplateMarkers(DEFAULT_PROMPT_TEMPLATE_GITHUB)
+);
+const gitlabPromptTemplate = PromptTemplateSchema.parse(
+  resolveTemplateMarkers(DEFAULT_PROMPT_TEMPLATE_GITLAB)
+);
+const bitbucketPromptTemplate = PromptTemplateSchema.parse(
+  resolveTemplateMarkers(DEFAULT_PROMPT_TEMPLATE_BITBUCKET)
+);
 
 function getPromptTemplate(platform: CodeReviewPlatform): PromptTemplate {
   switch (platform) {
@@ -181,6 +208,11 @@ export type GenerateReviewPromptOptions = {
    * from the response alone.
    */
   threadResolutionCandidates?: CodeReviewThreadResolutionCandidate[] | null;
+  /**
+   * Server-derived per-run nonce embedded in the resolution marker header. The
+   * section is omitted unless both candidates and a non-empty nonce are present.
+   */
+  threadResolutionNonce?: string | null;
 };
 
 /**
@@ -209,6 +241,7 @@ export async function generateReviewPrompt(
     outputMode = 'provider',
     omitSubAgentGuidance = false,
     threadResolutionCandidates = null,
+    threadResolutionNonce = null,
   } = options;
   if (platform === PLATFORM.BITBUCKET && (!prNumber || !expectedHeadSha)) {
     throw new Error('Bitbucket review prompt requires pull request number and expected head SHA');
@@ -397,7 +430,12 @@ export async function generateReviewPrompt(
   // 10b. Fixed-thread resolution candidates. This is a bounded, separate list:
   // the summary must not carry resolution prose, and the marker is parsed from
   // the final assistant response by the authenticated completion callback.
-  if (threadResolutionCandidates && threadResolutionCandidates.length > 0) {
+  if (
+    threadResolutionCandidates &&
+    threadResolutionCandidates.length > 0 &&
+    typeof threadResolutionNonce === 'string' &&
+    threadResolutionNonce.length > 0
+  ) {
     prompt += '# RESOLVING FIXED REVIEW THREADS\n\n';
     prompt +=
       'You may resolve a prior Kilo review thread only when this review confirms the reported ' +
@@ -423,12 +461,15 @@ export async function generateReviewPrompt(
     prompt += `<<<END RESOLUTION CANDIDATES>>>\n\n`;
 
     prompt +=
-      'When at least one candidate is fixed, include exactly one marker in the final response:\n\n';
-    prompt += `${THREAD_RESOLUTION_MARKER_PREFIX}\n`;
+      'When at least one candidate is fixed, include at most one marker in the final response, ' +
+      'on its own line outside any Markdown code fence:\n\n';
+    prompt += `${THREAD_RESOLUTION_MARKER_PREFIX} nonce=${threadResolutionNonce}\n`;
     prompt +=
       '{"resolved":[{"commentId":123,"rootCause":"what made the original code fail","change":"the concrete change that prevents it now"}]}\n';
     prompt += '-->\n\n';
     prompt += '- Use only comment ids from the table, at most one entry per id.\n';
+    prompt +=
+      '- Keep the `nonce=` header value exactly as given; do not alter, omit, or invent it.\n';
     prompt += `- Include at most ${THREAD_RESOLUTION_MAX_CANDIDATES} entries. Omit the marker or use an empty array when nothing qualifies.\n`;
     prompt +=
       `- \`rootCause\` and \`change\` are required, must be concrete, and must stay under ` +

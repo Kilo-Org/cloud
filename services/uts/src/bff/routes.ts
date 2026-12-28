@@ -3,68 +3,103 @@ import {
   BFF_ORG_RESOURCE_SCOPES,
   BrowserInheritedMembershipSchema,
   type BrowserInheritedMembership,
+  BrowserReadProxyMintTargetSchema,
+  BrowserRecoveryClearTargetSchema,
+  BrowserSecretCrudWriteTargetSchema,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
-  SessionHandleSchema,
   type TicketResponse,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
+  STS_SECRET_CRUD_SCOPE,
+  UTS_BROWSER_CONFIRMATION_CODE_PARAM,
+  UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
+  UTS_BROWSER_RECOVERY_CLEAR_PARAM,
+  UTS_BROWSER_REVOKE_KID_PARAM,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
+  UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
+  UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM,
+  UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM,
+  UTS_BROWSER_SESSION_METHOD_ADD_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_DEVICE_LIST_PATH,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
+  UTS_LINK_HANDOFF_PARAM,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
+  UtsOAuthProviderSchema,
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
+  UtsSignerKidSchema,
   parsePreviewTicketResource,
   resourceOriginOf,
   ticketMappingOfScope,
+  utsAppReturnPath,
+  utsProviderStartPath,
 } from '@kilocode/uts-contracts';
-import { Buffer } from 'node:buffer';
+
 import { z } from 'zod';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { type Params, readForm } from '../oauth/params';
-import { signMinted } from '../oauth/token-endpoint';
+import { signMinted, type SignedMint } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
-import { clientScopeRefusal } from '../scopes/policy';
-import { randomCredential, sha256 } from '../token/credentials';
-import { type JtiUse, authenticateWebClient } from './client-auth';
-import { type WebClientDeps, WEB_MINT_CLIENT } from './deps';
-import { handleRetryAfter } from './limits';
 import {
+  type MintClient,
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  orgScopeRefusal,
+} from '../scopes/policy';
+import { sealLinkHandoff } from '../signin/link-handoff';
+import { randomCredential, sha256 } from '../token/credentials';
+import { type JtiUse, authenticateBrowserSessionCall } from './client-auth';
+import { type WebClientDeps, WEB_MINT_CLIENT } from './deps';
+
+import {
+  accountHeld,
   invalidClient,
   invalidSession,
   orgDenied,
   sessionFields,
-  slowDown,
   stepUpRequired,
-  webClientUnavailable,
 } from './responses';
-import type { HandleInput } from './store';
+import type { HandleInput, MintInput, PreparedMint } from './store';
 
 /**
- * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `end` and `end-all`
- * under `/account/browser-sessions/`, and `/account/devices/revoke`. Each is a form POST with the
- * `kilo-web` client assertion for its exact URL and the session handle, and runs one SQL statement,
- * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
- * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
- * that vouches for its list took the entries, else 503 with `Retry-After`; a repeat returns the
- * entries still in the feed, so the retry publishes them. An org-bound `token` needs a live
- * direct membership or an effective membership vouched for by the authenticated BFF.
+ * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `tickets`,
+ * `method-add`, `end` and `end-all` under `/account/browser-sessions/`, plus
+ * `/account/devices/{list,revoke}`. Each is a form POST with the `kilo-web` client assertion for
+ * the issuer and the session handle, and runs inside a bounded identity-store transaction. The
+ * session snapshot statement records the assertion's `jti` for snapshot-based calls; revoking
+ * calls record it with a separate insert. A handle is counted
+ * against its per-isolate allowance before the store transaction (src/bff/limits.ts). The revoking
+ * calls answer 200 only once a feed object that vouches for its list took the entries, else 503
+ * with `Retry-After`; a repeat returns the entries still in the feed, so the retry publishes them.
+ * An org-bound `token` needs a live membership whose effective role permits the scope and, where
+ * the organization requires SSO, a stored session SSO proof matching the organization's live
+ * authority.
  */
 
 const BROWSER_SESSION_PATHS = [
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_BROWSER_SESSION_TICKET_PATH,
+  UTS_BROWSER_SESSION_METHOD_ADD_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_DEVICE_LIST_PATH,
 ] as const;
 type BrowserSessionPath = (typeof BROWSER_SESSION_PATHS)[number];
 
@@ -79,10 +114,11 @@ type Caller = { handleHash: Uint8Array; assertion: JtiUse };
 async function afterPublish(
   deps: WebClientDeps,
   entries: readonly FeedEntry[],
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  headers?: Record<string, string>
 ): Promise<Response> {
   const published = await deps.publish(entries);
-  return published === 'published' ? jsonResponse(body, 200) : temporarilyUnavailable();
+  return published === 'published' ? jsonResponse(body, 200, headers) : temporarilyUnavailable();
 }
 
 const SidSchema = z.uuid();
@@ -94,7 +130,7 @@ function orgOf(params: Params): { ok: true; orgId: string | null } | { ok: false
   if (param.status === 'absent') return { ok: true, orgId: null };
   if (param.status === 'repeated') return { ok: false };
   const parsed = OrgSchema.safeParse(param.value);
-  return parsed.success ? { ok: true, orgId: parsed.data } : { ok: false };
+  return parsed.success ? { ok: true, orgId: parsed.data.toLowerCase() } : { ok: false };
 }
 
 const InheritedMembershipSchema = z
@@ -112,15 +148,145 @@ const inheritedMembershipScopes = new Set<string>([
   ...BFF_ORG_RESOURCE_SCOPES,
   ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
 ]);
+const RecoveryClearTargetSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid recovery clear target' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserRecoveryClearTargetSchema);
+const SecretCrudWriteTargetSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid secret crud write target' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserSecretCrudWriteTargetSchema);
+const ReadProxyMintTargetSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid read proxy mint target' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserReadProxyMintTargetSchema);
 
-/** The answer to a statement that refused the call. */
+/**
+ * The answer to a statement that refused the call. A prepared hold that masks an active account
+ * answers its own 503 so a caller can tell a deliberate hold from a generic upstream outage and
+ * never serve a stale cached `active` over it; a retry after the hold aborts succeeds.
+ */
 function refusal(
-  outcome: 'assertion_replay' | 'invalid_session' | 'org_denied' | 'step_up_required'
+  outcome:
+    | 'assertion_replay'
+    | 'invalid_session'
+    | 'org_denied'
+    | 'step_up_required'
+    | 'staff_required'
+    | 'temporarily_unavailable'
 ): Response {
   if (outcome === 'assertion_replay') return invalidClient();
   if (outcome === 'invalid_session') return invalidSession();
-  if (outcome === 'org_denied') return orgDenied();
+  if (outcome === 'org_denied' || outcome === 'staff_required') return orgDenied();
+  if (outcome === 'temporarily_unavailable') {
+    return accountHeld();
+  }
   return stepUpRequired();
+}
+
+/**
+ * A confirmation-backed mint whose atomic redemption found the single-use confirmation already
+ * taken by a concurrent request (or expired while signing): the signed token is discarded.
+ */
+function confirmationUnavailable(): Response {
+  return oauthError(
+    'insufficient_user_authentication',
+    403,
+    'the approval confirmation is no longer available'
+  );
+}
+
+function readScopeGatedParam<T>(
+  params: Params,
+  scope: string,
+  spec: {
+    param: string;
+    scope: string;
+    schema: z.ZodType<T, string>;
+    invalid: string;
+    other: string;
+    required?: boolean;
+    verify?: (raw: string, parsed: T) => boolean;
+  }
+): T | Response | undefined {
+  const param = params.one(spec.param);
+  if (param.status === 'absent') {
+    return spec.required && scope === spec.scope
+      ? oauthError('invalid_request', 400, spec.invalid)
+      : undefined;
+  }
+  if (scope !== spec.scope) return oauthError('invalid_request', 400, spec.other);
+  if (param.status !== 'present' || typeof param.value !== 'string') {
+    return oauthError('invalid_request', 400, spec.invalid);
+  }
+  const parsed = spec.schema.safeParse(param.value);
+  if (!parsed.success || spec.verify?.(param.value, parsed.data) === false) {
+    return oauthError('invalid_request', 400, spec.invalid);
+  }
+  return parsed.data;
+}
+
+/** The 200 token payload of a signed browser-session mint. */
+function mintedTokenResponse(
+  signed: SignedMint,
+  minted: PreparedMint,
+  includeDeadline: boolean
+): Response {
+  const [claims] = signed.claims;
+  const deadlineSeconds = Math.floor(minted.sessionDeadline.getTime() / 1000);
+  return jsonResponse(
+    {
+      access_token: signed.tokens[0],
+      token_type: 'Bearer',
+      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
+      ...(includeDeadline ? { session_deadline: deadlineSeconds } : {}),
+      scope: claims.scope,
+    },
+    200,
+    { Pragma: 'no-cache' }
+  );
+}
+
+/** Enforces interactive sign-in for runtime control, then signs the minted claims. */
+async function signMint(
+  deps: WebClientDeps,
+  client: MintClient,
+  minted: PreparedMint,
+  control: boolean,
+  cloudSession: string | undefined
+): Promise<SignedMint | Response> {
+  if (control && !hasInteractiveBrowserSignIn(minted.amr)) {
+    return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
+  }
+  const deadlineSeconds = Math.floor(minted.sessionDeadline.getTime() / 1000);
+  return signMinted(deps, client, minted.sessionId, minted, {
+    now: deps.now,
+    issuedAtSeconds: Math.floor(minted.mintTime.getTime() / 1000),
+    deadlineSeconds,
+    ended: invalidSession,
+    ...(cloudSession === undefined ? {} : { cloudSession }),
+  });
 }
 
 async function mintSessionToken(
@@ -153,13 +319,20 @@ async function mintSessionToken(
   ) {
     return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
   }
-  // Without an organization no scope that needs one can pass (design 5.8).
-  if (entry.requiresOrgClaim && orgId === null) {
-    return oauthError('invalid_scope', 400, 'this scope needs an organization');
-  }
   // An account-only scope acts for the account alone; an org-bound token would be unusable.
-  if (entry.accountOnly === true && orgId !== null) {
+  if (accountOnlyRefusal([scope.data], orgId, deps.scopes) !== null) {
     return oauthError('invalid_scope', 400, 'this scope is account-only');
+  }
+  // Without an organization no scope that needs one can pass (design 5.8), and a personal-only
+  // scope cannot be bound to one.
+  if (orgScopeRefusal([scope.data], orgId, undefined, deps.scopes) !== null) {
+    return oauthError(
+      'invalid_scope',
+      400,
+      entry.requiresOrgClaim && orgId === null
+        ? 'this scope needs an organization'
+        : 'this scope is personal only'
+    );
   }
   const control = isPersonalRuntimeControlScope(scope.data);
   const cloudSession = params.one('cloud_session');
@@ -195,40 +368,106 @@ async function mintSessionToken(
     }
     inheritedMembership = parsed.data;
   }
-  const result = await deps.sessions(sessions =>
-    sessions.mint({
-      ...input,
-      scope: scope.data,
-      stepUp: entry.stepUp,
-      orgId,
-      ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
-    })
-  );
-  if (result.outcome !== 'issued') return refusal(result.outcome);
-  if (control && !hasInteractiveBrowserSignIn(result.amr)) {
-    return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
+  // The approve scope redeems a UTS-origin WebAuthn confirmation code instead: a
+  // caller-supplied decision binding is never accepted at this endpoint.
+  if (params.one(UTS_BROWSER_DECISION_BINDING_PARAM).status !== 'absent') {
+    return oauthError('invalid_request', 400, 'a decision binding is never caller-supplied');
   }
-  const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
-  const signed = await signMinted(deps, client, result.sessionId, result, {
-    now: deps.now,
-    issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
-    deadlineSeconds,
-    ended: invalidSession,
-    ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
+  let confirmationCodeHash: Uint8Array | undefined;
+  const codeParam = params.one(UTS_BROWSER_CONFIRMATION_CODE_PARAM);
+  if (scope.data === STS_SECRET_CRUD_APPROVE_SCOPE) {
+    if (
+      codeParam.status !== 'present' ||
+      typeof codeParam.value !== 'string' ||
+      codeParam.value.length === 0 ||
+      codeParam.value.length > 255
+    ) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'the secret-crud approve scope needs a confirmation code'
+      );
+    }
+    confirmationCodeHash = await sha256(codeParam.value);
+  } else if (codeParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'a confirmation code names no other scope');
+  }
+  const revokeKid = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_REVOKE_KID_PARAM,
+    scope: UTS_KEYS_REVOKE_KID_SCOPE,
+    schema: UtsSignerKidSchema,
+    required: true,
+    invalid: 'revoke_kid must be one signing key id',
+    other: 'revoke_kid names no other scope',
+    verify: (value, parsed) => parsed === value.trim(),
   });
+  if (revokeKid instanceof Response) return revokeKid;
+  const recoveryClear = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_RECOVERY_CLEAR_PARAM,
+    scope: UTS_RECOVERY_CLEAR_SCOPE,
+    schema: RecoveryClearTargetSchema,
+    required: true,
+    invalid: 'recovery_clear must name one subject and operation id',
+    other: 'recovery_clear names no other scope',
+  });
+  if (recoveryClear instanceof Response) return recoveryClear;
+  const readProxyMint = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_READ_PROXY_MINT_PARAM,
+    scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+    schema: ReadProxyMintTargetSchema,
+    invalid: 'read_proxy_mint must name one service, ttl_days and params_hash',
+    other: 'read_proxy_mint names no other scope',
+  });
+  if (readProxyMint instanceof Response) return readProxyMint;
+  const secretCrudWrite = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
+    scope: STS_SECRET_CRUD_SCOPE,
+    schema: SecretCrudWriteTargetSchema,
+    invalid: 'secret_crud_write must name one request id and value sha256',
+    other: 'secret_crud_write names no other scope',
+  });
+  if (secretCrudWrite instanceof Response) return secretCrudWrite;
+  const mintInput: MintInput = {
+    ...input,
+    scope: scope.data,
+    stepUp: entry.stepUp,
+    orgId,
+    ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+    ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
+    ...(revokeKid === undefined ? {} : { revokeKid }),
+    ...(recoveryClear === undefined ? {} : { recoveryClear }),
+    ...(secretCrudWrite === undefined ? {} : { secretCrudWrite }),
+    ...(readProxyMint === undefined ? {} : { readProxyMint }),
+    ...(entry.subjects.kind === 'staff'
+      ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
+      : {}),
+  };
+  const cloudSessionValue = cloudSession.status === 'present' ? cloudSession.value : undefined;
+  const includeDeadline = deadlineParam.status === 'present';
+  if (confirmationCodeHash !== undefined) {
+    // The approval mint signs before consuming the single-use confirmation: the read-only
+    // preflight leaves the confirmation and client assertion reusable if the signer is down.
+    const prepared = await deps.sessions(sessions => sessions.prepareMint(mintInput));
+    if (prepared.outcome !== 'prepared') return refusal(prepared.outcome);
+    // Only an atomic redemption after signing delivers a token; concurrent losers discard their
+    // already-signed JWT and answer insufficient_user_authentication.
+    const signed = await signMint(deps, client, prepared, control, cloudSessionValue);
+    if (signed instanceof Response) return signed;
+    const finalized = await deps.sessions(sessions =>
+      sessions.mint({ ...mintInput, tokenId: prepared.tokenIds[0] })
+    );
+    if (finalized.outcome !== 'issued') {
+      return finalized.outcome === 'step_up_required'
+        ? confirmationUnavailable()
+        : refusal(finalized.outcome);
+    }
+    return mintedTokenResponse(signed, prepared, includeDeadline);
+  }
+  const result = await deps.sessions(sessions => sessions.mint(mintInput));
+  if (result.outcome !== 'issued') return refusal(result.outcome);
+  const signed = await signMint(deps, client, result, control, cloudSessionValue);
   if (signed instanceof Response) return signed;
-  const [claims] = signed.claims;
-  return jsonResponse(
-    {
-      access_token: signed.tokens[0],
-      token_type: 'Bearer',
-      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
-      ...(deadlineParam.status === 'present' ? { session_deadline: deadlineSeconds } : {}),
-      scope: claims.scope,
-    },
-    200,
-    { Pragma: 'no-cache' }
-  );
+  return mintedTokenResponse(signed, result, includeDeadline);
 }
 
 /**
@@ -313,6 +552,72 @@ async function mintSessionTicket(
   return jsonResponse(body, 200, { Pragma: 'no-cache' });
 }
 
+/**
+ * A `kilo-web` link start: opens the Tier A `method_add` pass of the live session the handle names
+ * and answers the issuer's provider start URL with a 120-second sealed handoff bound to that pass,
+ * session, account, provider and app return page. The seal key is read before the statement, so a
+ * missing key never spends the assertion or leaves an unusable pass.
+ */
+async function startMethodAdd(
+  params: Params,
+  deps: WebClientDeps,
+  input: HandleInput
+): Promise<Response> {
+  const providerParam = params.one(UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM);
+  const provider =
+    providerParam.status === 'present'
+      ? UtsOAuthProviderSchema.safeParse(providerParam.value)
+      : null;
+  if (provider === null || !provider.success) {
+    return oauthError('invalid_request', 400, 'provider must name one OAuth provider');
+  }
+  const returnParam = params.one(UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM);
+  if (returnParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'return_path repeats');
+  }
+  const returnPath =
+    returnParam.status === 'present'
+      ? utsAppReturnPath(returnParam.value)
+      : UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH;
+  if (returnPath === null) {
+    return oauthError('invalid_request', 400, 'return_path must be a relative app page');
+  }
+  const sealKey = await deps.sealKey?.();
+  if (sealKey === undefined) {
+    return oauthError('invalid_request', 404, 'method add is not served here');
+  }
+  if (sealKey.status === 'unavailable') return temporarilyUnavailable();
+  const result = await deps.sessions(sessions =>
+    sessions.openMethodAdd({ ...input, provider: provider.data })
+  );
+  if (result.outcome !== 'opened') return refusal(result.outcome);
+  const handoff = await sealLinkHandoff(
+    sealKey.key,
+    {
+      gatePassId: result.gatePassId,
+      sessionId: result.sessionId,
+      accountId: result.accountId,
+      provider: provider.data,
+      returnPath,
+    },
+    deps.now()
+  );
+  const start = new URL(utsProviderStartPath(provider.data), deps.config.endpoints.issuer);
+  start.searchParams.set('intent', 'link');
+  start.searchParams.set(UTS_LINK_HANDOFF_PARAM, handoff.sealed);
+  start.searchParams.set('return_to', returnPath);
+  const expiresAtMs = Math.min(handoff.expiresAtMs, result.expiresAt.getTime());
+  return jsonResponse(
+    {
+      gate_pass: result.gatePassId,
+      link_start_url: start.toString(),
+      expires_at: Math.floor(expiresAtMs / 1000),
+    },
+    200,
+    { Pragma: 'no-cache' }
+  );
+}
+
 async function serve(
   path: BrowserSessionPath,
   params: Params,
@@ -330,6 +635,8 @@ async function serve(
       return await mintSessionToken(params, deps, input);
     case UTS_BROWSER_SESSION_TICKET_PATH:
       return await mintSessionTicket(params, deps, input);
+    case UTS_BROWSER_SESSION_METHOD_ADD_PATH:
+      return await startMethodAdd(params, deps, input);
     case UTS_BROWSER_SESSION_END_PATH: {
       const result = await deps.sessions(sessions => sessions.end(input));
       if (result.outcome !== 'ended' && result.outcome !== 'already_ended') {
@@ -345,11 +652,13 @@ async function serve(
     }
     case UTS_BROWSER_SESSION_END_ALL_PATH: {
       const result = await deps.sessions(sessions => sessions.endAll(input));
-      if (result.outcome === 'assertion_replay') return invalidClient();
-      return await afterPublish(deps, result.feedEntries, {
-        status: 'ended',
-        ended: result.ended,
-      });
+      if (result.outcome !== 'ended') return refusal(result.outcome);
+      return await afterPublish(
+        deps,
+        result.feedEntries,
+        { status: 'ended', ended: result.ended },
+        result.replayed ? { [UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER]: '1' } : undefined
+      );
     }
     case UTS_DEVICE_REVOKE_PATH: {
       const sidParam = params.one('sid');
@@ -362,6 +671,11 @@ async function serve(
       );
       if (result.outcome !== 'ended') return refusal(result.outcome);
       return await afterPublish(deps, result.feedEntries, { status: 'ended' });
+    }
+    case UTS_DEVICE_LIST_PATH: {
+      const result = await deps.sessions(sessions => sessions.listDevices(input));
+      if (result.outcome !== 'listed') return refusal(result.outcome);
+      return jsonResponse({ devices: result.devices }, 200);
     }
   }
 }
@@ -380,29 +694,15 @@ export async function handleBrowserSessionRequest(
     const form = await readForm(request);
     if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
     const nowMs = deps.now();
-    const keys = await deps.keys();
-    const auth = await authenticateWebClient(
+    const caller = await authenticateBrowserSessionCall(
       form.params,
-      keys,
-      `${deps.config.endpoints.issuer}${pathname}`,
-      Math.floor(nowMs / 1000)
+      await deps.keys(),
+      deps.config.endpoints.issuer,
+      nowMs,
+      deps.windows
     );
-    if (auth.status === 'unavailable') return webClientUnavailable();
-    if (auth.status !== 'authenticated') return invalidClient();
-    const handleParam = form.params.one('session_handle');
-    const handle =
-      handleParam.status === 'present' ? SessionHandleSchema.safeParse(handleParam.value) : null;
-    if (handle === null || !handle.success) {
-      return oauthError('invalid_request', 400, 'session_handle is required once');
-    }
-    const handleHash = await sha256(handle.data);
-    const retryAfter = handleRetryAfter(
-      deps.windows,
-      Buffer.from(handleHash).toString('base64url'),
-      nowMs
-    );
-    if (retryAfter !== null) return slowDown(retryAfter);
-    return await serve(pathname, form.params, deps, { handleHash, assertion: auth.assertion });
+    if (caller instanceof Response) return caller;
+    return await serve(pathname, form.params, deps, caller);
   } catch (error) {
     return failureResponse(error, 'browser_sessions');
   }

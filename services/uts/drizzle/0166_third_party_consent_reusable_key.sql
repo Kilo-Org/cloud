@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX CONCURRENTLY "third_party_consents_active_reusable_key" ON "uts"."third_party_consents" USING btree ("account_id","client_id","org_id","scopes","selected_sso_activation","service_account_id","resources") NULLS NOT DISTINCT WHERE ((status = 'active'::uts.credential_status) AND (NOT requires_review));

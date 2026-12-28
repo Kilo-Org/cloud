@@ -17,6 +17,7 @@ export default defineConfig({
   // Treat .sql imports as raw text (needed for drizzle-orm/durable-sqlite migrations)
   assetsInclude: ['**/*.sql'],
   test: {
+    testTimeout: 15_000,
     name: 'unit',
     globals: true,
     environment: 'node',

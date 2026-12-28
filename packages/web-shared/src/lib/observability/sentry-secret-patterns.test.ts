@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  FILTERED_VALUE,
   MAX_REDACTED_TEXT_LENGTH,
   redactSecretValues,
   scrubSecretRecord,
@@ -33,6 +34,7 @@ const FAKE_STRIPE_WEBHOOK_SECRET = ['whs', 'ec_', 'x'.repeat(24)].join('');
 const FAKE_GITLAB_TOKEN = ['gl', 'pat-', 'x'.repeat(20)].join('');
 const FAKE_GOOGLE_TOKEN = ['ya', '29.', 'FAKE'.repeat(6)].join('');
 const FAKE_GOOGLE_API_KEY = ['AI', 'za', 'fake'.repeat(8), '1_-'].join('');
+const FAKE_ENCODED_CODE_TOKEN = ['4', '%2F0A', 'fake'.repeat(5)].join('');
 const FAKE_GOOGLE_AUTH_KEY = ['A', 'Q.', 'fake0123'.repeat(5)].join('');
 const FAKE_NPM_TOKEN = ['np', 'm_', 'fake0123'.repeat(4), 'AbC4'].join('');
 const FAKE_SENTRY_USER_TOKEN = ['sntry', 'u_', 'abcd0123'.repeat(8)].join('');
@@ -142,6 +144,42 @@ describe('redactSecretValues', () => {
   ])('keeps %s', input => {
     expect(redactSecretValues(input)).toBe(input);
   });
+
+  test.each([
+    [
+      'https://app.kilo.ai/done#access_token=fake-value-0000&tab=usage',
+      'https://app.kilo.ai/done#access_token=[Filtered]&tab=usage',
+    ],
+    [
+      'opened https://files.example.com/a#X-Amz-Signature=fakesignature0000',
+      'opened https://files.example.com/a#X-Amz-Signature=[Filtered]',
+    ],
+    [
+      'next=https%3A%2F%2Fapp.kilo.ai%2Fdone%23access_token%3Dfake-value-0000',
+      'next=https%3A%2F%2Fapp.kilo.ai%2Fdone%23access_token%3D[Filtered]',
+    ],
+    ['password=fake%23value-0000&tab=usage', 'password=[Filtered]&tab=usage'],
+    ['token=fake%23name=value-0000&tab=usage', 'token=[Filtered]&tab=usage'],
+    ['token=fake%23name%3Dvalue-0000&tab=usage', 'token=[Filtered]&tab=usage'],
+    ['next=done%23tab%3Dusage%23token%3Dfake', 'next=done%23tab%3Dusage%23token%3D[Filtered]'],
+    ['next=done%23token%3Dfake%23name%3Dvalue-0000', 'next=done%23token%3D[Filtered]'],
+  ])('replaces a credential in the URL fragment of %s', (input, expected) => {
+    expect(redactSecretValues(input)).toBe(expected);
+  });
+
+  test.each(['hmac', 'sig', 'signature', 'ticket', 'x-amz-signature'])(
+    'replaces a %s field in objects and JSON text',
+    name => {
+      const record = { [name]: 'fake-opaque-value', tab: 'usage' };
+
+      expect(scrubSecrets({ nested: [record] })).toEqual({
+        nested: [{ [name]: '[Filtered]', tab: 'usage' }],
+      });
+      expect(redactSecretValues(JSON.stringify(record))).toBe(
+        JSON.stringify({ [name]: '[Filtered]', tab: 'usage' })
+      );
+    }
+  );
 
   test('keeps text up to the length limit unchanged', () => {
     const text = 'a '.repeat(MAX_REDACTED_TEXT_LENGTH / 2);
@@ -276,9 +314,37 @@ describe('redactSecretValues', () => {
       '{"code": "[Filtered]", "error": "x"}',
     ],
     [
+      'an escaped JSON credential value',
+      '{"error":"{\\"access_token\\":\\"fake-value-0000\\"}"}',
+      '{"error":"{\\"access_token\\":\\"[Filtered]\\"}"}',
+    ],
+    ['an escaped JSON number one-time code', '\\"otp\\":123456', '\\"otp\\":\\"[Filtered]\\"'],
+    [
+      'an escaped code-suffixed JSON credential',
+      '{"error":"{\\"error_code\\":\\"rate_limited\\",\\"confirm_code\\":\\"123456\\"}"}',
+      '{"error":"{\\"error_code\\":\\"rate_limited\\",\\"confirm_code\\":\\"[Filtered]\\"}"}',
+    ],
+    [
       'a header line in error text',
       'upstream rejected X-Api-Key: fake-key-value-0000 with 401',
       'upstream rejected X-Api-Key: [Filtered] with 401',
+    ],
+    ['a code-suffixed parameter', 'confirm_code=123456', 'confirm_code=[Filtered]'],
+    [
+      'a percent-encoded code-suffixed parameter',
+      `verification_code=${FAKE_ENCODED_CODE_TOKEN}`,
+      'verification_code=[Filtered]',
+    ],
+    [
+      'a code-suffixed header line',
+      'X-Verification-Code: 123456 rejected',
+      'X-Verification-Code: [Filtered] rejected',
+    ],
+    ['a snake-case code-suffixed header', 'confirm_code: 123456', "confirm_code: '[Filtered]'"],
+    [
+      'a quoted code-suffixed header',
+      'verification_code: "123456"',
+      'verification_code: "[Filtered]"',
     ],
     [
       'a header value with base64 padding',
@@ -417,6 +483,13 @@ describe('redactSecretValues', () => {
     'request 0f8fad5b-d9cb-469f-a165-70867728950e at https://api.example.com:8443/v1/items',
     'key=',
     'a == b',
+    'confirm_code=invalid',
+    'verification_code=12345',
+    'status_code=123456 exit_code=654321',
+    'X-Error-Code: rate_limited',
+    'status_code: 500',
+    '\\"error_code\\":\\"rate_limited\\"',
+    '\\"message\\":\\"ok\\"',
     '{"code":"invalid_grant","error_code":"rate_limited","status":429}',
     'Error: request failed after retries statusCode: 404',
     'sk_live_short',
@@ -438,15 +511,33 @@ describe('redactSecretValues', () => {
   //   work per character, so a pattern that rescans a window of a few thousand
   //   characters or backtracks a lot on each fragment fails too, although its
   //   growth is linear.
-  // The spans are short and adjacent, so a slow or busy runner stretches them by
-  // about the same factor. The median of several runs leaves out a run in which
-  // pattern compilation, garbage collection or a change in load falls on one
-  // span only.
+  // Every span redacts 100,000 characters in total, which floors each sample
+  // far above the microsecond resolution of `process.cpuUsage` (smallest of
+  // the 177 span samples measured under full CPU load: 742 µs). Each span's
+  // sample is the minimum over RUNS repetitions, with the three spans interleaved per
+  // round: load and GC only ever add CPU time to a sample, so the minimum is
+  // the cleanest span, and no span is measured in a different load window
+  // from the others.
+  // Transformation is asserted separately below: exact marker counts, byte
+  // identity for near misses, and a fixed point — a second pass over
+  // already-redacted text finds nothing new, which is what nested error
+  // reports rely on.
   const LARGE_SIZE = 100_000;
   const SIZE_FACTOR = 16;
   const MAX_GROWTH_RATIO = 4;
   const MAX_COST_RATIO = 16;
   const RUNS = 5;
+  const redactionTime = (input: string, count: number) => {
+    const started = process.cpuUsage();
+    for (let run = 0; run < count; run++) {
+      redactSecretValues(input, input.length);
+    }
+    const elapsed = process.cpuUsage(started);
+    return elapsed.user + elapsed.system;
+  };
+  const plain = 'The quick brown fox jumps over the lazy dog. '.repeat(
+    Math.ceil(LARGE_SIZE / 'The quick brown fox jumps over the lazy dog. '.length)
+  );
   type Build = (size: number) => string;
   const nearMatches =
     (fragment: string, suffix = ''): Build =>
@@ -456,15 +547,27 @@ describe('redactSecretValues', () => {
     (prefix: string, unit = 'a'): Build =>
     size =>
       prefix + unit.repeat(Math.ceil(size / unit.length));
-  const redactionTime = (input: string, count: number) => {
-    const started = performance.now();
-    for (let run = 0; run < count; run++) {
-      redactSecretValues(input, input.length);
-    }
-    return performance.now() - started;
+  // The exact marker count each transforming case produces at LARGE_SIZE: a
+  // function of how many secret-shaped fragments its builder lays down, so a
+  // pattern that stops matching (or starts over-matching) at scale fails here
+  // by count, not by timing. Cases absent from this table must not transform.
+  const EXPECTED_MARKERS: Record<string, number> = {
+    'JSON pair: repeated number pairs': 12_500,
+    'escaped JSON pair: repeated number pairs': 10_000,
+    'header line: one unterminated quoted authorization value': 1,
+    'header line: one unterminated quoted value after a scheme': 1,
+    'header line: repeated credential names': 4_545,
+    'header line: repeated inline authorization fields': 1,
+    'header line: repeated inline cookie fields': 1,
+    'header line: repeated schemes': 6_667,
+    'inspect pair: repeated credential keys': 5_000,
+    'parameter: repeated sensitive pairs': 12_500,
+    'private key: headers with short bodies': 3_125,
+    'private key: repeated headers': 3_704,
+    'webhook: a long Slack path': 1,
+    'webhook: repeated Discord URLs': 1_515,
+    'webhook: repeated Slack URLs': 2_083,
   };
-  const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  const plain = nearMatches('The quick brown fox jumps over the lazy dog. ')(LARGE_SIZE);
   test.each<[string, Build]>([
     ['value: repeated JWT starts', nearMatches('eyJ-')],
     ['value: repeated JWT starts after one dot', longValue('eyJ.', 'eyJ-')],
@@ -495,6 +598,11 @@ describe('redactSecretValues', () => {
     ['JSON pair: repeated credential keys', nearMatches('"access_token":"')],
     ['JSON pair: repeated short pairs', nearMatches('"a":"')],
     ['JSON pair: one unterminated value', longValue('"access_token":"')],
+    ['escaped JSON pair: repeated credential keys', nearMatches('\\"access_token\\":\\"')],
+    ['escaped JSON pair: repeated plain pairs', nearMatches('\\"a\\":\\"b\\",')],
+    ['escaped JSON pair: repeated number pairs', nearMatches('\\"otp\\":1,')],
+    ['escaped JSON pair: one unterminated value', longValue('\\"access_token\\":\\"')],
+    ['escaped JSON pair: repeated backslashes', longValue('\\"a\\":\\"', '\\\\')],
     ['header line: repeated credential names', nearMatches('X-Api-Key: ')],
     ['header line: repeated values with =', nearMatches('a: bbbbbbbb=')],
     ['header line: nested braces before a value', nearMatches('{a:', '=')],
@@ -523,20 +631,34 @@ describe('redactSecretValues', () => {
       'header line: one unterminated quoted value after a scheme',
       longValue(' authorization: Bearer "'),
     ],
-  ])('redacts %s in linear time', (_name, build) => {
-    const small = build(LARGE_SIZE / SIZE_FACTOR);
+  ])('redacts %s in linear time at scale', (name, build) => {
     const large = build(LARGE_SIZE);
-    const growth: number[] = [];
-    const cost: number[] = [];
-    for (let run = 0; run < RUNS; run++) {
-      const smallTime = redactionTime(small, SIZE_FACTOR);
-      const largeTime = redactionTime(large, 1);
-      const plainTime = redactionTime(plain, 1);
-      growth.push(largeTime / smallTime);
-      cost.push(largeTime / plainTime);
+    const redacted = redactSecretValues(large, large.length);
+    // Completion alone does not show redaction happened: a pass that returned
+    // its input (or skipped large inputs) would also finish and be a fixed
+    // point. Cases whose near-miss fragments do form secrets at scale must
+    // carry exactly the markers those fragments produce; every other case
+    // must come through byte-identical, so no pattern fires on near misses.
+    const markers = redacted.split(FILTERED_VALUE).length - 1;
+    expect(markers).toBe(EXPECTED_MARKERS[name] ?? 0);
+    if (markers === 0) {
+      expect(redacted).toBe(large);
     }
-    expect(median(growth)).toBeLessThan(MAX_GROWTH_RATIO);
-    expect(median(cost)).toBeLessThan(MAX_COST_RATIO);
+    expect(redactSecretValues(redacted, redacted.length)).toBe(redacted);
+
+    const small = build(LARGE_SIZE / SIZE_FACTOR);
+    redactSecretValues(small, small.length);
+    redactSecretValues(plain, plain.length);
+    let minSmall = Number.POSITIVE_INFINITY;
+    let minLarge = Number.POSITIVE_INFINITY;
+    let minPlain = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < RUNS; run++) {
+      minSmall = Math.min(minSmall, redactionTime(small, SIZE_FACTOR));
+      minLarge = Math.min(minLarge, redactionTime(large, 1));
+      minPlain = Math.min(minPlain, redactionTime(plain, 1));
+    }
+    expect(minLarge / Math.max(1, minSmall)).toBeLessThan(MAX_GROWTH_RATIO);
+    expect(minLarge / Math.max(1, minPlain)).toBeLessThan(MAX_COST_RATIO);
   });
 });
 

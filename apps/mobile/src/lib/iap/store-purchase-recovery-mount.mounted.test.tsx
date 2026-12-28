@@ -28,6 +28,7 @@ beforeEach(() => {
   mockedQuery.catalogs = {
     'credits.getMobileStoreProducts': creditCatalog,
   };
+  mockedQuery.catalogRequests = [];
   mockedQuery.completions = [];
   mockedQuery.invalidateQueries.mockResolvedValue(undefined);
 });
@@ -94,6 +95,42 @@ describe('StorePurchaseRecoveryMount', () => {
 
     expect(mockedQuery.completions).toHaveLength(0);
     expect(mockedIap.finishTransaction).not.toHaveBeenCalled();
+  });
+
+  it('recovers a pending Play credit pack from the full expiring-credit catalog', async () => {
+    mockedPlatform.OS = 'android';
+    mockedQuery.catalogs = {
+      'credits.getMobileStoreProducts': {
+        appAccountToken: '00000000-0000-4000-8000-000000000001',
+        products: [
+          { appleProductId: CREDIT_PRODUCT_ID, googleProductId: 'credits_usd10_1year_v2' },
+        ],
+        recoveryGoogleProductIds: ['credits_usd10', 'credits_usd10_1year_v2'],
+      },
+    };
+    const legacyPurchase = createPurchase({
+      productId: 'credits_usd10',
+      store: 'google',
+      storeId: 'play',
+      purchaseToken: 'legacy-play-token',
+      transactionId: 'play-tx-1',
+    });
+    mockedIap.getAvailablePurchases.mockResolvedValue([legacyPurchase]);
+
+    await mountRecovery();
+    await flushPromises();
+
+    expect(mockedQuery.catalogRequests).toContainEqual({ supportsCreditExpiry: true });
+    expect(completionsNamed('credits.completePlayPurchase')).toEqual([
+      {
+        procedure: 'credits.completePlayPurchase',
+        input: { productId: 'credits_usd10', purchaseToken: 'legacy-play-token' },
+      },
+    ]);
+    expect(mockedIap.finishTransaction).toHaveBeenCalledWith({
+      purchase: legacyPurchase,
+      isConsumable: true,
+    });
   });
 
   it('does not disturb the store while signed out', async () => {

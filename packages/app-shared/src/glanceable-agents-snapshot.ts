@@ -1,5 +1,11 @@
+import {
+  SESSION_LIVE_COMMAND_LIMIT,
+  sessionLiveSummarySchema,
+} from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
 
+import { CLOUD_AGENT_CONNECTION_ID, isAttentionStatusKind } from './active-session';
+import { approvalKeySchema } from './approval-key';
 import { epochMsToIso, timestampMs } from './utils';
 
 /**
@@ -48,6 +54,45 @@ export const GLANCEABLE_STALE_MS = 1_800_000;
  * cap cannot drift between the surfaces.
  */
 export const GLANCEABLE_TITLE_LIMIT = 120;
+export const ACTIVE_AGENTS_LIVE_ACTIVITY_NAME = 'ActiveAgentsLiveActivity';
+/**
+ * The session card's registered Live Activity type name. The notifications
+ * service puts it in each APNs content-state envelope, and the mobile widget
+ * extension registers its factory under the same name.
+ */
+export const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
+/** A finished session card stays on the Lock Screen this long (spec "Ending" rule 1). */
+export const SESSION_CARD_FINISHED_DISMISS_MS = 15 * 60_000;
+
+/**
+ * The facts the web snapshot route reads for one followed session. `row` is
+ * null when the session is gone or no longer in the scope.
+ */
+export const sessionCardSourceSchema = z.object({
+  sessionId: z.string().min(1),
+  row: z
+    .object({
+      title: z.string().nullable(),
+      status: z.string(),
+      statusUpdatedAt: z.string().nullable(),
+      scheduledAt: z.string().nullable(),
+      approvalKey: approvalKeySchema,
+      /** The small derived summary the ingest service stored, or null. */
+      summary: sessionLiveSummarySchema.nullable().optional(),
+      /** The command of the request Approve answers, trimmed; null without one. */
+      permissionCommand: z.string().max(SESSION_LIVE_COMMAND_LIMIT).nullable().optional(),
+      /** ISO 8601; the last activity the server saw. */
+      lastActivityAt: z.string().nullable().optional(),
+      /** The cost so far, in microdollars. */
+      costMicrodollars: z.number().int().nonnegative().nullable().optional(),
+      /** ISO 8601; when the session started. */
+      startedAt: z.string().nullable().optional(),
+      /** True when the session has an open pull request. */
+      prOpened: z.boolean().optional(),
+    })
+    .nullable(),
+});
+export type SessionCardSource = z.infer<typeof sessionCardSourceSchema>;
 
 export const GLANCEABLE_SNAPSHOT_STATUSES = [
   'waiting',
@@ -77,6 +122,31 @@ export const GLANCEABLE_STATUS_KINDS = ['needsInput', 'running', 'idle', 'schedu
 
 /** What a session's status means to a user: the one vocabulary every surface reads. */
 export type GlanceableStatusKind = (typeof GLANCEABLE_STATUS_KINDS)[number];
+
+/**
+ * Presentation rank order: what the user must act on, then what is making
+ * progress, then what will wake later, then what is only connected. Compact
+ * surfaces show the first row only, so this one order decides what a glance
+ * says on shared, in-app, and native surfaces alike. It stays separate from
+ * `GLANCEABLE_STATUS_KINDS` so membership order cannot be mistaken for rank.
+ */
+export const GLANCEABLE_STATUS_KIND_RANK = [
+  'needsInput',
+  'running',
+  'scheduled',
+  'idle',
+] as const satisfies readonly GlanceableStatusKind[];
+
+/**
+ * The rank covers every kind: adding a member to `GLANCEABLE_STATUS_KINDS`
+ * without placing it here fails to compile instead of silently dropping it
+ * from rank-driven surfaces.
+ */
+declare const _glanceableStatusKindRankCoversEveryKind: AssertTrue<
+  Exclude<GlanceableStatusKind, (typeof GLANCEABLE_STATUS_KIND_RANK)[number]> extends never
+    ? true
+    : false
+>;
 
 /** Session statuses that mean the agent waits on the user and cannot go on alone. */
 export const GLANCEABLE_NEEDS_INPUT_STATUSES = ['question', 'permission', 'retry'] as const;
@@ -368,6 +438,16 @@ export function countGlanceableSessions(
 }
 
 /**
+ * The first status kind in presentation rank order with a positive count, or
+ * null when there is no eligible work. Takes the counts shape so a snapshot
+ * satisfies it structurally, and both shared presentation and mobile surfaces
+ * read this one ranking.
+ */
+export function primaryGlanceableStatusKind(counts: GlanceableCounts): GlanceableStatusKind | null {
+  return GLANCEABLE_STATUS_KIND_RANK.find(kind => counts[kind] > 0) ?? null;
+}
+
+/**
  * The one approvable-status rule: a `permission` wait is the only needs-input
  * kind the user can clear without choosing an option, so a `question` or
  * `retry` row is never approvable, whatever else it carries. The `needsApproval`
@@ -376,6 +456,84 @@ export function countGlanceableSessions(
  */
 export function isApprovableGlanceableStatus(status: string): boolean {
   return status === 'permission';
+}
+
+/** The row shape the shared waiting and front-approval rankers read. */
+export type GlanceableRankableRow = GlanceableSessionRow & {
+  id?: string;
+  connectionId?: string | null;
+};
+
+/** True when the row came from the cloud-agent control plane. */
+export function isCloudAgentGlanceableRow(row: { connectionId?: string | null }): boolean {
+  return row.connectionId === CLOUD_AGENT_CONNECTION_ID;
+}
+
+/**
+ * The waiting session the action surfaces should name, or null when nothing
+ * waits. Only canonical attention rows (`question`/`permission`) with a session
+ * id qualify. A cloud-agent permission outranks every other wait; within one
+ * rank the oldest `statusUpdatedAt` wins, missing or unparseable times rank
+ * after every dated row, and list order breaks ties.
+ */
+export function selectGlanceableWaitingSession<T extends GlanceableRankableRow>(
+  rows: readonly T[]
+): (T & { id: string }) | null {
+  let chosen: (T & { id: string }) | null = null;
+  let chosenApprovable = false;
+  let chosenAt = Number.POSITIVE_INFINITY;
+  for (const row of rows) {
+    if (row.id === undefined || !isAttentionStatusKind(row.status)) {
+      continue;
+    }
+    const approvable = isApprovableGlanceableStatus(row.status) && isCloudAgentGlanceableRow(row);
+    const at = timestampMs(row.statusUpdatedAt) ?? Number.POSITIVE_INFINITY;
+    const ranksHigher = approvable && !chosenApprovable;
+    const sameRankOlder = approvable === chosenApprovable && at < chosenAt;
+    if (chosen === null || ranksHigher || sameRankOlder) {
+      chosen = row as T & { id: string };
+      chosenApprovable = approvable;
+      chosenAt = at;
+    }
+  }
+  return chosen;
+}
+
+/**
+ * Every permission row, front first. A cloud-agent permission outranks an
+ * older non-cloud permission; within one rank the earliest parseable
+ * `statusUpdatedAt` wins, missing or unparseable times rank last, and list
+ * order breaks ties. The mobile wrist control, the widget's approval
+ * candidates, and the web snapshot server's approval-key binding all read this
+ * one ranking.
+ */
+export function rankApprovableSessions<T extends GlanceableRankableRow>(rows: readonly T[]): T[] {
+  const ranked: { row: T; cloud: boolean; at: number; index: number }[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (!isApprovableGlanceableStatus(row.status)) {
+      continue;
+    }
+    ranked.push({
+      row,
+      cloud: isCloudAgentGlanceableRow(row),
+      at: timestampMs(row.statusUpdatedAt) ?? Number.POSITIVE_INFINITY,
+      index,
+    });
+  }
+  // `ranked` is a local copy; Hermes does not implement Array.prototype.toSorted.
+  // eslint-disable-next-line unicorn/no-array-sort
+  ranked.sort(
+    (a, b) =>
+      Number(b.cloud) - Number(a.cloud) || (a.at === b.at ? 0 : a.at - b.at) || a.index - b.index
+  );
+  return ranked.map(entry => entry.row);
+}
+
+/** The first row of `rankApprovableSessions`, or null when no permission waits. */
+export function pickFrontApprovableSession<T extends GlanceableRankableRow>(
+  rows: readonly T[]
+): T | null {
+  return rankApprovableSessions(rows)[0] ?? null;
 }
 
 /**

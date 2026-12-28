@@ -6,13 +6,43 @@ import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import {
+  getChatReasoningEffort,
+  getReasoningEffort,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
+
+/** Report only the number removed, never client-supplied field values. */
+export function removeUnsupportedFields<T extends object>(
+  target: T,
+  fields: readonly (keyof T)[],
+  source: string
+) {
+  let removedFields = 0;
+  for (const field of fields) {
+    if (!Object.hasOwn(target, field)) continue;
+    delete target[field];
+    removedFields++;
+  }
+  if (removedFields > 0) {
+    console.debug(`[${source}] removed unsupported request fields`, { removedFields });
+  }
+}
 
 export function removeChatCompletionsMessageNames(request: OpenRouterChatCompletionRequest) {
+  let removedNames = 0;
   for (const message of request.messages) {
     if ('name' in message) {
       delete message.name;
+      removedNames++;
     }
   }
+  if (removedNames > 0) {
+    console.debug('[removeChatCompletionsMessageNames] removed message names', { removedNames });
+  }
+}
+
+export function isReasoningToggleDisabled(body: OpenRouterChatCompletionRequest) {
+  return body.enable_thinking === false || body.thinking?.type === 'disabled';
 }
 
 export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
@@ -20,7 +50,10 @@ export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
     return request.body.thinking?.type === 'disabled';
   }
   if (request.kind === 'responses') {
-    return request.body.reasoning?.effort === 'none';
+    return getReasoningEffort(request) === 'none';
+  }
+  if (request.kind === 'generate_content') {
+    return request.body.generationConfig?.thinkingConfig?.thinkingBudget === 0;
   }
   if (request.body.reasoning?.enabled === true) {
     return false;
@@ -28,11 +61,7 @@ export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   if (request.body.reasoning?.enabled === false) {
     return true;
   }
-  return (
-    (request.body.reasoning?.effort ?? request.body.reasoning_effort) === 'none' ||
-    request.body.enable_thinking === false || // Alibaba
-    request.body.thinking?.type === 'disabled' // Bytedance
-  );
+  return getChatReasoningEffort(request.body) === 'none' || isReasoningToggleDisabled(request.body);
 }
 
 /**
@@ -49,6 +78,7 @@ export function replaceReasoningObjectWithReasoningEffort(
   if (request.kind !== 'chat_completions') {
     return;
   }
+  // Client conflicts have already been resolved. Keep the upstream's configured flat field.
   const reasoning = request.body.reasoning;
   const reasoningEffort =
     reasoning?.effort ??
@@ -56,7 +86,7 @@ export function replaceReasoningObjectWithReasoningEffort(
   if (reasoningEffort) {
     request.body.reasoning_effort ??= reasoningEffort;
   }
-  delete request.body.reasoning;
+  removeUnsupportedFields(request.body, ['reasoning'], 'replaceReasoningObjectWithReasoningEffort');
 }
 
 /**

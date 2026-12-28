@@ -43,6 +43,18 @@ export function isDismissFailureRetryable(error: unknown): boolean {
   return isSecuritySyncRetryable(error);
 }
 
+/** Whether a persisted dismiss draft's recorded failure can still be retried. */
+export function isDismissDraftRetryable(
+  draft: Pick<SecurityDismissDraft, 'lastError' | 'retryable'>
+): boolean {
+  // A draft written before this rule can still carry `retryable: false` for a
+  // marker whose copy invites the retry; read the stored message too.
+  if (draft.retryable === false) {
+    return draft.lastError != null && markerInvitesRetry(draft.lastError);
+  }
+  return true;
+}
+
 /**
  * The failure the sheet shows, from the live mutation error or the draft that
  * outlives it. Both re-translate a trial refusal for the reader rendering it,
@@ -68,11 +80,8 @@ export function resolveDismissFailure(
   if (draft?.lastError == null) {
     return null;
   }
-  // A draft written before this rule can still carry `retryable: false` for a
-  // marker whose copy invites the retry; read the stored message too.
-  const terminal = draft.retryable === false && !markerInvitesRetry(draft.lastError);
   return {
-    kind: terminal ? 'terminal' : 'retryable',
+    kind: isDismissDraftRetryable(draft) ? 'retryable' : 'terminal',
     // The draft names the refusal, so the sentence is painted for this reader
     // from the same role answer that decides the step below it.
     message: securityDismissFailureCopy(draft, canManageBilling),

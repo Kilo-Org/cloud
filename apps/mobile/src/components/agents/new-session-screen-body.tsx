@@ -6,6 +6,7 @@ import { type Href, useLocalSearchParams, usePreventRemove, useRouter } from 'ex
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type KiloSessionId, type RemoteModelOverride } from '@kilocode/cloud-agent-sdk';
+import { createRemoteModelOverride } from '@kilocode/cloud-agent-sdk/session-model-options';
 
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
@@ -14,6 +15,7 @@ import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
 } from '@/components/agents/new-session-repository-state';
+import { findRepositoryBySelectionKey } from '@/lib/repo-key';
 import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
 import {
@@ -50,7 +52,8 @@ import {
   readForkPrefillText,
   readForkSourceIsCloudAgent,
 } from '@/components/agents/new-session-prefill';
-import { shouldAutoFocusNewSessionPrompt } from '@/components/agents/new-session-prompt-focus';
+import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
+import { useNewSessionArrivalFocus } from '@/components/agents/use-new-session-arrival-focus';
 import { useNewSessionOrganization } from '@/components/agents/use-new-session-organization';
 import { useContinueCloudCreate } from '@/components/agents/use-continue-cloud-create';
 import { type VariableEdit } from '@/components/profiles/profile-variables-model';
@@ -67,6 +70,7 @@ import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { parseParam } from '@/lib/route-params';
 import { useNewSessionDiscardGuard } from '@/components/agents/use-new-session-discard-guard';
 import { AGENT_ATTACHMENT_MAX_FILES } from '@/lib/agent-attachments/constants';
 import {
@@ -81,12 +85,10 @@ import { useCollapsedConnectCtas } from '@/lib/hooks/use-collapsed-connect-ctas-
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useInstanceModelCatalog } from '@/lib/hooks/use-instance-model-catalog';
 import { useLaunchFolder } from '@/lib/hooks/use-launch-folder';
-import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
+import { useModelSelectionPreference } from '@/lib/hooks/use-model-selection-preference';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
 import { usePersistedRunOnDestination } from '@/lib/hooks/use-persisted-run-on-destination';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
-import { createRemoteModelOverride } from '@/lib/hooks/use-session-model-options';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import {
   FORK_CUT_NOT_SYNCED_KEY,
@@ -123,7 +125,6 @@ import {
   resolvePersistedRunOn,
   shouldRestorePersistedRunOn,
 } from '@/lib/run-on-destination';
-import { shouldShowRunOnSelector } from '@/lib/should-show-run-on-selector';
 import { clearSharePayload, peekSharePayload } from '@/lib/share-payload';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { useNewSessionShareRemote } from '@/lib/use-new-session-share-remote';
@@ -146,13 +147,16 @@ const CLONE_CUT_NOT_FOUND_CODE = 'clone_cut_not_found';
  * mount is the smallest way to skip it on clone entry.
  */
 function AndroidPendingPickerRecovery({
+  organizationId,
   addCandidates,
 }: {
+  organizationId: string | null;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
 }) {
   useAndroidPendingPickerRecovery({
     surface: 'agent-new',
     sessionId: null,
+    organizationId,
     addCandidates,
   });
   return null;
@@ -177,8 +181,7 @@ export function NewSessionScreenBody() {
     preselectRunOn?: string;
   }>();
   const { organizationId, isCloneEntry } = useNewSessionOrganization();
-  const shareIdParam = searchParams.shareId;
-  const shareId: string | undefined = Array.isArray(shareIdParam) ? shareIdParam[0] : shareIdParam;
+  const shareId = parseParam(searchParams.shareId) ?? undefined;
   const cloneFromKiloSessionId = readCloneFromKiloSessionId(searchParams);
   const cloneSourceTitle = readCloneSourceTitle(searchParams);
   // "Fork from here": the inclusive cut, and a forked user message's text for
@@ -236,8 +239,6 @@ export function NewSessionScreenBody() {
   const runOnRestoredRef = useRef(false);
   const runOnUserPickedRef = useRef(false);
 
-  const showRunOnSelector = shouldShowRunOnSelector(organizationId);
-
   // Durable new-session draft. The form mounts immediately — typing must never
   // wait on the `user.getMe` query — and the stored draft settles behind it.
   // The prompt input is uncontrolled, so a stored draft that arrives after
@@ -282,7 +283,7 @@ export function NewSessionScreenBody() {
           params.set('organizationId', nextOrganizationId);
         }
         const query = params.size > 0 ? `?${params.toString()}` : '';
-        stackSafeRouter.replace(`/(app)/agent-chat/new${query}` as Href);
+        stackSafeRouter.replace(`${NEW_SESSION_PATH}${query}` as Href);
       })();
     },
     [stackSafeRouter, searchParams, userId, isCloneEntry]
@@ -383,23 +384,37 @@ export function NewSessionScreenBody() {
       remoteOverride,
     ]
   );
-  const { setLastSelected: persistServerLastSelected } = useModelPreferences(organizationId);
-  const { saveModel } = usePersistedAgentModel();
+  const { saveModel } = useModelSelectionPreference(organizationId, { models });
   const {
     storedConnectionId,
     hasLoaded: hasLoadedRunOn,
     saveRunOn,
   } = usePersistedRunOnDestination();
   const attachments = useAgentAttachmentUpload({ organizationId });
+  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
 
-  // Custom modes and the pinned model come from the effective default profile.
-  // The lock applies only to the Cloud Agent target; a remote target keeps the
-  // unlocked model view and never sends a gateway pin.
+  const {
+    profile,
+    profileId,
+    resolvedOverrideProfileId,
+    isLoading: isProfileLoading,
+    isError: isProfileError,
+    overrideNeedsAttention: profileOverrideNeedsAttention,
+    refetch: refetchProfile,
+  } = useEffectiveAgentProfile(organizationId, overrideProfileId);
+
+  // Custom modes and the pinned model come from the same profile this session
+  // submits: the selected override when it resolves, otherwise the effective
+  // default profile. A remote spawn never carries a profile override, and the
+  // profile row is hidden there, so a computer target resolves the effective
+  // default profile instead of leaking the Cloud override's agents into the
+  // remote mode picker. The lock applies only to the Cloud Agent target; a
+  // remote target keeps the unlocked model view and never sends a gateway pin.
   const {
     customOptions,
     profileAgents,
     settled: profileSettled,
-  } = useEffectiveProfileCustomModes(organizationId);
+  } = useEffectiveProfileCustomModes(organizationId, isCloudTarget ? profileId : undefined);
   // A computer also offers the agents its CLI loads for the selected launch
   // folder, including project agents from `.kilo/agents`.
   const { agents: cliAgents, settled: cliAgentsSettled } = useCliAgents(
@@ -408,43 +423,41 @@ export function NewSessionScreenBody() {
   const remoteCustomOptions = dedupeCustomModeOptions(
     mergeProfileAndRuntimeModeOptions(profileAgents, cliAgents)
   );
-  // The slug the user picked from a CLI's own list on this screen.
-  const cliPickedModeRef = useRef<AgentMode | null>(null);
+  // The custom slug the user picked on this screen (from the profile's list or
+  // a CLI's own list), as opposed to one inherited from a prefill or draft.
+  const pickedCustomModeRef = useRef<AgentMode | null>(null);
   const handleModeChange = useCallback(
     (next: AgentMode) => {
-      cliPickedModeRef.current =
-        !isBuiltinAgentMode(next) &&
-        !profileAgents.some(agent => agent.slug === next) &&
-        cliAgents.some(agent => agent.slug === next)
-          ? next
-          : null;
+      pickedCustomModeRef.current = isBuiltinAgentMode(next) ? null : next;
       setMode(next);
     },
-    [profileAgents, cliAgents, setMode]
+    [setMode]
   );
   // Once the target's agent lists are known, a custom mode the target does not
   // offer falls back to the default instead of being sent as the session
   // agent. On a computer this covers any custom mode, including one inherited
-  // from a prefill. On Cloud only a mode picked from a CLI list is checked, so
-  // an inherited custom slug keeps its earlier Cloud behavior.
+  // from a prefill. On Cloud a slug the user picked on this screen is
+  // revalidated whenever the resolved profile or target changes, so a profile
+  // override change cannot submit an old profile's agent; an inherited custom
+  // slug keeps its earlier Cloud behavior.
   useEffect(() => {
     if (isBuiltinAgentMode(mode) || !profileSettled || !cliAgentsSettled) {
       return;
     }
-    const available = runOnInstance === null ? customOptions : remoteCustomOptions;
+    const available = isCloudTarget ? customOptions : remoteCustomOptions;
     if (available.some(option => option.value === mode)) {
       return;
     }
-    if (runOnInstance === null && cliPickedModeRef.current !== mode) {
+    if (isCloudTarget && pickedCustomModeRef.current !== mode) {
       return;
     }
-    cliPickedModeRef.current = null;
+    pickedCustomModeRef.current = null;
     setMode('code');
   }, [
     mode,
     profileSettled,
     cliAgentsSettled,
-    runOnInstance,
+    isCloudTarget,
     customOptions,
     remoteCustomOptions,
     setMode,
@@ -488,7 +501,13 @@ export function NewSessionScreenBody() {
   // answers cannot withhold the form's rows on a prefilled entry either; the
   // hook gives the request up at the bound so a late answer cannot mount a
   // repository the region was declared final without.
-  const { selectedRepo, setSelectedRepo, repoSeedPending } = useNewSessionPrefillTargets({
+  const {
+    selectedRepo,
+    setSelectedRepo,
+    repoSeedPending,
+    isSeededRepoSelection,
+    storedRepoSeedPending,
+  } = useNewSessionPrefillTargets({
     repositories,
     reposSettled,
     providerQueriesResolved,
@@ -515,11 +534,7 @@ export function NewSessionScreenBody() {
     if (!selectedRepo) {
       return null;
     }
-    return (
-      repositories.find(
-        repository => `${repository.platform}:${repository.fullName}` === selectedRepo
-      ) ?? null
-    );
+    return findRepositoryBySelectionKey(repositories, selectedRepo) ?? null;
   }, [repositories, selectedRepo]);
 
   // The cloud environment of this repository: the environments that contain
@@ -531,7 +546,6 @@ export function NewSessionScreenBody() {
     repository: isCloneEntry ? null : selectedRepository,
   });
   const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
-  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
   const environmentSelection = sessionEnvironment.selection;
   const selectedEnvironmentId = sessionEnvironment.environment?.id ?? null;
   const environmentBlocked =
@@ -607,16 +621,6 @@ export function NewSessionScreenBody() {
     storedSelectionGone: dropUnresolvedRepo,
   });
 
-  const {
-    profile,
-    profileId,
-    resolvedOverrideProfileId,
-    isLoading: isProfileLoading,
-    isError: isProfileError,
-    overrideNeedsAttention: profileOverrideNeedsAttention,
-    refetch: refetchProfile,
-  } = useEffectiveAgentProfile(organizationId, overrideProfileId);
-
   // One state for the profile read's share of the Start gate. Built once here:
   // the Start gate and the blocked-reason helper read the same value, so an
   // offer to retry is only made when Start actually waits on the read.
@@ -659,7 +663,7 @@ export function NewSessionScreenBody() {
       refetchOnWindowFocus: true,
       staleTime: 5000,
     }),
-    enabled: showRunOnSelector,
+    enabled: true,
   });
   const instanceList: InstancePickerInstance[] = useMemo(
     () => instancesData?.instances ?? [],
@@ -940,10 +944,9 @@ export function NewSessionScreenBody() {
       }
       setModel(modelId);
       setVariant(newVariant);
-      saveModel(organizationId, { model: modelId, variant: newVariant });
-      persistServerLastSelected({ model: modelId, ...(newVariant ? { variant: newVariant } : {}) });
+      saveModel({ model: modelId, ...(newVariant ? { variant: newVariant } : {}) });
     },
-    [organizationId, saveModel, persistServerLastSelected, setModel, setVariant]
+    [saveModel, setModel, setVariant]
   );
 
   // The tour's computer target with no connected computer yet: bind the first
@@ -1152,13 +1155,22 @@ export function NewSessionScreenBody() {
   // Start is still waiting on that selection — the form then looks like it lost
   // its configuration until the keyboard comes down. The rule itself lives in
   // `shouldAutoFocusNewSessionPrompt`, including the prefill gate the screen
-  // applies a prefill under.
-  const autoFocusPrompt = shouldAutoFocusNewSessionPrompt({
+  // applies a prefill under. Only a selection seeded from the stored draft or
+  // the route prefill counts: a repository the user picks in the picker is not
+  // arrival state. The decision latches once the stored draft and provider
+  // lists settle, so a later picker choice never raises the keyboard.
+  const autoFocusPrompt = useNewSessionArrivalFocus({
     sharePrefilled: Boolean(shareId),
-    hasSelectedRepository: selectedRepo !== '',
+    selectedRepo,
+    isSeededRepoSelection,
     reposSettled,
     repositories,
     prefill: { mode, repo: routePrefillRepo },
+    storedDraftSettled: repositoryDraft.settled,
+    providerQueriesResolved,
+    storedRepoSeedPending,
+    routeRepoSeedPending: repoSeedPending,
+    storedSelectionGone: dropUnresolvedRepo,
   });
   // Clone CLI-capability gate: a full clone is optimistic (only an explicit
   // `sessionClone: false` refuses it); a fork cut needs
@@ -1460,7 +1472,12 @@ export function NewSessionScreenBody() {
 
   return (
     <View className="flex-1 bg-background">
-      {!isCloneEntry ? <AndroidPendingPickerRecovery addCandidates={addCandidates} /> : null}
+      {!isCloneEntry ? (
+        <AndroidPendingPickerRecovery
+          organizationId={organizationId ?? null}
+          addCandidates={addCandidates}
+        />
+      ) : null}
       <ScreenHeader title={isCloneEntry ? t('common.continue') : t('common.newSession')} />
       {isCloneEntry ? (
         <View className="px-4 pt-4">
@@ -1515,7 +1532,7 @@ export function NewSessionScreenBody() {
         onPrefillAttachments={addCandidates}
         shareId={shareId}
         voiceInputSettlerRef={voiceInputSettlerRef}
-        showRunOnSelector={showRunOnSelector}
+        showRunOnSelector
         runOnInstance={runOnInstance}
         instanceList={instanceList}
         isLoadingInstances={isLoadingInstances}

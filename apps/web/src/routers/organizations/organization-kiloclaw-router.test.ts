@@ -24,6 +24,7 @@ import { and, eq } from 'drizzle-orm';
 type AnyMock = jest.Mock<(...args: any[]) => any>;
 
 type KiloClawClientMock = {
+  KiloClawInternalClient: AnyMock;
   __destroyMock: AnyMock;
   __getFileTreeMock: AnyMock;
   __getLatestVersionMock: AnyMock;
@@ -489,6 +490,104 @@ describe('organization kiloclaw destroy', () => {
       })
     );
   });
+
+  it('maps worker 404 on destroy to NOT_FOUND and restores the destroyed instance row', async () => {
+    const user = await insertTestUser({
+      google_user_email: `org-kiloclaw-destroy-not-found-${Math.random()}@example.com`,
+    });
+    const organization = await createOrganization('Org KiloClaw Destroy Not Found Test', user.id);
+    const instanceId = await createActiveOrgInstance(user.id, organization.id);
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
+      new MockKiloClawApiError(404, JSON.stringify({ error: 'Worker instance missing' }))
+    );
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Worker instance missing',
+    });
+
+    const [instance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId))
+      .limit(1);
+    expect(instance?.destroyed_at).toBeNull();
+  });
+
+  it('falls back to a safe message for unsafe or unparseable worker 404 bodies', async () => {
+    const user = await insertTestUser({
+      google_user_email: `org-kiloclaw-destroy-not-found-fallback-${Math.random()}@example.com`,
+    });
+    const organization = await createOrganization('Org KiloClaw Destroy Fallback Test', user.id);
+    const instanceId = await createActiveOrgInstance(user.id, organization.id);
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
+      new MockKiloClawApiError(
+        404,
+        JSON.stringify({ error: 'raw internal details', code: 'config_read_failed' })
+      )
+    );
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
+      new MockKiloClawApiError(404, 'not-json')
+    );
+    await expect(
+      caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(new MockKiloClawApiError(404, ''));
+    await expect(
+      caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+
+    const [instance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId))
+      .limit(1);
+    expect(instance?.destroyed_at).toBeNull();
+  });
+
+  it('rethrows non-404 worker errors as-is and restores the destroyed instance row', async () => {
+    const user = await insertTestUser({
+      google_user_email: `org-kiloclaw-destroy-500-${Math.random()}@example.com`,
+    });
+    const organization = await createOrganization('Org KiloClaw Destroy 500 Test', user.id);
+    const instanceId = await createActiveOrgInstance(user.id, organization.id);
+    const failure = new MockKiloClawApiError(500, JSON.stringify({ error: 'Worker exploded' }));
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(failure);
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'KiloClawApiError: 500',
+    });
+
+    const [instance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId))
+      .limit(1);
+    expect(instance?.destroyed_at).toBeNull();
+  });
 });
 
 describe('organizations.kiloclaw.provision trial entitlement gate', () => {
@@ -934,6 +1033,37 @@ describe('organizations.kiloclaw.fileTree', () => {
       instanceId,
       path: 'workspace/nested',
     });
+  });
+});
+
+describe('organizations.kiloclaw instance-scoped reads', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+  });
+
+  it.each([
+    'fileTree',
+    'readFile',
+    'listPairingRequests',
+    'listDevicePairingRequests',
+    'gatewayStatus',
+    'gatewayReady',
+    'controllerVersion',
+  ] as const)('%s requires an active org instance', async procedure => {
+    const user = await insertTestUser({
+      google_user_email: `org-kiloclaw-read-${crypto.randomUUID()}@example.com`,
+    });
+    const organization = await createOrganization('Org KiloClaw Read Test', user.id);
+    const caller = await createCallerForUser(user.id);
+    const input = { organizationId: organization.id, path: 'workspace/notes.md' };
+    kiloclawClientMock.KiloClawInternalClient.mockClear();
+
+    await expect(caller.organizations.kiloclaw[procedure](input)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'No active KiloClaw instance found for this organization',
+    });
+
+    expect(kiloclawClientMock.KiloClawInternalClient).not.toHaveBeenCalled();
   });
 });
 

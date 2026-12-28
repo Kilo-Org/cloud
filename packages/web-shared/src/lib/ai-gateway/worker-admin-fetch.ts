@@ -56,8 +56,8 @@ export type WorkerAdminCredential =
   | {
       kind: 'ready';
       authorization: string;
-      /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
-      redirect?: 'error';
+      /** An STS token is for the Worker's origin only: redirects are never followed. */
+      redirect?: 'error' | 'manual';
     }
   /** A refused `sts` configuration. */
   | { kind: 'unconfigured' }
@@ -130,7 +130,7 @@ export function createWorkerAdminFetch(options: {
           authorization: credential.authorization,
           ...init.headers,
         },
-        ...(credential.redirect ? { redirect: credential.redirect } : {}),
+        redirect: credential.redirect === 'manual' ? 'manual' : 'error',
       });
       if (!response.ok) {
         const parsed = ErrorBodySchema.safeParse(

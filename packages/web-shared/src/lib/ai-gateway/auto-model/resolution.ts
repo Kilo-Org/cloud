@@ -2,6 +2,7 @@ import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { toGeminiThinkingLevel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import type OpenAI from 'openai';
 import type { User } from '@kilocode/db';
 import type {
@@ -12,6 +13,7 @@ import {
   isCustomRouterModelId,
   isVirtualAutoModelId,
   parseCustomRouterModelId,
+  type AutoRouter,
   type AutoRoutingDecision,
   type CustomRouterErrorCode,
   type CustomRouterReference,
@@ -21,18 +23,16 @@ import {
   type CustomRouterResolution,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import {
+  AUTO_ROUTING_FALLBACK_MODELS,
   AUTO_SMALL_TARGET_MODELS,
+  autoModelTier,
   KILO_AUTO_FREE_MODEL,
   KILO_AUTO_SMALL_MODEL,
-  KILO_AUTO_BALANCED_MODEL,
-  KILO_AUTO_EFFICIENT_MODEL,
-  KILO_AUTO_FRONTIER_MODEL,
   type ResolvedAutoModel,
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   type AutoFreeModel,
-  PRIMARY_DEFAULT_MODEL,
   selectAutoFreeCandidate,
 } from '@kilocode/web-shared/lib/ai-gateway/models';
 import {
@@ -40,7 +40,16 @@ import {
   getConfiguredAutoFreeModels,
   isAutoFreeEligibleModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
-import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  autoFreeStickyKey,
+  readAutoFreeStickyModel,
+  type AutoFreeStickiness,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import {
+  getOpenRouterChatModelIdsFromDatabase,
+  resolveOpenRouterModelAlias,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import {
   isVercelModel,
   isVercelRoutingEnabledForModel,
@@ -64,6 +73,9 @@ type ResolveAutoModelParams = {
   apiKind: GatewayRequest['kind'] | null;
   clientIp: string | null;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
+  isSmallCandidateAllowed?: (modelId: string) => Promise<boolean>;
+  /** Picks the first fallback the caller admits, instead of only the tier's static alias. */
+  resolveFallback?: (tier: AutoRouter) => Promise<string | null>;
   // Decisions are lazy so only the selected router captures the request body.
   efficientDecision?: () => Promise<AutoRoutingDecision | null>;
   frontierDecision?: () => Promise<AutoRoutingDecision | null>;
@@ -95,7 +107,8 @@ async function getEligibleAutoFreeModels(
     getOpenRouterChatModelIdsFromDatabase(),
     getCustomLlmsById(),
   ]);
-  const isEligible = async (model: string) => {
+  const isEligible = async ({ model, weight }: AutoFreeModel) => {
+    if (weight === 0) return false;
     const customLlm = customLlmsById.get(model.toLowerCase());
     if (!(await isAutoFreeEligibleModelId(model, customLlm))) return false;
     if (customLlm) {
@@ -106,7 +119,7 @@ async function getEligibleAutoFreeModels(
       ((await isVercelRoutingEnabledForModel(model)) && (await isVercelModel(model)))
     );
   };
-  const eligible = await Promise.all(configuredModels.map(({ model }) => isEligible(model)));
+  const eligible = await Promise.all(configuredModels.map(isEligible));
   const eligibleModels = configuredModels.filter((_model, index) => eligible[index]);
   return eligibleModels.length > 0 ? eligibleModels : [AUTO_FREE_FALLBACK_MODEL];
 }
@@ -161,6 +174,8 @@ export type ResolveAutoModelResult =
       resolved: ResolvedAutoModel;
       routingTarget?: string;
       routingOutcome?: BuiltInRoutingOutcome;
+      /** Set for a kilo-auto/free request with a routing identity; remembered on a 2xx answer. */
+      autoFreeStickiness?: AutoFreeStickiness;
     }
   | { kind: 'no_free_models_available' }
   | { kind: 'organization_auto_configuration_error'; message: string }
@@ -273,7 +288,7 @@ export async function resolveCatalogVariant(
   variant: string | null
 ): Promise<ResolvedAutoModel | null> {
   if (variant === null) return { model };
-  const variants = await getModelVariants(model, true);
+  const variants = await getModelVariants(model);
   const variantSettings: OpenCodeVariant | undefined = variants?.[variant];
   if (!variantSettings) {
     return null;
@@ -337,6 +352,17 @@ export async function resolveAutoModel(
     return await resolveCustomRouterModel(params, parseCustomRouterModelId(model));
   }
   if (model === KILO_AUTO_FREE_MODEL.id) {
+    const routingIdentityPromise = sessionId
+      ? Promise.resolve(sessionId)
+      : userPromise.then(user => user?.id ?? clientIp);
+    // Started now so the local replica read overlaps the eligibility checks.
+    const stickyPromise = routingIdentityPromise
+      .then(async identity => {
+        if (!identity) return null;
+        const key = autoFreeStickyKey(identity);
+        return { key, model: await readAutoFreeStickyModel(key) };
+      })
+      .catch(() => null);
     let candidates = await getEligibleAutoFreeModels(apiKind);
     const isCandidateAllowed = params.isAutoFreeCandidateAllowed;
     if (isCandidateAllowed) {
@@ -360,10 +386,11 @@ export async function resolveAutoModel(
     if (candidates.length === 0) {
       return { kind: 'no_free_models_available' };
     }
-    const selectedCandidate = selectAutoFreeCandidate(
-      candidates.toSorted((a, b) => a.model.localeCompare(b.model)),
-      'free_routing_' + (sessionId ?? (await userPromise)?.id ?? clientIp)
-    );
+    // Stay on the model that last answered while it is still a candidate.
+    const sticky = await stickyPromise;
+    const selectedCandidate =
+      candidates.find(candidate => candidate.model === sticky?.model) ??
+      selectAutoFreeCandidate(candidates);
     return selectedCandidate
       ? {
           kind: 'ok',
@@ -371,60 +398,64 @@ export async function resolveAutoModel(
             model: selectedCandidate.model,
             reasoning: { ...selectedCandidate.reasoning },
           },
+          ...(sticky
+            ? { autoFreeStickiness: { key: sticky.key, model: selectedCandidate.model } }
+            : {}),
         }
       : { kind: 'no_free_models_available' };
   }
   if (model === KILO_AUTO_SMALL_MODEL.id) {
+    if ((await balancePromise) <= 0) {
+      return { kind: 'ok', resolved: { model: AUTO_SMALL_TARGET_MODELS.free } };
+    }
+    const isAllowed = params.isSmallCandidateAllowed;
+    for (const target of AUTO_SMALL_TARGET_MODELS.paid) {
+      const candidate = await resolveOpenRouterModelAlias(target);
+      if (isLatestAliasId(candidate) || isVirtualAutoModelId(candidate)) continue;
+      if (!isAllowed || (await isAllowed(candidate))) {
+        return { kind: 'ok', resolved: { model: candidate } };
+      }
+    }
+    // Nothing is admitted, so admission refuses the preferred model with the specific reason.
     return {
       kind: 'ok',
-      resolved: {
-        model:
-          (await balancePromise) > 0
-            ? AUTO_SMALL_TARGET_MODELS.paid
-            : AUTO_SMALL_TARGET_MODELS.free,
-      },
+      resolved: { model: await resolveOpenRouterModelAlias(AUTO_SMALL_TARGET_MODELS.paid[0]) },
     };
   }
-  if (model === KILO_AUTO_EFFICIENT_MODEL.id || model === KILO_AUTO_BALANCED_MODEL.id) {
-    const fallbackModel = { model: PRIMARY_DEFAULT_MODEL };
-    let decision: AutoRoutingDecision | null = null;
-    if (params.efficientDecision) {
-      try {
-        decision = await params.efficientDecision();
-      } catch {
-        return { kind: 'auto_routing_unavailable' };
-      }
-    }
-    if (decision && !isVirtualAutoModelId(decision.model)) {
-      const resolvedFromDecision = await resolveAutoRoutingDecisionModel(decision);
-      if (resolvedFromDecision) {
-        return {
-          kind: 'ok',
-          resolved: resolvedFromDecision,
-          routingOutcome: decision.fallback ? 'fallback' : 'auto',
-        };
-      }
-      // Exact catalog variant missing or removed: never serve the chosen model
-      // with implicit defaults — use the same fallback as the no-decision path.
-      return { kind: 'ok', resolved: fallbackModel, routingOutcome: 'fallback' };
-    }
-    // Static fallback when the worker is slow or unavailable.
-    return { kind: 'ok', resolved: fallbackModel, routingOutcome: 'fallback' };
+  const tier = autoModelTier(model);
+  if (!tier) return { kind: 'auto_routing_unavailable' };
+
+  const decide = tier === 'frontier' ? params.frontierDecision : params.efficientDecision;
+  let decision: AutoRoutingDecision | null;
+  try {
+    decision = (await decide?.()) ?? null;
+  } catch {
+    // A failed policy lookup must not be treated as an unavailable worker (null).
+    return { kind: 'auto_routing_unavailable' };
   }
-  if (model === KILO_AUTO_FRONTIER_MODEL.id && params.frontierDecision) {
-    const decision = await params.frontierDecision();
-    if (decision && !isVirtualAutoModelId(decision.model)) {
-      const resolvedFromDecision = await resolveAutoRoutingDecisionModel(decision);
-      if (resolvedFromDecision) {
-        return {
-          kind: 'ok',
-          resolved: resolvedFromDecision,
-          routingOutcome: decision.fallback ? 'fallback' : 'auto',
-        };
-      }
+  if (decision && !isVirtualAutoModelId(decision.model)) {
+    const resolved = await resolveAutoRoutingDecisionModel(decision);
+    if (resolved) {
+      return { kind: 'ok', resolved, routingOutcome: decision.fallback ? 'fallback' : 'auto' };
     }
   }
-  return { kind: 'auto_routing_unavailable' };
+  // Bind the fallback once so policy, provider selection and spending checks use the same model.
+  let fallback: string | null;
+  try {
+    fallback = params.resolveFallback
+      ? await params.resolveFallback(tier)
+      : await resolveOpenRouterModelAlias(AUTO_ROUTING_FALLBACK_MODELS[tier]);
+  } catch {
+    return { kind: 'auto_routing_unavailable' };
+  }
+  if (!fallback || isLatestAliasId(fallback) || isVirtualAutoModelId(fallback)) {
+    return { kind: 'auto_routing_unavailable' };
+  }
+  return {
+    kind: 'ok',
+    resolved: { model: fallback },
+    routingOutcome: 'fallback',
+  };
 }
 
 export async function applyResolvedAutoModel(
@@ -445,6 +476,18 @@ export function applyResolvedModel(request: GatewayRequest, resolved: ResolvedAu
   if (resolved.reasoning) {
     if (request.kind === 'messages') {
       request.body.thinking = { type: resolved.reasoning.enabled ? 'adaptive' : 'disabled' };
+    } else if (request.kind === 'generate_content') {
+      const { enabled, effort } = resolved.reasoning;
+      request.body.generationConfig = {
+        ...request.body.generationConfig,
+        thinkingConfig:
+          enabled === false || effort === 'none'
+            ? { thinkingBudget: 0 }
+            : {
+                includeThoughts: true,
+                ...(effort ? { thinkingLevel: toGeminiThinkingLevel(effort) } : {}),
+              },
+      };
     } else {
       request.body.reasoning = { ...resolved.reasoning };
       if (request.kind === 'chat_completions') {
@@ -458,6 +501,8 @@ export function applyResolvedModel(request: GatewayRequest, resolved: ResolvedAu
         ...request.body.output_config,
         effort: resolved.verbosity,
       };
+    } else if (request.kind === 'generate_content') {
+      // `generateContent` has no verbosity setting.
     } else if (request.kind === 'responses') {
       request.body.text = {
         ...request.body.text,

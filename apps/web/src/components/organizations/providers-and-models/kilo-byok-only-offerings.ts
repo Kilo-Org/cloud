@@ -5,7 +5,8 @@ import {
 
 /**
  * Whether Kilo never routes the model to the provider on its own accounts, although the provider
- * serves the model: only the organization's own key for that provider can serve it.
+ * serves the model: only the organization's own key for that provider can serve it. Rules match the
+ * routing ID, so pass the ID with its variant (`getSnapshotModelVariantId`).
  */
 export type IsKiloByokOnlyOffering = (modelId: string, providerSlug: string) => boolean;
 
@@ -25,4 +26,7 @@ export function kiloByokOnlyOfferings(
 }
 
 export const KILO_BYOK_ONLY_OFFERING_DESCRIPTION =
-  'Kilo does not route this model to this provider with Kilo credits. Only your organization’s own API key for this provider serves it.';
+  'Kilo credits do not cover this model from this provider. Use your organization’s own API key for the provider.';
+
+export const KILO_BYOK_ONLY_PROVIDER_DESCRIPTION =
+  'Kilo credits do not cover this provider’s models. Use your organization’s own API key for the provider.';

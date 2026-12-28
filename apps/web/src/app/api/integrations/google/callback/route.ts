@@ -4,6 +4,12 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
+  OrganizationSsoRequiredError,
+  signedOrganizationScopeMismatchResponse,
+} from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getInstanceById } from '@/lib/kiloclaw/instance-registry';
@@ -73,20 +79,46 @@ function sanitizeOAuthCode(code: string | null): string | null {
   return validOAuthCode(code ? code.trim() : null);
 }
 
+const SAFE_PROVIDER_ERROR_CODES = new Set([
+  'invalid_request',
+  'unauthorized_client',
+  'access_denied',
+  'unsupported_response_type',
+  'invalid_scope',
+  'server_error',
+  'temporarily_unavailable',
+  'interaction_required',
+  'login_required',
+  'account_selection_required',
+  'consent_required',
+  'invalid_request_uri',
+  'invalid_request_object',
+  'request_not_supported',
+  'request_uri_not_supported',
+  'registration_not_supported',
+  'redirect_uri_mismatch',
+]);
+
+function sanitizeProviderErrorCodeForTelemetry(error: string | null): string | null {
+  if (!error) return null;
+  const trimmed = error.trim();
+  return SAFE_PROVIDER_ERROR_CODES.has(trimmed) ? trimmed : null;
+}
+
 function oauthSentryContext(searchParams: URLSearchParams): {
   hasCode: boolean;
   hasState: boolean;
   stateHash: string | null;
   error: string | null;
-  errorDescription: string | null;
+  hasErrorDescription: boolean;
 } {
   const state = searchParams.get('state');
   return {
     hasCode: !!searchParams.get('code'),
     hasState: !!state,
     stateHash: oauthStateHash(state),
-    error: searchParams.get('error'),
-    errorDescription: searchParams.get('error_description'),
+    error: sanitizeProviderErrorCodeForTelemetry(searchParams.get('error')),
+    hasErrorDescription: !!searchParams.get('error_description'),
   };
 }
 
@@ -98,10 +130,13 @@ function oauthSentryContext(searchParams: URLSearchParams): {
  */
 export async function GET(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+    });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const { user } = auth;
 
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
@@ -132,8 +167,27 @@ export async function GET(request: NextRequest) {
       return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
     }
 
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      auth,
+      verifiedState.owner.type === 'org' ? verifiedState.owner.id : undefined
+    );
+    if (scopeMismatch) return scopeMismatch;
+
     if (verifiedState.owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, verifiedState.owner.id);
+      try {
+        await assertOAuthOrganizationSso(
+          buildInteractiveOrganizationSsoContext(auth),
+          verifiedState.owner.id
+        );
+      } catch (error) {
+        if (error instanceof OrganizationSsoRequiredError) {
+          return NextResponse.redirect(
+            new URL(buildGoogleRedirectPath(verifiedState, 'error=unauthorized'), APP_URL)
+          );
+        }
+        throw error;
+      }
     } else if (verifiedState.owner.id !== user.id) {
       return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
     }
@@ -254,12 +308,12 @@ export async function GET(request: NextRequest) {
         : '/claw/settings?success=google_connected';
 
     return NextResponse.redirect(new URL(successPath, APP_URL));
-  } catch (error) {
-    console.error('Error handling Google OAuth callback:', error);
+  } catch {
+    console.error('Error handling Google OAuth callback');
 
     const state = request.nextUrl.searchParams.get('state');
 
-    captureException(error, {
+    captureException(new Error('Google OAuth callback failed'), {
       tags: {
         endpoint: 'google/callback',
         source: 'google_oauth',

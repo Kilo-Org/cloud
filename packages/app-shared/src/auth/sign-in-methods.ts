@@ -20,6 +20,9 @@ export type SignInMethodRefusal = keyof typeof SIGN_IN_METHOD_REFUSAL_CODES;
 
 export type SignInMethodRefusalCode = (typeof SIGN_IN_METHOD_REFUSAL_CODES)[SignInMethodRefusal];
 
+/** The page error code for a link that the account's SSO policy refuses. */
+export const SIGN_IN_METHOD_SSO_REQUIRED_ERROR = 'SIGN-IN-METHOD-SSO-REQUIRED';
+
 // Derived by inverting SIGN_IN_METHOD_REFUSAL_CODES: a code added to that
 // object is mapped here too, so it cannot resolve to null. A Map, not an
 // object literal: an inherited `Object.prototype` name such as `constructor`

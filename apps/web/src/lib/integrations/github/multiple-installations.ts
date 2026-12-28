@@ -13,18 +13,14 @@ export function canOrganizationUseMultipleGitHubInstallations(organizationId: st
   ).has(organizationId);
 }
 
-export function canOrganizationCreateSharedGitHubConnection(organizationId: string): boolean {
+export function getSharedGitHubInstallationOrganizationIds(): Set<string> {
   return parseSharedGitHubInstallationOrganizationIds(
     getEnvVariable('GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS')
-  ).has(organizationId);
+  );
 }
 
-export function isGitHubSharedInstallationAdmissionEnabled(): boolean {
-  return (
-    parseSharedGitHubInstallationOrganizationIds(
-      getEnvVariable('GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS')
-    ).size > 0
-  );
+export function canOrganizationCreateSharedGitHubConnection(organizationId: string): boolean {
+  return getSharedGitHubInstallationOrganizationIds().has(organizationId);
 }
 
 export function parseSharedGitHubInstallationOrganizationIds(value: string): Set<string> {
@@ -43,8 +39,4 @@ function parseGitHubOrganizationIds(value: string, variableName: string): Set<st
   }
 
   return new Set(result.data);
-}
-
-export function isGitHubConnectionManagementEnabled(): boolean {
-  return getEnvVariable('GITHUB_CONNECTION_MANAGEMENT_ENABLED') === 'true';
 }

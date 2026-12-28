@@ -1,3 +1,4 @@
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
   SESSION_CARD_QUIET_AFTER_MS,
   type SessionLiveActivityContentState,
@@ -6,6 +7,8 @@ import {
 import { formatSessionTotalCost } from '@/components/agents/session-list-helpers';
 import { i18n } from '@/i18n';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
+import { lightColors } from '@/lib/hooks/theme-colors.generated';
+import { glanceableStatusLabelKey } from '@/lib/glanceable/presentation';
 import { launcherSessionUrl } from '@/lib/launcher-surfaces';
 
 import { formatGlanceableClock } from './count-format';
@@ -19,9 +22,11 @@ import { type SessionCardScope, type SessionNotificationCard } from './session-n
  */
 
 const LABEL_KEYS = {
-  running: 'common.working',
-  needsInput: 'glanceable.needsInput',
-  scheduled: 'common.scheduled',
+  running: glanceableStatusLabelKey('running'),
+  needsInput: glanceableStatusLabelKey('needsInput'),
+  scheduled: glanceableStatusLabelKey('scheduled'),
+  // The Android session card intentionally names a finished idle session and a
+  // failed one with its own keys; the other kinds use the shared table.
   idle: 'glanceable.finished',
   failed: 'common.failed',
 } as const satisfies Record<SessionLiveActivityContentState['statusKind'], string>;
@@ -126,7 +131,7 @@ function quietFields(content: SessionLiveActivityContentState, now: number): Qui
   const text = statusText(content);
   const plain = {
     text,
-    whenMs: Date.parse(content.statusSince),
+    whenMs: parseTimestamp(content.statusSince).getTime(),
     quietAtMs: 0,
     quietWhenMs: 0,
     quietText: null,
@@ -134,7 +139,7 @@ function quietFields(content: SessionLiveActivityContentState, now: number): Qui
   const lastActivity =
     content.lastActivityAt === null || content.lastActivityAt === undefined
       ? Number.NaN
-      : Date.parse(content.lastActivityAt);
+      : parseTimestamp(content.lastActivityAt).getTime();
   if (content.statusKind !== 'running' || !Number.isFinite(lastActivity)) {
     return plain;
   }
@@ -153,10 +158,10 @@ export function buildSessionNotificationCard(
   now: number = Date.now()
 ): SessionNotificationCard {
   const title = (content.title ?? '').trim();
-  const statusSince = Date.parse(content.statusSince);
+  const statusSince = parseTimestamp(content.statusSince).getTime();
   const stateAt =
     content.statusKind === 'scheduled' && content.scheduledAt !== null
-      ? Date.parse(content.scheduledAt)
+      ? parseTimestamp(content.scheduledAt).getTime()
       : statusSince;
   const waiting = content.statusKind === 'needsInput';
   const canApprove = waiting && content.awaitingPermission && content.approvalKey !== null;
@@ -187,6 +192,6 @@ export function buildSessionNotificationCard(
         }),
     chronometer: timed,
     promotion: true,
-    color: waiting ? '#956011' : '#4F5A10',
+    color: waiting ? lightColors.warn : lightColors.primary,
   };
 }

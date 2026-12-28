@@ -3,6 +3,7 @@ import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 import { readAwsResponse } from '@kilocode/worker-utils/aws-client';
 import { EgressTransportError, isPublicAddress } from './destination.js';
 import { fetchAtAddress, type PublicResolver } from './https-transport.js';
+import resolverAddresses from '../public-resolvers.json';
 
 const answerSchema = z.object({
   Status: z.literal(0),
@@ -10,7 +11,6 @@ const answerSchema = z.object({
   Question: z.array(z.object({ name: z.string(), type: z.literal(1) })).length(1),
   Answer: z.array(z.object({ type: z.number().int(), data: z.string() })).max(64),
 });
-const resolverAddresses = ['1.1.1.1', '1.0.0.1'] as const;
 
 /** A fixed verified resolver avoids the sandbox VPC's intentionally restricted DNS. No global DNS mutation. */
 export function createPublicResolver(query = fetchAtAddress): PublicResolver {
@@ -51,6 +51,7 @@ export function createPublicResolver(query = fetchAtAddress): PublicResolver {
       } catch (error) {
         if (error instanceof EgressTransportError && error.code === 'destination_denied')
           throw error;
+        if (signal.aborted) throw signal.reason ?? error;
       }
     }
     throw new EgressTransportError('dns_unavailable');

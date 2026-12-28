@@ -4,13 +4,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
 import { toCondition, toCurrentAllocations, toDetailPresentation } from './mappers';
 import { OrgKiloPassDetailView } from './OrgKiloPassDetailView';
 import { childAllocationInput } from './selection';
 import type { OrgKiloPassCondition } from './types';
-import { useOpenBillingPortal } from './useOpenBillingPortal';
+import { useOpenBillingPortal } from '../useOpenBillingPortal';
 
 export function OrgKiloPassDetail({
   organizationId,
@@ -31,8 +32,15 @@ export function OrgKiloPassDetail({
     typeof getAllocations
   > | null>(null);
 
-  const invalidateKiloPass = async () => {
-    await queryClient.invalidateQueries({ queryKey: trpc.organizations.kiloPass.pathKey() });
+  const invalidateKiloPass = async ({ includeBillingHistory = false } = {}) => {
+    const queryKeys = [
+      trpc.organizations.kiloPass.detail.queryKey({ organizationId }),
+      trpc.organizations.kiloPass.summary.queryKey({ organizationId }),
+      ...(includeBillingHistory
+        ? [trpc.organizations.kiloPass.billingHistory.queryKey({ organizationId })]
+        : []),
+    ];
+    await Promise.all(queryKeys.map(queryKey => queryClient.invalidateQueries({ queryKey })));
   };
 
   const updateAllocation = useMutation(
@@ -44,7 +52,7 @@ export function OrgKiloPassDetail({
         await invalidateKiloPass();
       },
       onError: error => {
-        if (error.data?.code === 'CONFLICT') setStalePlanMessage(error.message);
+        if (getQueryErrorCode(error) === 'CONFLICT') setStalePlanMessage(error.message);
         else toast.error(error.message || 'Could not save pass assignments.');
       },
     })
@@ -79,7 +87,7 @@ export function OrgKiloPassDetail({
   const reconcilePayment = useMutation(
     trpc.organizations.kiloPass.reconcilePayment.mutationOptions({
       onSuccess: async result => {
-        if (result.activated) await invalidateKiloPass();
+        if (result.activated) await invalidateKiloPass({ includeBillingHistory: true });
       },
     })
   );

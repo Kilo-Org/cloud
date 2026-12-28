@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
@@ -9,6 +9,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
@@ -30,9 +31,15 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_ROUTES,
+  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+  STS_KILO_CHAT_SANDBOX_DESTROY,
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
@@ -42,25 +49,30 @@ import {
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_SECURE_PROXY_FORWARD,
-  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
   STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+  STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  STS_SESSION_INGEST_USER_DATA_EXPORT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
+  STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
   STS_SESSION_SYNC_INTERNAL_CALL,
+  STS_SESSION_SYNC_SUMMARIES_READ,
+  STS_SESSION_SYNC_TRANSCRIPT_READ,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
+  STS_UTS_TICKETS_REDEEM,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
   STS_WEB_BYOC_CREDENTIALS_WRITE,
@@ -81,21 +93,37 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
-  STS_WEB_WATCH_BOT_TOKEN_MINT,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  PAGES_DEPLOYMENTS,
+  PAGES_DEV_PRODUCTION_ORIGIN,
+  PAGES_PRODUCTION_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
+  O11Y_LOCAL_PORT,
+  O11Y_LOCAL_ORIGIN,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
 } from './scopes';
+import { LOCAL_STS_ISSUER } from './issuers';
+import { PAGES_AUDIENCE, PAGES_DEV_AUDIENCE } from './service-names';
+import { StsEnvironmentSchema } from './bundle';
 import {
   AccessTokenClaimsSchema,
   AccessTokenHeaderSchema,
   Ed25519PublicJwkSchema,
+  MAX_AUDIENCE_LENGTH,
   MAX_AUDIENCES_PER_MINT,
+  MAX_SCOPE_LENGTH,
   MintRequestSchema,
   MintResultSchema,
   STS_ISSUERS,
+  stsIssuerOf,
+  AudienceSchema,
   ScopeSchema,
   ServiceTokenClaimsSchema,
+  isVercelCustomEnvironment,
+  isVercelExchangedFunctionToken,
   mintResultHttpStatus,
   scopeAudience,
 } from './token';
@@ -128,10 +156,19 @@ function audiences(count: number): Array<{ audience: string; scope: string }> {
 describe('access token header', () => {
   it.each([
     ['EdDSA with kid and at+jwt', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 application/at+jwt', { alg: 'EdDSA', typ: 'application/at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 uppercase AT+JWT', { alg: 'EdDSA', typ: 'AT+JWT', kid: 'k1' }, true],
+    [
+      'RFC 9068 mixed-case Application/At+Jwt',
+      { alg: 'EdDSA', typ: 'Application/At+Jwt', kid: 'k1' },
+      true,
+    ],
     ['extra header parameters', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1', cty: 'x' }, true],
     ['alg none', { alg: 'none', typ: 'at+jwt', kid: 'k1' }, false],
     ['alg HS256', { alg: 'HS256', typ: 'at+jwt', kid: 'k1' }, false],
     ['typ JWT', { alg: 'EdDSA', typ: 'JWT', kid: 'k1' }, false],
+    ['typ application/jwt', { alg: 'EdDSA', typ: 'application/jwt', kid: 'k1' }, false],
+    ['typ text/at+jwt', { alg: 'EdDSA', typ: 'text/at+jwt', kid: 'k1' }, false],
     ['missing kid', { alg: 'EdDSA', typ: 'at+jwt' }, false],
     ['empty kid', { alg: 'EdDSA', typ: 'at+jwt', kid: '' }, false],
   ])('%s', (_name, header, accepted) => {
@@ -142,7 +179,15 @@ describe('access token header', () => {
 describe('access token claims', () => {
   it.each([
     ['the service profile', serviceClaims(), true],
-    ['unknown claims', serviceClaims({ cnf: { jkt: 'x' }, extra: 1 }), true],
+    ['unknown claims', serviceClaims({ future_claim: { nested: 'x' }, extra: 1 }), true],
+    ['valid RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'A'.repeat(43) } }), true],
+    [
+      'non-canonical RFC 9449 cnf.jkt (non-zero trailing padding bits)',
+      serviceClaims({ cnf: { jkt: `${'A'.repeat(42)}B` } }),
+      false,
+    ],
+    ['malformed RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'x' } }), false],
+    ['forward-compatible RFC 7800 cnf member', serviceClaims({ cnf: { x5t: 'abc' } }), true],
     [
       'a user token with org, sid, act, amr',
       serviceClaims({
@@ -228,6 +273,20 @@ describe('scope strings', () => {
   it('names the audience before the colon', () => {
     expect(scopeAudience('gateway:models.read')).toBe('gateway');
   });
+
+  it.each([
+    ['an audience at the length bound', AudienceSchema, 'a'.repeat(MAX_AUDIENCE_LENGTH), true],
+    [
+      'an audience over the length bound',
+      AudienceSchema,
+      'a'.repeat(MAX_AUDIENCE_LENGTH + 1),
+      false,
+    ],
+    ['a scope at the length bound', ScopeSchema, `s:${'r'.repeat(MAX_SCOPE_LENGTH - 2)}`, true],
+    ['a scope over the length bound', ScopeSchema, `s:${'r'.repeat(MAX_SCOPE_LENGTH - 1)}`, false],
+  ])('%s', (_name, schema, value, accepted) => {
+    expect(schema.safeParse(value).success).toBe(accepted);
+  });
 });
 
 describe('STS scope registry', () => {
@@ -261,23 +320,32 @@ describe('STS scope registry', () => {
           'web:bot-link.validate',
           'web:uts-sign-in.resolve',
           'web:uts-sign-in.create',
+          'web:uts-sign-in.link',
+          'web:uts-sso.resolve',
+          'web:uts-orgs.list',
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:operator.read',
+          'web:operator.write',
           'web:models-health.read',
           'web:uptime.read',
           'web:code-reviews-health.read',
           'web:dispatch-health.read',
-          'web:bot-token.watch.mint',
-          'web:bot-token.benchmark.mint',
           'web:pages-auth.exchange',
           'web:pages-auth.organization-members.read',
+          'web:internal-read-proxy.eligibility.read',
+          'web:kiloclaw.billing-side-effects.write',
+          'web:kiloclaw.instance-ready.write',
+          'web:kiloclaw.scheduled-actions.write',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
       'audit-relay': { scopes: ['audit-relay:credential-issuance.publish'] },
       canary: { scopes: ['canary:denied-probe'] },
-      'uts-feed': { scopes: ['uts-feed:revocation.read'] },
+      'uts-feed': {
+        scopes: ['uts-feed:revocation.read', 'uts-feed:widget-revocations.read'],
+      },
       uts: {
         scopes: [
           'uts:authority.sync',
@@ -290,6 +358,11 @@ describe('STS scope registry', () => {
           'uts:bot-token.mint',
           'uts:ci-bot-account.provision',
           'uts:workflow-token.mint',
+          'uts:workflow-grant.verify',
+          'uts:workflow-grant.factory-manage',
+          'uts:workflow-grant.migrate-git-forge',
+          'uts:keys.revoke-kid',
+          'uts:recovery.clear',
           'uts:work-grant.revoke',
           'uts:work-grant.derive',
           'uts:work-grant.runtime',
@@ -308,6 +381,8 @@ describe('STS scope registry', () => {
           'uts:pats.lookup',
           'uts:bot-keys.lookup',
           'uts:selected-organization-grants.current',
+          'uts:signup-ja4.write',
+          'uts:tickets.redeem',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
@@ -329,12 +404,12 @@ describe('STS scope registry', () => {
           'github-egress-rest:web',
           'github-egress-rest:cloudflare-security-sync',
           'github-egress-rest:security-auto-analysis',
+          'github-egress-rest:factory',
         ],
       },
       'github-egress-git': {
         scopes: [
           'github-egress-git:git-token-service',
-          'github-egress-git:cloud-agent-next',
           'github-egress-git:web',
           'github-egress-git:cloudflare-security-sync',
           'github-egress-git:security-auto-analysis',
@@ -344,14 +419,14 @@ describe('STS scope registry', () => {
         scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },
       'webhook-agent-ingest': {
-        scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],
+        scopes: [
+          'webhook-agent-ingest:execution.callback',
+          'webhook-agent-ingest:internal.call',
+          'webhook-agent-ingest:runtime-admission.authorize',
+        ],
       },
       'security-auto-analysis': {
-        scopes: [
-          'security-auto-analysis:analysis.callback',
-          'security-auto-analysis:remediation.callback',
-          'security-auto-analysis:internal.call',
-        ],
+        scopes: ['security-auto-analysis:internal.call'],
       },
       'code-review': {
         scopes: [
@@ -374,6 +449,8 @@ describe('STS scope registry', () => {
           'git-token-service:bitbucket.pull-request.read',
           'git-token-service:bitbucket.webhooks.ensure',
           'git-token-service:bitbucket.webhooks.delete',
+          'git-token-service:rpc.tokens.read',
+          'git-token-service:rpc.cloud-agent',
         ],
       },
       'event-service': { scopes: ['event-service:device-sessions.close'] },
@@ -384,17 +461,32 @@ describe('STS scope registry', () => {
           'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
+          'session-ingest:workspace-updates.notify',
           'session-ingest:security-analysis.result.read',
+          'session-ingest:user-data-export.read',
+          'session-ingest:rpc.cloud-agent',
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
-      'session-sync': { scopes: ['session-sync:internal.call'] },
+      'session-sync': {
+        scopes: [
+          'session-sync:internal.call',
+          'session-sync:hosted-lifecycle.write',
+          'session-sync:summaries.read',
+          'session-sync:transcript.read',
+        ],
+      },
       notifications: {
         scopes: ['notifications:internal.call', 'notifications:low-balance.dispatch'],
       },
-      'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user'] },
+      'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user', 'kilo-chat:sandbox.destroy'] },
       'auto-routing': {
-        scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
+        scopes: [
+          'auto-routing:admin.read',
+          'auto-routing:admin.write',
+          'auto-routing:decide',
+          'auto-routing:classify',
+        ],
       },
       'ai-gateway': {
         scopes: [
@@ -427,6 +519,32 @@ describe('STS scope registry', () => {
           'cloud-agent-next:streams.close',
           'cloud-agent-next:widget-approval-key.read',
           'cloud-agent-next:org-pending-interactions.forward',
+        ],
+      },
+      sts: { scopes: ['sts:secret-crud'] },
+      'internal-read-proxy': {
+        scopes: [
+          'internal-read-proxy:tokens.manage',
+          'internal-read-proxy:subjects.revoke',
+          'internal-read-proxy:sentry.read',
+          'internal-read-proxy:axiom.read',
+          'internal-read-proxy:billing.read',
+          'internal-read-proxy:db.explain',
+          'internal-read-proxy:posthog.read',
+          'internal-read-proxy:pylon.read',
+          'internal-read-proxy:perf-profile.read',
+        ],
+      },
+
+      kiloclaw: {
+        scopes: [
+          'kiloclaw:platform.web.call',
+          'kiloclaw:platform.status.read',
+          'kiloclaw:platform.gateway-token.read',
+          'kiloclaw:platform.gmail-history.write',
+          'kiloclaw:platform.gmail-oidc.read',
+          'kiloclaw:platform.inbound-email.deliver',
+          'kiloclaw:platform.lifecycle.write',
         ],
       },
     });
@@ -468,6 +586,24 @@ describe('STS scope registry', () => {
   });
 
   it.each([
+    [
+      'git-token-service:rpc.tokens.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+    ],
+    [
+      'git-token-service:rpc.cloud-agent',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+    ],
+    ['session-ingest:rpc.cloud-agent', 'session-ingest', STS_SESSION_INGEST_RPC_CLOUD_AGENT],
+    ['uts:tickets.redeem', 'uts', STS_UTS_TICKETS_REDEEM],
+    [
+      'webhook-agent-ingest:runtime-admission.authorize',
+      'webhook-agent-ingest',
+      STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+    ],
+    ['kilo-chat:sandbox.destroy', 'kilo-chat', STS_KILO_CHAT_SANDBOX_DESTROY],
     [
       'ai-gateway-secure-proxy:request.forward',
       'ai-gateway-secure-proxy',
@@ -515,16 +651,6 @@ describe('STS scope registry', () => {
       'webhook-agent-ingest:execution.callback',
       'webhook-agent-ingest',
       STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
-    ],
-    [
-      'security-auto-analysis:analysis.callback',
-      'security-auto-analysis',
-      STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
-    ],
-    [
-      'security-auto-analysis:remediation.callback',
-      'security-auto-analysis',
-      STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
     ],
     ['code-review:review.dispatch', 'code-review', STS_CODE_REVIEW_DISPATCH],
     ['code-review:review.status-read', 'code-review', STS_CODE_REVIEW_STATUS_READ],
@@ -588,9 +714,19 @@ describe('STS scope registry', () => {
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
     ],
     [
+      'session-ingest:workspace-updates.notify',
+      'session-ingest',
+      STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
+    ],
+    [
       'session-ingest:security-analysis.result.read',
       'session-ingest',
       STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+    ],
+    [
+      'session-ingest:user-data-export.read',
+      'session-ingest',
+      STS_SESSION_INGEST_USER_DATA_EXPORT_READ,
     ],
     [
       'security-auto-analysis:internal.call',
@@ -604,12 +740,20 @@ describe('STS scope registry', () => {
       STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
     ],
     ['session-sync:internal.call', 'session-sync', STS_SESSION_SYNC_INTERNAL_CALL],
+    [
+      'session-sync:hosted-lifecycle.write',
+      'session-sync',
+      STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
+    ],
+    ['session-sync:summaries.read', 'session-sync', STS_SESSION_SYNC_SUMMARIES_READ],
+    ['session-sync:transcript.read', 'session-sync', STS_SESSION_SYNC_TRANSCRIPT_READ],
     ['notifications:internal.call', 'notifications', STS_NOTIFICATIONS_INTERNAL_CALL],
     ['notifications:low-balance.dispatch', 'notifications', STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH],
     ['kilo-chat:messages.post-as-user', 'kilo-chat', STS_KILO_CHAT_MESSAGES_POST_AS_USER],
     ['auto-routing:admin.read', 'auto-routing', STS_AUTO_ROUTING_ADMIN_READ],
     ['auto-routing:admin.write', 'auto-routing', STS_AUTO_ROUTING_ADMIN_WRITE],
     ['auto-routing:decide', 'auto-routing', STS_AUTO_ROUTING_DECIDE],
+    ['auto-routing:classify', 'auto-routing', STS_AUTO_ROUTING_CLASSIFY],
     [
       'auto-routing-benchmark:routing-tables.read',
       'auto-routing-benchmark',
@@ -648,8 +792,6 @@ describe('STS scope registry', () => {
       'web',
       STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
     ],
-    ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
-    ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
     ['cloud-agent-next:session.prepare', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_PREPARE],
     ['cloud-agent-next:session.update', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_UPDATE],
     ['cloud-agent-next:session.cleanup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP],
@@ -751,8 +893,36 @@ describe('mint request', () => {
       false,
     ],
     ['an extra field', { tokens: audiences(1), lifetime: 600 }, false],
+    [
+      'an audience over the length bound',
+      {
+        tokens: [
+          {
+            audience: 'a'.repeat(MAX_AUDIENCE_LENGTH + 1),
+            scope: `${'a'.repeat(MAX_AUDIENCE_LENGTH + 1)}:read`,
+          },
+        ],
+      },
+      false,
+    ],
+    [
+      'a scope over the length bound',
+      { tokens: [{ audience: 'svc', scope: `svc:${'r'.repeat(MAX_SCOPE_LENGTH - 3)}` }] },
+      false,
+    ],
   ])('%s', (_name, request, accepted) => {
     expect(MintRequestSchema.safeParse(request).success).toBe(accepted);
+  });
+
+  it('refuses an oversized token list before inspecting any entry', () => {
+    const inspect = vi.fn(() => 'svc-0');
+    const first = Object.defineProperty({ audience: 'svc-0', scope: 'svc-0:read' }, 'audience', {
+      get: inspect,
+      enumerable: true,
+    });
+    const tokens = [first, ...audiences(MAX_AUDIENCES_PER_MINT)];
+    expect(MintRequestSchema.safeParse({ tokens }).success).toBe(false);
+    expect(inspect).not.toHaveBeenCalled();
   });
 });
 
@@ -824,11 +994,165 @@ describe('signing keys', () => {
   });
 });
 
+describe('Vercel exchanged function tokens', () => {
+  const base = {
+    iss: 'https://oidc.vercel.com/acme',
+    owner: 'acme',
+    act: { aud: 'https://vercel.com/acme' },
+  };
+
+  it.each([
+    ['matching issuer, owner and act audience', base, true],
+    [
+      'a nested act',
+      { ...base, act: { aud: 'https://vercel.com/acme', act: { sub: 'x' } } },
+      false,
+    ],
+    ['a missing act', { iss: base.iss, owner: base.owner }, false],
+    ['an array act', { ...base, act: ['https://vercel.com/acme'] }, false],
+    ['a mismatched act audience', { ...base, act: { aud: 'https://vercel.com/other' } }, false],
+    ['a mismatched issuer', { ...base, iss: 'https://oidc.vercel.com/other' }, false],
+    ['a slash in owner', { ...base, owner: 'acme/other' }, false],
+    ['an empty owner', { ...base, owner: '' }, false],
+  ])('without expected issuer: %s', (_name, claims, accepted) => {
+    expect(isVercelExchangedFunctionToken(claims)).toBe(accepted);
+  });
+
+  it.each([
+    ['matching expected issuer', base, 'https://oidc.vercel.com/acme', true],
+    ['an issuer naming another team', base, 'https://oidc.vercel.com/other', false],
+    ['a non-Vercel expected issuer', base, 'https://oidc.example.com/acme', false],
+    ['a slash in the expected issuer slug', base, 'https://oidc.vercel.com/acme/other', false],
+    ['an empty expected issuer slug', base, 'https://oidc.vercel.com/', false],
+    [
+      'a token issuer differing from the expected issuer',
+      { ...base, iss: 'https://oidc.vercel.com/other' },
+      'https://oidc.vercel.com/acme',
+      false,
+    ],
+    [
+      'a nested act with an expected issuer',
+      { ...base, act: { aud: 'https://vercel.com/acme', act: { sub: 'x' } } },
+      'https://oidc.vercel.com/acme',
+      false,
+    ],
+  ])('with expected issuer: %s', (_name, claims, expectedIssuer, accepted) => {
+    expect(isVercelExchangedFunctionToken(claims, expectedIssuer)).toBe(accepted);
+  });
+});
+
+describe('Vercel custom environments', () => {
+  it.each([
+    ['preview without custom_environment_id', { environment: 'preview' }, false],
+    ['production without custom_environment_id', { environment: 'production' }, false],
+    [
+      'preview with custom_environment_id',
+      { environment: 'preview', custom_environment_id: 'env_1' },
+      true,
+    ],
+    [
+      'production with custom_environment_id',
+      { environment: 'production', custom_environment_id: 'env_1' },
+      true,
+    ],
+    ['a non-standard environment', { environment: 'qa' }, true],
+    ['a missing environment', {}, true],
+  ])('%s', (_name, claims, custom) => {
+    expect(isVercelCustomEnvironment(claims)).toBe(custom);
+  });
+});
+
 describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
-      staging: 'https://sts-staging.kiloapps.io',
-      production: 'https://sts.kiloapps.io',
+      development: 'http://localhost:8825',
+      production: 'https://sts.kilo-sts.dev',
     });
+  });
+
+  it('accept only the configured environment issuer', () => {
+    expect(stsIssuerOf('production')).toBe('https://sts.kilo-sts.dev');
+    expect(stsIssuerOf('development', '')).toBe('http://localhost:8825');
+    expect(stsIssuerOf('production', 'http://localhost:8825')).toBeNull();
+    expect(stsIssuerOf('development', 'https://sts.example.test')).toBeNull();
+  });
+
+  it('reject the removed staging environment', () => {
+    expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+});
+
+describe('production origins', () => {
+  it('names the usage-ingest production origin', () => {
+    const origin = new URL(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe('https://usage-ingest.engineering-e11.workers.dev');
+  });
+
+  it('names the model-eval-ingest production origin', () => {
+    const origin = new URL(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+    expect(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN).toBe(
+      'https://model-eval-ingest.engineering-e11.workers.dev'
+    );
+  });
+
+  it('names the session-sync production origin', () => {
+    const origin = new URL(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+  });
+
+  it('names the code review worker production origin', () => {
+    const origin = new URL(CODE_REVIEW_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(CODE_REVIEW_PRODUCTION_ORIGIN);
+    expect(CODE_REVIEW_PRODUCTION_ORIGIN).toBe(
+      'https://kilo-code-review-worker.engineering-e11.workers.dev'
+    );
+  });
+
+  it('names the git-token-service production origin', () => {
+    const origin = new URL(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+  });
+
+  it('defines every Pages deployment once in the canonical registry', () => {
+    expect(PAGES_DEPLOYMENTS).toEqual({
+      [PAGES_AUDIENCE]: {
+        audience: PAGES_AUDIENCE,
+        origin: PAGES_PRODUCTION_ORIGIN,
+        workload: PAGES_AUDIENCE,
+        utsScope: 'pages:tools.use',
+      },
+      [PAGES_DEV_AUDIENCE]: {
+        audience: PAGES_DEV_AUDIENCE,
+        origin: PAGES_DEV_PRODUCTION_ORIGIN,
+        workload: PAGES_DEV_AUDIENCE,
+        utsScope: 'pages-dev:tools.use',
+      },
+    });
+    expect(PAGES_PRODUCTION_ORIGIN).toBe('https://pages.kiloapps.io');
+    expect(PAGES_DEV_PRODUCTION_ORIGIN).toBe('https://pages-dev.kiloapps.io');
+  });
+
+  it('names the o11y production origin and local port', () => {
+    const origin = new URL(O11Y_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(O11Y_PRODUCTION_ORIGIN);
+    expect(origin.pathname).toBe('/');
+    expect(origin.port).toBe('');
+    expect(O11Y_PRODUCTION_ORIGIN).toBe('https://o11y.kiloapps.io');
+    expect(O11Y_LOCAL_PORT).toBe(8829);
+    const local = new URL(O11Y_LOCAL_ORIGIN);
+    expect(local.protocol).toBe('http:');
+    expect(local.hostname).toBe(new URL(LOCAL_STS_ISSUER).hostname);
+    expect(local.port).toBe(String(O11Y_LOCAL_PORT));
+    expect(local.origin).toBe(O11Y_LOCAL_ORIGIN);
   });
 });

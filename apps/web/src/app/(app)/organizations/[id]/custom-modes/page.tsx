@@ -1,5 +1,47 @@
-import { CustomModesLayout } from '@/components/organizations/custom-modes/CustomModesLayout';
+import { Suspense } from 'react';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { rootRouter } from '@/routers/root-router';
+import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
+import { CustomModesLayout } from '@/components/organizations/custom-modes/CustomModesLayout';
+
+async function OrganizationCustomModesPageContent({
+  organizationId,
+  role,
+}: {
+  organizationId: string;
+  role: OrganizationRole;
+}) {
+  // Seed the modes query so a deep-link reload paints the mode lists on first
+  // render instead of flashing loading or error states. A failed or slow
+  // prefetch is non-fatal: the client query still fetches and retries.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await runBoundedServerPrefetch({
+    queryClient,
+    prefetch: async ({ isTimedOut, deadlineAt }) => {
+      const ctx = await createTRPCContext();
+      if (isTimedOut() || Date.now() >= deadlineAt) return;
+      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      const results = await Promise.allSettled([
+        queryClient.query(trpc.organizations.modes.list.queryOptions({ organizationId })),
+      ]);
+      for (const result of results) {
+        if (result.status === 'rejected' && !isTimedOut()) {
+          reportServerPrefetchError(result.reason);
+        }
+      }
+    },
+  });
+
+  return (
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <CustomModesLayout organizationId={organizationId} role={role} />
+    </HydrationBoundary>
+  );
+}
 
 export default async function OrganizationCustomModesPage({
   params,
@@ -9,12 +51,10 @@ export default async function OrganizationCustomModesPage({
   return (
     <OrganizationByPageLayout
       params={params}
-      render={({ organization, role, isGlobalAdmin }) => (
-        <CustomModesLayout
-          organizationId={organization.id}
-          role={role}
-          isGlobalAdmin={isGlobalAdmin}
-        />
+      render={({ organization, role }) => (
+        <Suspense>
+          <OrganizationCustomModesPageContent organizationId={organization.id} role={role} />
+        </Suspense>
       )}
     />
   );

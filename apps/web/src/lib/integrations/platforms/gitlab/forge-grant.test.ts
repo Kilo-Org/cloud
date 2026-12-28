@@ -1,17 +1,35 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   agent_configs,
+  kilocode_users,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
+  platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
+import { readGitLabForgeGrantBinding } from '@kilocode/worker-utils/gitlab-credential';
 import type { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
+import { hasForgeGrantMetadataKey } from '../git-forge-grants';
 import { upsertAgentConfigForOwner as upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
+import { TRPCError } from '@trpc/server';
+import {
+  GitLabAuthenticationError,
+  GitLabProjectAccessTokenPermissionError,
+  GitLabProjectAccessTokenRequestError,
+} from './adapter';
 import type {
   enrollGitLabForgeGrant as EnrollGitLabForgeGrant,
   gitLabForgeBearer as GitLabForgeBearer,
+  SkippedGitLabRepository,
+} from './forge-grant';
+import {
+  classifyGitLabProjectEnrollmentError,
+  invalidateGitLabForgeTokenCache,
+  retireGitLabForgeGrantMetadata,
+  toGitLabEnrollmentTRPCError,
 } from './forge-grant';
 
 let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
@@ -20,10 +38,12 @@ let mockCreateGitForgeGrant: jest.MockedFunction<typeof createGitForgeGrant>;
 let mockMintGitForgeToken: jest.MockedFunction<typeof mintGitForgeToken>;
 let fetchSpy: jest.SpyInstance;
 jest.mock('../git-forge-grants', () => ({
+  ...jest.requireActual('../git-forge-grants'),
   createGitForgeGrant: jest.fn(),
   mintGitForgeToken: jest.fn(),
 }));
 jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
+jest.mock('@/lib/internal-api-auth', () => ({ webStsDeployment: jest.fn() }));
 
 beforeAll(async () => {
   fetchSpy = jest.spyOn(globalThis, 'fetch');
@@ -62,6 +82,17 @@ async function selectedProject() {
       metadata: { gitlab_instance_url: providerBase },
     })
     .returning({ id: platform_integrations.id });
+  // The connection's active primary credential: the fence every repair and backfill reads.
+  const [oauth] = await db
+    .insert(platform_oauth_credentials)
+    .values({
+      platform_integration_id: integration.id,
+      provider_subject_id: '98',
+      provider_subject_login: 'octocat',
+      access_token_encrypted: 'synthetic-oauth-envelope',
+      credential_version: 1,
+    })
+    .returning({ id: platform_oauth_credentials.id });
   const [credential] = await db
     .insert(platform_access_token_credentials)
     .values({
@@ -78,7 +109,87 @@ async function selectedProject() {
       },
     })
     .returning({ id: platform_access_token_credentials.id });
-  return { owner, configId: config.id, integrationId: integration.id, credentialId: credential.id };
+  return {
+    owner,
+    configId: config.id,
+    integrationId: integration.id,
+    credentialId: credential.id,
+    primaryCredentialId: oauth.id,
+  };
+}
+
+async function selectedOrganizationProject({ deleted = false } = {}) {
+  const user = await insertTestUser();
+  const organizationId = randomUUID();
+  await db.insert(organizations).values({
+    id: organizationId,
+    name: `GitLab org ${organizationId}`,
+    ...(deleted ? { deleted_at: new Date().toISOString() } : {}),
+  });
+  const [config] = await db
+    .insert(agent_configs)
+    .values({
+      owned_by_organization_id: organizationId,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+      is_enabled: true,
+      created_by: user.id,
+    })
+    .returning({ id: agent_configs.id });
+  const [integration] = await db
+    .insert(platform_integrations)
+    .values({
+      owned_by_organization_id: organizationId,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: { gitlab_instance_url: providerBase },
+    })
+    .returning({ id: platform_integrations.id });
+  return { user, organizationId, configId: config.id, integrationId: integration.id };
+}
+
+/** The exact connection a repair reads before enrolling: its live primary credential. */
+async function expectedRepair(integrationId: string) {
+  const [row] = await db
+    .select({
+      id: platform_oauth_credentials.id,
+      version: platform_oauth_credentials.credential_version,
+    })
+    .from(platform_oauth_credentials)
+    .where(eq(platform_oauth_credentials.platform_integration_id, integrationId));
+  return {
+    integrationId,
+    credentialTable: 'oauth' as const,
+    credentialId: row.id,
+    credentialVersion: row.version,
+    allowTombstone: true,
+  };
+}
+
+/** The exact connection a PAT repair reads: the integration-level personal access token row. */
+async function expectedPatRepair(integrationId: string) {
+  const [row] = await db
+    .select({
+      id: platform_access_token_credentials.id,
+      version: platform_access_token_credentials.credential_version,
+    })
+    .from(platform_access_token_credentials)
+    .where(
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, integrationId),
+        isNull(platform_access_token_credentials.provider_resource_id)
+      )
+    );
+  return {
+    integrationId,
+    credentialTable: 'pat' as const,
+    credentialId: row.id,
+    credentialVersion: row.version,
+    allowTombstone: true,
+  };
 }
 
 function binding(ownerId: string, configId: string, credentialId: string, grant: string) {
@@ -99,18 +210,18 @@ function binding(ownerId: string, configId: string, credentialId: string, grant:
   };
 }
 
-const oldSelector = process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER;
+const oldUnenrolledFallback = process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
 afterEach(() => {
-  if (oldSelector === undefined) delete process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER;
-  else process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = oldSelector;
+  if (oldUnenrolledFallback === undefined) delete process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+  else process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = oldUnenrolledFallback;
   mockCreateGitForgeGrant.mockReset();
   mockMintGitForgeToken.mockReset();
   fetchSpy.mockClear();
+  invalidateGitLabForgeTokenCache();
 });
 
 it('pins the enabled project’s provisioned source and binds the one live grant', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
     if (projectId !== '42') throw new Error('provisioned an unselected project');
@@ -122,6 +233,52 @@ it('pins the enabled project’s provisioned source and binds the one live grant
     .where(eq(platform_integrations.id, integrationId));
   expect(result).toBe('enrolled');
   expect(fetchSpy).not.toHaveBeenCalled();
+  expect(row.metadata).toHaveProperty(
+    'uts_forge_grant',
+    binding(owner.id, configId, credentialId, grantId)
+  );
+});
+
+it('refuses enrollment for a suspended connection before preparing any project', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ suspended_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+  const prepareProject = jest.fn();
+
+  const result = await enrollGitLabForgeGrant(owner, owner.id, prepareProject);
+
+  expect(result).toBe('not_eligible');
+  expect(prepareProject).not.toHaveBeenCalled();
+  expect(mockCreateGitForgeGrant).not.toHaveBeenCalled();
+});
+
+it('mints through an injected server-side grant instead of a browser session', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async (_integration, projectId) => {
+      if (projectId !== '42') throw new Error('provisioned an unselected project');
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant
+  );
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(result).toBe('enrolled');
+  expect(createGrant).toHaveBeenCalledTimes(1);
+  expect(createGrant).toHaveBeenCalledWith({
+    scopes: ['git-token-service:gitlab.credentials.read'],
+  });
+  // The flag-gated backfill has no browser session, so enrolment must never reach for one.
+  expect(mockCreateGitForgeGrant).not.toHaveBeenCalled();
   expect(row.metadata).toHaveProperty(
     'uts_forge_grant',
     binding(owner.id, configId, credentialId, grantId)
@@ -156,7 +313,6 @@ it('binds manually added repositories alongside the selected ones', async () => 
       },
     })
     .where(eq(agent_configs.id, configId));
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
     if (projectId !== '42' && projectId !== '43')
@@ -191,7 +347,6 @@ it('binds manually added repositories alongside the selected ones', async () => 
 
 it('treats a connection write during preparation as its own and binds the grant', async () => {
   const { owner, integrationId, credentialId } = await selectedProject();
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const result = await enrollGitLabForgeGrant(owner, owner.id, async integration => {
     await db
@@ -213,7 +368,6 @@ it('treats a connection write during preparation as its own and binds the grant'
 
 it('rethrows the provisioning error without revoking the created grant', async () => {
   const { owner } = await selectedProject();
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   await expect(
     enrollGitLabForgeGrant(owner, owner.id, async () => {
@@ -225,7 +379,6 @@ it('rethrows the provisioning error without revoking the created grant', async (
 
 it('refuses a superseded config before minting a grant or preparing projects', async () => {
   const { owner, configId } = await selectedProject();
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   let prepared = false;
   const result = await enrollGitLabForgeGrant(
@@ -256,7 +409,6 @@ async function expectedFor(configId: string) {
 
 it('refuses a config superseded during the grant mint before preparing projects', async () => {
   const { owner, configId } = await selectedProject();
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockImplementation(async () => {
     await db
       .update(agent_configs)
@@ -281,36 +433,55 @@ it('refuses a config superseded during the grant mint before preparing projects'
 
 it('stops preparing remaining projects when a newer save lands mid-loop', async () => {
   const { owner, configId } = await selectedProject();
+  const projectIds = [42, 43, 44, 45, 46, 47];
   await db
     .update(agent_configs)
     .set({
-      config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 43] },
+      config: { repository_selection_mode: 'selected', selected_repository_ids: projectIds },
     })
     .where(eq(agent_configs.id, configId));
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const preparedProjects: string[] = [];
+  let resolveBatchReady!: () => void;
+  const batchReady = new Promise<void>(resolve => {
+    resolveBatchReady = resolve;
+  });
+  let releaseBatch!: () => void;
+  const batchGate = new Promise<void>(resolve => {
+    releaseBatch = resolve;
+  });
   const result = await enrollGitLabForgeGrant(
     owner,
     owner.id,
     async (_integration, projectId) => {
       preparedProjects.push(projectId);
-      await db
-        .update(agent_configs)
-        .set({ config_revision: 99 })
-        .where(eq(agent_configs.id, configId));
+      if (preparedProjects.length === 5) resolveBatchReady();
+      if (projectId === '42') {
+        // Without concurrency this fallback fires and the loop still stops before 43; with the
+        // bounded pool the first five projects enter together and wait until the config is
+        // superseded, so the sixth project can never start.
+        const fallback = setTimeout(resolveBatchReady, 500);
+        await batchReady;
+        clearTimeout(fallback);
+        await db
+          .update(agent_configs)
+          .set({ config_revision: 99 })
+          .where(eq(agent_configs.id, configId));
+        releaseBatch();
+      } else {
+        await batchGate;
+      }
       return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
     },
     undefined,
     await expectedFor(configId)
   );
   expect(result).toBe('connection_changed');
-  expect(preparedProjects).toEqual(['42']);
+  expect([...preparedProjects].sort()).toEqual(['42', '43', '44', '45', '46']);
 });
 
 it('does not bind over a concurrent non-selection save during preparation', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const result = await enrollGitLabForgeGrant(
     owner,
@@ -353,7 +524,6 @@ it('replaces the binding of a prior grant without revoking the displaced one', a
       },
     })
     .where(eq(platform_integrations.id, integrationId));
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   let created = '';
   mockCreateGitForgeGrant.mockImplementation(async () => {
     created = randomUUID();
@@ -395,7 +565,6 @@ it('releases the newer selection’s credential when a settings-only write prese
       },
     })
     .returning({ id: platform_access_token_credentials.id });
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-forge-token' });
   const save = (config: Record<string, unknown>, preserve = false) =>
@@ -445,5 +614,1366 @@ it('releases the newer selection’s credential when a settings-only write prese
     kind: 'token',
     token: 'uts-forge-token',
     actor: { userId: owner.id },
+  });
+});
+
+it('falls back to the STS assertion for an unenrolled connection’s selected project', async () => {
+  const { owner, integrationId } = await selectedProject();
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses an unenrolled connection’s unselected project', async () => {
+  const { owner, integrationId } = await selectedProject();
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '43')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('refuses every unenrolled project when the fallback switch is off', async () => {
+  const { owner, integrationId } = await selectedProject();
+  process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = 'off';
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('refuses a suspended connection before minting or falling back', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ suspended_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses an auth-invalid connection before minting or falling back', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ auth_invalid_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses a connection whose personal owner is blocked by timestamp', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(kilocode_users)
+    .set({ blocked_at: new Date().toISOString() })
+    .where(eq(kilocode_users.id, owner.id));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses a connection whose personal owner is blocked by reason', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(kilocode_users)
+    .set({ blocked_reason: 'terms violation' })
+    .where(eq(kilocode_users.id, owner.id));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('keeps an active organization connection eligible for the unenrolled fallback', async () => {
+  const { user, organizationId, integrationId } = await selectedOrganizationProject();
+
+  await expect(
+    gitLabForgeBearer({ userId: user.id, organizationId }, integrationId, '42')
+  ).resolves.toEqual({ kind: 'unenrolled' });
+});
+
+it('refuses an organization connection whose organization is soft-deleted', async () => {
+  const { user, organizationId, integrationId } = await selectedOrganizationProject({
+    deleted: true,
+  });
+
+  await expect(
+    gitLabForgeBearer({ userId: user.id, organizationId }, integrationId, '42')
+  ).resolves.toEqual({ kind: 'refused' });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses an unlisted project even in the legacy all-repositories mode', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({ config: { repository_selection_mode: 'all' } })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '99')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('authorizes an allowlisted project when the selection mode is omitted', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({ config: { selected_repository_ids: [42] } })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+});
+
+it('keeps a valid numeric id beside an invalid sibling entry', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42, ''] },
+    })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+});
+
+it('authorizes a stored decimal-string project id for an unenrolled connection', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: ['42'],
+        manually_added_repositories: [{ id: '43' }],
+      },
+    })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '43')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+});
+
+it('refuses a bound project removed from the live selection', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: {
+          ...binding(owner.id, configId, credentialId, grantId),
+          projects: {
+            ...binding(owner.id, configId, credentialId, grantId).projects,
+            '43': {
+              credential_id: randomUUID(),
+              credential_version: 1,
+              token_digest: 'b'.repeat(64),
+            },
+          },
+        },
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-forge-token' });
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '43')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'token',
+    token: 'uts-forge-token',
+    actor: { userId: owner.id },
+  });
+});
+
+it('refuses a bound connection whose grant mint is refused', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'refused' });
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).toHaveBeenCalledTimes(2);
+});
+
+it('reuses minted tokens by grant and invalidates them explicitly', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-forge-token' });
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'token',
+    token: 'uts-forge-token',
+    actor: { userId: owner.id },
+  });
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'token',
+    token: 'uts-forge-token',
+    actor: { userId: owner.id },
+  });
+  expect(mockMintGitForgeToken).toHaveBeenCalledTimes(1);
+
+  invalidateGitLabForgeTokenCache(grantId);
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'token',
+    token: 'uts-forge-token',
+    actor: { userId: owner.id },
+  });
+  expect(mockMintGitForgeToken).toHaveBeenCalledTimes(2);
+
+  await db
+    .update(platform_integrations)
+    .set({ suspended_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).toHaveBeenCalledTimes(2);
+});
+
+it('coalesces concurrent minted-token requests for the same grant', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  let resolveMint!: (value: { kind: 'ok'; token: string }) => void;
+  mockMintGitForgeToken.mockReturnValue(
+    new Promise<{ kind: 'ok'; token: string }>(resolve => {
+      resolveMint = resolve;
+    })
+  );
+
+  const bearers = Promise.all([
+    gitLabForgeBearer({ userId: owner.id }, integrationId, '42'),
+    gitLabForgeBearer({ userId: owner.id }, integrationId, '42'),
+    gitLabForgeBearer({ userId: owner.id }, integrationId, '42'),
+  ]);
+  const deadline = Date.now() + 2000;
+  while (mockMintGitForgeToken.mock.calls.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  // Let the sibling authorization queries reach the mint path before resolving, so a cache
+  // bypass is observed as duplicate mints rather than an unresolved race.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const callsBeforeResolution = mockMintGitForgeToken.mock.calls.length;
+  resolveMint({ kind: 'ok', token: 'uts-forge-token' });
+  await expect(bearers).resolves.toEqual(
+    Array.from({ length: 3 }, () => ({
+      kind: 'token',
+      token: 'uts-forge-token',
+      actor: { userId: owner.id },
+    }))
+  );
+  expect(callsBeforeResolution).toBe(1);
+  expect(mockMintGitForgeToken).toHaveBeenCalledTimes(1);
+});
+
+it('refuses a malformed binding instead of treating the connection as unenrolled', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: { grant_id: 'not-a-grant' },
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('tombstones a binding that a credential replacement or suspension retires', () => {
+  const enrolled = { gitlab_instance_url: providerBase, uts_forge_grant: { grant_id: grantId } };
+
+  expect(retireGitLabForgeGrantMetadata(enrolled)).toEqual({
+    set: { uts_forge_grant: null },
+    delete: [],
+  });
+  expect(retireGitLabForgeGrantMetadata({ gitlab_instance_url: providerBase })).toEqual({
+    delete: ['uts_forge_grant'],
+  });
+  expect(hasForgeGrantMetadataKey({ uts_forge_grant: null }, 'uts_forge_grant')).toBe(true);
+  expect(readGitLabForgeGrantBinding({ uts_forge_grant: null })).toBeNull();
+});
+
+it('refuses the fallback for an enrolled integration after its binding is tombstoned', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  await db
+    .update(platform_integrations)
+    .set({ metadata: { gitlab_instance_url: providerBase, uts_forge_grant: null } })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses a repair over an existing binding before minting', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: { grant_id: randomUUID() },
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection: await expectedRepair(integrationId) }
+  );
+
+  expect(result).toBe('already_enrolled');
+  expect(createGrant).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+});
+
+it('abandons the minted grant when a concurrent save binds the connection first', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const mintedGrantId = randomUUID();
+  const concurrentGrantId = randomUUID();
+  const createGrant = jest.fn(async () => {
+    // A settings save binds the connection between the snapshot and the final commit.
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          gitlab_instance_url: providerBase,
+          uts_forge_grant: { grant_id: concurrentGrantId },
+        },
+      })
+      .where(eq(platform_integrations.id, integrationId));
+    return { kind: 'created' as const, grantId: mintedGrantId };
+  });
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => ({ token: syntheticToken, credentialId, credentialVersion: 3 }),
+    undefined,
+    undefined,
+    createGrant,
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      onAbandonedGrant,
+    }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledTimes(1);
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  // The winning concurrent binding stays; a repair never overwrites it.
+  expect(row.metadata).toHaveProperty('uts_forge_grant', { grant_id: concurrentGrantId });
+});
+
+it('stops a backfill that ran out of time before minting or binding', async () => {
+  const { owner, integrationId } = await selectedProject();
+  const controller = new AbortController();
+  controller.abort();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      signal: controller.signal,
+    }
+  );
+
+  expect(result).toBe('aborted');
+  expect(createGrant).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('abandons a minted grant when the budget ends before the first project', async () => {
+  const { owner, integrationId } = await selectedProject();
+  const controller = new AbortController();
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => {
+    controller.abort();
+    return { kind: 'created' as const, grantId: mintedGrantId };
+  });
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      signal: controller.signal,
+      onAbandonedGrant,
+    }
+  );
+
+  expect(result).toBe('aborted');
+  expect(prepare).not.toHaveBeenCalled();
+  expect(onAbandonedGrant).toHaveBeenCalledTimes(1);
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('enrols when an OAuth refresh advances the primary credential version in place', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const expectedConnection = await expectedRepair(integrationId);
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      // A GitLab OAuth access token expires after two hours: the refresh service rewrites the
+      // same `platform_oauth_credentials` row, keeping its `id` and advancing its version, and
+      // stamps the parent integration row it belongs to.
+      await db
+        .update(platform_oauth_credentials)
+        .set({ credential_version: expectedConnection.credentialVersion + 1 })
+        .where(eq(platform_oauth_credentials.id, expectedConnection.credentialId));
+      await db
+        .update(platform_integrations)
+        .set({ scopes: ['read_api'], updated_at: new Date().toISOString() })
+        .where(eq(platform_integrations.id, integrationId));
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection }
+  );
+
+  expect(result).toBe('enrolled');
+  expect(createGrant).toHaveBeenCalledTimes(1);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(readGitLabForgeGrantBinding(row.metadata)).toEqual(
+    binding(owner.id, configId, credentialId, grantId)
+  );
+});
+
+it('refuses enrolment when a reconnect replaces the primary OAuth credential', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const expectedConnection = await expectedRepair(integrationId);
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      // A same-account reconnect lands during project preparation: a reconnect deletes the
+      // credential row and inserts a new UUID under the new consent, so the older connector's
+      // grant must never bind over it.
+      await db
+        .delete(platform_oauth_credentials)
+        .where(eq(platform_oauth_credentials.platform_integration_id, integrationId));
+      await db.insert(platform_oauth_credentials).values({
+        platform_integration_id: integrationId,
+        provider_subject_id: '98',
+        provider_subject_login: 'octocat',
+        access_token_encrypted: 'synthetic-reconnected-oauth-envelope',
+        credential_version: 1,
+      });
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection, onAbandonedGrant }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('refuses enrolment when the primary OAuth credential is revoked during preparation', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const expectedConnection = await expectedRepair(integrationId);
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      // A refresh token the provider rejected revokes the row: the connection has no live
+      // credential left to bind a grant under.
+      await db
+        .update(platform_oauth_credentials)
+        .set({ revoked_at: new Date().toISOString() })
+        .where(eq(platform_oauth_credentials.id, expectedConnection.credentialId));
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection, onAbandonedGrant }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('refuses enrolment when a same-instance PAT reconnect advances the credential version', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  // A PAT connection authenticates with its integration-level personal access token row; a
+  // same-instance reconnect updates that row in place, so its version is the connection fence.
+  await db.insert(platform_access_token_credentials).values({
+    platform_integration_id: integrationId,
+    provider_credential_type: 'personal_access_token',
+    provider_resource_id: null,
+    token_encrypted: 'synthetic-pat-envelope-fixture',
+    credential_version: 1,
+  });
+  const expectedConnection = await expectedPatRepair(integrationId);
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      await db
+        .update(platform_access_token_credentials)
+        .set({ credential_version: 2 })
+        .where(eq(platform_access_token_credentials.id, expectedConnection.credentialId));
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection, onAbandonedGrant }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('never overwrites a null tombstone without the interactive allowance', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ metadata: { gitlab_instance_url: providerBase, uts_forge_grant: null } })
+    .where(eq(platform_integrations.id, integrationId));
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    {
+      expectedConnection: {
+        ...(await expectedRepair(integrationId)),
+        allowTombstone: false,
+      },
+    }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(createGrant).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(row.metadata).toHaveProperty('uts_forge_grant', null);
+});
+
+it('abandons the minted grant when the run aborts after preparing projects', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const controller = new AbortController();
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      controller.abort();
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      signal: controller.signal,
+      onAbandonedGrant,
+    }
+  );
+
+  expect(result).toBe('aborted');
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('replaces a retired binding tombstone for a repair', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  // A reconnect retires the old binding to a null tombstone; its repair is the new consent.
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: null,
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  const grantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => ({ token: syntheticToken, credentialId, credentialVersion: 3 }),
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection: await expectedRepair(integrationId) }
+  );
+
+  expect(result).toBe('enrolled');
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(readGitLabForgeGrantBinding(row.metadata)).toEqual(
+    binding(owner.id, configId, credentialId, grantId)
+  );
+});
+
+it('treats a binding of the exact minted grant as enrolled without revoking it', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const createGrant = jest.fn(async () => {
+    // An overlapping tick bound this exact mint before this enrolment's transaction.
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          gitlab_instance_url: providerBase,
+          uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+        },
+      })
+      .where(eq(platform_integrations.id, integrationId));
+    return { kind: 'created' as const, grantId };
+  });
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => ({ token: syntheticToken, credentialId, credentialVersion: 3 }),
+    undefined,
+    undefined,
+    createGrant,
+    {
+      // The backfill's strict fence refuses every existing binding; the exact grant is the
+      // exception, because it is this connection's own live grant.
+      expectedConnection: { ...(await expectedRepair(integrationId)), allowTombstone: false },
+      onAbandonedGrant,
+    }
+  );
+
+  expect(result).toBe('enrolled');
+  expect(onAbandonedGrant).not.toHaveBeenCalled();
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(row.metadata).toHaveProperty(
+    'uts_forge_grant',
+    binding(owner.id, configId, credentialId, grantId)
+  );
+});
+
+it('prepares GitLab projects through a bounded concurrency pool in deterministic order', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const projectIds = [42, 43, 44, 45, 46, 47];
+  const credentials = new Map<string, { id: string; version: number }>([
+    ['42', { id: credentialId, version: 3 }],
+  ]);
+  for (const [offset, projectId] of projectIds.slice(1).entries()) {
+    const version = offset + 4;
+    const [credential] = await db
+      .insert(platform_access_token_credentials)
+      .values({
+        platform_integration_id: integrationId,
+        provider_credential_type: 'project_access_token',
+        provider_resource_id: String(projectId),
+        provider_base_url: providerBase,
+        token_encrypted: 'synthetic-envelope-fixture',
+        credential_version: version,
+        provider_metadata: {
+          providerCredentialId: String(offset + 5),
+          authorizedAccountId: '98',
+          expiresOn: '2031-01-01',
+        },
+      })
+      .returning({ id: platform_access_token_credentials.id });
+    credentials.set(String(projectId), { id: credential.id, version });
+  }
+  await db
+    .update(agent_configs)
+    .set({
+      config: { repository_selection_mode: 'selected', selected_repository_ids: projectIds },
+    })
+    .where(eq(agent_configs.id, configId));
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+
+  let active = 0;
+  let maxActive = 0;
+  const started: string[] = [];
+  const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
+    started.push(projectId);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    active -= 1;
+    const credential = credentials.get(projectId);
+    if (credential === undefined) throw new Error(`missing credential for ${projectId}`);
+    return {
+      token: syntheticToken,
+      credentialId: credential.id,
+      credentialVersion: credential.version,
+    };
+  });
+
+  expect(result).toBe('enrolled');
+  expect(maxActive).toBe(5);
+  expect(started).toHaveLength(projectIds.length);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  const bound = readGitLabForgeGrantBinding(row.metadata);
+  expect(Object.keys(bound?.projects ?? {})).toEqual(projectIds.map(String));
+});
+
+it('binds legacy decimal-string project ids entry by entry', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const [credential99] = await db
+    .insert(platform_access_token_credentials)
+    .values({
+      platform_integration_id: integrationId,
+      provider_credential_type: 'project_access_token',
+      provider_resource_id: '99',
+      provider_base_url: providerBase,
+      token_encrypted: 'synthetic-envelope-fixture',
+      credential_version: 5,
+      provider_metadata: {
+        providerCredentialId: '6',
+        authorizedAccountId: '98',
+        expiresOn: '2031-01-01',
+      },
+    })
+    .returning({ id: platform_access_token_credentials.id });
+  const [credential100] = await db
+    .insert(platform_access_token_credentials)
+    .values({
+      platform_integration_id: integrationId,
+      provider_credential_type: 'project_access_token',
+      provider_resource_id: '100',
+      provider_base_url: providerBase,
+      token_encrypted: 'synthetic-envelope-fixture',
+      credential_version: 6,
+      provider_metadata: {
+        providerCredentialId: '7',
+        authorizedAccountId: '98',
+        expiresOn: '2031-01-01',
+      },
+    })
+    .returning({ id: platform_access_token_credentials.id });
+  await db
+    .update(agent_configs)
+    .set({
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: ['42'],
+        manually_added_repositories: [{ id: '99' }, { id: 100 }],
+      },
+    })
+    .where(eq(agent_configs.id, configId));
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  const prepared: string[] = [];
+
+  const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
+    prepared.push(projectId);
+    if (projectId === '42') return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    if (projectId === '99')
+      return { token: syntheticToken, credentialId: credential99.id, credentialVersion: 5 };
+    if (projectId === '100')
+      return { token: syntheticToken, credentialId: credential100.id, credentialVersion: 6 };
+    throw new Error('provisioned an unselected project');
+  });
+
+  expect(result).toBe('enrolled');
+  expect(prepared.sort()).toEqual(['100', '42', '99']);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(readGitLabForgeGrantBinding(row.metadata)?.projects).toEqual({
+    '42': {
+      credential_id: credentialId,
+      credential_version: 3,
+      token_digest: createHash('sha256').update(syntheticToken).digest('hex'),
+    },
+    '99': {
+      credential_id: credential99.id,
+      credential_version: 5,
+      token_digest: createHash('sha256').update(syntheticToken).digest('hex'),
+    },
+    '100': {
+      credential_id: credential100.id,
+      credential_version: 6,
+      token_digest: createHash('sha256').update(syntheticToken).digest('hex'),
+    },
+  });
+});
+
+describe('classifyGitLabProjectEnrollmentError', () => {
+  it('marks per-project permission and 404/400 failures as project_permanent', () => {
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new GitLabProjectAccessTokenPermissionError(42, 403, 'forbidden')
+      )
+    ).toEqual({
+      kind: 'project_permanent',
+      reason: 'Missing Maintainer role or higher on this GitLab project.',
+    });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new GitLabProjectAccessTokenPermissionError(42, 400, 'disabled by group')
+      )
+    ).toEqual({
+      kind: 'project_permanent',
+      reason: 'Project Access Tokens are not allowed by this project or group settings.',
+    });
+    expect(
+      classifyGitLabProjectEnrollmentError(new GitLabAuthenticationError(42, 403, 'forbidden'))
+    ).toEqual({
+      kind: 'project_permanent',
+      reason: 'Missing Maintainer role or higher on this GitLab project.',
+    });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new GitLabProjectAccessTokenRequestError(42, 404, 'not found')
+      )
+    ).toEqual({
+      kind: 'project_permanent',
+      reason: 'Project was not found or Project Access Tokens are disabled for this project.',
+    });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Cannot use a bot token for project 42. You need Maintainer role or higher.',
+        })
+      )
+    ).toEqual({
+      kind: 'project_permanent',
+      reason: 'Missing Maintainer role or higher on this GitLab project.',
+    });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Forbidden: group plan and settings allow project access tokens',
+        })
+      )
+    ).toEqual({
+      kind: 'project_permanent',
+      reason: 'Project Access Tokens are not allowed by this project or group settings.',
+    });
+  });
+
+  it('marks GitLab 5xx as project_server_error and connection-wide failures as abort', () => {
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new GitLabProjectAccessTokenRequestError(
+          42,
+          500,
+          'GitLab create Project Access Token failed: 500'
+        )
+      )
+    ).toEqual({
+      kind: 'project_server_error',
+      reason: 'GitLab returned a server error (HTTP 500) while setting up this project.',
+    });
+    expect(
+      classifyGitLabProjectEnrollmentError(new GitLabAuthenticationError(42, 401, 'unauthorized'))
+    ).toEqual({ kind: 'abort' });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new GitLabProjectAccessTokenRequestError(42, 429, 'rate limited')
+      )
+    ).toEqual({ kind: 'abort' });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new TRPCError({ code: 'UNAUTHORIZED', message: 'Reconnect GitLab' })
+      )
+    ).toEqual({ kind: 'abort' });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Broker unavailable' })
+      )
+    ).toEqual({ kind: 'abort' });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'GitLab did not confirm revocation of the previous Project Access Token.',
+        })
+      )
+    ).toEqual({ kind: 'abort' });
+    expect(classifyGitLabProjectEnrollmentError(new Error('fetch failed'))).toEqual({
+      kind: 'abort',
+    });
+  });
+});
+
+describe('toGitLabEnrollmentTRPCError', () => {
+  it('maps permanent project refusals to actionable non-5xx errors and preserves the cause', () => {
+    const forbidden = new GitLabAuthenticationError(42, 403, 'forbidden');
+    expect(toGitLabEnrollmentTRPCError(forbidden, 'fallback')).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Missing Maintainer role or higher on this GitLab project.',
+      cause: forbidden,
+    });
+
+    const permission = new GitLabProjectAccessTokenPermissionError(42, 400, 'disabled');
+    expect(toGitLabEnrollmentTRPCError(permission, 'fallback')).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Project Access Tokens are not allowed by this project or group settings.',
+      cause: permission,
+    });
+
+    const notFound = new GitLabProjectAccessTokenRequestError(42, 404, 'not found');
+    expect(toGitLabEnrollmentTRPCError(notFound, 'fallback')).toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Project was not found or Project Access Tokens are disabled for this project.',
+      cause: notFound,
+    });
+
+    const rejected = new GitLabProjectAccessTokenRequestError(42, 400, 'rejected');
+    expect(toGitLabEnrollmentTRPCError(rejected, 'fallback')).toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'GitLab rejected Project Access Token creation for this project (HTTP 400).',
+      cause: rejected,
+    });
+  });
+
+  it('passes TRPCError through and keeps abort, server, and unknown errors internal', () => {
+    const trpc = new TRPCError({ code: 'CONFLICT', message: 'changed' });
+    expect(toGitLabEnrollmentTRPCError(trpc, 'fallback')).toBe(trpc);
+
+    for (const error of [
+      new GitLabAuthenticationError(42, 401, 'unauthorized'),
+      new GitLabProjectAccessTokenRequestError(42, 500, 'server error'),
+      new Error('fetch failed'),
+    ]) {
+      expect(toGitLabEnrollmentTRPCError(error, 'fallback')).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'fallback',
+        cause: error,
+      });
+    }
+  });
+});
+
+describe('partial GitLab forge-grant enrollment', () => {
+  it('skips a single 5xx project, binds surviving projects, and reports the skipped repo', async () => {
+    const { owner, integrationId, configId, credentialId } = await selectedProject();
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [
+          { id: 42, name: 'ok-repo', full_name: 'group/ok-repo', private: true },
+          { id: 99, name: 'broken-repo', full_name: 'group/broken-repo', private: true },
+        ],
+      })
+      .where(eq(platform_integrations.id, integrationId));
+    await db
+      .update(agent_configs)
+      .set({
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 99] },
+      })
+      .where(eq(agent_configs.id, configId));
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+
+    const seenInTx: SkippedGitLabRepository[] = [];
+    const seenAfterCommit: SkippedGitLabRepository[] = [];
+    const result = await enrollGitLabForgeGrant(
+      owner,
+      owner.id,
+      async (_integration, projectId) => {
+        if (projectId === '99') {
+          throw new GitLabProjectAccessTokenRequestError(
+            99,
+            500,
+            'GitLab create Project Access Token failed: 500'
+          );
+        }
+        return { token: syntheticToken, credentialId, credentialVersion: 3 };
+      },
+      async (_tx, skipped) => {
+        seenInTx.push(...skipped);
+        return true;
+      },
+      undefined,
+      undefined,
+      {
+        partialEnrollment: {
+          onSkippedProjects: skipped => seenAfterCommit.push(...skipped),
+        },
+      }
+    );
+
+    expect(result).toBe('enrolled');
+    expect(seenInTx).toEqual([
+      {
+        projectId: 99,
+        repoFullName: 'group/broken-repo',
+        reason: 'GitLab returned a server error (HTTP 500) while setting up this project.',
+      },
+    ]);
+    expect(seenAfterCommit).toEqual(seenInTx);
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integrationId));
+    expect(Object.keys(readGitLabForgeGrantBinding(row.metadata)?.projects ?? {})).toEqual(['42']);
+  });
+
+  it('aborts without partial commit when 5xx failures exceed the server-error cap', async () => {
+    const { owner, integrationId, configId } = await selectedProject();
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [42, 43, 44, 45],
+        },
+      })
+      .where(eq(agent_configs.id, configId));
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+    const abandoned: string[] = [];
+    const onCommit = jest.fn(async () => true);
+    const onSkipped = jest.fn();
+
+    await expect(
+      enrollGitLabForgeGrant(
+        owner,
+        owner.id,
+        async (_integration, projectId) => {
+          throw new GitLabProjectAccessTokenRequestError(
+            projectId,
+            500,
+            'GitLab create Project Access Token failed: 500'
+          );
+        },
+        onCommit,
+        undefined,
+        undefined,
+        {
+          onAbandonedGrant: async id => {
+            abandoned.push(id);
+          },
+          partialEnrollment: { onSkippedProjects: onSkipped },
+        }
+      )
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    expect(abandoned).toEqual([grantId]);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onSkipped).not.toHaveBeenCalled();
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integrationId));
+    expect(readGitLabForgeGrantBinding(row.metadata)).toBeNull();
+  });
+
+  it('aborts immediately on connection-wide 401 without skipping projects', async () => {
+    const { owner, configId } = await selectedProject();
+    await db
+      .update(agent_configs)
+      .set({
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 99] },
+      })
+      .where(eq(agent_configs.id, configId));
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+    const prepared: string[] = [];
+    const onSkipped = jest.fn();
+
+    await expect(
+      enrollGitLabForgeGrant(
+        owner,
+        owner.id,
+        async (_integration, projectId) => {
+          prepared.push(projectId);
+          throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Reconnect GitLab' });
+        },
+        undefined,
+        undefined,
+        undefined,
+        { partialEnrollment: { onSkippedProjects: onSkipped } }
+      )
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect([...prepared].sort()).toEqual(['42', '99']);
+    expect(onSkipped).not.toHaveBeenCalled();
+  });
+
+  it('surfaces classified PRECONDITION_FAILED guidance when a single selected project fails with a raw GitLab error', async () => {
+    const { owner, integrationId, configId } = await selectedProject();
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [
+          { id: 42, name: 'locked-repo', full_name: 'group/locked-repo', private: true },
+        ],
+      })
+      .where(eq(platform_integrations.id, integrationId));
+    await db
+      .update(agent_configs)
+      .set({
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+      })
+      .where(eq(agent_configs.id, configId));
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+    const abandoned: string[] = [];
+
+    await expect(
+      enrollGitLabForgeGrant(
+        owner,
+        owner.id,
+        async () => {
+          throw new GitLabProjectAccessTokenRequestError(
+            42,
+            404,
+            'GitLab create Project Access Token failed: 404'
+          );
+        },
+        undefined,
+        undefined,
+        undefined,
+        {
+          onAbandonedGrant: async id => {
+            abandoned.push(id);
+          },
+          partialEnrollment: {},
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('group/locked-repo'),
+    });
+
+    expect(abandoned).toEqual([grantId]);
+  });
+
+  it('aborts when every selected project fails permanently instead of binding an empty grant', async () => {
+    const { owner, configId } = await selectedProject();
+    await db
+      .update(agent_configs)
+      .set({
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 99] },
+      })
+      .where(eq(agent_configs.id, configId));
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+    const abandoned: string[] = [];
+
+    await expect(
+      enrollGitLabForgeGrant(
+        owner,
+        owner.id,
+        async (_integration, projectId) => {
+          throw new GitLabProjectAccessTokenPermissionError(projectId, 403, 'forbidden');
+        },
+        undefined,
+        undefined,
+        undefined,
+        {
+          onAbandonedGrant: async id => {
+            abandoned.push(id);
+          },
+          partialEnrollment: {},
+        }
+      )
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    expect(abandoned).toEqual([grantId]);
+  });
+
+  it('rolls back onCommitInTx writes when a later check inside the binding transaction refuses', async () => {
+    const { owner, configId, credentialId } = await selectedProject();
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+
+    const outcome = await enrollGitLabForgeGrant(
+      owner,
+      owner.id,
+      async () => ({ token: syntheticToken, credentialId, credentialVersion: 3 }),
+      async tx => {
+        await tx
+          .update(agent_configs)
+          .set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [] } })
+          .where(eq(agent_configs.id, configId));
+        return true;
+      },
+      undefined,
+      undefined,
+      {
+        beforeCommitInTx: async () => false,
+      }
+    );
+
+    expect(outcome).toBe('connection_changed');
+    const [configRow] = await db
+      .select({ config: agent_configs.config })
+      .from(agent_configs)
+      .where(eq(agent_configs.id, configId));
+    expect(configRow.config).toEqual({
+      repository_selection_mode: 'selected',
+      selected_repository_ids: [42],
+    });
   });
 });

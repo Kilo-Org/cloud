@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { logger } from '../../src/logger.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import type { EventQueries } from '../../src/session/queries/index.js';
+import type { SessionEventQueries } from '../../src/control-plane/session/event-queries.js';
 import type { SessionId } from '../../src/types/ids.js';
 import { createStreamHandler } from '../../src/websocket/stream.js';
 import type { StreamAttachment, StoredEvent } from '../../src/websocket/types.js';
@@ -119,7 +119,7 @@ describe('stream broadcast to a closed socket', () => {
         } as unknown as ReturnType<typeof logger.withFields>;
       });
       try {
-        const { eventQueries } = instance as unknown as { eventQueries: EventQueries };
+        const { eventQueries } = instance as unknown as { eventQueries: SessionEventQueries };
         const handler = createStreamHandler(state, eventQueries, sessionId as SessionId);
         expect(() => handler.broadcastEvent(streamEvent(sessionId, 42))).not.toThrow();
       } finally {

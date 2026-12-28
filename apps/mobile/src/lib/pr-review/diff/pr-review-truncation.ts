@@ -7,13 +7,30 @@
 // that exactly so the user never sees a "Showing 2,500 of 3,000"
 // banner when GitHub would have returned 2,500 anyway.
 
+import { FILES_MAX_LISTED } from '@kilocode/app-shared/pr-review';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 
-export const PR_REVIEW_TRUNCATION_BANNER_THRESHOLD = 3000;
+export const PR_REVIEW_TRUNCATION_BANNER_THRESHOLD = FILES_MAX_LISTED;
 
 export function shouldShowTruncationBanner(changedFiles: number): boolean {
   return changedFiles > PR_REVIEW_TRUNCATION_BANNER_THRESHOLD;
+}
+
+export type PrReviewFileListTruncationInput = {
+  readonly hasNextPage: boolean;
+  readonly fetchAllFailed: boolean;
+  readonly changedFiles: number;
+  readonly listedCount: number;
+};
+
+export function isPrReviewFileListTruncated({
+  hasNextPage,
+  fetchAllFailed,
+  changedFiles,
+  listedCount,
+}: PrReviewFileListTruncationInput): boolean {
+  return hasNextPage || fetchAllFailed || changedFiles > listedCount;
 }
 
 export function truncationBannerCopy(changedFiles: number): string {

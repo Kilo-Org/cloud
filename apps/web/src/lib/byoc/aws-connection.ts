@@ -4,37 +4,36 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { byoc_connections, type ByocConnection } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
-import {
-  encryptKeyedEnvelope,
-  encryptWithPublicKey,
-  parseKeyedEnvelope,
-} from '@kilocode/encryption';
 import type { AwsNetworkSecretStore } from '@kilocode/cloud-agent-profile';
 import {
   awsEc2ConfigurationEnvelope,
   awsEc2SetupEnvelope,
   awsEc2SetupIntentSchema,
+  awsSetupAccountIdSchema,
+  awsSetupStackNameSchema,
+  awsSetupTemplateVersionSchema,
   type AwsSetupOwner,
 } from '@kilocode/worker-utils/aws-onboarding';
 import { awsEc2ByocConfigurationSchema } from '@kilocode/worker-utils/aws-ec2';
-import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import {
+  awsDisconnectSchema,
   awsEnrollmentSchema,
   awsInstructionsSchema,
   awsNetworkSecretDeleteSchema,
   awsNetworkSecretPutSchema,
   awsPublicConfigurationSchema,
   awsSetupValidationSchema,
+  awsUpdateInstructionsSchema,
   awsVerificationSchema,
 } from '@kilocode/worker-utils/aws-onboarding-api';
 import { awsSetupRequest } from '@/lib/cloud-agent-next/aws-setup-client';
+import { sealAwsByocEnvelope, sealAwsPutSecretValue } from './aws-envelopes';
 
 const pendingMetadata = z
   .object({
-    accountId: z.string().regex(/^\d{12}$/),
-    stackName: z.string().regex(/^kilo-[a-f0-9]{32}$/),
-    templateVersion: z.number().int().positive(),
+    accountId: awsSetupAccountIdSchema,
+    stackName: awsSetupStackNameSchema,
+    templateVersion: awsSetupTemplateVersionSchema,
   })
   .strict();
 const provider = 'aws-ec2' as const;
@@ -67,31 +66,6 @@ function changed(): never {
     message: 'AWS setup changed. Reload the page and try again.',
   });
 }
-function publicKey(): string {
-  if (!AGENT_ENV_VARS_PUBLIC_KEY) {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'AWS setup is unavailable. Try again later.',
-    });
-  }
-  return AGENT_ENV_VARS_PUBLIC_KEY;
-}
-function seal(value: unknown, scheme: string, aad: string) {
-  const key = publicKey();
-  return parseKeyedEnvelope(
-    encryptKeyedEnvelope(
-      JSON.stringify(value),
-      scheme,
-      {
-        keyId: AWS_BYOC_ENVELOPE_KEY_ID,
-        publicKeyPem: Buffer.from(key, 'base64'),
-      },
-      aad
-    ),
-    scheme
-  );
-}
-
 /** Explicit projection: ciphertext, ExternalId and proxy credentials never enter a browser response. */
 export function awsStatusFromRow(row: ByocConnection) {
   if (row.provider !== provider) throw new Error('Expected AWS connection');
@@ -127,7 +101,7 @@ export async function prepareAwsCompute(owner: AwsSetupOwner, accountId: string)
       { action: 'prepare', ...draft, accountId, provider },
       awsEc2SetupIntentSchema
     );
-    const purpose = awsEc2SetupEnvelope(draft);
+    const sealed = await sealAwsByocEnvelope(intent, awsEc2SetupEnvelope(draft));
     const now = new Date().toISOString();
     await db
       .insert(byoc_connections)
@@ -137,7 +111,7 @@ export async function prepareAwsCompute(owner: AwsSetupOwner, accountId: string)
         organization_id: owner.organizationId ?? null,
         user_id: owner.userId ?? null,
         build_generation: draft.generation,
-        credentials_encrypted: seal(intent, purpose.scheme, purpose.aad),
+        credentials_encrypted: sealed,
         config: {
           accountId: intent.accountId,
           stackName: intent.stackName,
@@ -203,6 +177,7 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
       .update(byoc_connections)
       .set({
         config: { ...config, egressIp },
+        // A connection check refreshes the pinned address only; the update panel reads live status.
         runtime: sql`${byoc_connections.runtime} || ${JSON.stringify({ last_verified_at: now() })}::jsonb`,
       })
       .where(
@@ -217,15 +192,20 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
     if (!updated[0]) changed();
     return awsStatusFromRow(updated[0]);
   }
-  const result = await awsSetupRequest({ action: 'validate', ...input }, awsSetupValidationSchema);
+  const result = await awsSetupRequest({ action: 'validate', ...input }, awsSetupValidationSchema, {
+    markRetryableOutage: true,
+  });
   if (result.state === 'waiting') return { state: 'waiting' as const, reason: result.reason };
   const configuration = awsEc2ByocConfigurationSchema.parse(result.configuration);
-  const purpose = awsEc2ConfigurationEnvelope(owner, row.id);
+  const sealed = await sealAwsByocEnvelope(
+    configuration,
+    awsEc2ConfigurationEnvelope(owner, row.id)
+  );
   const verifiedAt = now();
   const updated = await db
     .update(byoc_connections)
     .set({
-      credentials_encrypted: seal(configuration, purpose.scheme, purpose.aad),
+      credentials_encrypted: sealed,
       config: {
         accountId: configuration.roleArn.split(':')[4],
         roleArn: configuration.roleArn,
@@ -243,6 +223,56 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
     .returning();
   if (!updated[0]) changed();
   return awsStatusFromRow(updated[0]);
+}
+
+/** Loads live Change Set update instructions for a connected AWS stack. */
+export async function getAwsComputeUpdateInstructions(owner: AwsSetupOwner) {
+  const row = await find(owner);
+  if (!row || row.setup_status !== 'ready') changed();
+  const config = awsPublicConfigurationSchema.parse(row.config);
+  return awsSetupRequest(
+    {
+      action: 'update_instructions',
+      ...binding(owner, row),
+      envelope: row.credentials_encrypted,
+      roleArn: config.roleArn,
+      provider,
+    },
+    awsUpdateInstructionsSchema
+  );
+}
+
+/**
+ * Disconnects a ready AWS compute connection: revokes proxy Durable Object authority and removes
+ * the Kilo connection record. Customer AWS resources and retained Elastic IPs are untouched.
+ */
+export async function disconnectAwsCompute(owner: AwsSetupOwner) {
+  const row = await find(owner);
+  if (!row || row.setup_status !== 'ready') changed();
+  const config = awsPublicConfigurationSchema.parse(row.config);
+  await awsSetupRequest(
+    {
+      action: 'disconnect',
+      ...binding(owner, row),
+      envelope: row.credentials_encrypted,
+      roleArn: config.roleArn,
+      provider,
+    },
+    awsDisconnectSchema
+  );
+  const removed = await db
+    .delete(byoc_connections)
+    .where(
+      and(
+        ownerCondition(owner),
+        eq(byoc_connections.id, row.id),
+        eq(byoc_connections.build_generation, row.build_generation),
+        eq(byoc_connections.setup_status, 'ready')
+      )
+    )
+    .returning({ id: byoc_connections.id });
+  if (!removed[0]) changed();
+  return { disconnected: true };
 }
 
 /** This removes only an unfinished local draft. It never deletes customer AWS resources. */
@@ -280,7 +310,7 @@ export function awsNetworkSecretStore(owner: AwsSetupOwner): AwsNetworkSecretSto
   const ready = () => (connection ??= load());
   return {
     async put(value, previous) {
-      const sealed = encryptWithPublicKey(value, Buffer.from(publicKey(), 'base64'));
+      const sealed = await sealAwsPutSecretValue(value, owner, previous);
       return awsSetupRequest(
         {
           action: 'put_secret',

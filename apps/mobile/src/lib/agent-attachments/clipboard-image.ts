@@ -19,47 +19,62 @@ export type ParsedClipboardImage = {
  * Exact decoded byte length of a base64 payload, without decoding it.
  * Handles padded (`==`), single-padded (`=`), and unpadded payloads.
  */
-export function decodedBase64ByteLength(payload: string): number {
+export function decodedBase64ByteLength(payload: string, start = 0, end = payload.length): number {
   let padding = 0;
-  if (payload.endsWith('==')) {
+  if (payload.endsWith('==', end)) {
     padding = 2;
-  } else if (payload.endsWith('=')) {
+  } else if (payload.endsWith('=', end)) {
     padding = 1;
   }
-  return Math.floor((payload.length * 3) / 4) - padding;
+  return Math.floor(((end - start) * 3) / 4) - padding;
 }
+
+const PNG_DATA_PREFIX = 'data:image/png;base64,';
+const JPEG_DATA_PREFIX = 'data:image/jpeg;base64,';
 
 /**
  * Parse a `data:<mime>;base64,<payload>` string returned by
  * `expo-clipboard`'s `getImageAsync`. Accepts only PNG and JPEG.
- * Returns `null` for every unsupported or empty input. Never throws.
+ * Returns `null` for every unsupported or empty input. When `maxBytes` is
+ * set, returns `'too-large'` if the decoded data exceeds it without
+ * copying the base64 data. Never throws.
  */
-export function parseClipboardImageData(data: string): ParsedClipboardImage | null {
-  const prefixEnd = data.indexOf(',');
-  if (prefixEnd === -1) {
-    return null;
-  }
-  const header = data.slice(0, prefixEnd);
-  const payload = data.slice(prefixEnd + 1).trim();
-
-  if (header === 'data:image/png;base64') {
-    if (payload.length === 0) {
-      return null;
-    }
-    return { base64: payload, mimeType: 'image/png', extension: 'png' };
-  }
-
-  if (header === 'data:image/jpeg;base64') {
+export function parseClipboardImageData(
+  data: string,
+  maxBytes?: number
+): ParsedClipboardImage | 'too-large' | null {
+  let mimeType: ParsedClipboardImage['mimeType'] = 'image/png';
+  let extension: ParsedClipboardImage['extension'] = 'png';
+  let start = 0;
+  if (data.startsWith(PNG_DATA_PREFIX)) {
+    start = PNG_DATA_PREFIX.length;
+  } else if (data.startsWith(JPEG_DATA_PREFIX)) {
     // Defensive branch. `readClipboardImageFile` always requests
     // `format: 'png'`, so this branch is unreachable in production.
     // Kept so the parser stays honest if the requested format changes.
-    if (payload.length === 0) {
-      return null;
-    }
-    return { base64: payload, mimeType: 'image/jpeg', extension: 'jpg' };
+    mimeType = 'image/jpeg';
+    extension = 'jpg';
+    start = JPEG_DATA_PREFIX.length;
+  } else {
+    return null;
   }
 
-  return null;
+  let end = data.length;
+  while (start < end && /\s/.test(data.charAt(start))) {
+    start += 1;
+  }
+  while (end > start && /\s/.test(data.charAt(end - 1))) {
+    end -= 1;
+  }
+  if (start === end) {
+    return null;
+  }
+
+  if (maxBytes !== undefined && decodedBase64ByteLength(data, start, end) > maxBytes) {
+    return 'too-large';
+  }
+
+  return { base64: data.slice(start, end), mimeType, extension };
 }
 
 /**
@@ -156,12 +171,12 @@ export async function readClipboardImageFile(
     if (!image) {
       return null;
     }
-    const parsed = parseClipboardImageData(image.data);
+    const parsed = parseClipboardImageData(image.data, maxBytes);
+    if (parsed === 'too-large') {
+      return 'too-large';
+    }
     if (!parsed) {
       return null;
-    }
-    if (maxBytes !== undefined && decodedBase64ByteLength(parsed.base64) > maxBytes) {
-      return 'too-large';
     }
     const directory = new Directory(Paths.cache, 'clipboard-images');
     directory.create({ idempotent: true, intermediates: true });

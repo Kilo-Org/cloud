@@ -1,22 +1,17 @@
 import * as z from 'zod';
 import {
   AUTO_ROUTERS,
-  BENCHMARK_ALIAS_PROMOTION_PATH,
   AliasPromotionRequestSchema,
   AliasPromotionAcquireResponseSchema,
   AliasPromotionReleaseResponseSchema,
   AutoRouterSchema,
-  CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
-  CUSTOM_ROUTER_EPOCH_PATH,
-  CUSTOM_ROUTER_STATUS_PATH,
-  CUSTOM_ROUTER_TABLE_PATH,
-  CUSTOM_ROUTER_TABLE_VERSION_PATH,
   CustomRouterBenchmarkContextSchema,
   CustomRouterBlockedModelsRequestSchema,
   CustomRouterEpochRequestSchema,
   CustomRouterEpochResponseSchema,
+  CustomRouterStatusBatchRequestSchema,
+  CustomRouterStatusRequestSchema,
   CustomRouterTableVersionResponseSchema,
-  PLATFORM_MEASUREMENTS_PATH,
   PlatformMeasurementsResponseSchema,
   type AutoRouter,
   type BenchmarkQueueSelector,
@@ -27,17 +22,11 @@ import {
   BenchmarkSchedulerLimitSchema,
   BenchmarkSchedulerOverridesSchema,
   BenchmarkKindSchema,
-  BenchmarkProfileStatusesRequestSchema,
   BenchmarkRunPurposeSchema,
   BenchmarkRunCancelResponseSchema,
-  CustomRoutingTableRequestSchema,
-  PAID_BENCHMARK_ADMIN_PATH,
-  PAID_BENCHMARK_ADMIN_PAUSE_PATH,
-  PAID_BENCHMARK_ADMIN_PROGRESS_PATH,
-  PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
+  PaidBenchmarkAdminListQuerySchema,
   PaidBenchmarkAdminPauseRequestSchema,
   PaidBenchmarkAdminPauseResponseSchema,
-  PaidBenchmarkAdminRequestStatusSchema,
   PaidBenchmarkAdminRoutingTableRequestSchema,
   PaidBenchmarkIdSchema,
   RegisterBenchmarkProfilesRequestSchema,
@@ -49,7 +38,6 @@ import {
   type BenchmarkConfigSaveWarning,
   type BenchmarkRegistryQueue,
   type BenchmarkIdentity,
-  POLICY_SETTINGS,
   resolveBenchmarkIdentity,
   resolvePolicySettings,
   resolveEffectivePolicy,
@@ -60,13 +48,14 @@ import {
   type BenchmarkRunSummariesResponse,
   type BenchmarkSchedulerConfigResponse,
   type BenchmarkSchedulerSetting,
-  type BenchmarkRunProgress,
-  type BenchmarkRunTotals,
   type CustomRoutingTableResponse,
+  type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
-import { formatError, zodJsonValidator } from '@kilocode/worker-utils';
+import { zodJsonValidator } from '@kilocode/worker-utils';
 import type { Context, Hono } from 'hono';
-import { getBenchmarkConfig, saveBenchmarkConfig } from './config';
+import { getBenchmarkConfig, getBenchmarkConfigPolicy, saveBenchmarkConfig } from './config';
+import { formatError } from './error-log';
+import { routingTablePolicyKnobs } from './routing-table-builder';
 import { requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -82,14 +71,15 @@ import {
 } from './alias-promotion';
 import { registerProfileRefreshRoute } from './admin-profile-refresh';
 import { debugRunCli } from './cli-runner';
-import { assembleCustomRoutingTable } from './custom-routing-table';
 import {
   assembleCustomRouterTable,
   computeCustomRouterReadinessVersion,
   lookupCustomRouterBlockers,
   lookupCustomRouterStatuses,
+  lookupCustomRouterStatusesBatch,
 } from './custom-routers';
 import {
+  currentProfileContextFromConfig,
   lookupProfileStatuses,
   listReadyPlatformMeasurements,
   ProfileConfigMissingError,
@@ -118,19 +108,19 @@ import {
   listCurrentPlatformProfileStatuses,
   getClassifierWinner,
   getRunSummariesForRouter,
-  listRunModelIds,
+  listAdminRunsPage,
   listRunningRunIds,
   listRuns,
   readBenchmarkCutover,
   readBenchmarkReadinessEpoch,
   requeueRetryableCurrentProfiles,
 } from './db';
-import { loadRunProgress } from './run-progress';
-import { loadRunModelTotals, loadRunTotals } from './run-totals';
+import { buildRunProgress } from './run-progress';
+import { buildRunTotals, loadRunModelTotals } from './run-totals';
 import { loadRoutingTableResponse } from './routing-table-response';
 import { getSchedulerOverrides, resolveSchedulerConfig, saveSchedulerOverrides } from './scheduler';
 import type { HonoEnv } from './hono-env';
-import { routeFamily } from './auth';
+import { GOVERNED_ROUTE_TABLE, routeFamily } from './auth';
 import {
   DEBUG_CLI_API_DESTINATION,
   DEBUG_CLI_GATEWAY_DESTINATION,
@@ -146,11 +136,9 @@ import {
 import {
   loadSubscriptionSnapshot,
   mapSubscriptionStatuses,
-  PLATFORM_SUBSCRIPTION_OWNER,
+  previewSubscriptionSnapshot,
   resolveSubscriptionSnapshot,
-  servingSubscriptionSnapshot,
   snapshotPairs,
-  syncSubscriptionSnapshot,
 } from './subscriptions';
 import { planPromptTransportRemeasure } from './remeasure';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
@@ -251,33 +239,18 @@ const RETRY_AFTER_SAVE = `The scheduled platform sync (${PLATFORM_SYNC_SCHEDULE}
  * not the table's content.
  */
 type RoutingPolicyProjection = {
-  minAccuracy: number;
-  accuracyNoiseBand: number;
-  switchCostFactor: number;
-  bestAccuracySwitchThreshold: number;
-  productionTokenProfile: string;
-  switchHorizonTurns: number | null;
-  lowConfidenceThreshold: number | null;
+  [K in keyof Omit<ReturnType<typeof routingTablePolicyKnobs>, 'router'>]: string;
 };
 
 function routingPolicyProjection(
   config: BenchmarkConfig,
   router: AutoRouter
 ): RoutingPolicyProjection {
-  const policy = resolveEffectivePolicy(config);
-  return {
-    // The table stores the router-adjusted threshold, so compare what is stored.
-    minAccuracy: Math.min(
-      1,
-      policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-    ),
-    accuracyNoiseBand: policy.accuracyNoiseBand,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: JSON.stringify(policy.productionTokenProfile ?? null),
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
-  };
+  return Object.fromEntries(
+    Object.entries(routingTablePolicyKnobs(config, router))
+      .filter(([key]) => key !== 'router')
+      .map(([key, value]) => [key, JSON.stringify(value ?? null)])
+  ) as RoutingPolicyProjection;
 }
 
 /**
@@ -355,7 +328,7 @@ async function syncRegistryAfterConfigSave(
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatError(error).error;
 }
 
 /**
@@ -453,19 +426,12 @@ async function drainPlatformAfterConfigSave(
   }
 }
 
-/** Console list query. Statuses arrive comma-separated; an unknown value is a 400. */
-const PaidBenchmarkAdminListQuerySchema = z.object({
-  router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-  status: z.string().optional(),
-  cursor: z.string().min(1).optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
-});
-
 export function registerAdminRoutes(app: Hono<HonoEnv>): void {
+  const routes = GOVERNED_ROUTE_TABLE;
   // Every /admin/* route below requires the worker-wide authMiddleware
   // (./auth), which src/index.ts mounts with app.use('*', ...) before it calls
-  // registerAdminRoutes(app). Keep the registration in that order. A new route also needs its
-  // entry in GOVERNED_ROUTES (./auth), or no STS token can reach it.
+  // registerAdminRoutes(app). Keep the registration in that order. Every route registers from
+  // the one manifest in ./auth, so it is governed and classified by the same entry.
   app.use('/admin/*', async (c, next) => {
     // Only a registered admin route reads `router`. An unregistered path skips this validator so
     // the app answers its 404, never this validator's 400.
@@ -475,7 +441,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     await next();
   });
   registerProfileRefreshRoute(app);
-  app.get('/admin/config', async c => {
+  app.on(routes.adminConfigGet.method, routes.adminConfigGet.path, async c => {
     const config = await getBenchmarkConfig(c.env.BENCH_DB, requestRouter(c));
     return c.json({
       config: withLegacyAdminConfigFields(config),
@@ -483,7 +449,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     });
   });
 
-  app.get(PLATFORM_MEASUREMENTS_PATH, async c => {
+  app.on(routes.platformMeasurementsGet.method, routes.platformMeasurementsGet.path, async c => {
     const baseRouter = requestRouter(c);
     const pairs = await listReadyPlatformMeasurements(c.env.BENCH_DB, baseRouter);
     const models = new Map<string, (string | null)[]>();
@@ -500,8 +466,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     );
   });
 
-  app.put(
-    '/admin/config',
+  app.on(
+    routes.adminConfigPut.method,
+    routes.adminConfigPut.path,
     zodJsonValidator(BenchmarkConfigSchema, { errorMessage: 'Invalid benchmark config' }),
     async c => {
       const updatedBy = c.req.header('x-updated-by') ?? null;
@@ -549,7 +516,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  app.get('/admin/scheduler-config', async c => {
+  app.on(routes.schedulerConfigGet.method, routes.schedulerConfigGet.path, async c => {
     const { overrides, ...updated } = await getSchedulerOverrides(c.env.BENCH_DB);
     const { settings } = resolveSchedulerConfig(c.env.BENCHMARK_SCHEDULER_CONFIG, overrides);
     return c.json({
@@ -558,8 +525,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     } satisfies BenchmarkSchedulerConfigResponse);
   });
 
-  app.put(
-    '/admin/scheduler-config',
+  app.on(
+    routes.schedulerConfigPut.method,
+    routes.schedulerConfigPut.path,
     zodJsonValidator(SchedulerOverridesRequestSchema, {
       errorMessage: 'Invalid scheduler config',
     }),
@@ -577,50 +545,41 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  app.get('/admin/runs', async c => {
+  app.on(routes.runsGet.method, routes.runsGet.path, async c => {
     // Reads only: the per-minute cron sweeps stale runs, so listing never writes.
-    const limit = Math.min(Number(c.req.query('limit') ?? 20) || 20, 100);
+    // SQLite reads a negative LIMIT as unbounded, so only a positive whole count is taken.
+    const requestedLimit = Math.trunc(Number(c.req.query('limit') ?? 20));
+    const limit = requestedLimit >= 1 ? Math.min(requestedLimit, 100) : 20;
     const kind = BenchmarkKindSchema.safeParse(c.req.query('kind'));
     const purpose = BenchmarkRunPurposeSchema.safeParse(c.req.query('purpose'));
-    const listRouter =
-      kind.success && kind.data === 'classifier' ? DEFAULT_AUTO_ROUTER : requestRouter(c);
-    const [runs, runningRunIds] = await Promise.all([
-      listRuns(c.env.BENCH_DB, limit, {
-        kind: kind.success ? kind.data : undefined,
-        purpose: purpose.success ? purpose.data : undefined,
-        router: listRouter,
-      }),
-      listRunningRunIds(c.env.BENCH_DB, requestRouter(c)),
-    ]);
-    // Progress is display-only: a failed count query must not hide the run list.
-    const progressByRunId = await loadRunProgress(
-      c.env.BENCH_DB,
-      runs.filter(run => run.status === 'running').map(run => run.id)
-    ).catch((error: unknown) => {
-      console.warn(
-        JSON.stringify({ event: 'benchmark_run_progress_failed', ...formatError(error) })
-      );
-      return new Map<string, BenchmarkRunProgress>();
-    });
-    // Totals are one bounded aggregate per page of runs, never their summaries.
-    // A failed aggregate leaves the list intact, without the cost columns.
-    const runIds = runs.map(run => run.id);
-    const [totalsByRunId, modelsByRunId] = await Promise.all([
-      loadRunTotals(c.env.BENCH_DB, runIds).catch((error: unknown) => {
-        console.warn(
-          JSON.stringify({ event: 'benchmark_run_totals_failed', ...formatError(error) })
-        );
-        return new Map<string, BenchmarkRunTotals>();
-      }),
-      listRunModelIds(c.env.BENCH_DB, runIds).catch((error: unknown) => {
-        console.warn(
-          JSON.stringify({ event: 'benchmark_run_models_failed', ...formatError(error) })
-        );
-        return new Map<string, string[]>();
-      }),
-    ]);
+    const router = requestRouter(c);
+    const listRouter = kind.success && kind.data === 'classifier' ? DEFAULT_AUTO_ROUTER : router;
+    const filter = {
+      kind: kind.success ? kind.data : undefined,
+      purpose: purpose.success ? purpose.data : undefined,
+      router: listRouter,
+    };
+    let page: Awaited<ReturnType<typeof listAdminRunsPage>>;
+    try {
+      page = await listAdminRunsPage(c.env.BENCH_DB, limit, filter, router);
+    } catch (error) {
+      // Display-only data must not hide the run list. Fall back to the page and
+      // running ids without progress, totals, or model lists.
+      console.warn(JSON.stringify({ event: 'benchmark_run_list_failed', ...formatError(error) }));
+      const [runs, runningRunIds] = await Promise.all([
+        listRuns(c.env.BENCH_DB, limit, filter),
+        listRunningRunIds(c.env.BENCH_DB, router),
+      ]);
+      return c.json({
+        runs: runs.map(run => withLegacyAdminRunFields(run)),
+        runningRunIds,
+      } satisfies BenchmarkRunsResponse);
+    }
+    const progressByRunId = buildRunProgress(page.progressCounts);
+    const totalsByRunId = buildRunTotals(page.totals);
+    const modelsByRunId = page.models;
     return c.json({
-      runs: runs.map(run => {
+      runs: page.runs.map(run => {
         const progress = progressByRunId.get(run.id);
         const totals = totalsByRunId.get(run.id);
         const models = modelsByRunId.get(run.id);
@@ -631,11 +590,11 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           ...(models ? { models } : {}),
         });
       }),
-      runningRunIds,
+      runningRunIds: page.runningRunIds,
     } satisfies BenchmarkRunsResponse);
   });
 
-  app.get('/admin/runs/:runId/summaries', async c => {
+  app.on(routes.runSummariesGet.method, routes.runSummariesGet.path, async c => {
     const runId = c.req.param('runId');
     const summaries = await getRunSummariesForRouter(c.env.BENCH_DB, runId, requestRouter(c));
     if (summaries === null) return c.json({ error: 'Run not found' }, 404);
@@ -653,8 +612,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     } satisfies BenchmarkRunSummariesResponse);
   });
 
-  app.post(
-    '/admin/runs',
+  app.on(
+    routes.runsPost.method,
+    routes.runsPost.path,
     zodJsonValidator(StartBenchmarkRunRequestSchema, { errorMessage: 'Invalid run request' }),
     async c => {
       const { kind, force, queue } = c.req.valid('json');
@@ -694,9 +654,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
             enqueuedModels: started.reduce((total, run) => total + run.entryCount, 0),
             skippedModels: [],
             startedRuns: started,
-            drainErrors: drainErrors.map(error =>
-              error instanceof Error ? error.message : String(error)
-            ),
+            drainErrors: drainErrors.map(error => formatError(error).error),
           },
           started.length > 0 ? 202 : 200
         );
@@ -725,17 +683,13 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
 
   // Registry snapshot: what the platform list and owner pools have asked for
   // under the live engine identity, and how far each queue has got.
-  app.get('/admin/registry', async c => {
+  app.on(routes.registryGet.method, routes.registryGet.path, async c => {
     const router = requestRouter(c);
     const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
     if (!config) {
       return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
     }
-    const current = {
-      router,
-      engineIdentity: computeEngineIdentity('decider', router),
-      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-    };
+    const current = currentProfileContextFromConfig(config);
     // Fences pending rows out of both counters; a missing marker fails closed in the readers.
     const cutoverAt = await readBenchmarkCutover(c.env.BENCH_DB);
     const [platform, user, platformEntries, failedEntries, requeueablePlatformFailed] =
@@ -767,8 +721,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
 
   // Re-measure the cases the revision-1 prompt transport measured unreliably, for ready
   // pairs that keep serving their previous run until the new one completes.
-  app.post(
-    '/admin/registry/remeasure-prompt-transport',
+  app.on(
+    routes.registryRemeasurePromptTransportPost.method,
+    routes.registryRemeasurePromptTransportPost.path,
     zodJsonValidator(RemeasureRequestSchema, { errorMessage: 'Invalid re-measure request' }),
     async c => {
       const { router, action, pairs } = c.req.valid('json');
@@ -782,11 +737,12 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           skippedRouters.push(selected);
           continue;
         }
+        const current = currentProfileContextFromConfig(config);
         reports.push(
           await planPromptTransportRemeasure(c.env.BENCH_DB, {
-            router: selected,
-            engineIdentity: computeEngineIdentity('decider', selected),
-            repetitions: resolveEffectivePolicy(config).deciderRepetitions,
+            router: current.router ?? selected,
+            engineIdentity: current.engineIdentity,
+            repetitions: current.repetitions,
             revision: ACTIVE_MEASUREMENT_REVISION,
             action,
             prices,
@@ -814,12 +770,13 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     if (!config) {
       return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
     }
+    const current = currentProfileContextFromConfig(config);
     const requeued = await requeueRetryableCurrentProfiles(
       c.env.BENCH_DB,
       {
-        router,
-        engineIdentity: computeEngineIdentity('decider', router),
-        repetitions: resolveEffectivePolicy(config).deciderRepetitions,
+        router: current.router ?? router,
+        engineIdentity: current.engineIdentity,
+        repetitions: current.repetitions,
       },
       body.scope,
       undefined,
@@ -827,36 +784,39 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     );
     return c.json({ requeued });
   };
-  app.post(
-    '/admin/registry/requeue',
+  app.on(
+    routes.registryRequeuePost.method,
+    routes.registryRequeuePost.path,
     zodJsonValidator(RequeueBenchmarkRegistryRequestSchema, {
       errorMessage: 'Invalid requeue request',
     }),
     c => requeueRegistry(c, c.req.valid('json'), false)
   );
-  app.post(
-    '/admin/registry/requeue-immediate',
+  app.on(
+    routes.registryRequeueImmediatePost.method,
+    routes.registryRequeueImmediatePost.path,
     zodJsonValidator(RequeueBenchmarkRegistryRequestSchema, {
       errorMessage: 'Invalid requeue request',
     }),
     c => requeueRegistry(c, c.req.valid('json'), true)
   );
 
-  app.get('/admin/routing-table', async c =>
+  app.on(routes.routingTableGet.method, routes.routingTableGet.path, async c =>
     c.body(await loadRoutingTableResponse(c.env, requestRouter(c)), 200, {
       'Content-Type': 'application/json',
     })
   );
 
-  app.get('/admin/classifier-winner', async c => {
+  app.on(routes.classifierWinnerGet.method, routes.classifierWinnerGet.path, async c => {
     const winner = await getClassifierWinner(c.env.BENCH_DB, computeEngineIdentity('classifier'));
     return c.json({ winner });
   });
 
   // Runs one ad-hoc prompt through the kilo CLI container and returns raw
   // (truncated) stdout lines plus the parsed result. Diagnostic-only.
-  app.post(
-    '/admin/debug-cli',
+  app.on(
+    routes.debugCliPost.method,
+    routes.debugCliPost.path,
     zodJsonValidator(DebugCliRequestSchema, { errorMessage: 'Invalid debug request' }),
     async c => {
       const config = await getBenchmarkConfig(c.env.BENCH_DB);
@@ -872,38 +832,41 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       }
       // The split debug proxy holds a different credential for each route class.
       const ctx = requestContext(c);
-      const kiloToken = await fetchBenchmarkDestinationToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_GATEWAY_DESTINATION,
-        fetch,
-        ctx
-      );
-      const kiloApiToken = await fetchBenchmarkDestinationToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_API_DESTINATION,
-        fetch,
-        ctx
-      );
-      const debugCatalogToken = await fetchBenchmarkUserToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_GATEWAY_DESTINATION.audience,
-        fetch,
-        ctx
-      );
-      const debugOrganizationCatalogToken = await fetchBenchmarkUserToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        DEBUG_CLI_API_DESTINATION.audience,
-        fetch,
-        ctx
-      );
+      const [kiloToken, kiloApiToken, debugCatalogToken, debugOrganizationCatalogToken] =
+        await Promise.all([
+          fetchBenchmarkDestinationToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_GATEWAY_DESTINATION,
+            fetch,
+            ctx
+          ),
+          fetchBenchmarkDestinationToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_API_DESTINATION,
+            fetch,
+            ctx
+          ),
+          fetchBenchmarkUserToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_GATEWAY_DESTINATION.audience,
+            fetch,
+            ctx
+          ),
+          fetchBenchmarkUserToken(
+            c.env,
+            benchmarkIdentity.benchmarkUserId,
+            benchmarkIdentity.benchmarkOrgId,
+            DEBUG_CLI_API_DESTINATION.audience,
+            fetch,
+            ctx
+          ),
+        ]);
       const result = await debugRunCli(c.env, {
         ...c.req.valid('json'),
         kiloToken,
@@ -917,8 +880,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  app.post(
-    '/admin/profiles/register',
+  app.on(
+    routes.profilesRegisterPost.method,
+    routes.profilesRegisterPost.path,
     zodJsonValidator(RegisterBenchmarkProfilesRequestSchema, {
       errorMessage: 'Invalid profile register request',
     }),
@@ -960,14 +924,8 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
                 ).filter(pair => catalogSupportsBenchmarkPair(catalog, pair)),
               })
             : { statuses: [] };
-        const saved = await syncSubscriptionSnapshot(c.env, config, owner, body.entries, {
-          catalog,
-          admit: false,
-          retryUnresolved: true,
-          ctx: requestContext(c),
-        });
         return c.json({
-          statuses: mapSubscriptionStatuses(saved, result.statuses),
+          statuses: mapSubscriptionStatuses(snapshot, result.statuses),
         });
       } catch (error) {
         if (error instanceof ProfileQuotaExceededError) {
@@ -981,8 +939,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  app.post(
-    '/admin/profiles/subscriptions',
+  app.on(
+    routes.profilesSubscriptionsPost.method,
+    routes.profilesSubscriptionsPost.path,
     zodJsonValidator(SyncBenchmarkSubscriptionsRequestSchema, {
       errorMessage: 'Invalid benchmark subscription request',
     }),
@@ -990,7 +949,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       const body = c.req.valid('json');
       const config = await getBenchmarkConfig(c.env.BENCH_DB);
       if (!config) return c.json({ error: 'Benchmark config is not configured.' }, 400);
-      const snapshot = await syncSubscriptionSnapshot(c.env, config, body, body.entries ?? [], {
+      const snapshot = await previewSubscriptionSnapshot(c.env, config, body, body.entries ?? [], {
         restorePrevious: body.restorePrevious,
         ctx: requestContext(c),
       });
@@ -1003,96 +962,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  app.post(
-    '/admin/profiles/status',
-    zodJsonValidator(BenchmarkProfileStatusesRequestSchema, {
-      errorMessage: 'Invalid profile status request',
-    }),
-    async c => {
-      const body = c.req.valid('json');
-      const router = AutoRouterSchema.parse(c.req.query('router') ?? body.router);
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
-      if (!config) {
-        return c.json(
-          {
-            error:
-              'benchmark config not set: save it in the admin panel before looking up profiles',
-          },
-          400
-        );
-      }
-      try {
-        const owner =
-          body.ownerType && body.ownerId
-            ? { ownerType: body.ownerType, ownerId: body.ownerId }
-            : PLATFORM_SUBSCRIPTION_OWNER;
-        const saved = await loadSubscriptionSnapshot(c.env.BENCH_DB, config.router, owner);
-        const snapshot = resolveSubscriptionSnapshot(body.entries, saved, null);
-        const pairs = snapshotPairs(snapshot);
-        const result =
-          pairs.length > 0
-            ? await lookupProfileStatuses(c.env.BENCH_DB, config, { pairs })
-            : { statuses: [] };
-        return c.json({
-          statuses: mapSubscriptionStatuses(snapshot, result.statuses),
-        });
-      } catch (error) {
-        if (error instanceof ProfileValidationError || error instanceof ProfileConfigMissingError) {
-          return c.json({ error: error.message }, 400);
-        }
-        throw error;
-      }
-    }
-  );
-
-  // Sparse custom routing table for ready/current pool entries only.
-  app.post(
-    '/admin/custom-routing-table',
-    zodJsonValidator(CustomRoutingTableRequestSchema, {
-      errorMessage: 'Invalid custom routing table request',
-    }),
-    async c => {
-      const body = c.req.valid('json');
-      const router = AutoRouterSchema.parse(c.req.query('router') ?? body.router);
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
-      if (!config) {
-        return c.json(
-          {
-            error:
-              'benchmark config not set: save it in the admin panel before assembling a custom routing table',
-          },
-          400
-        );
-      }
-      try {
-        const owner =
-          body.ownerType && body.ownerId
-            ? { ownerType: body.ownerType, ownerId: body.ownerId }
-            : PLATFORM_SUBSCRIPTION_OWNER;
-        const snapshot = await servingSubscriptionSnapshot(c.env.BENCH_DB, config, owner);
-        const requested = new Set(body.entries.map(entry => entry.model));
-        const pairs = snapshotPairs(
-          snapshot.filter(entry => requested.has(entry.model)),
-          true
-        );
-        return c.json(
-          pairs.length > 0
-            ? await assembleCustomRoutingTable(c.env.BENCH_DB, config, pairs, {
-                catalogEnv: c.env,
-              })
-            : { table: null }
-        );
-      } catch (error) {
-        if (error instanceof ProfileValidationError || error instanceof ProfileConfigMissingError) {
-          return c.json({ error: error.message }, 400);
-        }
-        throw error;
-      }
-    }
-  );
-
-  app.post(
-    CUSTOM_ROUTER_TABLE_PATH,
+  app.on(
+    routes.customRouterTablePost.method,
+    routes.customRouterTablePost.path,
     zodJsonValidator(CustomRouterBenchmarkContextSchema, {
       errorMessage: 'Invalid custom router table request',
     }),
@@ -1106,14 +978,15 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  app.post(
-    CUSTOM_ROUTER_STATUS_PATH,
-    zodJsonValidator(CustomRouterBenchmarkContextSchema, {
+  app.on(
+    routes.customRouterStatusPost.method,
+    routes.customRouterStatusPost.path,
+    zodJsonValidator(CustomRouterStatusRequestSchema, {
       errorMessage: 'Invalid custom router status request',
     }),
     async c => {
       const context = c.req.valid('json');
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, context.baseRouter);
+      const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, context.baseRouter);
       if (!config) {
         return c.json(
           { error: `benchmark config not set for the ${context.baseRouter} router` },
@@ -1126,11 +999,38 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
+  app.on(
+    routes.customRouterStatusBatchPost.method,
+    routes.customRouterStatusBatchPost.path,
+    zodJsonValidator(CustomRouterStatusBatchRequestSchema, {
+      errorMessage: 'Invalid custom router status batch request',
+    }),
+    async c => {
+      const { requests } = c.req.valid('json');
+      const routers = [...new Set(requests.map(context => context.baseRouter))];
+      const loaded = await Promise.all(
+        routers.map(
+          async router => [router, await getBenchmarkConfigPolicy(c.env.BENCH_DB, router)] as const
+        )
+      );
+      const configs = new Map<AutoRouter, PolicySettingSource>();
+      for (const [router, config] of loaded) {
+        if (config) configs.set(router, config);
+      }
+      return c.json({
+        results: await lookupCustomRouterStatusesBatch(c.env.BENCH_DB, requests, configs, {
+          catalogEnv: c.env,
+        }),
+      });
+    }
+  );
+
   // Read-only add-time validation for the pool editor: the exact resolved gateway pair and the
   // permanent failure behind it. It reads the registry and never writes or admits a benchmark, so
   // a save can never start spend through this path.
-  app.post(
-    CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
+  app.on(
+    routes.customRouterBlockedModelsPost.method,
+    routes.customRouterBlockedModelsPost.path,
     zodJsonValidator(CustomRouterBlockedModelsRequestSchema, {
       errorMessage: 'Invalid blocked models request',
     }),
@@ -1146,7 +1046,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
 
   // Operator stop for one platform run. Platform benchmarking is automatic, so this is
   // the only admin stop control; it never touches a paid user request.
-  app.post('/admin/runs/:runId/cancel', async c => {
+  app.on(routes.cancelRunPost.method, routes.cancelRunPost.path, async c => {
     const router = AutoRouterSchema.safeParse(c.req.query('router') ?? DEFAULT_AUTO_ROUTER);
     if (!router.success) return c.json({ error: 'Invalid router' }, 400);
     const runId = c.req.param('runId');
@@ -1162,8 +1062,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   // Cheap canonical version for a pool's table: one indexed profile read, no table build, no
   // writes. The serving Worker polls it to notice a newly ready measurement — from any payer —
   // instead of waiting out its cache TTL.
-  app.post(
-    CUSTOM_ROUTER_TABLE_VERSION_PATH,
+  app.on(
+    routes.customRouterTableVersionPost.method,
+    routes.customRouterTableVersionPost.path,
     zodJsonValidator(CustomRouterBenchmarkContextSchema, {
       errorMessage: 'Invalid custom router table version request',
     }),
@@ -1182,8 +1083,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   // benchmark service binding before it trusts a cached custom routing table: the epoch advances
   // inside the same D1 transaction as every readiness/provenance change, so a match proves the
   // cache was assembled from the current registry state. It reads no catalogue and scans nothing.
-  app.post(
-    CUSTOM_ROUTER_EPOCH_PATH,
+  app.on(
+    routes.customRouterEpochPost.method,
+    routes.customRouterEpochPost.path,
     zodJsonValidator(CustomRouterEpochRequestSchema, {
       errorMessage: 'Invalid custom router epoch request',
     }),
@@ -1209,8 +1111,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   // Short global readiness fence for an alias move. The catalog writer holds it while it saves the
   // observed concrete targets it read here, so no ready publication can land between that read and
   // the save. It reads the registry alone and never starts, dispatches or grades a benchmark.
-  app.post(
-    BENCHMARK_ALIAS_PROMOTION_PATH,
+  app.on(
+    routes.aliasPromotionPost.method,
+    routes.aliasPromotionPost.path,
     zodJsonValidator(AliasPromotionRequestSchema, {
       errorMessage: 'Invalid alias promotion request',
     }),
@@ -1220,11 +1123,20 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         await releaseAliasPromotionLease(c.env.BENCH_DB, request.token);
         return c.json(AliasPromotionReleaseResponseSchema.parse({ status: 'released' }));
       }
-      const currentIdentities: AliasPromotionProfileIdentity[] = AUTO_ROUTERS.map(router => ({
-        router,
-        engine_identity: computeEngineIdentity('decider', router),
-        repetitions: POLICY_SETTINGS.deciderRepetitions.fixedByRouter[router],
-      }));
+      const currentIdentities = (
+        await Promise.all(
+          AUTO_ROUTERS.map(async router => {
+            const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, router);
+            if (config === null) return null;
+            const current = currentProfileContextFromConfig(config);
+            return {
+              router: current.router ?? router,
+              engine_identity: current.engineIdentity,
+              repetitions: current.repetitions,
+            } satisfies AliasPromotionProfileIdentity;
+          })
+        )
+      ).filter((identity): identity is AliasPromotionProfileIdentity => identity !== null);
       const acquired = await acquireAliasPromotionLease(
         c.env.BENCH_DB,
         request.token,
@@ -1238,25 +1150,25 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   // The admin console manages both benchmark queues: platform work stays automatic, and
   // these routes read the user-paid requests and expose the one control it needs — a
   // pause that stops that request's spend immediately.
-  app.get(PAID_BENCHMARK_ADMIN_PATH, async c => {
+  app.on(routes.paidAdminListGet.method, routes.paidAdminListGet.path, async c => {
     const query = PaidBenchmarkAdminListQuerySchema.safeParse({
       router: c.req.query('router') ?? undefined,
       status: c.req.query('status') ?? undefined,
       cursor: c.req.query('cursor') ?? undefined,
       limit: c.req.query('limit') ?? undefined,
     });
-    if (!query.success) return c.json({ error: 'Invalid paid request query' }, 400);
-    const statuses = (query.data.status ?? '')
-      .split(',')
-      .map(value => value.trim())
-      .filter(value => value.length > 0);
-    const parsedStatuses = z.array(PaidBenchmarkAdminRequestStatusSchema).safeParse(statuses);
-    if (!parsedStatuses.success) return c.json({ error: 'Unknown paid request status' }, 400);
+    if (!query.success) {
+      const invalidStatus = query.error.issues.some(issue => issue.path[0] === 'status');
+      return c.json(
+        { error: invalidStatus ? 'Unknown paid request status' : 'Invalid paid request query' },
+        400
+      );
+    }
     try {
       return c.json(
         await listPaidBenchmarkAdminRequests(c.env.BENCH_DB, {
           router: query.data.router,
-          statuses: parsedStatuses.data,
+          statuses: query.data.status,
           cursor: query.data.cursor,
           limit: query.data.limit,
         })
@@ -1270,7 +1182,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   });
 
-  app.get(PAID_BENCHMARK_ADMIN_PROGRESS_PATH, async c => {
+  app.on(routes.paidAdminProgressGet.method, routes.paidAdminProgressGet.path, async c => {
     const requestId = PaidBenchmarkIdSchema.safeParse(c.req.query('requestId'));
     if (!requestId.success) return c.json({ error: 'Invalid paid request id' }, 400);
     const limit = z.coerce
@@ -1289,8 +1201,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     return c.json(progress, progress.status === 'empty' ? 404 : 200);
   });
 
-  app.post(
-    PAID_BENCHMARK_ADMIN_PAUSE_PATH,
+  app.on(
+    routes.paidAdminPausePost.method,
+    routes.paidAdminPausePost.path,
     zodJsonValidator(PaidBenchmarkAdminPauseRequestSchema, {
       errorMessage: 'Invalid paid request pause',
     }),
@@ -1305,8 +1218,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
 
   // The pool routing result the request's quote was bound to: same ranking as the pool's
   // own routing table, read from the stored context.
-  app.post(
-    PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
+  app.on(
+    routes.paidAdminRoutingTablePost.method,
+    routes.paidAdminRoutingTablePost.path,
     zodJsonValidator(PaidBenchmarkAdminRoutingTableRequestSchema, {
       errorMessage: 'Invalid paid request routing table request',
     }),

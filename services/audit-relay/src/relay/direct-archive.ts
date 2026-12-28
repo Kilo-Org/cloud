@@ -1,17 +1,11 @@
-import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
+import { AckConflictError, noteAxiomAcked } from '../dos/RegistryDO';
+import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
-import { secretsFor } from '../secrets';
-import {
-  archiveStreamPrefix,
-  gzipJson,
-  gzipText,
-  putImmutable,
-  type ArchiveBucket,
-} from './archive';
+import { AUDIT_RELAY_SECRET_NAMES, secretsFor } from '../secrets';
+import { archiveStreamPrefix, gzipText, putImmutable, type ArchiveBucket } from './archive';
 import { ingestAuditEvents, type AxiomIngestResult } from './axiom';
 import { canonicalJson } from './canonical';
-import { CREDENTIAL_ISSUANCE_STREAM } from './credential-issuance';
 import { errorName } from './error-name';
 
 /**
@@ -70,17 +64,18 @@ function rangeOf(batch: Pick<AuditBatch, 'fromSeq' | 'toSeq'>): {
  * digest covers content only, so two encodings of the same batch name the same object.
  */
 export async function directBatchKey(stream: string, batch: AuditBatch): Promise<string> {
-  return keyForCanonicalBatch(stream, batch, canonicalJson(batch));
+  return (await keyForCanonicalBatch(stream, batch, canonicalJson(batch))).key;
 }
 
 async function keyForCanonicalBatch(
   stream: string,
   batch: AuditBatch,
   canonical: string
-): Promise<string> {
+): Promise<{ key: string; digest: string }> {
   const { fromSeq, toSeq } = rangeOf(batch);
   const digest = await sha256Hex(canonical);
-  return `${directBatchPrefix(stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
+  const key = `${directBatchPrefix(stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
+  return { key, digest };
 }
 
 /**
@@ -109,54 +104,107 @@ export function describeDirectBatchKey(stream: string, key: string): DirectBatch
 }
 
 /**
- * Writes one batch create-only. Preserve the producer's gzip bytes for existing audit streams.
- * A C4 archive object stores only the canonical JSON its key authenticates, not the wire bytes.
+ * Writes one batch create-only. The object stores exactly the canonical JSON its key
+ * authenticates, never the producer's wire bytes: a duplicate JSON key or a gzip header field the
+ * parsed batch dropped cannot reach the locked archive past the stream checks.
  */
 export async function writeDirectBatch(
   bucket: ArchiveBucket,
-  batch: AuditBatch,
-  envelope?: Uint8Array
-): Promise<'written' | 'existing'> {
+  batch: AuditBatch
+): Promise<{ archive: 'written' | 'existing'; key: string; digest: string }> {
   const canonical = canonicalJson(batch);
-  const key = await keyForCanonicalBatch(batch.stream, batch, canonical);
-  const body = batch.stream.startsWith(CREDENTIAL_ISSUANCE_STREAM)
-    ? await gzipText(canonical)
-    : (envelope ?? (await gzipJson(batch)));
-  return putImmutable(bucket, key, body, 'application/gzip');
+  const { key, digest } = await keyForCanonicalBatch(batch.stream, batch, canonical);
+  const archive = await putImmutable(bucket, key, await gzipText(canonical), 'application/gzip');
+  return { archive, key, digest };
+}
+
+export type DeliverBatchSinksResult = {
+  archive: 'written' | 'existing';
+  r2Ms: number;
+  axiomMs: number;
+  key: string;
+  digest: string;
+};
+
+/**
+ * Runs only the two idempotent sinks for one valid batch. Callers that persist ack receipts in
+ * bulk (the queue delivery path) settle those separately after every sink in the delivery has
+ * succeeded; `deliverBatch` keeps the single-batch behavior for StreamDO and direct callers.
+ */
+export async function deliverBatchSinks(
+  env: Env,
+  batch: AuditBatch
+): Promise<DeliverBatchSinksResult> {
+  const started = Date.now();
+  const [r2Outcome, axiomOutcome] = await Promise.allSettled([
+    (async () => {
+      const written = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
+      return { ...written, ms: Date.now() - started };
+    })(),
+    (async () => {
+      await deliverAxiom(env, batch);
+      return Date.now() - started;
+    })(),
+  ]);
+  if (r2Outcome.status === 'rejected') throw r2Outcome.reason;
+  if (axiomOutcome.status === 'rejected') throw axiomOutcome.reason;
+  const { archive, key, digest, ms: r2Ms } = r2Outcome.value;
+  const axiomMs = axiomOutcome.value;
+  return { archive, r2Ms, axiomMs, key, digest };
 }
 
 /**
- * The hot path for one valid batch: the create-only immutable R2 write, then the same events to
- * Axiom with their original `id`s. The legacy ingest endpoint documents no idempotency header and
- * no event-id dedup, so this is at-least-once delivery and deduplication is a query-time
- * responsibility on `id`, not physical exactly-once. Axiom is attempted on every delivery,
- * including when R2 already holds the object, because an earlier post may not have completed. Any
- * Axiom answer other than a receipt proving every event ingested throws, and the queue retries
- * with nothing acked.
+ * The hot path for one valid batch: the create-only immutable R2 write and the same events to
+ * Axiom with their original `id`s overlap concurrently. The legacy ingest endpoint documents no
+ * idempotency header and no event-id dedup, so this is at-least-once delivery and deduplication
+ * is a query-time responsibility on `id`, not physical exactly-once. Axiom is attempted on every
+ * delivery, including when R2 already holds the object, because an earlier post may not have
+ * completed. Any Axiom answer other than a receipt proving every event ingested throws, and the
+ * queue retries with nothing acked. Both sinks settle before delivery settles, and an R2 failure
+ * takes precedence over an Axiom failure so a final DLQ attempt preserves the dead letter.
  */
 export async function deliverBatch(
   env: Env,
-  batch: AuditBatch,
-  envelope?: Uint8Array
+  batch: AuditBatch
 ): Promise<{ archive: 'written' | 'existing'; r2Ms: number; axiomMs: number }> {
-  const started = Date.now();
-  const archive = await writeDirectBatch(env.AUDIT_ARCHIVE, batch, envelope);
-  const archivedAt = Date.now();
-  await deliverAxiom(env, batch.events);
-  return { archive, r2Ms: archivedAt - started, axiomMs: Date.now() - archivedAt };
+  const { archive, r2Ms, axiomMs, key, digest } = await deliverBatchSinks(env, batch);
+  try {
+    await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq, {
+      digest,
+      key,
+      ackedAt: Date.now(),
+    });
+  } catch (error) {
+    if (
+      error instanceof AckConflictError ||
+      errorName(error) === 'AckConflictError' ||
+      (error instanceof Error && error.message.startsWith('axiom ack conflict'))
+    ) {
+      // This range was already acked with different content. The queue quarantines this
+      // delivery as an ack conflict; retrying can never reconcile two digests for one range.
+      throw error instanceof AckConflictError
+        ? error
+        : new AckConflictError(batch.stream, batch.fromSeq, batch.toSeq);
+    }
+    // The batch is in R2 and Axiom, but its ack receipt is not durable: retry the whole
+    // delivery (both sinks are idempotent) rather than settle with a lost receipt.
+    throw new AxiomDeliveryError('unavailable', `ack note: ${errorName(error)}`);
+  }
+  return { archive, r2Ms, axiomMs };
 }
 
-export async function deliverAxiom(env: Env, events: readonly AuditEvent[]): Promise<void> {
+export async function deliverAxiom(env: Env, batch: AuditBatch): Promise<void> {
   let token: string;
   try {
-    token = await secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN');
+    token = await secretsFor(env).get(AUDIT_RELAY_SECRET_NAMES.axiomToken);
   } catch (error) {
     throw new AxiomDeliveryError('secrets', errorName(error));
   }
   const ingest = await ingestAuditEvents(
     { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token },
-    events,
-    fetch
+    batch.events,
+    fetch,
+    batch.fromSeq
   );
   if (ingest.kind === 'ok') return;
   const detail =

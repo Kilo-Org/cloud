@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTO_ROUTING_MODE, type AutoRoutingMode } from '@kilocode/auto-routing-contracts';
+import { doCapability, type DoCapabilityEnv } from './do-capability';
 import {
   AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES,
   AUTO_ROUTING_MODE_CACHE_TTL_MS,
@@ -14,7 +15,11 @@ import {
   type AutoRoutingModeEnv,
 } from './routing-mode';
 
-function createModeDO(initial: Record<string, unknown>) {
+function createModeDO(
+  initial: Record<string, unknown>,
+  env: DoCapabilityEnv = {},
+  id = 'object-1'
+) {
   const entries = new Map(Object.entries(initial));
   const storage = {
     entries,
@@ -30,17 +35,13 @@ function createModeDO(initial: Record<string, unknown>) {
       for (const key of typeof keyOrKeys === 'string' ? [keyOrKeys] : keyOrKeys)
         entries.delete(key);
     }),
-    list: vi.fn(
-      async (options?: { limit?: number }) =>
-        new Map([...entries.entries()].slice(0, options?.limit ?? entries.size))
-    ),
     deleteAll: vi.fn(async () => {
       entries.clear();
     }),
   };
   const modeDO = new AutoRoutingModeConfigDO(
-    { storage } as unknown as DurableObjectState,
-    {} as Env
+    { storage, id } as unknown as DurableObjectState,
+    env as Env
   );
   return { modeDO, storage, entries };
 }
@@ -83,12 +84,16 @@ describe('AutoRoutingModeConfigDO', () => {
     }
   );
 
-  it('returns the same unconfigured mode for repeated reads without writing', async () => {
-    const { modeDO, storage } = createModeDO({});
+  it('marks an unconfigured object once and returns null without further writes', async () => {
+    const { modeDO, storage, entries } = createModeDO({});
     await expect(modeDO.getMode()).resolves.toBeNull();
-    await expect(modeDO.getMode()).resolves.toBeNull();
-    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.put).toHaveBeenCalledExactlyOnceWith('persisted', true);
     expect(storage.delete).not.toHaveBeenCalled();
+
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    expect(storage.put).toHaveBeenCalledOnce();
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(entries.get('persisted')).toBe(true);
   });
 
   it('returns the same configured mode for repeated reads without writing', async () => {
@@ -99,18 +104,98 @@ describe('AutoRoutingModeConfigDO', () => {
     expect(storage.delete).not.toHaveBeenCalled();
   });
 
-  it('drops every stored row when a cleared object holds nothing else', async () => {
+  it('clears the mode while persisting the object marker', async () => {
     const { modeDO, storage, entries } = createModeDO({ mode: 'best_accuracy' });
 
     await modeDO.setMode(null);
 
-    expect(storage.deleteAll).toHaveBeenCalledOnce();
-    expect(entries.size).toBe(0);
+    expect(storage.delete).toHaveBeenCalledWith('mode');
+    expect(storage.put).toHaveBeenCalledExactlyOnceWith('persisted', true);
+    expect(storage.deleteAll).not.toHaveBeenCalled();
+    expect(entries.size).toBe(1);
+    expect(entries.get('persisted')).toBe(true);
+
+    storage.put.mockClear();
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    expect(storage.put).not.toHaveBeenCalled();
   });
 
   it('treats invalid saved modes as unconfigured', async () => {
     const { modeDO } = createModeDO({ mode: 'fastest' });
     await expect(modeDO.getMode()).resolves.toBeNull();
+  });
+});
+
+describe('AutoRoutingModeConfigDO caller proof', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const keyed = { AUTO_ROUTING_DO_CAPABILITY_SECRET: 'synthetic-do-capability-key-current-01' };
+  const owner = { ownerType: 'user' as const, ownerId: 'user-1' };
+
+  function capturingEnv(objects: Record<string, AutoRoutingModeConfigDO>, env: DoCapabilityEnv) {
+    return {
+      ...env,
+      AUTO_ROUTING_MODE_CONFIG: {
+        idFromName: (name: string) => name,
+        get: (id: string) => objects[id],
+      },
+    } as unknown as AutoRoutingModeEnv;
+  }
+
+  it('admits its own callers and refuses calls with no proof before touching storage', async () => {
+    const { modeDO, storage, entries } = createModeDO(
+      { mode: 'best_accuracy' },
+      keyed,
+      'user:user-1'
+    );
+    const env = capturingEnv({ 'user:user-1': modeDO }, keyed);
+
+    await setAutoRoutingMode(env, owner, 'cost_per_accuracy');
+    await expect(readConfiguredAutoRoutingMode(env, owner)).resolves.toBe('cost_per_accuracy');
+
+    storage.put.mockClear();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(modeDO.setMode('best_accuracy')).rejects.toThrow('capability refused');
+    await expect(modeDO.setMode(null, 'A'.repeat(43))).rejects.toThrow('capability refused');
+    await expect(modeDO.getMode()).rejects.toThrow('capability refused');
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(entries.get('mode')).toBe('cost_per_accuracy');
+  });
+
+  it('binds a proof to its method, object and time, and verifies the previous key', async () => {
+    const { modeDO } = createModeDO({}, keyed, 'object-1');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const id = (name: string) => name as unknown as DurableObjectId;
+    const mint = (method: string, object: string, env: DoCapabilityEnv = keyed) =>
+      doCapability(env, 'AutoRoutingModeConfigDO', method, id(object));
+
+    const [read] = await mint('getMode', 'object-1');
+    await expect(modeDO.getMode(read)).resolves.toBeNull();
+    await expect(modeDO.setMode('best_accuracy', read)).rejects.toThrow('capability refused');
+    const [other] = await mint('getMode', 'object-2');
+    await expect(modeDO.getMode(other)).rejects.toThrow('capability refused');
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 90_000);
+    await expect(modeDO.getMode(read)).rejects.toThrow('capability refused');
+    now.mockRestore();
+
+    const { modeDO: rotated } = createModeDO(
+      {},
+      {
+        AUTO_ROUTING_DO_CAPABILITY_SECRET: 'synthetic-do-capability-key-rotated-02',
+        AUTO_ROUTING_DO_CAPABILITY_SECRET_PREVIOUS: keyed.AUTO_ROUTING_DO_CAPABILITY_SECRET,
+      },
+      'object-1'
+    );
+    await expect(rotated.getMode(read)).resolves.toBeNull();
+  });
+
+  it('refuses every call when the configured key is unusable', async () => {
+    const short = { AUTO_ROUTING_DO_CAPABILITY_SECRET: 'short' };
+    const { modeDO } = createModeDO({ mode: 'best_accuracy' }, short, 'object-1');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(modeDO.getMode('A'.repeat(43))).rejects.toThrow('unusable');
+    await expect(modeDO.getMode()).rejects.toThrow('capability refused');
   });
 });
 
@@ -148,8 +233,50 @@ describe('platform routing mode precedence', () => {
     await expect(
       getAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
     ).resolves.toBe(expected);
-    expect(getMode).toHaveBeenCalledWith('user:user-1');
     expect(getMode).toHaveBeenCalledWith('org:org-1');
+    expect(getMode).toHaveBeenCalledWith('user:user-1');
+  });
+
+  it('starts organization and personal mode reads concurrently on a cold cache', async () => {
+    const orgRead = Promise.withResolvers<AutoRoutingMode | null>();
+    const userRead = Promise.withResolvers<AutoRoutingMode | null>();
+    const started: string[] = [];
+    const env = {
+      AUTO_ROUTING_MODE_CONFIG: {
+        idFromName: (name: string) => name,
+        get: (key: string) => ({
+          getMode: () => {
+            started.push(key);
+            return key.startsWith('org:') ? orgRead.promise : userRead.promise;
+          },
+          setMode: vi.fn(),
+        }),
+      },
+    } as unknown as AutoRoutingModeEnv;
+    const flush = async () => {
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    };
+
+    const pending = resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' });
+    await flush();
+    expect(started).toEqual(['org:org-1', 'user:user-1']);
+
+    // The personal read resolves first; organization still takes precedence.
+    userRead.resolve('cost_per_accuracy');
+    await flush();
+    orgRead.resolve('best_accuracy');
+    await expect(pending).resolves.toEqual({ mode: 'best_accuracy', source: 'org' });
+  });
+
+  it('reads both modes on an organization cache miss and keeps organization precedence', async () => {
+    const { env, getMode } = modeEnv({
+      'user:user-1': 'cost_per_accuracy',
+      'org:org-1': 'best_accuracy',
+    });
+    await expect(
+      resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
+    ).resolves.toEqual({ mode: 'best_accuracy', source: 'org' });
+    expect(getMode.mock.calls.map(([key]) => key)).toEqual(['org:org-1', 'user:user-1']);
   });
 
   it('uses personal mode without an organization and returns configured null without defaulting', async () => {
@@ -192,6 +319,43 @@ describe('platform routing mode precedence', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('skips personal lookups when an unexpired cached organization mode wins', async () => {
+    const { env, getMode } = modeEnv({
+      'user:user-1': 'cost_per_accuracy',
+      'user:user-2': 'cost_per_accuracy',
+      'org:org-1': 'best_accuracy',
+    });
+    await expect(
+      resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
+    ).resolves.toEqual({ mode: 'best_accuracy', source: 'org' });
+    getMode.mockClear();
+
+    await expect(
+      resolveAutoRoutingMode(env, { userId: 'user-2', organizationId: 'org-1' })
+    ).resolves.toEqual({ mode: 'best_accuracy', source: 'org' });
+    expect(getMode).not.toHaveBeenCalled();
+
+    ageAutoRoutingModeCacheForTest(AUTO_ROUTING_MODE_CACHE_TTL_MS);
+    await resolveAutoRoutingMode(env, { userId: 'user-2', organizationId: 'org-1' });
+    expect(getMode.mock.calls.map(([key]) => key)).toEqual(['org:org-1', 'user:user-2']);
+  });
+
+  it('resolves personal mode from an unexpired cached null organization mode', async () => {
+    const { env, getMode } = modeEnv({
+      'user:user-1': 'best_accuracy',
+      'org:org-1': null,
+    });
+    await expect(
+      resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
+    ).resolves.toEqual({ mode: 'best_accuracy', source: 'user' });
+    getMode.mockClear();
+
+    await expect(
+      resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
+    ).resolves.toEqual({ mode: 'best_accuracy', source: 'user' });
+    expect(getMode).not.toHaveBeenCalled();
   });
 });
 

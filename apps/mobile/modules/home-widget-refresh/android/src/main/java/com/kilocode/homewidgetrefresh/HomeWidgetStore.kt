@@ -13,19 +13,23 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 internal object HomeWidgetStore {
-  private const val ALIAS = "kilo-home-widget-context"
+  private const val LEGACY_ALIAS_V1 = "kilo-home-widget-context"
+  private const val ALIAS_V2 = "kilo-home-widget-context-v2"
   private const val WORK = "kilo-home-widget-refresh"
   private const val REVOCATIONS = "kilo-home-widget-revocations"
+  private const val REVOCATION_CONCURRENCY = 4
   private const val DEFAULT_REFRESH_MS = 1_800_000L
   private const val MIN_REFRESH_DELAY_MS = 900_000L
   private const val REPLACEMENT_TTL_MS = 5 * 60 * 1000L
+  /** Mutable snapshot and timing live only in dedicated preferences, never in the protected config. */
+  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay")
   private fun prefs(context: Context) = context.getSharedPreferences("home-widget-refresh", Context.MODE_PRIVATE)
   /** The one cadence clamp: a refresh instant becomes a delay of at least the minimum. */
   private fun delayFrom(refreshAt: Long, now: Long): Long = (refreshAt - now).coerceAtLeast(MIN_REFRESH_DELAY_MS)
@@ -34,27 +38,47 @@ internal object HomeWidgetStore {
   /** A missing key and a JSON null are both "no value"; `optString` would return the literal "null". */
   private fun JSONObject.text(key: String): String? = if (isNull(key)) null else optString(key, null)
   private fun JSONObject.number(key: String): Long? = if (isNull(key)) null else getLong(key)
-  private fun key(): SecretKey {
-    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+  private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+  private fun existingKey(alias: String): SecretKey? = keyStore().getKey(alias, null) as? SecretKey
+  private fun keyV2(): SecretKey {
+    existingKey(ALIAS_V2)?.let { return it }
     return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-      init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+      init(KeyGenParameterSpec.Builder(ALIAS_V2, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        .setKeySize(HomeWidgetEnvelope.AES_KEY_SIZE_BITS)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
     }.generateKey()
   }
   private fun readProtected(context: Context, name: String): JSONObject? {
-    val encrypted = prefs(context).getString(name, null) ?: return null
-    val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-    return JSONObject(String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8))
+    val store = prefs(context)
+    val encrypted = store.getString(name, null) ?: return null
+    val opened = HomeWidgetEnvelope.open(
+      stored = encrypted,
+      keyV2 = ::keyV2,
+      keyV1 = { existingKey(LEGACY_ALIAS_V1) },
+      decodeBase64 = { Base64.decode(it, Base64.NO_WRAP) },
+    ) ?: return null
+    val parsed = JSONObject(opened.plaintext)
+    val value = if (name == "protectedContext") sanitizedConfig(parsed) else parsed
+    if (opened.migratedFromLegacy && store.edit().putString(name, protect(value)).commit()) {
+      val hasOtherLegacy = listOf("protectedContext", "protectedRevocations").any { keyName ->
+        keyName != name && store.getString(keyName, null)?.startsWith(HomeWidgetEnvelope.V2_PREFIX) == false
+      }
+      if (!hasOtherLegacy) {
+        runCatching { keyStore().deleteEntry(LEGACY_ALIAS_V1) }
+      }
+    }
+    return value
   }
-  private fun protect(value: JSONObject): String {
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, key())
-    val encrypted = cipher.iv + cipher.doFinal(value.toString().toByteArray(Charsets.UTF_8))
-    return Base64.encodeToString(encrypted, Base64.NO_WRAP)
+  private fun protect(value: JSONObject): String =
+    HomeWidgetEnvelope.seal(value.toString(), keyV2()) { Base64.encodeToString(it, Base64.NO_WRAP) }
+  private fun sanitizedConfig(config: JSONObject): JSONObject {
+    val sanitized = JSONObject()
+    for (key in config.keys()) {
+      if (key !in MUTABLE_CONFIG_KEYS) sanitized.put(key, config.get(key))
+    }
+    return sanitized
   }
+  private fun protectConfig(config: JSONObject): String = protect(sanitizedConfig(config))
 
   @Synchronized fun config(context: Context): JSONObject? =
     try { readProtected(context, "protectedContext") } catch (_: Exception) { null }
@@ -75,25 +99,34 @@ internal object HomeWidgetStore {
 
   fun revokeRetired(context: Context): Boolean {
     val queue = synchronized(this) { readProtected(context, "protectedRevocations") } ?: return true
-    var succeeded = true
-    for (id in queue.keys()) {
-      val grant = queue.getJSONObject(id)
-      if (!runCatching { HomeWidgetUts.revoke(grant) }.getOrDefault(false)) {
-        succeeded = false
-        continue
+    // Workers only see these snapshot pairs, never the shared queue object.
+    val grants = queue.keys().asSequence().map { id -> id to queue.getJSONObject(id) }.toList()
+    if (grants.isEmpty()) return true
+    val pool = Executors.newFixedThreadPool(minOf(grants.size, REVOCATION_CONCURRENCY))
+    val revokedIds = try {
+      val tasks: List<Callable<String?>> = grants.map { (id, grant) ->
+        Callable {
+          if (runCatching { HomeWidgetUts.revoke(grant) }.getOrDefault(false)) id else null
+        }
       }
-      synchronized(this) {
-        val remaining = readProtected(context, "protectedRevocations") ?: return@synchronized
-        remaining.remove(id)
+      pool.invokeAll(tasks).mapNotNull { it.get() }
+    } finally {
+      pool.shutdown()
+    }
+    if (revokedIds.isEmpty()) return false
+    val revoked = revokedIds.toSet()
+    return synchronized(this) {
+      // Re-read under the lock so entries enqueued during the drain survive.
+      val remaining = readProtected(context, "protectedRevocations")
+      if (remaining != null) {
+        for (id in revoked) remaining.remove(id)
         val edit = prefs(context).edit()
         if (remaining.length() == 0) edit.remove("protectedRevocations")
         else edit.putString("protectedRevocations", protect(remaining))
         check(edit.commit())
       }
+      revokedIds.size == grants.size && (remaining == null || remaining.length() == 0)
     }
-    // An entry enqueued while this drain ran must schedule another pass, not be stranded.
-    val remaining = synchronized(this) { readProtected(context, "protectedRevocations") }
-    return succeeded && (remaining == null || remaining.length() == 0)
   }
 
   @Synchronized fun prepareUtsGrant(context: Context, key: String, scope: String): String {
@@ -153,7 +186,7 @@ internal object HomeWidgetStore {
     val refreshAt = config.number("refreshAt") ?: (System.currentTimeMillis() + DEFAULT_REFRESH_MS)
     val edit = prefs(context).edit()
     if (oldGrant?.text("grantId") != config.optJSONObject("uts")?.text("grantId")) queueRevocation(context, edit, oldGrant)
-    check(edit.putString("protectedContext", protect(config))
+    check(edit.putString("protectedContext", protectConfig(config))
       .rotateGeneration().putString("data", config.getJSONObject("data").toString())
       .remove("terminalFence").remove("refusedUts").remove("pendingReplacement").putLong("refreshAt", refreshAt)
       .putLong("refreshDelay", delayFrom(refreshAt, System.currentTimeMillis())).commit())
@@ -191,7 +224,7 @@ internal object HomeWidgetStore {
     if (enabled) WorkManager.getInstance(context).cancelUniqueWork(WORK) else schedule(context, replace = true)
   }
   fun hasWidgets(context: Context): Boolean = AppWidgetManager.getInstance(context)
-    .getAppWidgetIds(ComponentName(context.packageName, "${context.packageName}.widget.ActiveAgentsWidget")).isNotEmpty()
+    .getAppWidgetIds(ComponentName(context.packageName, "${context.packageName}.widget.${BuildConfig.ANDROID_WIDGET_NAME}")).isNotEmpty()
   /** The two reasons a scheduled refresh stands down: no placed widget, or fixture mode holding it. */
   private fun suspended(context: Context): Boolean =
     !hasWidgets(context) || prefs(context).getBoolean("fixture", false)
@@ -214,9 +247,15 @@ internal object HomeWidgetStore {
   @Synchronized fun data(context: Context): JSONObject? = prefs(context).getString("data", null)?.let { JSONObject(it) }
   @Synchronized fun schedule(context: Context, replace: Boolean = false) {
     val current = config(context)
-    if (current != null && current.optJSONObject("uts") == null) {
-      // A pre-UTS config carries no child grant this build can renew: retire it, keeping the
-      // frame the widget already shows, so it stops waking forever.
+    val utsGrant = current?.optJSONObject("uts")
+    val utsKey = utsGrant?.text("key")
+    if (current != null && (utsGrant == null || HomeWidgetUts.isRetiredStagingKey(utsKey))) {
+      // A pre-UTS or retired staging config carries no child grant this build can renew:
+      // delete any retired staging device key and disable background refresh, keeping the
+      // rendered frame so it stops waking forever without contacting staging.
+      if (utsKey != null && HomeWidgetUts.isRetiredStagingKey(utsKey)) {
+        runCatching { HomeWidgetUts.deleteKey(utsKey) }
+      }
       disableBackground(context)
       return
     }
@@ -265,7 +304,7 @@ internal object HomeWidgetStore {
     synchronized(this) {
       if (!current(context, scope, accountEpoch, generation)) return null
       val latest = config(context) ?: return null
-      check(prefs(context).edit().putString("protectedContext", protect(latest.put("uts", renewed))).commit())
+      check(prefs(context).edit().putString("protectedContext", protectConfig(latest.put("uts", renewed))).commit())
       return renewed.getString("token")
     }
   }
@@ -275,7 +314,12 @@ internal object HomeWidgetStore {
     synchronized(this) {
       if (suspended(context)) return null
       config = config(context) ?: return null
-      if (config.optJSONObject("uts") == null) {
+      val utsGrant = config.optJSONObject("uts")
+      val utsKey = utsGrant?.text("key")
+      if (utsGrant == null || HomeWidgetUts.isRetiredStagingKey(utsKey)) {
+        if (utsKey != null && HomeWidgetUts.isRetiredStagingKey(utsKey)) {
+          runCatching { HomeWidgetUts.deleteKey(utsKey) }
+        }
         disableBackground(context)
         return null
       }

@@ -1,5 +1,12 @@
+import {
+  REVIEW_GUIDANCE_FOOTER_MARKER,
+  REVIEW_SUMMARY_HISTORY_START,
+  REVIEW_SUMMARY_MARKER,
+  USAGE_FOOTER_MARKER,
+} from '@kilocode/app-shared/code-review';
+
 export const GITHUB_CLOUD_REVIEW_SKILL_NAME = 'github-cloud-review';
-export const GITHUB_CLOUD_REVIEW_SKILL_VERSION = '3';
+export const GITHUB_CLOUD_REVIEW_SKILL_VERSION = '4';
 
 const rawMarkdown = `---
 name: github-cloud-review
@@ -21,6 +28,7 @@ Use only these allowed command forms for GitHub state:
 
 \`\`\`bash
 gh pr view <PR> --repo <OWNER>/<REPO> --json number,title,body,author,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url
+gh api repos/<OWNER>/<REPO>/pulls/<PR>
 gh pr diff <PR> --repo <OWNER>/<REPO> --name-only
 gh pr diff <PR> --repo <OWNER>/<REPO> --patch --color never
 gh api repos/<OWNER>/<REPO>/pulls/<PR>/comments --paginate --jq '.[] | {id,path,subject_type,line,side,original_line,position,commit_id,original_commit_id,in_reply_to_id,user:.user.login,body}'
@@ -29,6 +37,12 @@ gh api repos/<OWNER>/<REPO>/pulls/<PR>/reviews --paginate --jq '.[] | {id,state,
 \`\`\`
 
 Every list read uses --paginate. Never assume the first 30 results are complete.
+
+\`gh pr view\` reads through GraphQL. When it fails with an HTTP 502 or another gateway error, read the pull request with the REST form above. It takes no flag: read the JSON body directly. The REST names differ from the \`--json\` names:
+- \`author\` is \`user.login\`; \`isDraft\` is \`draft\`; \`url\` is \`html_url\`.
+- \`headRefName\` is \`head.ref\`; \`headRefOid\` is \`head.sha\`.
+- \`baseRefName\` is \`base.ref\`; \`baseRefOid\` is \`base.sha\`.
+- \`number\`, \`title\`, \`body\` and \`state\` keep their names.
 
 ## Reconcile Findings
 
@@ -40,12 +54,12 @@ Every list read uses --paginate. Never assume the first 30 results are complete.
 - Fresh raw GitHub state overrides the prompt's Existing Inline Comments table if they disagree.
 - An active same-defect comment prevents a duplicate, regardless of author.
 - Treat previous summary Code Review Findings as candidates only. Verify them against current HEAD; omit fixed, outdated, deleted, renamed-without-verification, or unreproducible findings.
-- Ignore and never copy <!-- kilo-review-history -->, <!-- kilo-usage -->, and <!-- kilo-review-guidance --> blocks. The server owns those sections.
+- Ignore and never copy ${REVIEW_SUMMARY_HISTORY_START}, ${USAGE_FOOTER_MARKER}, and ${REVIEW_GUIDANCE_FOOTER_MARKER} blocks. The server owns those sections.
 - In incremental mode, inspect changed files fully and do only a targeted current-code verification before carrying a Code Review Finding from an unchanged file.
 
 ## Target And Publish Correctly
 
-- Capture headRefOid before analysis and re-read it immediately before writing. If it changed, discard targets and restart once; stop if it changes again.
+- Capture headRefOid (or \`head.sha\` from the REST read) before analysis and re-read it immediately before writing. If it changed, discard targets and restart once; stop if it changes again.
 - Use modern line/side targets only; never publish position.
 - Use current RIGHT-side lines. Keep deletion-only or unstable Code Review Findings summary-only, matching current product behavior.
 - Analyze and deduplicate everything before any write.
@@ -74,7 +88,7 @@ The body must include current commit_id, event: "COMMENT", and one comments arra
 gh api repos/<OWNER>/<REPO>/issues/<PR>/comments --input -
 \`\`\`
 
-- Update only the trusted existing Kilo summary ID, after verifying its body starts with <!-- kilo-review -->:
+- Update only the trusted existing Kilo summary ID, after verifying its body starts with ${REVIEW_SUMMARY_MARKER}:
 
 \`\`\`bash
 gh api repos/<OWNER>/<REPO>/issues/comments/<COMMENT_ID> -X PATCH --input -
@@ -93,7 +107,7 @@ gh api repos/<OWNER>/<REPO>/issues/comments/<COMMENT_ID> -X PATCH --input -
 
 ## Pre-Publication Checklist
 
-- Current HEAD confirmed.
+- Current HEAD confirmed (\`headRefOid\`, or \`head.sha\` from the REST read).
 - Complete pagination used.
 - Code Review Findings verified against current code.
 - No stale or history findings included.

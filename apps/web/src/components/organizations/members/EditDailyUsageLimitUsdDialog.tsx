@@ -17,8 +17,7 @@ import type { OrganizationMemberResponse } from '@kilocode/web-shared/lib/organi
 import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useUpdateDailyUsageLimitUsd } from '@/app/api/organizations/hooks';
-
-const MAX_DAILY_LIMIT_USD = 2000;
+import { MAX_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 
 type EditDailyUsageLimitUsdDialogProps = {
   open: boolean;

@@ -92,7 +92,7 @@ function run({ sts = [{ status: 200, body: bundle() }], inputs = {} } = {}) {
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token-value',
         INPUT_WORKLOAD: 'ci-vercel-promote',
         INPUT_SECRETS: 'SENTRY_AUTH_TOKEN\nAXIOM_ANNOTATION_TOKEN\n',
-        INPUT_STS_URL: 'https://sts.kiloapps.io',
+        INPUT_STS_URL: 'https://sts.kilo-sts.dev',
         ...inputs,
       },
     });
@@ -125,8 +125,8 @@ test('sets the requested keys as outputs and masks the token and every value', (
     assert.ok(result.stdout.includes(`::add-mask::${value}`), `masks ${value}`);
     assert.ok(!result.argv.includes(value), 'never in a command line');
   }
-  assert.ok(result.configs.includes('url = "https://sts.kiloapps.io/v1/bundle"'));
-  assert.ok(result.configs.includes('audience=https%3A%2F%2Fsts.kiloapps.io'));
+  assert.ok(result.configs.includes('url = "https://sts.kilo-sts.dev/v1/bundle"'));
+  assert.ok(result.configs.includes('audience=https%3A%2F%2Fsts.kilo-sts.dev'));
 });
 
 test('refuses a bundle of another workload, a stale bundle and a missing key', () => {
@@ -206,7 +206,7 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
     [
       { INPUT_STS_URL: 'https://sts-staging.kiloapps.io' },
-      /input sts-url must be https:\/\/sts\.kiloapps\.io/,
+      /input sts-url must be https:\/\/sts\.kilo-sts\.dev/,
     ],
     [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, /id-token: write/],
   ]) {
@@ -216,11 +216,20 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
   }
 });
 
-test('serves the external community dashboard keys declared in action.yml', () => {
+test('serves the external callers keys declared in action.yml', () => {
   for (const [workload, key] of [
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_APP_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
+    ['ci-deploy-bouncer-plan', 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
+    ['ci-deploy-bouncer', 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
+    ['ci-deploy-bouncer', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ['ci-bouncer-alarm', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_AXIOM_TOKEN'],
+    ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_INFISICAL_TOKEN'],
+    ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_STRIPE_KEY'],
+    ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_SUPABASE_TOKEN'],
+    ['ci-infra-byok-apply', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
   ]) {
     const result = run({
       sts: [
@@ -237,6 +246,46 @@ test('serves the external community dashboard keys declared in action.yml', () =
       new RegExp(`${key}<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_SECRET}\\n`),
       workload
     );
+  }
+});
+
+test('serves existing bouncer keys while the Infisical key is missing', () => {
+  const key = 'BOUNCER_INFRA_AXIOM_TOKEN';
+  for (const workload of ['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift']) {
+    const body = bundle({
+      workload,
+      missing: ['BOUNCER_INFRA_INFISICAL_TOKEN'],
+      secrets: { [key]: { value: CLIENT_SECRET, version: 1 } },
+    });
+    const result = run({
+      sts: [{ status: 200, body }],
+      inputs: { INPUT_WORKLOAD: workload, INPUT_SECRETS: key },
+    });
+    assert.equal(result.status, 0, result.stdout);
+    assert.ok(result.output.includes(CLIENT_SECRET));
+  }
+});
+
+test('outputs only the requested key of a bundle that holds more, and masks them all', () => {
+  const keys = [
+    'BOUNCER_INFRA_AXIOM_TOKEN',
+    'BOUNCER_INFRA_INFISICAL_TOKEN',
+    'BOUNCER_INFRA_STRIPE_KEY',
+    'BOUNCER_INFRA_SUPABASE_TOKEN',
+  ];
+  const secrets = Object.fromEntries(
+    keys.map(key => [key, { value: `value-of-${key}`, version: 1 }])
+  );
+  for (const requested of keys) {
+    const result = run({
+      sts: [{ status: 200, body: bundle({ workload: 'ci-infra-bouncer-apply', secrets }) }],
+      inputs: { INPUT_WORKLOAD: 'ci-infra-bouncer-apply', INPUT_SECRETS: `${requested}\n` },
+    });
+    assert.equal(result.status, 0, result.stdout);
+    for (const key of keys) {
+      assert.equal(result.output.includes(`value-of-${key}`), key === requested, key);
+      assert.ok(result.stdout.includes(`::add-mask::value-of-${key}`), `masks ${key}`);
+    }
   }
 });
 

@@ -8,6 +8,6 @@ import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refr
  * lock out the other two. The provider gates belong to each detail route.
  */
 export default function PrReviewIndexRoute() {
-  useRouteForegroundRefresh([[['githubPrReview']]]);
+  useRouteForegroundRefresh([[['githubPrReview']], [['providerReview']]]);
   return <PrReviewEntryScreen />;
 }

@@ -1,22 +1,27 @@
+import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
+import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { z } from 'zod';
 import { logger } from '../logger.js';
+import { gitTokenRpcAuth, type GitTokenRpcAuthEnv } from './git-token-rpc-auth.js';
 import {
   githubBrokerRejectionProvenanceSchema,
+  type BitbucketTokenFailureReason,
   type GITHUB_INSTALLATION_TOKEN_REJECTED,
   type GITHUB_IP_ALLOW_LIST,
+  type GetGitLabTokenFailureReason,
+  type GitAuthorConfig,
   type GitHubBrokerRejectionProvenance,
   githubRepositoryAuthorizationResultSchema,
   type GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  type GitHubCommitSigningGrant,
   type GitHubRepositoryAuthorizationFailureReason,
+  type GitHubTaskResourceFailure,
+  type GitHubUserAuthorizationFailure,
+  type GitTokenService,
+  type ManagedGitHubFallbackReason,
 } from '@kilocode/worker-utils/github-authorization';
-import type {
-  BitbucketTokenFailureReason,
-  GetGitLabTokenFailureReason,
-  GitAuthorConfig,
-  GitTokenService,
-  ManagedGitHubFallbackReason,
-} from '../types.js';
 
-type GitTokenServiceEnv = {
+type GitTokenServiceEnv = GitTokenRpcAuthEnv & {
   GIT_TOKEN_SERVICE?: GitTokenService;
   GITHUB_APP_SLUG?: string;
   GITHUB_LITE_APP_SLUG?: string;
@@ -123,6 +128,8 @@ export type ResolveGitHubTokenError = {
     | 'invalid_targets'
     | 'invalid_capability'
     | 'expired_capability'
+    | GitHubUserAuthorizationFailure
+    | GitHubTaskResourceFailure
     | typeof GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE
     | 'service_not_configured'
     | 'rpc_error';
@@ -135,7 +142,8 @@ export type ResolveGitHubTokenResult =
 
 export async function resolveGitHubTokenForRepo(
   env: GitTokenServiceEnv,
-  params: { githubRepo: string; userId: string; orgId?: string; expectedIntegrationId?: string }
+  params: { githubRepo: string; userId: string; orgId?: string; expectedIntegrationId?: string },
+  ctx?: ServiceTokensExecutionContext
 ): Promise<ResolveGitHubTokenResult> {
   try {
     if (!env.GIT_TOKEN_SERVICE) {
@@ -147,7 +155,10 @@ export async function resolveGitHubTokenForRepo(
         },
       };
     }
-    const result = await env.GIT_TOKEN_SERVICE.getTokenForRepo(params);
+    const auth = await gitTokenRpcAuth(env, 'getTokenForRepo', ctx);
+    const result = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.getTokenForRepo(params)
+      : env.GIT_TOKEN_SERVICE.getTokenForRepo(params, auth));
     if (result.success) {
       logger
         .withFields({
@@ -209,7 +220,16 @@ export type ResolvedCloudAgentGitHubCapability = {
   gitAuthor: GitAuthorConfig;
   commitCoAuthor?: GitAuthorConfig;
   fallbackReason?: ManagedGitHubFallbackReason;
-};
+  /** The personal commit-signing identity the service sealed into the capability. */
+  gitSigning?: GitHubCommitSigningGrant;
+} & (ReadOnlyGitHubAuthority | { readOnly?: undefined });
+
+const readOnlyGitHubAuthoritySchema = z.object({
+  readOnly: z.literal(true),
+  integrationId: z.uuid(),
+  repositoryId: z.int().positive(),
+});
+type ReadOnlyGitHubAuthority = z.infer<typeof readOnlyGitHubAuthoritySchema>;
 
 type IssueCloudAgentGitHubSessionCapabilityParams = {
   permissionScope?: 'repository';
@@ -220,6 +240,7 @@ type IssueCloudAgentGitHubSessionCapabilityParams = {
   orgId?: string;
   expectedIntegrationId?: string;
   allowUserAuthorization: boolean;
+  readOnly?: true;
   /** Immutable GitHub repository ID; the broker then mints a token restricted to it. */
   repositoryId?: number;
 };
@@ -239,7 +260,8 @@ type CloudAgentGitHubAuthResult =
 
 async function resolveLegacyInstallationAuthForRepo(
   env: GitTokenServiceEnv,
-  params: { githubRepo: string; userId: string; orgId?: string; expectedIntegrationId?: string }
+  params: { githubRepo: string; userId: string; orgId?: string; expectedIntegrationId?: string },
+  ctx: ServiceTokensExecutionContext | undefined
 ): Promise<CloudAgentGitHubAuthResult> {
   const legacyParams = {
     githubRepo: params.githubRepo,
@@ -249,7 +271,7 @@ async function resolveLegacyInstallationAuthForRepo(
       ? { expectedIntegrationId: params.expectedIntegrationId }
       : {}),
   };
-  const result = await resolveGitHubTokenForRepo(env, legacyParams);
+  const result = await resolveGitHubTokenForRepo(env, legacyParams, ctx);
   if (!result.success) return result;
   return {
     success: true,
@@ -275,7 +297,8 @@ export async function resolveCloudAgentGitHubAuthForRepo(
     orgId?: string;
     expectedIntegrationId?: string;
     allowUserAuthorization: boolean;
-  }
+  },
+  ctx?: ServiceTokensExecutionContext
 ): Promise<CloudAgentGitHubAuthResult> {
   if (!env.GIT_TOKEN_SERVICE) {
     return {
@@ -295,16 +318,23 @@ export async function resolveCloudAgentGitHubAuthForRepo(
           message: 'Managed GitHub authorization is unavailable',
         },
       };
-    return resolveLegacyInstallationAuthForRepo(env, params);
+    return resolveLegacyInstallationAuthForRepo(env, params, ctx);
   }
 
   try {
-    const result = await env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params);
+    const auth = await gitTokenRpcAuth(env, 'getCloudAgentAuthForRepo', ctx);
+    const result = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params)
+      : env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params, auth));
     if (!result.success) {
+      const provenance = githubBrokerRejectionProvenanceSchema.safeParse(
+        result.rejectionProvenance
+      );
       return {
         success: false,
         error: {
           reason: result.reason,
+          ...(provenance.success ? { rejectionProvenance: provenance.data } : {}),
           message: `GitHub managed auth lookup failed (${result.reason})`,
         },
       };
@@ -352,7 +382,8 @@ export async function authorizeCloudAgentGitHubRepo(
     /** Omitted for an environment member, which carries no integration pin. */
     expectedIntegrationId?: string;
     accessPurpose?: 'workflow' | 'agent';
-  }
+  },
+  ctx?: ServiceTokensExecutionContext
 ): Promise<{ success: true } | { success: false; error: ResolveGitHubTokenError }> {
   if (!env.GIT_TOKEN_SERVICE?.authorizeCloudAgentGitHubRepo) {
     return {
@@ -364,7 +395,10 @@ export async function authorizeCloudAgentGitHubRepo(
     };
   }
   try {
-    const response = await env.GIT_TOKEN_SERVICE.authorizeCloudAgentGitHubRepo(params);
+    const auth = await gitTokenRpcAuth(env, 'authorizeCloudAgentGitHubRepo', ctx);
+    const response = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.authorizeCloudAgentGitHubRepo(params)
+      : env.GIT_TOKEN_SERVICE.authorizeCloudAgentGitHubRepo(params, auth));
     const parsed = githubRepositoryAuthorizationResultSchema.safeParse(response);
     if (!parsed.success) {
       return {
@@ -393,9 +427,25 @@ export async function authorizeCloudAgentGitHubRepo(
   }
 }
 
+/**
+ * Older `git-token-service` builds include `githubUserId` on the returned
+ * signing grant. The session credential grant schema is strict and stores
+ * only the five public signing fields, so keep only those at the RPC boundary.
+ */
+function projectGitHubSigningGrant(grant: GitHubCommitSigningGrant): GitHubCommitSigningGrant {
+  return {
+    authorizationId: grant.authorizationId,
+    connectionGeneration: grant.connectionGeneration,
+    signingKeyVersion: grant.signingKeyVersion,
+    publicKey: grant.publicKey,
+    email: grant.email,
+  };
+}
+
 export async function issueCloudAgentGitHubSessionCapability(
   env: GitTokenServiceEnv,
-  params: IssueCloudAgentGitHubSessionCapabilityParams
+  params: IssueCloudAgentGitHubSessionCapabilityParams,
+  ctx?: ServiceTokensExecutionContext
 ): Promise<IssueCloudAgentGitHubSessionCapabilityResult> {
   if (typeof env.GIT_TOKEN_SERVICE?.issueGitHubSessionCapability !== 'function') {
     return {
@@ -408,7 +458,22 @@ export async function issueCloudAgentGitHubSessionCapability(
   }
 
   try {
-    const result = await env.GIT_TOKEN_SERVICE.issueGitHubSessionCapability(params);
+    if (
+      params.readOnly === true &&
+      (await env.GIT_TOKEN_SERVICE.supportsReadOnlyGitHubSessionCapability?.()) !== true
+    ) {
+      return {
+        success: false,
+        error: {
+          reason: 'service_not_configured',
+          message: 'Read-only GitHub capability issuance is unavailable',
+        },
+      };
+    }
+    const auth = await gitTokenRpcAuth(env, 'issueGitHubSessionCapability', ctx);
+    const result = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.issueGitHubSessionCapability(params)
+      : env.GIT_TOKEN_SERVICE.issueGitHubSessionCapability(params, auth));
     if (!result.success) {
       const provenance = githubBrokerRejectionProvenanceSchema.safeParse(
         result.rejectionProvenance
@@ -434,6 +499,29 @@ export async function issueCloudAgentGitHubSessionCapability(
         },
       };
     }
+    const readOnly =
+      params.readOnly === true ? readOnlyGitHubAuthoritySchema.safeParse(result) : undefined;
+    if (
+      readOnly !== undefined &&
+      (!readOnly.success ||
+        !params.orgId ||
+        result.ownedByOrganizationId !== params.orgId ||
+        result.source !== 'installation' ||
+        result.gitSigning !== undefined ||
+        typeof result.capability !== 'string' ||
+        !result.capability.startsWith(CURRENT_CAPABILITY_PREFIX.github) ||
+        (params.expectedIntegrationId !== undefined &&
+          readOnly.data.integrationId !== params.expectedIntegrationId) ||
+        (params.repositoryId !== undefined && readOnly.data.repositoryId !== params.repositoryId))
+    ) {
+      return {
+        success: false,
+        error: {
+          reason: 'capability_configuration_error',
+          message: 'Read-only organization GitHub authority is unavailable',
+        },
+      };
+    }
     logger
       .withFields({
         installationId: result.installationId,
@@ -443,19 +531,18 @@ export async function issueCloudAgentGitHubSessionCapability(
         fallbackReason: result.fallbackReason,
       })
       .info('Issued managed GitHub session capability via git-token-service');
-    return {
-      success: true,
-      value: {
-        capability: result.capability,
-        installationId: result.installationId,
-        appType: result.appType,
-        accountLogin: result.accountLogin,
-        source: result.source,
-        gitAuthor: result.gitAuthor,
-        ...(result.commitCoAuthor ? { commitCoAuthor: result.commitCoAuthor } : {}),
-        ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
-      },
+    const value = {
+      capability: result.capability,
+      installationId: result.installationId,
+      appType: result.appType,
+      accountLogin: result.accountLogin,
+      source: result.source,
+      gitAuthor: result.gitAuthor,
+      ...(result.commitCoAuthor ? { commitCoAuthor: result.commitCoAuthor } : {}),
+      ...(result.gitSigning ? { gitSigning: projectGitHubSigningGrant(result.gitSigning) } : {}),
+      ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
     };
+    return { success: true, value: readOnly?.success ? { ...value, ...readOnly.data } : value };
   } catch (error) {
     logger
       .withFields(gitTokenServiceRpcFailureFields('issueGitHubSessionCapability', error))
@@ -532,7 +619,8 @@ export async function resolveManagedBitbucketToken(
     workspaceUuid: string;
     repositoryUuid: string;
     repositoryUrl: string;
-  }
+  },
+  ctx?: ServiceTokensExecutionContext
 ): Promise<ResolveManagedBitbucketTokenResult> {
   if (!params.orgId) {
     return { success: false, reason: 'invalid_request' };
@@ -543,7 +631,10 @@ export async function resolveManagedBitbucketToken(
       logger.warn('Bitbucket git-token-service binding is not configured');
       return { success: false, reason: 'service_not_configured' };
     }
-    const result = await env.GIT_TOKEN_SERVICE.getBitbucketToken(params);
+    const auth = await gitTokenRpcAuth(env, 'getBitbucketToken', ctx);
+    const result = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.getBitbucketToken(params)
+      : env.GIT_TOKEN_SERVICE.getBitbucketToken(params, auth));
     if (result.success) {
       logger.info('Resolved Bitbucket token via git-token-service');
       return { success: true, token: result.token };
@@ -571,7 +662,9 @@ export async function issueCloudAgentBitbucketSessionCapability(
     workspaceUuid: string;
     repositoryUuid: string;
     repositoryUrl: string;
-  }
+    reviewScope?: { pullRequestId?: number };
+  },
+  ctx?: ServiceTokensExecutionContext
 ): Promise<
   | { success: true; value: ResolvedCloudAgentBitbucketCapability }
   | {
@@ -583,7 +676,10 @@ export async function issueCloudAgentBitbucketSessionCapability(
     return { success: false, reason: 'service_not_configured' };
   }
   try {
-    const result = await env.GIT_TOKEN_SERVICE.issueBitbucketSessionCapability(params);
+    const auth = await gitTokenRpcAuth(env, 'issueBitbucketSessionCapability', ctx);
+    const result = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.issueBitbucketSessionCapability(params)
+      : env.GIT_TOKEN_SERVICE.issueBitbucketSessionCapability(params, auth));
     if (!result.success) return { success: false, reason: result.reason };
     logger.info('Issued Bitbucket session capability via git-token-service');
     return { success: true, value: { capability: result.capability, gitUrl: result.gitUrl } };
@@ -601,7 +697,8 @@ export async function issueCloudAgentGitLabSessionCapability(
     outboundContainerId: string;
     orgId?: string;
     createdOnPlatform?: string;
-  }
+  },
+  ctx?: ServiceTokensExecutionContext
 ): Promise<
   { success: true; value: ResolvedCloudAgentGitLabCapability } | { success: false; reason: string }
 > {
@@ -610,7 +707,10 @@ export async function issueCloudAgentGitLabSessionCapability(
   }
 
   try {
-    const result = await env.GIT_TOKEN_SERVICE.issueGitLabSessionCapability(params);
+    const auth = await gitTokenRpcAuth(env, 'issueGitLabSessionCapability', ctx);
+    const result = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.issueGitLabSessionCapability(params)
+      : env.GIT_TOKEN_SERVICE.issueGitLabSessionCapability(params, auth));
     if (!result.success) return result;
     logger
       .withFields({
@@ -646,13 +746,17 @@ export async function resolveManagedGitLabToken(
     orgId?: string;
     repositoryUrl?: string;
     createdOnPlatform?: string;
-  }
+  },
+  ctx?: ServiceTokensExecutionContext
 ): Promise<ResolveManagedGitLabTokenResult> {
   try {
     if (!env.GIT_TOKEN_SERVICE) {
       return { success: false, reason: 'service_not_configured' };
     }
-    const result = await env.GIT_TOKEN_SERVICE.getGitLabToken(params);
+    const auth = await gitTokenRpcAuth(env, 'getGitLabToken', ctx);
+    const result = await (auth === undefined
+      ? env.GIT_TOKEN_SERVICE.getGitLabToken(params)
+      : env.GIT_TOKEN_SERVICE.getGitLabToken(params, auth));
     if (result.success) {
       logger.info('Resolved GitLab token via git-token-service');
       return {

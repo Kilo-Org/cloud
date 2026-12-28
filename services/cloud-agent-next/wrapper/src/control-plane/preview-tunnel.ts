@@ -15,6 +15,7 @@ import type { PreviewForwarder } from './preview-forwarder.js';
 import {
   HttpWrapperStream,
   WebSocketWrapperStream,
+  reserveDownstream,
   type TunnelStreamPort,
   type WrapperTunnelStream,
 } from './preview-tunnel-streams.js';
@@ -91,6 +92,9 @@ class TunnelConnection {
   private closed = false;
   private readonly port: TunnelStreamPort = {
     send: frame => this.send(frame),
+    bufferedBytes: () => this.socket.bufferedAmount,
+    reserveDownstream: (bytes, requester) =>
+      reserveDownstream(this.streams.values(), bytes, requester),
     finish: id => this.forget(id),
   };
 

@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
@@ -15,10 +14,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   getVercelModelsMetadataFromDatabase: jest.fn(),
-}));
-
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
-  getRuntimeGatewayRoutingConfig: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
@@ -285,12 +280,9 @@ describe('getVercelOnlyCatalogModels', () => {
   beforeEach(() => {
     jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue(vercelMetadata);
     jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
-    jest.mocked(getRuntimeGatewayRoutingConfig).mockResolvedValue({
-      vercelOptOutModels: new Set(['openai/gpt-5-codex']),
-    });
   });
 
-  it('builds catalog entries for routable Vercel-only chat models, newest first', async () => {
+  it('builds catalog entries for Vercel-only chat models, newest first', async () => {
     const models = await getVercelOnlyCatalogModels({
       openRouterModels,
       openRouterMetadata: {},
@@ -298,6 +290,7 @@ describe('getVercelOnlyCatalogModels', () => {
 
     expect(ids(models)).toEqual([
       'qwen/qwen3.5-flash',
+      'openai/gpt-5-codex',
       'anthropic/claude-opus-5-fast',
       'reflection/beam-free',
       'openai/gpt-5-fast',
@@ -326,12 +319,12 @@ describe('getVercelOnlyCatalogModels', () => {
       supported_parameters: ['max_tokens', 'tools', 'reasoning'],
       expiration_date: undefined,
     });
-    expect(models[2]).toMatchObject({
+    expect(models[3]).toMatchObject({
       id: 'reflection/beam-free',
       name: 'Beam (Free)',
       pricing: { prompt: '0', completion: '0' },
     });
-    expect(models[3]).toMatchObject({
+    expect(models[4]).toMatchObject({
       id: 'openai/gpt-5-fast',
       name: 'OpenAI: GPT-5 (Fast)',
       created: 1_755_815_280,
@@ -362,6 +355,7 @@ describe('getVercelOnlyCatalogModels', () => {
     });
 
     expect(ids(models)).toEqual([
+      'openai/gpt-5-codex',
       'anthropic/claude-opus-5-fast',
       'reflection/beam-free',
       'openai/gpt-5-fast',
@@ -380,6 +374,7 @@ describe('getVercelOnlyCatalogModels', () => {
 
     expect(ids(models)).toEqual([
       'qwen/qwen3.5-flash',
+      'openai/gpt-5-codex',
       'anthropic/claude-opus-5-fast',
       'reflection/beam-free',
       'openai/gpt-5-fast',
@@ -395,6 +390,7 @@ describe('getVercelOnlyCatalogModels', () => {
     });
 
     expect(ids(models)).toEqual([
+      'openai/gpt-5-codex',
       'anthropic/claude-opus-5-fast',
       'reflection/beam-free',
       'openai/gpt-5-fast',

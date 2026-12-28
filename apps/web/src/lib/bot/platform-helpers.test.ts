@@ -1,5 +1,5 @@
 const mockLimit = jest.fn();
-const mockIsOrganizationMember = jest.fn();
+const mockFindOrganizationMemberRole = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -13,11 +13,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 jest.mock('@kilocode/worker-utils/account-access', () => ({
-  isOrganizationMember: (...args: unknown[]) => mockIsOrganizationMember(...args),
+  findOrganizationMemberRole: (...args: unknown[]) => mockFindOrganizationMemberRole(...args),
 }));
 
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import {
+  BOT_ACCESS_ORGANIZATION_ROLES,
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
   getPlatformIntegrationByBotUserId,
@@ -36,7 +38,7 @@ const HEALTHY_INTEGRATION = {
 describe('platform helpers', () => {
   beforeEach(() => {
     mockLimit.mockReset();
-    mockIsOrganizationMember.mockReset();
+    mockFindOrganizationMemberRole.mockReset();
   });
 
   it('returns the platform integration for a given identity', async () => {
@@ -228,28 +230,87 @@ describe('platform helpers', () => {
     expect(mockLimit).not.toHaveBeenCalled();
   });
 
+  it('derives bot access roles from the canonical session access roles', () => {
+    expect(BOT_ACCESS_ORGANIZATION_ROLES).toBe(ORGANIZATION_SESSION_ACCESS_ROLES);
+  });
+
   describe('canKiloUserAccessPlatformIntegration', () => {
-    it('allows access to user-owned integrations only for the owner', async () => {
+    const activeUser = {
+      blocked_at: null,
+      blocked_reason: null,
+      personal_account_disabled: false,
+    };
+
+    it('allows access to user-owned integrations only for an active owner', async () => {
       const integration = { owned_by_user_id: 'user-1' } as PlatformIntegration;
 
-      await expect(canKiloUserAccessPlatformIntegration(integration, 'user-1')).resolves.toBe(true);
-      await expect(canKiloUserAccessPlatformIntegration(integration, 'user-2')).resolves.toBe(
-        false
-      );
-      expect(mockIsOrganizationMember).not.toHaveBeenCalled();
+      await expect(
+        canKiloUserAccessPlatformIntegration(integration, 'user-1', activeUser)
+      ).resolves.toBe(true);
+      await expect(
+        canKiloUserAccessPlatformIntegration(integration, 'user-2', activeUser)
+      ).resolves.toBe(false);
+      expect(mockFindOrganizationMemberRole).not.toHaveBeenCalled();
+      expect(mockLimit).not.toHaveBeenCalled();
     });
 
-    it('checks organization membership for org-owned integrations', async () => {
+    it.each(['owner', 'admin', 'member'])('allows active organization %s users', async role => {
       const integration = { owned_by_organization_id: 'org-1' } as PlatformIntegration;
-      mockIsOrganizationMember.mockResolvedValue(true);
+      mockFindOrganizationMemberRole.mockResolvedValue(role);
+
+      await expect(
+        canKiloUserAccessPlatformIntegration(integration, 'user-1', activeUser)
+      ).resolves.toBe(true);
+      expect(mockFindOrganizationMemberRole).toHaveBeenCalledWith(
+        expect.anything(),
+        'org-1',
+        'user-1'
+      );
+    });
+
+    it.each([['billing_manager'], [null]])('denies organization users with role %s', async role => {
+      const integration = { owned_by_organization_id: 'org-1' } as PlatformIntegration;
+      mockFindOrganizationMemberRole.mockResolvedValue(role);
+
+      await expect(
+        canKiloUserAccessPlatformIntegration(integration, 'user-1', activeUser)
+      ).resolves.toBe(false);
+    });
+
+    it.each([
+      ['blocked_at', { ...activeUser, blocked_at: '2026-01-01T00:00:00.000Z' }],
+      ['blocked_reason', { ...activeUser, blocked_reason: 'abuse' }],
+      ['personal_account_disabled', { ...activeUser, personal_account_disabled: true }],
+    ])('denies users with %s set', async (_label, user) => {
+      const integration = { owned_by_organization_id: 'org-1' } as PlatformIntegration;
+
+      await expect(canKiloUserAccessPlatformIntegration(integration, 'user-1', user)).resolves.toBe(
+        false
+      );
+      expect(mockFindOrganizationMemberRole).not.toHaveBeenCalled();
+    });
+
+    it('loads account availability when no user snapshot is supplied', async () => {
+      const integration = { owned_by_organization_id: 'org-1' } as PlatformIntegration;
+      mockLimit.mockResolvedValue([activeUser]);
+      mockFindOrganizationMemberRole.mockResolvedValue('member');
 
       await expect(canKiloUserAccessPlatformIntegration(integration, 'user-1')).resolves.toBe(true);
-      expect(mockIsOrganizationMember).toHaveBeenCalledWith(expect.anything(), 'org-1', 'user-1');
+    });
+
+    it('denies blocked accounts loaded from the database', async () => {
+      const integration = { owned_by_organization_id: 'org-1' } as PlatformIntegration;
+      mockLimit.mockResolvedValue([{ ...activeUser, blocked_at: '2026-01-01T00:00:00.000Z' }]);
+
+      await expect(canKiloUserAccessPlatformIntegration(integration, 'user-1')).resolves.toBe(
+        false
+      );
+      expect(mockFindOrganizationMemberRole).not.toHaveBeenCalled();
     });
 
     it('denies integrations without ownership data', async () => {
       await expect(
-        canKiloUserAccessPlatformIntegration({} as PlatformIntegration, 'user-1')
+        canKiloUserAccessPlatformIntegration({} as PlatformIntegration, 'user-1', activeUser)
       ).resolves.toBe(false);
     });
   });

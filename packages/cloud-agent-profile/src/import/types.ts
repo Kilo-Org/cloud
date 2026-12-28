@@ -1,8 +1,9 @@
+import type { ImportCategory } from '@kilocode/app-shared/agent-profile';
 import type { AgentCreateInput } from '../contracts/agents';
 import type { KiloCommandCreateInput } from '../contracts/kilo-commands';
 import type { SkillCustomInput } from '../contracts/skills';
 
-export type ImportCategory = 'agents' | 'commands' | 'skills' | 'instructions';
+export type { ImportCategory };
 
 /** Mapped cloud input shape for one agent. */
 export type ImportedAgent = AgentCreateInput;
@@ -38,6 +39,7 @@ export type ImportIssueCode =
   | 'invalid-config-json'
   | 'invalid-config-section'
   | 'duplicate-config-file'
+  | 'config-entries-exceeded'
   | 'instruction-glob-limit'
   | 'instruction-globs-exceeded'
   | 'invalid-frontmatter'

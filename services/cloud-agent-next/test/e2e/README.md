@@ -47,6 +47,25 @@ cloud-agent-next refactor.
 If a Kilo Cloud sandbox image build fails with a certificate error while
 downloading `glab`, see [Docker build TLS trust](../../../../.kilo/skills/cloud-agent-sandbox/SKILL.md#docker-build-tls-trust).
 
+## Sandbox v1 SDK Factory check
+
+Start the local cloud-agent and UTS stack with `pnpm dev:start cloud-agent uts`.
+Use the per-worktree database and billing fixtures from the setup above. Mint three
+PATs on local UTS for the same funded test user, one for each of
+`sandboxes.v1.read`, `sandboxes.v1.use`, and `sandboxes.v1.config`.
+Pass them in `SANDBOX_E2E_READ_PAT`, `SANDBOX_E2E_USE_PAT`, and
+`SANDBOX_E2E_CONFIG_PAT`. Set `SANDBOX_E2E_URL` to the loopback URL for
+`cloud-agent-next` from `pnpm dev:status --json`.
+
+```bash
+pnpm exec tsx services/cloud-agent-next/test/e2e/sandbox-v1-sdk.ts
+```
+
+The check reads the live OpenAPI document, runs the sandbox workflow using one
+use PAT, and verifies scope selection through profile CRUD. It deletes both
+resources and checks that they are gone. It uses `kilo/fake-deterministic` for
+inference and fails when a required local service or credential is missing.
+
 ## Local acceptance check (manual QA)
 
 One command proves the documented local stack can complete a Cloud Agent turn and serve it to a
@@ -115,7 +134,6 @@ Missing containment support fails preparation instead of selecting direct creden
 Cloudflare's outbound handler intercepts ports 80 and 443. Sandbox-facing endpoints
 must traverse that handler. Start `cloudflare-git-token-service` with its capability
 encryption configuration. Modern resource-token issuance is required.
-Vercel uses its verified team issuer and physical session ID for managed SCM admission.
 
 Saved non-contained allocations must stop before a contained replacement starts.
 Old grants remain readable for cleanup but cannot authorize execution or renewal.
@@ -128,21 +146,18 @@ For a repository without `README`, pass an existing file path to the containment
 Run the local Workers checks without starting a sandbox or shared services:
 
 ```bash
-KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/scm-broker-admission.test.ts test/integration/sandbox-control-v2-credentials.test.ts
+KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/sandbox-control-v2-credentials-grants.test.ts test/integration/sandbox-control-v2-credentials-diagnostics.test.ts test/integration/sandbox-control-v2-credentials-delivery.test.ts
 ```
 
-The parity suite calls both adapters, alias resolution, and real token-service redemption.
-Credential stores, Vercel identity contracts, namespace transport, and upstream responses are synthetic.
+The parity suite calls the Containers outbound handler, alias resolution, and real token-service redemption.
+Credential stores, namespace transport, and upstream responses are synthetic.
 GitLab uses integration OAuth identity/version pins; Bitbucket uses an OAuth credential identity pin.
 The tests cover project/repository operations, identity/traversal denial, manual redirects, and a
 2,097,169-byte GitLab push. The lifecycle suite uses real DO storage and synthetic provider adapters.
 It verifies reconstruction, mixed scopes, all-request admission, release, and failed policy publication.
-Registered Vercel routes and native unrestricted cases cover configured GitLab port 8443 and wrong-port denial.
+Native unrestricted cases cover configured GitLab port 8443 and wrong-port denial.
 Native restricted egress keeps its existing non-default-port denial.
 
-Live Vercel GitHub checks passed for clone, fetch, push dry-run, and a model-backed
-checkout read. Invalid aliases, missing identity, and a foreign sandbox identity
-were rejected. See [local setup evidence](../../scripts/setup-local-vercel.md).
 GitLab and Bitbucket parity checks remain synthetic. Maximum ingress sizes and
 long-duration forwarding remain unverified. Native HTTP/high-port startup guards
 remain required; host Docker routing is not a containment substitute.
@@ -849,9 +864,7 @@ control tokens and stream tickets only when they are signed with
 `NEXTAUTH_SECRET_DEV`, so a token for `https://api.kilo.ai` cannot drive a
 passing run.
 Session/control tokens, organization tokens, and delegated/runtime tokens are
-refused as the **source** with a diagnostic. Neither token is printed. A
-`503 Service Unavailable` from the exchange means Cloud Agent token issuance is
-disabled on the backend (`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED`).
+refused as the **source** with a diagnostic. Neither token is printed.
 
 Exact run command, from `services/cloud-agent-next`:
 
@@ -978,9 +991,7 @@ pnpm --filter cloud-agent-next exec tsx test/e2e/matrix.ts --profile local --onl
 
 The local Docker profile mints a modern control token with a runtime admission.
 The `local-http` and `deployed` profiles exchange their source token for a
-short-lived control token; `local-http` therefore needs
-`SHARED_RESOURCE_TOKENS_ENABLED=true` and
-`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED=true` on the local web app.
+short-lived control token on the configured Web backend.
 
 `matrix.ts` runs every entry in `SHARED_SCENARIOS` under one concurrency pool,
 one scenario per child process (`run.ts`), passing each scenario's
@@ -1360,7 +1371,7 @@ What it proves (each observation is recorded in the result message):
 
 What it does **not** prove:
 
-- Hosted providers (`cloudflare`, `cloudflare-containers`, `vercel`) are never
+- Hosted providers (`cloudflare-containers`, `aws-ec2`) are never
   exercised; only the local Docker sandbox and the local Worker are.
 - Real hosted preview domains and production cookie scoping are not covered (the
   local stack uses `*.localhost`, so the preview host and the worker host share

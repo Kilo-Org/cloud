@@ -111,42 +111,6 @@ describe('Text joined-script letter spacing', () => {
 });
 
 describe('Text mounted letter spacing', () => {
-  // The reset belongs to the script: a joined script takes it in either
-  // direction, and an RTL interface resets its RTL-script copy as well.
-  it.each([false, true])('resets the tracking for Arabic children (isRTL=%s)', isRTL => {
-    i18nManager.isRTL = isRTL;
-    const text = hostText(
-      mountTextTree(createElement(Text, { className: 'tracking-[1.5px]' }, 'الجلسات الجارية الآن'))
-    );
-
-    expect(text.props.style).toContainEqual({ letterSpacing: 0 });
-  });
-
-  it('leaves Latin children untouched and keeps LTR style undefined', () => {
-    const text = hostText(
-      mountTextTree(createElement(Text, { className: 'tracking-[1.5px]' }, 'Live now'))
-    );
-
-    expect(text.props.style).toBeUndefined();
-  });
-
-  it('resets the eyebrow variant tracking for Arabic children in RTL', () => {
-    i18nManager.isRTL = true;
-    const text = hostText(mountTextTree(createElement(Text, { variant: 'eyebrow' }, 'عرض الكل')));
-
-    expect(text.props.style).toContainEqual({ letterSpacing: 0 });
-  });
-
-  it('resets the tab label tracking for Arabic children in RTL', () => {
-    i18nManager.isRTL = true;
-    const text = hostText(
-      mountTextTree(createElement(Text, { className: 'tracking-[0.2px]' }, 'الرئيسية'))
-    );
-
-    expect(text.props.className as string).toContain('tracking-[0.2px]');
-    expect(text.props.style).toContainEqual({ letterSpacing: 0 });
-  });
-
   // An RTL interface keeps the paragraph direction for a Latin run and leaves
   // its tracking alone: the reset is for RTL-script copy (`text.rtl-labels`).
   it('keeps the RTL paragraph direction and no reset for Latin children', () => {

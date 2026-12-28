@@ -1,7 +1,7 @@
-import { matchesCodeReviewUrlSuffix } from '@kilocode/app-shared/code-review';
-import type { CodeReviewUiPlatform } from '@/lib/code-reviews/code-review-links';
-
-type Platform = CodeReviewUiPlatform;
+import {
+  matchesCodeReviewUrlSuffix,
+  type ManualReviewPlatform,
+} from '@kilocode/app-shared/code-review';
 
 /**
  * The message a manual Code Reviewer job form shows for a URL it cannot start
@@ -11,7 +11,7 @@ type Platform = CodeReviewUiPlatform;
  */
 export function getManualJobUrlError(
   value: string,
-  platform: Platform,
+  platform: ManualReviewPlatform,
   localCodeReviewDevelopmentEnabled: boolean
 ): string | null {
   const trimmed = value.trim();

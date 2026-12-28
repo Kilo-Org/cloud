@@ -33,6 +33,10 @@ import { Label } from '@/components/ui/label';
 import { SecretTokenInput } from '@/components/ui/secret-token-input';
 import { useTRPC } from '@/lib/trpc/utils';
 import { buildConnectedWorkspaceAccessTokenStatus } from './BitbucketConnectSetup';
+import {
+  getBitbucketIntegrationQueryKeys,
+  invalidateBitbucketIntegrationQueries,
+} from './bitbucket-integration-queries';
 
 const REVOKE_WORKSPACE_TOKEN_URL =
   'https://support.atlassian.com/bitbucket-cloud/docs/revoke-a-workspace-access-token/';
@@ -74,12 +78,8 @@ function ReplaceTokenDialog({
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const mutationResetRef = useRef<() => void>(() => undefined);
-  const statusInput = { organizationId };
-  const statusQueryKey = trpc.organizations.bitbucket.getStatus.queryKey(statusInput);
-  const repositoryQueryKey =
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(statusInput);
-  const readinessQueryKey =
-    trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey(statusInput);
+  const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
+  const statusQueryKey = queryKeys.status;
   const mutation = useMutation(
     trpc.organizations.bitbucket.replaceToken.mutationOptions({
       gcTime: 0,
@@ -90,11 +90,7 @@ function ReplaceTokenDialog({
         queryClient.setQueryData<BitbucketStatus>(statusQueryKey, current =>
           current ? buildConnectedWorkspaceAccessTokenStatus(result, current.canManage) : current
         );
-        void Promise.all([
-          queryClient.invalidateQueries({ queryKey: statusQueryKey }),
-          queryClient.invalidateQueries({ queryKey: repositoryQueryKey }),
-          queryClient.invalidateQueries({ queryKey: readinessQueryKey }),
-        ]);
+        void invalidateBitbucketIntegrationQueries(queryClient, queryKeys);
         toast.success('Bitbucket token replaced');
       },
       onError: mutationError => {
@@ -240,12 +236,8 @@ function DisconnectDialog({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const statusInput = { organizationId };
-  const statusQueryKey = trpc.organizations.bitbucket.getStatus.queryKey(statusInput);
-  const repositoryQueryKey =
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(statusInput);
-  const readinessQueryKey =
-    trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey(statusInput);
+  const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
+  const repositoryQueryKey = queryKeys.repositories;
   const mutation = useMutation(trpc.organizations.bitbucket.disconnect.mutationOptions());
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -264,11 +256,7 @@ function DisconnectDialog({
           queryClient.setQueryData(repositoryQueryKey, { status: 'not_connected' });
           setOpen(false);
           setError(null);
-          void Promise.all([
-            queryClient.invalidateQueries({ queryKey: statusQueryKey }),
-            queryClient.invalidateQueries({ queryKey: repositoryQueryKey }),
-            queryClient.invalidateQueries({ queryKey: readinessQueryKey }),
-          ]);
+          void invalidateBitbucketIntegrationQueries(queryClient, queryKeys);
           toast.success('Bitbucket disconnected from Kilo');
         },
         onError: mutationError => {

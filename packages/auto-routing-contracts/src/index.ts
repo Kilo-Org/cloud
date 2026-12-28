@@ -1,15 +1,14 @@
 import * as z from 'zod';
+import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
 import { NormalizedClassifierInputSchema } from './input';
 import { OwnerIdentityShape } from './owner';
 import { OptionalAutoRoutingRecordSchema } from './routing-record';
-import {
-  ReasoningEffortSchema,
-  refineVariantExclusivity,
-  ReasoningComplexitySchema,
-  VariantSchema,
-} from './reasoning';
+import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
 import { BenchmarkPairSchema } from './routing-table';
-import { MAX_ROUTING_RECORD_CANDIDATES } from './routing-record';
+import {
+  AutoRoutingPreviewComparisonContextReadSchema,
+  AutoRoutingPreviewComparisonsSchema,
+} from './preview-comparisons';
 import {
   CustomRouterAliasTargetsSchema,
   CustomRouterClientEntryIdSchema,
@@ -23,8 +22,11 @@ import { AutoRouterSchema, AutoRoutingModeSchema } from './router';
 import {
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
+  ContextComplexitySchema,
+  ExecutionModeSchema,
+  ReasoningComplexitySchema,
+  RiskLevelSchema,
   SUBTYPES_BY_TASK_TYPE,
-  type ClassifierSubtaskType,
 } from './taxonomy';
 
 export {
@@ -35,11 +37,14 @@ export {
 
 export {
   AUTO_ROUTERS,
+  AUTO_ROUTER_MODEL_IDS,
+  AutoRouterModelIdSchema,
   AutoRouterSchema,
   AutoRoutingModeSchema,
   DEFAULT_AUTO_ROUTER,
   DEFAULT_AUTO_ROUTING_MODE,
   type AutoRouter,
+  type AutoRouterModelId,
   type AutoRoutingMode,
 } from './router';
 
@@ -59,9 +64,49 @@ export const RoutingConstraintsSchema = z.object({
 export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
 export { isVirtualAutoModelId } from './virtual-auto-model';
+export {
+  AUTO_ROUTING_BILLING_MODEL_PREFIX,
+  AUTO_ROUTING_CLASSIFIER_MODEL,
+  AUTO_ROUTING_GRADER_MODEL,
+  isAutoRoutingBillingModelId,
+} from './billing-models';
+export {
+  AutoRoutingPreviewComparisonCandidateSchema,
+  AutoRoutingPreviewComparisonContextSchema,
+  AutoRoutingPreviewComparisonsSchema,
+  AutoRoutingPreviewComparisonUnavailableReasonSchema,
+  type AutoRoutingPreviewComparisonContext,
+  type AutoRoutingPreviewComparisons,
+  type AutoRoutingPreviewComparisonUnavailableReason,
+} from './preview-comparisons';
 
-// The gateway bounds client header values to this length; a web-shared test keeps the two equal.
-export const MAX_PARENT_SESSION_ID_LENGTH = 500;
+export { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
+export {
+  classifierPromptPrefix,
+  SYSTEM_PROMPT_PREFIX_MAX_LENGTH,
+  USER_PROMPT_PREFIX_MAX_LENGTH,
+} from './classifier/prompt-prefix';
+
+// Shares the gateway's client header value cap so routing and gateway cannot drift.
+export const MAX_PARENT_SESSION_ID_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
+
+import {
+  AllowedClassifiersSchema,
+  ClassifierProviderSchema,
+  RegionalClassifiersSchema,
+} from './classifier-policy';
+
+export {
+  AllowedClassifiersSchema,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
+  ClassifierProviderSchema,
+  RegionalClassifiersSchema,
+  selectRegionalClassifier,
+  type AllowedClassifiers,
+  type ClassifierPolicy,
+  type ClassifierProvider,
+  type RegionalClassifiers,
+} from './classifier-policy';
 
 // What the gateway mirrors to the auto-routing worker per request: the
 // already-normalized classifier input plus caller identity. The gateway
@@ -75,6 +120,11 @@ export const MirrorPayloadSchema = z.object({
       deniedModelIds: z.array(z.string().trim().min(1)),
     })
     .optional(),
+  // The organization's and the request's policies for the classifier call (`ClassifierPolicy`).
+  // Optional so an older gateway still decides; its classifier request is then unrestricted.
+  classifierProvider: ClassifierProviderSchema.optional(),
+  allowedClassifiers: AllowedClassifiersSchema.optional(),
+  regionalClassifiers: RegionalClassifiersSchema.optional(),
   // Authenticated user id, or the gateway's synthetic anonymous id
   // ('anon:<ip>'). Scopes the worker's conversation identity.
   userId: z.string().trim().min(1),
@@ -136,23 +186,16 @@ export const ClassifierOutputSchema = z
   .strictObject({
     taskType: ClassifierTaskTypeSchema,
     subtaskType: ClassifierSubtaskTypeSchema,
-    contextComplexity: z.enum(['small', 'medium', 'large']),
+    contextComplexity: ContextComplexitySchema,
     reasoningComplexity: ReasoningComplexitySchema,
-    riskLevel: z.enum(['low', 'medium', 'high']),
-    executionMode: z.enum([
-      'answer_only',
-      'code_change',
-      'command_execution',
-      'multi_step_project',
-    ]),
+    riskLevel: RiskLevelSchema,
+    executionMode: ExecutionModeSchema,
     requiresTools: z.boolean(),
     confidence: z.number().min(0).max(1),
   })
   .superRefine((output, ctx) => {
-    const allowedSubtypes = SUBTYPES_BY_TASK_TYPE[
-      output.taskType
-    ] as readonly ClassifierSubtaskType[];
-    if (!allowedSubtypes.includes(output.subtaskType)) {
+    const allowedSubtypes = SUBTYPES_BY_TASK_TYPE[output.taskType];
+    if (!allowedSubtypes.some(subtype => subtype === output.subtaskType)) {
       ctx.addIssue({
         code: 'custom',
         path: ['subtaskType'],
@@ -169,10 +212,14 @@ export const AutoRoutingPreviewRequestSchema = MirrorPayloadSchema.pick({
   userId: true,
   organizationId: true,
   constraints: true,
+  classifierProvider: true,
+  allowedClassifiers: true,
+  regionalClassifiers: true,
 })
   .required({ router: true })
   .extend({
-    classifierProvider: z.strictObject({ data_collection: z.enum(['allow', 'deny']) }).optional(),
+    // The caller's current model after the gateway's alias and policy checks.
+    currentModel: BenchmarkPairSchema.optional(),
     bouncerSpendWatch: z
       .object({
         requestId: z.uuid(),
@@ -205,15 +252,27 @@ export const AutoRoutingPreviewResponseSchema = z.object({
     executionMode: ClassifierOutputSchema.shape.executionMode,
     requiresTools: ClassifierOutputSchema.shape.requiresTools,
   }),
-  comparisonContext: z
-    .object({
-      tableVersion: z.string().min(1),
-      eligibleCandidates: z.array(BenchmarkPairSchema).max(MAX_ROUTING_RECORD_CANDIDATES),
-    })
-    .optional()
-    .catch(undefined),
+  comparisonContext: AutoRoutingPreviewComparisonContextReadSchema.optional().catch(undefined),
 });
 export type AutoRoutingPreviewResponse = z.infer<typeof AutoRoutingPreviewResponseSchema>;
+
+/** Public HTTP request accepted by the auto-routing preview endpoint. */
+export const AutoRoutingPreviewPublicRequestSchema = z.strictObject({
+  prompt: z.string().trim().min(1).max(8_000),
+  profile: AutoRouterSchema,
+  currentModel: BenchmarkPairSchema.strict().optional(),
+});
+export type AutoRoutingPreviewPublicRequest = z.infer<typeof AutoRoutingPreviewPublicRequestSchema>;
+
+/** Public HTTP response returned by the auto-routing preview endpoint. */
+export const AutoRoutingPreviewPublicResponseSchema = AutoRoutingPreviewResponseSchema.omit({
+  comparisonContext: true,
+})
+  .extend({ comparisons: AutoRoutingPreviewComparisonsSchema })
+  .strict();
+export type AutoRoutingPreviewPublicResponse = z.infer<
+  typeof AutoRoutingPreviewPublicResponseSchema
+>;
 
 const SwitchReasonSchema = z.enum(['threshold', 'cost', 'capability']);
 
@@ -306,10 +365,32 @@ export const ConsumerAutoRoutingDecisionResponseSchema = AutoRoutingDecisionResp
     .nullable(),
 });
 
-// model: null clears the admin override (benchmark winner takes effect).
-export const UpdateClassifierModelRequestSchema = z.object({
-  model: z.string().trim().min(1).nullable(),
+// This call labels a manual turn without routing or customer usage. `sampled`
+// reports whether the manual rate (a kill switch, planned at 1 on activation)
+// selected the turn; a classifier failure on a selected turn returns a null
+// classification.
+export const ClassifyOnlyResponseSchema = z.object({
+  sampled: z.boolean(),
+  classification: ClassifierOutputSchema.nullable(),
 });
+export type ClassifyOnlyResponse = z.infer<typeof ClassifyOnlyResponseSchema>;
+
+/** Auto-routing admin route paths shared by the web client and the worker. */
+export const AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH = '/admin/classifier-model';
+export const AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH = '/admin/routing-mode';
+export const AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH = '/admin/classifier-analytics';
+
+/** Internal auto-routing route paths shared by the gateway client, router, and auth guard. */
+export const AUTO_ROUTING_DECIDE_PATH = '/decide';
+export const AUTO_ROUTING_CLASSIFY_PATH = '/classify';
+export const AUTO_ROUTING_PREVIEW_PATH = '/preview';
+
+// model: null clears the admin override (benchmark winner takes effect).
+// regionalModel: the classifier for inference regions that do not serve `model`; null unsets it.
+export const UpdateClassifierModelRequestSchema = z.union([
+  z.strictObject({ model: z.string().trim().min(1).nullable() }),
+  z.strictObject({ regionalModel: z.string().trim().min(1).nullable() }),
+]);
 export type UpdateClassifierModelRequest = z.infer<typeof UpdateClassifierModelRequestSchema>;
 
 export const AutoRoutingClassifierModelResponseSchema = z.object({
@@ -318,6 +399,17 @@ export const AutoRoutingClassifierModelResponseSchema = z.object({
   override: z.string().nullable(),
   benchmarkWinner: z.string().nullable(),
   defaultModel: z.string(),
+  // The classifier for organizations whose inference region does not serve `model`. Missing from a
+  // worker that cannot classify in a region.
+  regional: z
+    .object({
+      // Null until an admin sets one: there is no default.
+      model: z.string().nullable(),
+      // Whether the worker has its Vercel AI Gateway key; without it nothing is classified. Null
+      // when the worker could not read its secrets.
+      keyConfigured: z.boolean().nullable(),
+    })
+    .optional(),
 });
 export type AutoRoutingClassifierModelResponse = z.infer<
   typeof AutoRoutingClassifierModelResponseSchema
@@ -375,13 +467,21 @@ export type AutoRoutingClassifierAnalyticsResponse = z.infer<
 
 export {
   normalizeClassifierInput,
+  normalizeRoutingRequest,
   redactProviderHints,
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  estimateJsonLength,
+  ENFORCED_INPUT_MODALITIES,
+  INPUT_MODALITY_SYNONYMS,
+  INPUT_MODALITY_VOCABULARY,
+  foldInputModalities,
   PROMPT_WALK_MAX_DEPTH,
   type ClassifierApiKind,
+  type InputModality,
   type MediaPartModality,
   type NormalizeOverrides,
+  type NormalizedRoutingRequest,
 } from './normalize';
 
 export * from './reasoning';
@@ -389,6 +489,8 @@ export * from './reasoning-variants';
 export * from './routing-record';
 export * from './taxonomy';
 export * from './routing-table';
+export * from './router-snapshot';
+export * from './model-capabilities';
 export * from './policy-settings';
 export * from './benchmark';
 export * from './custom-router';
@@ -397,3 +499,5 @@ export * from './benchmark-inference';
 export * from './benchmark-project';
 export * from './paid-benchmark-admin';
 export * from './alias-promotion';
+export * from './decision-timings';
+export * from './worker-origins';

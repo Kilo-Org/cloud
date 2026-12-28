@@ -1,17 +1,16 @@
+import {
+  KILO_PASS_LIVE_SUBSCRIPTION_STATUSES,
+  KILO_PASS_ORG_LIVE_AGREEMENT_STATES,
+} from '@kilocode/app-shared/commerce';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 
 export const SERVICE_FEE_KILO_PASS_CLASSIFICATION_EVENT =
   'service_fee.kilo_pass_classification_audit';
 
-export const LIVE_PERSONAL_KILO_PASS_STATUSES = [
-  'active',
-  'past_due',
-  'trialing',
-  'unpaid',
-] as const;
+export const LIVE_PERSONAL_KILO_PASS_STATUSES = KILO_PASS_LIVE_SUBSCRIPTION_STATUSES;
 
-export const LIVE_ORG_KILO_PASS_STATES = ['active', 'cancel_at_period_end'] as const;
+export const LIVE_ORG_KILO_PASS_STATES = KILO_PASS_ORG_LIVE_AGREEMENT_STATES;
 
 export type StripeSubscriptionItemSnapshot = {
   id: string;

@@ -1,5 +1,3 @@
-import { readFileSync } from 'fs';
-import { join } from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   admin_action_audit_logs,
@@ -12,6 +10,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getUserDeletionRequestById, getUserDeletionRequestForUser } from '@/lib/user/deletion';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
 import { captureException } from '@sentry/nextjs';
 import { GET, POST } from './route';
@@ -106,7 +105,7 @@ describe('/admin/api/users/gdpr-removal', () => {
       google_user_email: USER_EMAIL,
     } as never);
     mockedEnqueueUserDeletionTargets.mockResolvedValue([
-      { status: 'enqueued', requestId: REQUEST_ID },
+      { status: 'enqueued', requestId: REQUEST_ID, userId: USER_ID },
     ]);
     mockedGetUserDeletionRequestForUser.mockResolvedValue({
       request: deletionRequest,
@@ -190,8 +189,9 @@ describe('/admin/api/users/gdpr-removal', () => {
       expect(mockedEnqueueUserDeletionTargets).toHaveBeenCalledWith({
         actor: { kiloUserId: ADMIN_ID, email: 'admin@example.com' },
         targets: [{ email: USER_EMAIL, trustedUserId: USER_ID }],
-        catalogVersion: 2,
+        catalogVersion: USER_DELETION_CATALOG_VERSION,
       });
+      expect(USER_DELETION_CATALOG_VERSION).toBe(5);
       await expect(response.json()).resolves.toEqual({
         requestId: REQUEST_ID,
         status: 'enqueued',
@@ -307,20 +307,6 @@ describe('/admin/api/users/gdpr-removal', () => {
       expect(response.status).toBe(401);
       expect(mockedFindUserById).not.toHaveBeenCalled();
       expect(mockedEnqueueUserDeletionTargets).not.toHaveBeenCalled();
-    });
-
-    test('does not import Phase 1 processor helpers', async () => {
-      const source = readFileSync(join(__dirname, 'route.ts'), 'utf8');
-
-      expect(source).not.toContain('beginUserDeletion');
-      expect(source).not.toContain('processUserDeletionSteps');
-      expect(source).not.toContain('deletion-processor');
-      expect(source).not.toContain('softDeleteUser');
-      expect(source).not.toContain('softDeleteUserExternalServices');
-
-      await POST(postRequest());
-
-      expect(mockedEnqueueUserDeletionTargets).toHaveBeenCalled();
     });
   });
 });

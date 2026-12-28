@@ -1,3 +1,5 @@
+import { normalizeEmail as normalizeCanonicalEmail } from '@kilocode/uts-contracts';
+
 /**
  * Splits an address at its last `@` into the local part and the domain. An
  * address without `@` yields no domain.
@@ -33,24 +35,9 @@ export function getDeliveredEmailAddress(email: string): string {
 }
 
 /**
- * Normalizes an email address for duplicate detection.
+ * Normalizes an email address for duplicate detection. The canonical rule lives in
+ * `@kilocode/uts-contracts` so Web, UTS send limits, and seed utilities agree.
  */
 export function normalizeEmail(email: string): string {
-  const split = splitAtLastAt(email.trim().toLowerCase());
-  if (!split) return email.trim().toLowerCase();
-
-  let local = split.local;
-  const domain = split.domain;
-
-  const plusIndex = local.indexOf('+');
-  if (plusIndex !== -1) {
-    local = local.slice(0, plusIndex);
-  }
-
-  const isGmail = domain === 'gmail.com' || domain === 'googlemail.com';
-  if (isGmail) {
-    local = local.replace(/\./g, '');
-  }
-
-  return `${local}@${isGmail ? 'gmail.com' : domain}`;
+  return normalizeCanonicalEmail(email);
 }

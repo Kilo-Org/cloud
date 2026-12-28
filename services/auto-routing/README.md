@@ -21,6 +21,47 @@ valid entries also reads as unknown. An explicit empty list stays `[]`. Legacy d
 `routing` remain readable, and a malformed record cannot reject the decision around it. Storage
 consumers may apply stricter reporting bounds of their own.
 
+## Classifier policy
+
+Every classifier call goes to System One on Kilo's OpenRouter connection, except for organizations
+with an [inference region](#inference-region), and obeys the policies of the organization the request
+runs in. `/decide`, `/classify` and `/preview` payloads carry these fields:
+
+- `classifierProvider`: the `data_collection` and `zdr` preferences to send. For `/decide` this is the
+  stricter of the request's and the organization's settings; `/preview` has only the organization's.
+- `allowedClassifiers`: the permitted classifier models, each with the concrete model to send, so an
+  alias cannot move to a denied one, and the only providers that may serve it. Absent means
+  unrestricted. It reflects the organization's model and provider lists and group policies, and
+  leaves out free models under `data_collection: deny` or `zdr`. It is empty when
+  `disable_openrouter` or `data_region` is set.
+- `regionalClassifiers`: the region and the permitted classifiers Vercel serves there, with Vercel's
+  model and provider IDs. Set only when there is at least one.
+
+The gateway lists every permitted System One model because only this worker knows which one it is
+configured to use. For custom router requests that reach this worker directly, these fields come from
+the gateway's denied-models endpoint; an unreadable policy permits no classifier. That answer is
+cached for 60 seconds per member and pool, like the model policy it arrives with, so a changed
+setting can take that long to reach this route. Gateway requests evaluate the policy every time.
+
+A classifier that is not permitted never receives the prompt. The decision is recorded as `policy_denied` and continues like a
+failed classification: a cached classification or the conversation's current pick still serves,
+otherwise the usual fallback does. That is intended: organizations that block the classifier give up
+routing by task.
+
+### Inference region
+
+OpenRouter cannot pin a region, so for an organization with a `data_region` the classifier runs only
+on Kilo's Vercel AI Gateway, pinned to that region. Such a prompt never goes to OpenRouter or to an
+unpinned request, on any error or retry.
+
+- **Model:** the configured classifier if Vercel serves it in the region, otherwise the regional
+  classifier an admin sets on the Auto Routing admin page (KV key `regional_classifier_model`). It
+  has no default.
+- **Key:** the STS secret `AI_GATEWAY_PROVIDER_API_KEY`, optional for this worker.
+- **Nothing available:** without a permitted model or the key, the decision is `policy_denied`.
+- **Deploy order:** `allowedClassifiers` stays empty beside `regionalClassifiers`, so an older worker
+  classifies nothing. It answers a draft preview with 400, which the gateway returns as 503.
+
 ## Draft routing preview
 
 `POST /preview` is a private worker route. It evaluates a normalized draft with the selected
@@ -31,17 +72,22 @@ returns the classification with a null model. The classifier uses the existing u
 and retry queue under a preview-only key. Preview leaves the conversation cache and sticky pick
 untouched and sends no answer inference.
 
-The private `comparisonContext` carries the routing table version and the eligible model and
-variant pairs for benchmark lookup. The list keeps the engine's report cap. If the chosen pair
-falls outside the prefix, it replaces the last entry. An empty list means the router found no
-eligible candidates. A missing context means benchmark comparison is unavailable. The gateway
-uses context internally and returns only the public preview fields.
+The private `comparisonContext` carries the routing table version, `minAccuracy` and build time
+(`tableGeneratedAt`), and the eligible model and variant pairs with the `accuracy`, `avgCostUsd`
+and graded run count (`benchmarkRuns`, from the table's per-pair `cases`) the router decided from
+on the draft route. The list keeps the engine's report cap. If the chosen pair falls outside the
+prefix, it replaces the last entry. An empty list means the router found no eligible candidates.
+A pair the route measures more than once carries null numbers, and a table without per-pair
+counts carries a null count. When the gateway sends a
+`currentModel` it has already checked against the caller's policy, `currentModel` in the context
+carries that pair's numbers if the route measures it once, and is null otherwise. A missing context
+means benchmark comparison is unavailable. The gateway uses the context internally and returns
+only the public preview fields.
 
-T26 consumes this context with the selected profile and the classifier's taxonomy IDs. If the
-benchmark publication is missing or its version differs from the preview's table version, the
-comparison is unavailable and the preview still carries its model and classification. A current
-model must pass the gateway's eligibility check before T26 can include it. Display labels for
-task fit and unavailable comparisons are pending client agreement.
+The gateway turns the context into the public `comparisons` field described by
+`AutoRoutingPreviewComparisonsSchema` in `@kilocode/auto-routing-contracts`. Deploy this worker
+before the gateway: a gateway that receives a context without numbers reports the comparison
+unavailable, and an older worker refuses a request that carries `currentModel`.
 
 ### Gateway draft preview
 
@@ -49,9 +95,11 @@ task fit and unavailable comparisons are pending client agreement.
 the account and organization routing policy, then admits up to five previews per account per
 minute across profiles and organizations. The quota fails closed if Redis is unavailable.
 Each classifier call is billed to the resolved payer even if the draft is never submitted.
-The classifier uses Kilo's OpenRouter connection. Organization settings that disallow this
-transport return a refusal before the draft reaches the worker.
-The organization data-collection setting is sent to System One for the classifier request.
+Without an inference region, settings that turn OpenRouter off return a refusal before the draft
+reaches the worker.
+The [classifier policy](#classifier-policy) applies. When it blocks the classifier, the worker answers
+403 `classifier_not_allowed` and the gateway a 404 that names the organization's settings, so clients
+can tell it from an outage (503).
 The gateway applies its existing account flood limit and Bouncer admission before dispatch.
 The classifier's usage record carries the durable Bouncer event when spend watch is active.
 
@@ -69,6 +117,7 @@ The successful gateway response fixture is:
 ```json
 {
   "model": "google/gemini-2.5-flash-lite",
+  "predictedVariant": null,
   "taskType": "implementation",
   "subtaskType": "feature_development",
   "classifierAttributes": {
@@ -77,31 +126,55 @@ The successful gateway response fixture is:
     "riskLevel": "low",
     "executionMode": "code_change",
     "requiresTools": true
+  },
+  "comparisons": {
+    "status": "available",
+    "tableVersion": "bench-run-1",
+    "tableGeneratedAt": "2026-06-12T00:00:00.000Z",
+    "candidates": [
+      {
+        "model": "google/gemini-2.5-flash-lite",
+        "variant": null,
+        "avgCostUsdPerBenchmarkCase": 0.002,
+        "taskFit": "meets_threshold",
+        "benchmarkRuns": 36,
+        "predicted": true,
+        "current": false
+      }
+    ]
   }
 }
 ```
 
+The request may add `"currentModel": { "model": "<Kilo model ID>", "variant": null }`; the variant
+is required and `null` names the unvarianted model. An unavailable comparison is
+`{ "status": "unavailable", "reason": "no_comparison_context" }`, with the reasons listed in the
+schema.
+
 The client can use taxonomy and catalog labels for display, map `model` to `selection.modelID`,
-wrap `riskLevel` as `attributes.risk.level`, and map `requiresTools` to
-`attributes.toolsRequired`. A null model needs an unavailable state in the client, whose draft
-RPC currently requires a selection. Candidate comparisons are covered by T26.
+keep `predictedVariant` as the selected variant (`null` names the unvarianted model), wrap
+`riskLevel` as `attributes.risk.level`, and map `requiresTools` to `attributes.toolsRequired`.
+A null model needs an unavailable state in the client, whose draft RPC currently requires a
+selection.
 [VS Code preview draft](https://github.com/Kilo-Org/kilocode/pull/16553)
 
 If the private route is missing on an older worker, the gateway returns 503. A missing
 comparison leaves the prediction available. A successful classification without an eligible
-pick returns `model: null`, which the client displays as unavailable.
+pick returns `model: null` and `predictedVariant: null`, which the client displays as
+unavailable.
 
 ## Internal route authentication
 
-`/admin/*`, `POST /decide`, and `POST /preview` are internal routes. They take an STS service
+`/admin/*`, `POST /decide`, `POST /preview`, and `POST /classify` are internal routes. They take an STS service
 token with the `auto-routing` audience in `Authorization: Bearer` (`src/auth.ts`). `/health`
 stays public.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `wrangler.jsonc` sets it, so production verifies STS tokens
 only. `GET /.well-known/oauth-protected-resource` serves the RFC 9728 metadata that every STS
-challenge names (if UTS is also configured for the same origin, the document lists both servers and
-both sets of scopes).
+challenge names. From STS alone, `scopes_supported` lists the four `auto-routing:*` scopes below.
+Production also configures UTS on the same origin, so the published document lists both servers and
+eight scopes: the four STS scopes, then the four UTS `custom-router.*` scopes.
 
 Each route takes one scope, and the route also checks the token's workload:
 
@@ -110,8 +183,16 @@ Each route takes one scope, and the route also checks the token's workload:
 | `auto-routing:admin.read` | `GET /admin/classifier-model`, `/admin/routing-mode`, `/admin/classifier-analytics` | `web` |
 | `auto-routing:admin.write` | `PUT /admin/classifier-model`, `/admin/routing-mode` | `web` |
 | `auto-routing:decide` | `POST /decide`, `POST /preview` | `ai-gateway` |
+| `auto-routing:classify` | `POST /classify` | `ai-gateway` (reserved; no gateway caller yet) |
+
+A decide token does not reach `POST /classify`, and a classify token does not reach `/decide` or
+`/preview`. The classify handler stays disabled (`MANUAL_LABELING_ENABLED` in `src/classifier-config.ts`) and
+answers a valid payload with `{"sampled":false,"classification":null}`.
 
 `GOVERNED_ROUTES` in `src/auth.ts` maps each route; a new internal route needs its entry there.
+Every route keeps the legacy `x-internal-api-key` header name only to detect mixed credentials:
+the header with an `Authorization` bearer answers 400 `invalid_request`, and the header alone is
+no credential and answers 401. Its value is never read or compared.
 Every admission writes the `kilo_internal_auth` line with `auth` `sts` and the verified workload
 as `caller`.
 
@@ -132,11 +213,10 @@ The old reader selector no longer takes effect. Keep the scoped STS route authen
 Re-admitting the shared key needs a rollback on both sides, and the `INTERNAL_API_SECRET` grant
 restored in `services/sts/policy/auto-routing.yaml` and deployed first: the reader reads every
 secret over STS, and the retained Secrets Store binding does not serve those arms.
-`STS_ENVIRONMENT=production` ignores `WEB_INTERNAL_AUTH`, which governs local development only,
-so that edge needs a sender deployment that reads the key again plus a receiver that admits it:
+`STS_ENVIRONMENT=production` always sends STS to the web app, so that edge needs a sender
+deployment that reads the key again plus a receiver that admits it:
 the web usage route and the benchmark Worker are STS-only in production.
-`AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH` stays configurable on this Worker, but the gateway's
-production receiver is STS-only too, so it needs the same receiver-first rollback.
+The production Gateway accepts only STS for the denied-models lookup.
 
 ## Custom-router user authentication
 

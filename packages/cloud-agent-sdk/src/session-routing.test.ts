@@ -781,10 +781,59 @@ describe('session transport routing', () => {
       await Promise.resolve();
 
       expect(onError).toHaveBeenCalledWith(
-        'CloudAgentSession transport.fetchSnapshot is required for Cloud Agent sessions'
+        'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for Cloud Agent sessions'
       );
       expect(session.state.getActivity()).toEqual({ type: 'idle' });
       expect(session.state.getStatus().type).toBe('error');
+
+      session.destroy();
+    });
+
+    it('routes Cloud Agent sessions that provide only fetchSnapshotPage', async () => {
+      const onError = jest.fn();
+      const fetchSnapshotPage = jest.fn(() =>
+        Promise.resolve({
+          kind: 'success' as const,
+          info: { id: SES_ID },
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+        })
+      );
+
+      const resolveSession = jest.fn((): Promise<ResolvedSession> =>
+        Promise.resolve({
+          type: 'cloud-agent',
+          kiloSessionId: kiloId(SES_ID),
+          cloudAgentSessionId: cloudAgentId('do-1'),
+        })
+      );
+
+      const session = createCloudAgentSession({
+        kiloSessionId: kiloId(SES_ID),
+        resolveSession,
+        websocketBaseUrl: 'ws://localhost:9999',
+        transport: {
+          getTicket: () => 'ticket',
+          fetchSnapshotPage,
+          api: {
+            send: () => Promise.resolve(),
+            interrupt: () => Promise.resolve(),
+            answer: () => Promise.resolve(),
+            reject: () => Promise.resolve(),
+            respondToPermission: () => Promise.resolve(),
+          },
+        },
+        onError,
+      });
+
+      session.connect();
+      await Promise.resolve(); // resolveSession resolves
+      await new Promise(r => setTimeout(r, 0)); // ticket and snapshot reads settle
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(fetchSnapshotPage).toHaveBeenCalledWith(kiloId(SES_ID), {});
+      expect(webSocketConstructor).toHaveBeenCalledTimes(1);
 
       session.destroy();
     });
@@ -851,6 +900,44 @@ describe('session transport routing', () => {
       session.destroy();
     });
 
+    it('routes read-only sessions that provide only fetchSnapshotPage', async () => {
+      const onError = jest.fn();
+      const fetchSnapshotPage = jest.fn(() =>
+        Promise.resolve({
+          kind: 'success' as const,
+          info: { id: SES_ID },
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+        })
+      );
+
+      const resolveSession = jest.fn((): Promise<ResolvedSession> =>
+        Promise.resolve({
+          type: 'read-only',
+          kiloSessionId: kiloId(SES_ID),
+        })
+      );
+
+      const session = createCloudAgentSession({
+        kiloSessionId: kiloId(SES_ID),
+        resolveSession,
+        transport: { fetchSnapshotPage },
+        onError,
+      });
+
+      session.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(fetchSnapshotPage).toHaveBeenCalledWith(kiloId(SES_ID), {});
+      expect(session.state.getStatus().type).not.toBe('error');
+
+      session.destroy();
+    });
+
     it('sets error state when read-only session lacks fetchSnapshot', async () => {
       const onError = jest.fn();
 
@@ -872,7 +959,7 @@ describe('session transport routing', () => {
       await Promise.resolve();
 
       expect(onError).toHaveBeenCalledWith(
-        'CloudAgentSession transport.fetchSnapshot is required for read-only sessions'
+        'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for read-only sessions'
       );
       expect(session.state.getActivity()).toEqual({ type: 'idle' });
       expect(session.state.getStatus().type).toBe('error');

@@ -4,6 +4,8 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionManualRequestLabelPartitions,
+  provisionMicrodollarUsagePartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -284,6 +286,117 @@ describe('Enkrypt usage partitions', () => {
       ).rejects.toBe(rollback);
     }
   );
+});
+
+describe('microdollar usage partitions', () => {
+  const now = new Date('2026-12-31T23:30:00-01:00');
+  const names = [
+    'microdollar_usage_v2_2027_01',
+    'microdollar_usage_v2_2027_02',
+    'microdollar_usage_v2_2027_03',
+  ];
+  function createPartitionDb() {
+    const mockExecute = () =>
+      jest
+        .fn<Promise<{ rows: Array<{ attached: boolean }> }>, [SQL]>()
+        .mockResolvedValue({ rows: [{ attached: false }] });
+    const execute = mockExecute();
+    const tx = { execute: mockExecute() };
+    const transaction = jest.fn(async (run: (db: typeof tx) => Promise<void>) => run(tx));
+    return { execute, transaction, tx };
+  }
+
+  test('attaches new UTC months with the bootstrap vacuum settings and only inherited indexes', async () => {
+    const rollback = new Error('rollback future partitions');
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        const future = new Date('2098-12-31T23:30:00-01:00');
+        const expected = [
+          'microdollar_usage_v2_2099_01',
+          'microdollar_usage_v2_2099_02',
+          'microdollar_usage_v2_2099_03',
+        ];
+        const result = await provisionMicrodollarUsagePartitions(tx, future);
+        expect(result).toEqual({ created: expected, errors: [] });
+        const { rows } = await tx.execute(sql`
+        SELECT child.relname, child.reloptions = bootstrap.reloptions AS tuned,
+          (SELECT count(*)::int FROM pg_index i JOIN pg_inherits h ON h.inhrelid = i.indexrelid
+           WHERE i.indrelid = child.oid AND i.indisvalid) AS attached_indexes,
+          (SELECT count(*)::int FROM pg_index i WHERE i.indrelid = child.oid) AS total_indexes,
+          (SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
+           JOIN pg_inherits h ON h.inhrelid = i.indexrelid
+           WHERE i.indrelid = child.oid AND i.indisvalid
+             AND h.inhparent = 'public."IDX_microdollar_usage_v2_org_numeric_created_at"'::regclass)
+           AS organization_index
+        FROM pg_inherits p JOIN pg_class child ON child.oid = p.inhrelid
+        CROSS JOIN pg_class bootstrap
+        WHERE p.inhparent = 'public.microdollar_usage_v2'::regclass
+          AND bootstrap.oid = 'public.microdollar_usage_v2_2025_04'::regclass
+          AND child.relname = ANY(${sql.param(expected)}::text[])
+        ORDER BY child.relname
+      `);
+        expect(rows).toHaveLength(expected.length);
+        for (const [position, relname] of expected.entries()) {
+          const row = rows[position];
+          expect(row).toMatchObject({
+            relname,
+            tuned: true,
+            attached_indexes: 5,
+            total_indexes: 5,
+          });
+          expect(row.organization_index).toContain(
+            'USING btree (organization_numeric_id, created_at) WHERE (organization_numeric_id IS NOT NULL)'
+          );
+        }
+        const probe = await tx.execute(sql`
+        INSERT INTO microdollar_usage_v2 (id, created_at, cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
+        VALUES (gen_random_uuid(), '2099-01-01 00:00:00+00', 0, 0, 0, 0, 0)
+        RETURNING tableoid::regclass::text AS leaf
+      `);
+        expect(probe.rows).toEqual([{ leaf: expected[0] }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  test('skips locking the parent when leaves are already attached', async () => {
+    const fakeDb = createPartitionDb();
+    fakeDb.execute.mockResolvedValue({ rows: [{ attached: true }] });
+
+    await expect(provisionMicrodollarUsagePartitions(fakeDb as never, now)).resolves.toEqual({
+      created: names,
+      errors: [],
+    });
+    expect(fakeDb.transaction).not.toHaveBeenCalled();
+  });
+
+  test('skips creation when another run attached the leaf before the parent lock', async () => {
+    const fakeDb = createPartitionDb();
+    fakeDb.execute
+      .mockResolvedValueOnce({ rows: [{ attached: false }] })
+      .mockResolvedValue({ rows: [{ attached: true }] });
+    fakeDb.tx.execute.mockResolvedValue({ rows: [{ attached: true }] });
+
+    await expect(provisionMicrodollarUsagePartitions(fakeDb as never, now)).resolves.toEqual({
+      created: names,
+      errors: [],
+    });
+    expect(fakeDb.transaction).toHaveBeenCalledTimes(1);
+    expect(fakeDb.tx.execute).toHaveBeenCalledTimes(3);
+  });
+
+  test('reports a failed transaction and continues provisioning later months', async () => {
+    const fakeDb = createPartitionDb();
+    const error = new Error('lock timeout');
+    fakeDb.transaction.mockRejectedValueOnce(error);
+
+    await expect(provisionMicrodollarUsagePartitions(fakeDb as never, now)).resolves.toEqual({
+      created: names.slice(1),
+      errors: [{ name: names[0], error }],
+    });
+    expect(fakeDb.transaction).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('hourly usage partitions', () => {
@@ -579,4 +692,40 @@ describe('daily usage partitions', () => {
     `);
     expect(result.rows).toEqual(expected);
   });
+});
+
+test('provisions both manual label tables across UTC year rollover and retries a failed leaf', async () => {
+  const now = new Date('2027-01-01T00:30:00+01:00');
+  const months = ['2026-12', '2027-01', '2027-02', '2027-03'];
+  const names = months
+    .slice(0, 3)
+    .flatMap(month =>
+      ['manual_request_labels', 'manual_request_label_attempts'].map(
+        parent => parent + '_' + month.replace('-', '_')
+      )
+    );
+  const statements: string[] = [];
+  const dialect = new PgDialect();
+  const error = new Error('failed leaf');
+  const fakeDb = {
+    execute: async (query: SQL) => {
+      statements.push(dialect.sqlToQuery(query).sql);
+      if (statements.length === 2) throw error;
+      return { rows: [] };
+    },
+  };
+  expect(await provisionManualRequestLabelPartitions(fakeDb as never, now)).toEqual({
+    created: names.filter(name => name !== names[1]),
+    errors: [{ name: names[1], error }],
+  });
+  expect(await provisionManualRequestLabelPartitions(fakeDb as never, now)).toEqual({
+    created: names,
+    errors: [],
+  });
+  const expected = names.map((name, index) => {
+    const month = Math.floor(index / 2);
+    const parent = name.slice(0, -8);
+    return `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."${parent}" FOR VALUES FROM ('${months[month]}-01T00:00:00.000Z') TO ('${months[month + 1]}-01T00:00:00.000Z')`;
+  });
+  expect(statements).toEqual([...expected, ...expected]);
 });

@@ -1,7 +1,7 @@
 import { STS_USAGE_RECORD } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { logSafely } from './diagnostics';
-import type { StsEnv } from './sts';
+import { usageIngestBrokerProof, type StsEnv } from './sts';
 
 /**
  * The queue writer's one credential: an `STS_USAGE_RECORD` service token minted over the `STS`
@@ -30,7 +30,9 @@ export function createWriterCredentials(
     logSafely('warn', () => ({ event: 'usage_ingest_writer_credential_unavailable', ...fields }));
   };
   return async () => {
-    const read = await readStsToken(env.STS, STS_USAGE_RECORD, ctx);
+    const read = await readStsToken(env.STS, STS_USAGE_RECORD, ctx, {
+      brokerProof: usageIngestBrokerProof(env),
+    });
     if (read.kind === 'token') return { serviceToken: read.token };
     logOnce(
       read.reason === 'token_denied'

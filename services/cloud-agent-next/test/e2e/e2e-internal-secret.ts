@@ -51,7 +51,7 @@ export function resolveE2eInternalSecret(env: E2eInternalSecretEnv = process.env
  * the value came from for the diagnostic; it is never the value itself.
  */
 export function requireE2eInternalSecret(raw: unknown, source = 'E2E_INTERNAL_API_SECRET'): string {
-  const value = String(raw ?? '');
+  const value = typeof raw === 'string' ? raw : '';
   if (value.length === 0) {
     throw new Error(`${source} is required and must not be empty.`);
   }

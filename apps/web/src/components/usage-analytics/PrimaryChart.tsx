@@ -1,17 +1,22 @@
 'use client';
 import { useMemo } from 'react';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Area,
   AreaChart,
   CartesianGrid,
+  type DotItemDotProps,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import { isDateOnlyString } from '@/lib/utils';
+import { UsagePanelError } from './UsagePanelError';
 import { OTHER_COLOR, colorForIndex as paletteColorForIndex } from './colors';
 import { formatMetric } from './format';
+import type { DateRange, UsageCoverage } from './hooks';
+import { buildTrendData, OTHER_KEY } from './trend-data';
 import {
   metricLabelForCostSource,
   type CostSource,
@@ -21,13 +26,20 @@ import {
   type UsageTimeseries,
 } from './types';
 
-const TOP_SERIES = 10;
-const OTHER_KEY = '__other__';
+// An isolated measurement between two gaps has no line segment to draw.
+function isolatedDot({ points, index, cx, cy, stroke }: DotItemDotProps) {
+  if (cx == null || cy == null || points[index - 1]?.y != null || points[index + 1]?.y != null) {
+    return null;
+  }
+  return <circle cx={cx} cy={cy} r={3} fill={stroke} />;
+}
 
 type PrimaryChartProps = {
   metric: MetricKey;
   costSource: CostSource;
   data: UsageTimeseries | undefined;
+  dateRange: DateRange;
+  coverage: UsageCoverage | null | undefined;
   loading: boolean;
   splitByLabel?: string;
   /** Optional transform applied to series keys when labeling (legend + tooltip). */
@@ -39,59 +51,34 @@ type PrimaryChartProps = {
   period: PeriodOption;
   /** Effective granularity of the fetched data. */
   granularity: Granularity;
+  /** Series the report is filtered to. */
+  selectedSeries?: readonly string[];
+  /** Toggles a filter on the clicked series. */
+  onToggleSeries?: (key: string) => void;
+  isError?: boolean;
+  onRetry?: () => void;
 };
 
 export function PrimaryChart({
   metric,
   costSource,
   data,
+  dateRange,
+  coverage,
   loading,
   splitByLabel,
   seriesLabelFor,
   period,
   granularity,
+  selectedSeries,
+  onToggleSeries,
+  isError = false,
+  onRetry,
 }: PrimaryChartProps) {
-  const { chartData, seriesKeys, otherCount } = useMemo(() => {
-    const series = data?.timeseries ?? [];
-    if (series.length === 0) return { chartData: [], seriesKeys: [] as string[], otherCount: 0 };
-
-    // When splitBy is set, labels are present. Pivot into wide format.
-    const hasLabels = series.some(s => s.label);
-    if (hasLabels) {
-      // Rank keys by total value across the period; keep top N and aggregate the rest into "Other".
-      const totals = new Map<string, number>();
-      for (const p of series) {
-        const key = p.label || '';
-        totals.set(key, (totals.get(key) ?? 0) + (p.value || 0));
-      }
-      const ranked = Array.from(totals.entries()).sort((a, b) => b[1] - a[1]);
-      const topKeys = ranked.slice(0, TOP_SERIES).map(([k]) => k);
-      const topKeySet = new Set(topKeys);
-      const otherKeyCount = Math.max(0, ranked.length - TOP_SERIES);
-
-      const byDatetime = new Map<string, Record<string, number | string>>();
-      for (const p of series) {
-        const rawKey = p.label || '';
-        const bucketKey = topKeySet.has(rawKey) ? rawKey : OTHER_KEY;
-        const row = byDatetime.get(p.datetime) ?? { datetime: p.datetime };
-        row[bucketKey] = ((row[bucketKey] as number) ?? 0) + (p.value || 0);
-        byDatetime.set(p.datetime, row);
-      }
-      const displayKeys = otherKeyCount > 0 ? [...topKeys, OTHER_KEY] : topKeys;
-      const chartRows = Array.from(byDatetime.values())
-        .map(r => {
-          for (const k of displayKeys) {
-            if (r[k] === undefined) r[k] = 0;
-          }
-          return r;
-        })
-        .sort((a, b) => String(a.datetime).localeCompare(String(b.datetime)));
-      return { chartData: chartRows, seriesKeys: displayKeys, otherCount: otherKeyCount };
-    }
-
-    const chartRows = series.map(p => ({ datetime: p.datetime, value: p.value }));
-    return { chartData: chartRows, seriesKeys: ['value'], otherCount: 0 };
-  }, [data]);
+  const { chartData, seriesKeys, otherCount } = useMemo(
+    () => buildTrendData(data, metric, dateRange, coverage),
+    [data, metric, dateRange, coverage]
+  );
 
   const yFormatter = (v: number) => formatMetric(metric, v);
   const xFormatter = (v: string) => {
@@ -133,13 +120,24 @@ export function PrimaryChart({
     key === OTHER_KEY ? OTHER_COLOR : paletteColorForIndex(i);
 
   const hasSplit = seriesKeys.length > 1;
+  const hiddenCount = seriesKeys.includes(OTHER_KEY) ? 0 : otherCount;
+
+  if (isError && data === undefined) {
+    return <UsagePanelError message="Trends could not be loaded." onRetry={onRetry} />;
+  }
 
   return (
     <div className="flex flex-col gap-3">
-      {splitByLabel && <div className="text-muted-foreground text-xs">split by {splitByLabel}</div>}
+      {splitByLabel && (
+        <div className="text-muted-foreground text-xs">
+          Split by {splitByLabel}
+          {hiddenCount > 0 &&
+            `, showing ${seriesKeys.length} of ${seriesKeys.length + hiddenCount}`}
+        </div>
+      )}
       <div className="h-[300px] w-full">
         {loading ? (
-          <div className="bg-muted/20 h-full w-full animate-pulse rounded" />
+          <Skeleton className="h-full w-full" />
         ) : chartData.length === 0 ? (
           <div className="text-muted-foreground flex h-full items-center justify-center">
             No data for the selected period.
@@ -199,7 +197,7 @@ export function PrimaryChart({
                   strokeWidth={2}
                   isAnimationActive={false}
                   name={labelForKey(key)}
-                  dot={false}
+                  dot={isolatedDot}
                   activeDot={hasSplit ? { r: 3 } : { r: 4 }}
                 />
               ))}
@@ -207,19 +205,53 @@ export function PrimaryChart({
           </ResponsiveContainer>
         )}
       </div>
-      {hasSplit && !loading && chartData.length > 0 && (
+      {/* A series filter can leave one series, whose legend item clears the filter. */}
+      {(hasSplit || !!selectedSeries?.length) && !loading && chartData.length > 0 && (
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
           {seriesKeys.map((key, i) => (
-            <li key={key} className="flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-sm"
-                style={{ backgroundColor: colorForIndex(i, key) }}
+            <li key={key}>
+              <LegendItem
+                color={colorForIndex(i, key)}
+                label={labelForKey(key)}
+                selected={selectedSeries?.includes(key) ?? false}
+                onClick={
+                  onToggleSeries && key && key !== OTHER_KEY ? () => onToggleSeries(key) : undefined
+                }
               />
-              <span className="text-muted-foreground">{labelForKey(key)}</span>
             </li>
           ))}
         </ul>
       )}
     </div>
+  );
+}
+
+function LegendItem({
+  color,
+  label,
+  selected,
+  onClick,
+}: {
+  color: string;
+  label: string;
+  selected: boolean;
+  onClick?: () => void;
+}) {
+  const content = (
+    <>
+      <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: color }} />
+      <span className={selected ? 'text-foreground' : 'text-muted-foreground'}>{label}</span>
+    </>
+  );
+  if (!onClick) return <span className="flex items-center gap-1.5 px-1 py-0.5">{content}</span>;
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className="hover:bg-surface-hover focus-visible:ring-ring flex cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-left focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11"
+    >
+      {content}
+    </button>
   );
 }

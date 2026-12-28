@@ -1,10 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
-import { serviceClaims, signToken, testSigner } from '../../test/unit/sts-token-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
-import type { CapturedRequest } from '../dos/TriggerDO';
+import { logger } from '../util/logger';
+import type {
+  CapturedRequest,
+  CapturedRequestAdminSummary,
+  CapturedRequestSummary,
+} from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
 describe('trigger variant validation', () => {
@@ -86,16 +91,24 @@ describe('trigger sandbox allocation validation', () => {
     ).toBe(false);
   });
 
-  it.each([
-    'cloudflare-containers-standard-3',
-    'cloudflare-containers-standard-4',
-    'vercel-small',
-    'vercel-large',
-  ] as const)('accepts the %s allocation on create', sandboxAllocation => {
-    expect(
-      TriggerConfigInput.parse({ ...cloudAgentInput, sandboxAllocation }).sandboxAllocation
-    ).toBe(sandboxAllocation);
-  });
+  it.each(['vercel-small', 'vercel-large'] as const)(
+    'rejects the retired %s allocation on create and update',
+    sandboxAllocation => {
+      expect(TriggerConfigInput.safeParse({ ...cloudAgentInput, sandboxAllocation }).success).toBe(
+        false
+      );
+      expect(TriggerConfigUpdateInput.safeParse({ sandboxAllocation }).success).toBe(false);
+    }
+  );
+
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'accepts the %s allocation on create',
+    sandboxAllocation => {
+      expect(
+        TriggerConfigInput.parse({ ...cloudAgentInput, sandboxAllocation }).sandboxAllocation
+      ).toBe(sandboxAllocation);
+    }
+  );
 
   it.each([
     { activationMode: 'webhook' as const },
@@ -120,15 +133,14 @@ describe('trigger sandbox allocation validation', () => {
     );
   });
 
-  it.each([
-    'cloudflare-containers-standard-3',
-    'cloudflare-containers-standard-4',
-    'vercel-small',
-  ] as const)('accepts the %s allocation on update', sandboxAllocation => {
-    expect(TriggerConfigUpdateInput.parse({ sandboxAllocation }).sandboxAllocation).toBe(
-      sandboxAllocation
-    );
-  });
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'accepts the %s allocation on update',
+    sandboxAllocation => {
+      expect(TriggerConfigUpdateInput.parse({ sandboxAllocation }).sandboxAllocation).toBe(
+        sandboxAllocation
+      );
+    }
+  );
 });
 
 const issuer = STS_ISSUERS.production;
@@ -161,10 +173,15 @@ const NAMESPACE = 'user/user-1';
 const TRIGGER_ID = 'trigger-1';
 
 type StoredConfig = {
-  targetType: 'cloud_agent' | 'kiloclaw_chat';
+  targetType: 'cloud_agent' | 'kiloclaw_chat' | 'cloud_agent_chat';
   activationMode: string;
   sandboxAllocation?: SandboxAllocation;
   isActive?: boolean;
+  executionUserId?: string | null;
+  cronExpression?: string | null;
+  cronTimezone?: string | null;
+  webhookAuthHeader?: string;
+  webhookAuthSecretHash?: string;
 };
 
 type ScheduledInvocation = { success: true; requestId: string } | { success: false; error: string };
@@ -183,7 +200,10 @@ function existingConfig(
   };
 }
 
-function createRouteHarness(initialConfig: StoredConfig | null) {
+function createRouteHarness(
+  initialConfig: StoredConfig | null,
+  executionUserIdsByTrigger?: Record<string, string | null | 'error'>
+) {
   const config = initialConfig;
   const configure = vi.fn(async () => ({ success: true }));
   const getConfig = vi.fn(async () => config);
@@ -192,6 +212,16 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
   const listRequests = vi.fn(async (_limit: number): Promise<{ requests: CapturedRequest[] }> => ({
     requests: [],
   }));
+  const listRequestSummaries = vi.fn(
+    async (_limit: number): Promise<{ requests: CapturedRequestSummary[] }> => ({
+      requests: [],
+    })
+  );
+  const listAdminRequestSummaries = vi.fn(
+    async (_limit: number): Promise<{ requests: CapturedRequestAdminSummary[] }> => ({
+      requests: [],
+    })
+  );
   const getRequest = vi.fn(async (_requestId: string): Promise<CapturedRequest | null> => null);
   const deleteTrigger = vi.fn(async () => ({ success: true }));
   const updateConfig = vi.fn(async (updates: { sandboxAllocation?: SandboxAllocation | null }) => {
@@ -205,6 +235,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     return { success: true };
   });
   const getConfigForResponse = vi.fn(async () => config);
+  const getExecutionUserId = vi.fn(async (): Promise<string | null> => null);
   const idFromName = vi.fn((name: string) => name);
   const invokeScheduled = vi.fn(async (): Promise<ScheduledInvocation> => ({
     success: true,
@@ -216,18 +247,39 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     exists,
     isActive,
     listRequests,
+    listRequestSummaries,
+    listAdminRequestSummaries,
     getRequest,
     deleteTrigger,
     updateConfig,
     getConfigForResponse,
+    getExecutionUserId,
     invokeScheduled,
   };
+  const get = executionUserIdsByTrigger
+    ? vi.fn((doKey: string) => {
+        const triggerId = doKey.slice(doKey.lastIndexOf('/') + 1);
+        const executionUserId = executionUserIdsByTrigger[triggerId];
+        if (executionUserId === 'error') {
+          return {
+            ...stub,
+            getExecutionUserId: vi.fn(async () => {
+              throw new Error('Durable Object unavailable');
+            }),
+          };
+        }
+        return {
+          ...stub,
+          getExecutionUserId: vi.fn(async () => executionUserId ?? null),
+        };
+      })
+    : vi.fn(() => stub);
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
     TRIGGER_DO: {
       idFromName,
-      get: vi.fn(() => stub),
+      get,
     },
   } as unknown as Env;
 
@@ -238,11 +290,14 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     exists,
     getConfig,
     getConfigForResponse,
+    getExecutionUserId,
     getRequest,
     idFromName,
     invokeScheduled,
     isActive,
     listRequests,
+    listRequestSummaries,
+    listAdminRequestSummaries,
     updateConfig,
   };
 }
@@ -270,7 +325,24 @@ describe('creator execution contract', () => {
     profileId: '5d08c60b-7755-4dd3-b3fc-7ae96bf50e22',
     executionUserId: 'oauth/creator',
   };
-  const webhookAuth = { header: 'x-secret', secret: 'secret' };
+  const webhookAuth = { header: 'x-secret', secret: 'shared-secret-0123' };
+
+  it('requires a strong secret for triggers that do not run as their creator', () => {
+    const { executionUserId: _creator, ...botInput } = input;
+    const short = { header: 'x-secret', secret: ` ${'a'.repeat(15)} ` };
+    expect(TriggerConfigInput.safeParse({ ...botInput, webhookAuth: short }).success).toBe(false);
+    expect(TriggerConfigInput.safeParse({ ...botInput, webhookAuth }).success).toBe(true);
+    expect(TriggerConfigUpdateInput.safeParse({ webhookAuth: { secret: 'short' } }).success).toBe(
+      false
+    );
+    // An update that keeps or clears the stored secret is not measured.
+    expect(TriggerConfigUpdateInput.safeParse({ webhookAuth: { header: 'x-other' } }).success).toBe(
+      true
+    );
+    expect(
+      TriggerConfigUpdateInput.safeParse({ webhookAuth: { header: null, secret: null } }).success
+    ).toBe(true);
+  });
 
   it('requires webhook authentication but exempts scheduled creator triggers', () => {
     expect(TriggerConfigInput.safeParse(input).success).toBe(false);
@@ -324,6 +396,43 @@ describe('creator execution contract', () => {
     );
   });
 
+  it('forwards the registry fence on create and rejects an incomplete fence', async () => {
+    const { env, configure } = createRouteHarness(null);
+    const response = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...input,
+          webhookAuth,
+          registryRowId: 'row-1',
+          registryCreatedAtMs: 2_000,
+        }),
+      },
+      env
+    );
+    expect(response.status).toBe(201);
+    expect(configure).toHaveBeenCalledWith(
+      'org/org-1',
+      'trigger-1',
+      expect.objectContaining({ registryRowId: 'row-1', registryCreatedAtMs: 2_000 })
+    );
+
+    const invalid = createRouteHarness(null);
+    const rejected = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...input, webhookAuth, registryRowId: 'row-1' }),
+      },
+      invalid.env
+    );
+    expect(rejected.status).toBe(400);
+    expect(invalid.configure).not.toHaveBeenCalled();
+  });
+
   it.each(['another-user', null])(
     'rejects attempts to change execution identity to %s',
     async executionUserId => {
@@ -336,6 +445,55 @@ describe('creator execution contract', () => {
       expect(updateConfig).not.toHaveBeenCalled();
     }
   );
+
+  it('forwards a matching creator execution clear on the internal update route', async () => {
+    const { env, updateConfig } = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      executionUserId: 'oauth/creator',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hash',
+    });
+    const response = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearExecutionUserId: 'oauth/creator' }),
+      },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(updateConfig).toHaveBeenCalledWith({ clearExecutionUserId: 'oauth/creator' });
+  });
+
+  it('rejects clearing webhook auth when the creator identity does not match', async () => {
+    const { env, updateConfig } = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      executionUserId: 'oauth/creator',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hash',
+    });
+    const response = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clearExecutionUserId: 'another-user',
+          webhookAuth: { header: null, secret: null },
+        }),
+      },
+      env
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Webhook auth is required for creator execution',
+    });
+    expect(updateConfig).not.toHaveBeenCalled();
+  });
 });
 
 describe('trigger sandbox allocation routes', () => {
@@ -388,26 +546,6 @@ describe('trigger sandbox allocation routes', () => {
       NAMESPACE,
       TRIGGER_ID,
       expect.objectContaining({ sandboxAllocation: 'cloudflare-containers-standard-4' })
-    );
-  });
-
-  it('passes a Vercel allocation through trigger creation', async () => {
-    const { configure, env } = createRouteHarness(null);
-
-    const response = await requestTrigger(env, 'POST', {
-      githubRepo: 'owner/repo',
-      mode: 'code',
-      model: 'openai/gpt-4.1',
-      promptTemplate: 'Process {{body}}',
-      profileId: '5d08c60b-7755-4dd3-b3fc-7ae96bf50e22',
-      sandboxAllocation: 'vercel-large',
-    });
-
-    expect(response.status).toBe(201);
-    expect(configure).toHaveBeenCalledWith(
-      NAMESPACE,
-      TRIGGER_ID,
-      expect.objectContaining({ sandboxAllocation: 'vercel-large' })
     );
   });
 
@@ -467,7 +605,6 @@ describe('trigger sandbox allocation routes', () => {
   it.each([
     { activationMode: 'webhook', sandboxAllocation: 'isolated-standard' as const },
     { activationMode: 'webhook', sandboxAllocation: 'cloudflare-containers-standard-3' as const },
-    { activationMode: 'webhook', sandboxAllocation: 'vercel-small' as const },
     { activationMode: 'webhook', sandboxAllocation: null },
     { activationMode: 'scheduled', sandboxAllocation: 'isolated-standard' as const },
     { activationMode: 'scheduled', sandboxAllocation: 'cloudflare-containers-standard-4' as const },
@@ -590,6 +727,179 @@ describe('trigger environment selection routes', () => {
   });
 });
 
+describe('trigger configuration validation parity', () => {
+  const cloudAgentInput = {
+    githubRepo: 'owner/repo',
+    mode: 'code',
+    model: 'openai/gpt-4.1',
+    promptTemplate: 'Process {{body}}',
+  };
+  const kiloclawId = '00000000-0000-4000-8000-000000000001';
+  const webhookAuth = { header: 'x-secret', secret: 'shared-secret-0123' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('validates create target settings with canonical messages', async () => {
+    const sandbox = createRouteHarness(null);
+    const sandboxResponse = await requestTrigger(sandbox.env, 'POST', {
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: kiloclawId,
+      promptTemplate: 'Process {{body}}',
+      sandboxAllocation: 'isolated-standard',
+    });
+    expect(sandboxResponse.status).toBe(400);
+    expect(await sandboxResponse.json()).toMatchObject({
+      success: false,
+      error: 'Sandbox allocation is only supported for cloud agent triggers',
+    });
+    expect(sandbox.configure).not.toHaveBeenCalled();
+
+    const environment = createRouteHarness(null);
+    const environmentResponse = await requestTrigger(environment.env, 'POST', {
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: kiloclawId,
+      promptTemplate: 'Process {{body}}',
+      environmentId: '00000000-0000-4000-8000-000000000002',
+    });
+    expect(environmentResponse.status).toBe(400);
+    expect(await environmentResponse.json()).toMatchObject({
+      success: false,
+      error: 'Environment selection is only supported for Cloud Agent triggers',
+    });
+    expect(environment.configure).not.toHaveBeenCalled();
+
+    const execution = createRouteHarness(null);
+    const executionResponse = await requestTrigger(execution.env, 'POST', {
+      ...cloudAgentInput,
+      executionUserId: 'creator',
+      webhookAuth,
+    });
+    expect(executionResponse.status).toBe(400);
+    expect(await executionResponse.json()).toMatchObject({
+      success: false,
+      error: 'Execution user is only supported for organization Cloud Agent triggers',
+    });
+    expect(execution.configure).not.toHaveBeenCalled();
+  });
+
+  it('validates update target settings with canonical messages', async () => {
+    const sandbox = createRouteHarness(existingConfig('kiloclaw_chat'));
+    const sandboxResponse = await requestTrigger(sandbox.env, 'PUT', {
+      sandboxAllocation: 'isolated-standard',
+    });
+    expect(sandboxResponse.status).toBe(400);
+    expect(await sandboxResponse.json()).toMatchObject({
+      success: false,
+      error: 'Sandbox allocation is only supported for cloud agent triggers',
+    });
+    expect(sandbox.updateConfig).not.toHaveBeenCalled();
+
+    const environment = createRouteHarness(existingConfig('kiloclaw_chat'));
+    const environmentResponse = await requestTrigger(environment.env, 'PUT', {
+      environmentId: '00000000-0000-4000-8000-000000000002',
+    });
+    expect(environmentResponse.status).toBe(400);
+    expect(await environmentResponse.json()).toMatchObject({
+      success: false,
+      error: 'Environment selection is only supported for Cloud Agent triggers',
+    });
+    expect(environment.updateConfig).not.toHaveBeenCalled();
+
+    const creator = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      executionUserId: 'creator',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hash',
+    });
+    const creatorResponse = await requestTrigger(creator.env, 'PUT', {
+      webhookAuth: { header: null, secret: null },
+    });
+    expect(creatorResponse.status).toBe(400);
+    expect(await creatorResponse.json()).toMatchObject({
+      success: false,
+      error: 'Webhook auth is required for creator execution',
+    });
+    expect(creator.updateConfig).not.toHaveBeenCalled();
+  });
+
+  it('reports an invalid stored timezone for cron-only updates', async () => {
+    const { env, updateConfig } = createRouteHarness({
+      ...existingConfig('cloud_agent', 'scheduled'),
+      cronExpression: '*/5 * * * *',
+      cronTimezone: 'Not/AZone',
+    });
+
+    const response = await requestTrigger(env, 'PUT', { cronExpression: '* * * * *' });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Invalid timezone',
+    });
+    expect(updateConfig).not.toHaveBeenCalled();
+  });
+
+  it('logs rejected create skip-if-running options', async () => {
+    const { env, configure } = createRouteHarness(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+    const response = await requestTrigger(env, 'POST', {
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: kiloclawId,
+      promptTemplate: 'Process {{body}}',
+      skipIfRunning: true,
+    });
+
+    expect(response.status).toBe(400);
+    expect(warn).toHaveBeenCalledWith(
+      'Skip if running is only available for triggers that start a new Cloud Agent run.',
+      {
+        event: 'webhook_trigger_skip_option_rejected',
+        target: 'kiloclaw_chat',
+      }
+    );
+    expect(configure).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+describe('trigger configuration response enrichment', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each(['POST', 'PUT'] as const)(
+    'keeps a successful %s when reading the response config fails',
+    async method => {
+      const harness = createRouteHarness(method === 'POST' ? null : existingConfig('cloud_agent'));
+      harness.getConfigForResponse.mockRejectedValueOnce(new Error('rpc unavailable'));
+      const payload =
+        method === 'POST'
+          ? {
+              githubRepo: 'owner/repo',
+              mode: 'code',
+              model: 'openai/gpt-4.1',
+              promptTemplate: 'Process {{body}}',
+            }
+          : { promptTemplate: 'Changed' };
+
+      const response = await requestTrigger(harness.env, method, payload);
+
+      expect(response.status).toBe(method === 'POST' ? 201 : 200);
+      const body = (await response.json()) as {
+        success: boolean;
+        data?: { config?: unknown };
+      };
+      expect(body.success).toBe(true);
+      expect(body.data?.config).toBeUndefined();
+      if (method === 'POST') expect(harness.configure).toHaveBeenCalledOnce();
+      else expect(harness.updateConfig).toHaveBeenCalledOnce();
+    }
+  );
+});
+
 describe('scheduled trigger invocation routes', () => {
   it('uses the decoded OAuth namespace and invokes without accepting configuration', async () => {
     const oauthUserId = 'oauth/google:100000000000000000003';
@@ -701,6 +1011,58 @@ describe('request routes for paused triggers', () => {
     });
   });
 
+  it('projects summary views while default and unknown views return full rows', async () => {
+    const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
+    const { env, listAdminRequestSummaries, listRequestSummaries, listRequests } =
+      createRouteHarness(pausedConfig);
+    const summary: CapturedRequestSummary = {
+      id: '00000000-0000-4000-8000-000000000007',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'POST',
+      path: '/webhook',
+      startedAt: null,
+      completedAt: null,
+      processStatus: 'success',
+      cloudAgentSessionId: null,
+      errorMessage: null,
+      triggerSource: 'webhook',
+    };
+    const adminSummary: CapturedRequestAdminSummary = {
+      ...summary,
+      headers: { authorization: 'secret' },
+      bodyByteLength: 12,
+    };
+    listRequestSummaries.mockResolvedValueOnce({ requests: [summary] });
+    listAdminRequestSummaries.mockResolvedValueOnce({ requests: [adminSummary] });
+
+    const summaryResponse = await apiRequest(`${requestsPath}?limit=10&view=summary`, {}, env);
+    expect(summaryResponse.status).toBe(200);
+    expect(listRequestSummaries).toHaveBeenCalledWith(10);
+    expect(listRequests).not.toHaveBeenCalled();
+    expect(listAdminRequestSummaries).not.toHaveBeenCalled();
+    expect(await summaryResponse.json()).toMatchObject({
+      success: true,
+      data: { requests: [summary] },
+    });
+
+    const adminResponse = await apiRequest(`${requestsPath}?limit=10&view=admin_summary`, {}, env);
+    expect(adminResponse.status).toBe(200);
+    expect(listAdminRequestSummaries).toHaveBeenCalledWith(10);
+    expect(listRequests).not.toHaveBeenCalled();
+    expect(await adminResponse.json()).toMatchObject({
+      success: true,
+      data: { requests: [adminSummary] },
+    });
+
+    const unknownResponse = await apiRequest(`${requestsPath}?limit=10&view=unknown`, {}, env);
+    expect(unknownResponse.status).toBe(200);
+    expect(listRequests).toHaveBeenCalledWith(10);
+    expect(await unknownResponse.json()).toMatchObject({
+      success: true,
+      data: { requests: [] },
+    });
+  });
+
   it('gets a captured request for a paused trigger', async () => {
     const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
     const { env, exists, getRequest, isActive } = createRouteHarness(pausedConfig);
@@ -727,12 +1089,26 @@ describe('request routes for paused triggers', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(exists).toHaveBeenCalledOnce();
+    expect(exists).not.toHaveBeenCalled();
     expect(isActive).not.toHaveBeenCalled();
     expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 
-  it('still returns 404 for missing triggers without reading requests', async () => {
+  it('fences trigger deletion on the registry row when requested', async () => {
+    const { env, deleteTrigger } = createRouteHarness(existingConfig('cloud_agent'));
+    const registryRowId = '00000000-0000-4000-8000-000000000099';
+
+    const response = await apiRequest(
+      `/triggers/user/user-1/${TRIGGER_ID}?registryRowId=${registryRowId}`,
+      { method: 'DELETE' },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleteTrigger).toHaveBeenCalledWith({ rowId: registryRowId });
+  });
+
+  it('always wipes Durable Object storage on delete even when the config is absent', async () => {
     const { deleteTrigger, env, getRequest, listRequests } = createRouteHarness(null);
 
     const listResponse = await apiRequest(requestsPath, {}, env);
@@ -747,10 +1123,10 @@ describe('request routes for paused triggers', () => {
 
     expect(listResponse.status).toBe(404);
     expect(getResponse.status).toBe(404);
-    expect(deleteResponse.status).toBe(404);
+    expect(deleteResponse.status).toBe(200);
     expect(listRequests).not.toHaveBeenCalled();
     expect(getRequest).not.toHaveBeenCalled();
-    expect(deleteTrigger).not.toHaveBeenCalled();
+    expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 });
 
@@ -832,5 +1208,86 @@ describe('standard pattern configuration', () => {
       ],
     ]);
     expect(TriggerConfigUpdateInput.safeParse({ bodySchema }).success).toBe(false);
+  });
+});
+
+describe('organization trigger execution identity batch route', () => {
+  const path = '/org/org-1/triggers/execution-identities';
+
+  function batchRequest(env: Env, triggerIds: unknown, authenticated = true) {
+    return apiRequest(
+      path,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ triggerIds }),
+      },
+      env,
+      authenticated
+    );
+  }
+
+  it('returns deduplicated execution identities for requested organization triggers', async () => {
+    const { env, getExecutionUserId, idFromName } = createRouteHarness(null);
+    getExecutionUserId.mockResolvedValueOnce('user-1');
+
+    const response = await batchRequest(env, ['trigger-a', 'trigger-a']);
+
+    expect(response.status).toBe(200);
+    expect(idFromName).toHaveBeenCalledTimes(1);
+    expect(idFromName).toHaveBeenCalledWith('org/org-1/trigger-a');
+    expect(getExecutionUserId).toHaveBeenCalledOnce();
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: { executionUserIds: { 'trigger-a': 'user-1' } },
+    });
+  });
+
+  it('isolates a failing trigger object and reports it so cleanup can retry', async () => {
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { env } = createRouteHarness(null, {
+      'trigger-a': 'user-1',
+      'trigger-b': 'error',
+      'trigger-c': null,
+    });
+
+    const response = await batchRequest(env, ['trigger-a', 'trigger-b', 'trigger-c']);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: {
+        executionUserIds: {
+          'trigger-a': 'user-1',
+          'trigger-c': null,
+        },
+        errors: {
+          'trigger-b': 'Durable Object unavailable',
+        },
+      },
+    });
+    logSpy.mockRestore();
+  });
+
+  it.each([
+    ['more than 100 IDs', Array.from({ length: 101 }, (_, index) => `trigger-${index}`)],
+    ['an ID containing a slash', ['org/other']],
+    ['an empty ID', ['']],
+  ])('rejects %s before touching a trigger object', async (_label, triggerIds) => {
+    const { env, idFromName } = createRouteHarness(null);
+
+    const response = await batchRequest(env, triggerIds);
+
+    expect(response.status).toBe(400);
+    expect(idFromName).not.toHaveBeenCalled();
+  });
+
+  it('requires internal authentication', async () => {
+    const { env, idFromName } = createRouteHarness(null);
+
+    const response = await batchRequest(env, ['trigger-a'], false);
+
+    expect(response.status).toBe(401);
+    expect(idFromName).not.toHaveBeenCalled();
   });
 });

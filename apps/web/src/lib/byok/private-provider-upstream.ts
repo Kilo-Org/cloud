@@ -1,5 +1,8 @@
-import { type ByokPrivateProviderCredentials } from '@kilocode/db/schema-types';
-import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import type {
+  ByokPrivateProviderConnection,
+  ByokPrivateProviderCredentials,
+} from '@kilocode/db/schema-types';
+import { getByokPrivateProviderModelsUrl } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import {
   ANTHROPIC_VERSION,
@@ -14,6 +17,7 @@ import {
   parseByokPrivateProviderModelsResponse,
 } from '@/lib/byok/private-provider-models';
 import { privateProviderOriginChanged } from '@/lib/byok/private-provider-origin';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { signBedrockRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/aws-bedrock-signing';
 import {
   findUpstreamUrlViolation,
@@ -74,11 +78,12 @@ async function authorizedHeaders({
 }): Promise<Headers> {
   const headers = new Headers({ accept: 'application/json' });
   if (body) headers.set('content-type', 'application/json');
+  // Checked first: `Headers` repeats an invalid value in its error, which callers log.
   if (auth.apiKeyHeader === 'x-api-key') {
-    headers.set('x-api-key', auth.apiKey);
+    headers.set('x-api-key', providerApiKeyHeaderValue(auth.apiKey, 'raw'));
     headers.set('anthropic-version', ANTHROPIC_VERSION);
   } else if (!auth.awsBedrock) {
-    headers.set('authorization', `Bearer ${auth.apiKey}`);
+    headers.set('authorization', providerApiKeyHeaderValue(auth.apiKey, 'bearer'));
   }
   for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
   if (!auth.awsBedrock) return headers;
@@ -121,6 +126,7 @@ export async function fetchByokPrivateProvider({
   auth,
   headers: extraHeaders = {},
   timeoutMs = REQUEST_TIMEOUT_MS,
+  signal,
 }: {
   url: string;
   method: 'GET' | 'POST';
@@ -128,20 +134,34 @@ export async function fetchByokPrivateProvider({
   auth: ByokPrivateProviderUpstreamAuth;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<ByokPrivateProviderResponse> {
   const headers = await authorizedHeaders({ url, method, body, auth, extraHeaders });
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
 
-  let response: Response;
   try {
-    response = await fetchWithUpstreamUrlPolicy(url, {
+    const response = await fetchWithUpstreamUrlPolicy(url, {
       method,
       headers,
       body: body || undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: requestSignal,
     });
+    return {
+      status: response.status,
+      ok: response.ok,
+      text: await readTextWithLimit(response),
+    };
   } catch (error) {
     if (error instanceof UpstreamUrlPolicyError) {
       throw new ByokPrivateProviderRequestError(URL_POLICY_MESSAGES[error.rejection]);
+    }
+    if (error instanceof ByokPrivateProviderRequestError) throw error;
+    if (signal?.aborted) throw error;
+    if (timeoutSignal.aborted) {
+      throw new ByokPrivateProviderRequestError(
+        `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`
+      );
     }
     if (error instanceof Error && error.name === 'TimeoutError') {
       throw new ByokPrivateProviderRequestError(
@@ -150,12 +170,6 @@ export async function fetchByokPrivateProvider({
     }
     throw new ByokPrivateProviderRequestError('The private provider could not be reached.');
   }
-
-  return {
-    status: response.status,
-    ok: response.ok,
-    text: await readTextWithLimit(response),
-  };
 }
 
 function parseJson(text: string): unknown {
@@ -174,17 +188,17 @@ function stringField(value: unknown, ...path: string[]): string | undefined {
 /**
  * Where the page after `page` is, if the response says there is one: Anthropic's `has_more` with
  * `last_id` (`?after_id=`), or a `next` link. `null` means this is the last page; `undefined`
- * means there is another page that cannot be followed. A link must stay on the private provider's
- * origin, because every request carries its credentials.
+ * means there is another page that cannot be followed. A link must stay on the origin of the
+ * model list, because every request carries the credentials.
  */
 function nextModelsPageUrl({
   page,
   currentUrl,
-  baseUrl,
+  modelsUrl,
 }: {
   page: unknown;
   currentUrl: string;
-  baseUrl: string;
+  modelsUrl: string;
 }): string | null | undefined {
   const link =
     stringField(page, 'next') ??
@@ -193,7 +207,7 @@ function nextModelsPageUrl({
   if (link) {
     try {
       const url = new URL(link, currentUrl);
-      return privateProviderOriginChanged(baseUrl, url.href) ? undefined : url.href;
+      return privateProviderOriginChanged(modelsUrl, url.href) ? undefined : url.href;
     } catch {
       return undefined;
     }
@@ -202,29 +216,33 @@ function nextModelsPageUrl({
   const lastId = stringField(page, 'last_id');
   if (!lastId) return undefined;
   // Appended as text, so the base URL's own query is sent as it was entered.
-  const url = appendByokPrivateProviderApiPath(baseUrl, '/models');
   const pageQuery = new URLSearchParams({ after_id: lastId, limit: String(MODEL_PAGE_SIZE) });
-  return `${url}${url.includes('?') ? '&' : '?'}${pageQuery}`;
+  return `${modelsUrl}${modelsUrl.includes('?') ? '&' : '?'}${pageQuery}`;
 }
 
 /**
- * The models the private provider lists at `GET <base_url>/models` (before any query of the base
- * URL), following pagination within a bounded number of pages, models and time. `truncated` is set when the list is known or likely
- * to hold more models than were read.
+ * The models the private provider lists at `getByokPrivateProviderModelsUrl`, following
+ * pagination within a bounded number of pages, models and time. `truncated` is set when the list
+ * is known or likely to hold more models than were read. Amazon Bedrock lists the models of its
+ * mantle Chat Completions endpoint, which they are imported on.
  */
 export async function fetchByokPrivateProviderModels({
-  baseUrl,
+  connection,
   credentials,
 }: {
-  baseUrl: string;
+  connection: ByokPrivateProviderConnection;
   credentials: ByokPrivateProviderCredentials;
 }): Promise<{ models: ImportedByokPrivateModel[]; truncated: boolean }> {
-  const auth = await resolveByokPrivateProviderUpstreamAuth(credentials);
+  const modelsUrl = getByokPrivateProviderModelsUrl(connection);
+  if (!modelsUrl) {
+    throw new ByokPrivateProviderRequestError('This private provider cannot list its models.');
+  }
+  const auth = await resolveByokPrivateProviderUpstreamAuth(credentials, connection);
   const deadline = Date.now() + MODEL_LIST_BUDGET_MS;
   const entries: unknown[] = [];
   const visited = new Set<string>();
   let truncated = false;
-  let url = appendByokPrivateProviderApiPath(baseUrl, '/models');
+  let url = modelsUrl;
 
   for (let pageNumber = 1; ; pageNumber++) {
     visited.add(url);
@@ -256,7 +274,7 @@ export async function fetchByokPrivateProviderModels({
     }
     entries.push(...modelEntries(page));
 
-    const next = nextModelsPageUrl({ page, currentUrl: url, baseUrl });
+    const next = nextModelsPageUrl({ page, currentUrl: url, modelsUrl });
     if (next === null) break;
     if (
       next === undefined ||
@@ -271,7 +289,11 @@ export async function fetchByokPrivateProviderModels({
     url = next;
   }
 
-  const models = parseByokPrivateProviderModelsResponse(entries);
+  const parsed = parseByokPrivateProviderModelsResponse(entries);
+  const models =
+    connection.type === 'bedrock'
+      ? parsed.map(model => ({ ...model, endpoint: 'mantle-chat' as const }))
+      : parsed;
   return { models, truncated: truncated || models.length >= MAX_LISTED_MODELS };
 }
 

@@ -16,7 +16,7 @@ export type CallScope = {
 };
 
 /** Cloudflare rejects `retry.timeoutMs` outside this range with a RangeError. */
-const MIN_STUB_RETRY_TIMEOUT_MS = 500;
+export const MIN_STUB_RETRY_TIMEOUT_MS = 500;
 const MAX_STUB_RETRY_TIMEOUT_MS = 60_000;
 
 /**

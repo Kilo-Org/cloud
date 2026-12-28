@@ -1,7 +1,10 @@
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
-import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  WORKSPACE_SESSION_ID_PREFIX,
+  containedKiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import jwt from 'jsonwebtoken';
 import {
@@ -10,10 +13,7 @@ import {
   type NetworkSecretGrant,
 } from '../network-secrets/grants.js';
 import { z } from 'zod';
-import type { VercelSandboxNetworkPolicy } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import { deriveKiloSandboxTargets, type KiloTargetEnv } from '../kilo/kilo-targets.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getSandboxProvider,
   requiresContainmentSandbox,
@@ -27,9 +27,12 @@ import {
   PROVIDER_DESCRIPTORS,
   providerUsesOutboundCredentialProxy,
 } from '../shared/sandbox-provider.js';
-import { addVercelScmForwarding } from '../scm-broker/vercel-policy.js';
 import { isValidSandboxId } from '../sandbox-id.js';
-import { buildSessionAttachPayload } from '../sandbox-session/attach-payload.js';
+import {
+  buildSessionAttachPayload,
+  openSessionMcpServers,
+} from '../sandbox-session/attach-payload.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import {
   issueCloudAgentBitbucketSessionCapability,
   issueCloudAgentGitHubSessionCapability,
@@ -37,19 +40,28 @@ import {
   authorizeCloudAgentGitHubRepo,
   installationBotIdentityFromEnv,
 } from '../services/git-token-service-client.js';
+import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import { readProfileBundle } from '../session-profile.js';
 import {
   isLocalFacadeUrl,
   runtimeCredentialProxyFacadeBaseUrl,
 } from '../runtime-credential-proxy.js';
 import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
-import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+} from '../shared/bitbucket-review-target.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../shared/credential-upgrade.js';
 import type { GitHubReviewTarget } from '../shared/github-review-target.js';
 import {
   hostedGitHubRepositoryIdentitySchema,
   type ControlPlaneCredentialRepository,
   type ControlPlaneCredentialSource,
+  type ControlPlaneGitSigning,
   type ControlPlaneReviewPublicationTarget,
 } from '../shared/control-plane-protocol.js';
 import type { SessionAttachPayload } from '../shared/sandbox-control-protocol.js';
@@ -60,6 +72,7 @@ import {
   sessionIdSchema,
   type AgentSandboxProvider,
   type Env,
+  type GitHubCommitSigningGrant,
 } from '../types.js';
 import {
   brokerGrantFailure,
@@ -77,12 +90,8 @@ import {
   selectScmEntry,
   withEntryScm,
   type CredentialEnvironment,
+  type GrantRepositories,
 } from './session-credential-members.js';
-import {
-  buildVercelCredentialNetworkPolicy,
-  buildVercelTransformNetworkPolicy,
-  openVercelEgress,
-} from './vercel-network-policy.js';
 import {
   CAPABILITY_FAMILY_PATTERN_SOURCE,
   CURRENT_CAPABILITY_PREFIX,
@@ -113,7 +122,7 @@ const scopeIdSchema = z
 const organizationIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const memberSchema = z
   .object({
-    sessionId: sessionIdSchema.refine(id => id.startsWith('workspace_')),
+    sessionId: sessionIdSchema.refine(id => id.startsWith(WORKSPACE_SESSION_ID_PREFIX)),
     kiloSessionId: containedKiloSessionIdSchema,
   })
   .strict();
@@ -148,10 +157,27 @@ function cachedCapabilitySchema(hasExpectedPrefix: (credential: string) => boole
     .refine(value => value.expiresAt > value.issuedAt)
     .refine(value => value.expiresAt - value.issuedAt <= CAPABILITY_CACHE_MS);
 }
-const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix);
+const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix).safeExtend({
+  readOnly: z.literal(true).optional(),
+});
 const legacyKiloCapabilitySchema = cachedCapabilitySchema(credential =>
   credential.startsWith(LEGACY_CAPABILITY_PREFIX.kilo)
 );
+
+/**
+ * The personal signing identity sealed into one SCM grant. It is not a secret:
+ * the public key is registered on GitHub as a signing key.
+ */
+export const gitSigningGrantSchema = z
+  .object({
+    authorizationId: z.string().uuid(),
+    connectionGeneration: z.string().uuid(),
+    signingKeyVersion: z.number().int().positive(),
+    publicKey: z.string().min(1).max(1024),
+    email: z.string().min(1).max(320),
+  })
+  .strict();
+export type GitSigningGrant = z.infer<typeof gitSigningGrantSchema>;
 export const repositorySchema = z.discriminatedUnion('type', [
   z
     .object({
@@ -164,6 +190,7 @@ export const repositorySchema = z.discriminatedUnion('type', [
       githubRepositoryId: z.number().int().positive().safe().optional(),
       accessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean(),
+      readOnly: z.literal(true).optional(),
     })
     .strict(),
   z
@@ -200,6 +227,16 @@ export const scmSchema = z
     hostedRepositoryVerifiedAt: timestampSchema.optional(),
     capability: capabilitySchema.optional(),
     nativeToken: realTokenSchema.optional(),
+    reviewScope: z
+      .object({ pullRequestId: z.number().int().positive().safe().optional() })
+      .strict()
+      .optional(),
+    /**
+     * The personal commit-signing identity this repository was authorized with.
+     * Present only for a personal GitHub grant on a provider that proves the
+     * runtime proxy origin, and only when every root of the workspace agrees.
+     */
+    signing: gitSigningGrantSchema.optional(),
     gitlab: z
       .object({
         instanceOrigin: z.string().url(),
@@ -265,7 +302,7 @@ const sessionCredentialGrantShape = z
       .object({
         alias: tokenSchema.optional(),
         token: realTokenSchema.optional(),
-        runtimeCredentialKind: z.literal('uts-inference').optional(),
+        runtimeCredentialKind: z.enum(['uts-inference', 'bot-runtime']).optional(),
         tokenSelectedAt: timestampSchema.optional(),
         targets: targetsSchema,
         runtimeProxy: runtimeProxySchema.optional(),
@@ -287,7 +324,7 @@ function refinePersistedSessionCredentialGrant(
   const reject = () => context.addIssue({ code: 'custom', message: 'Invalid credential grant' });
   if (
     (grant.kilo.token === undefined) !== (grant.kilo.runtimeCredentialKind === 'uts-inference') ||
-    (grant.kilo.runtimeCredentialKind === 'uts-inference' &&
+    (grant.kilo.runtimeCredentialKind !== undefined &&
       (grant.members.length !== 1 || Object.keys(grant.kilo.capabilities).length !== 0)) ||
     grant.expiresAt <= grant.preparedAt ||
     grant.expiresAt - grant.preparedAt > WORKTREE_LEASE_MS ||
@@ -446,6 +483,9 @@ function assertScmGrantValid(
   options?: { allowStaleCapabilityBinding?: boolean }
 ): void {
   if ((scm.author || scm.githubAppType) && scm.purpose !== 'github') reject();
+  // Personal signing is a personal, standard-app, GitHub-only grant.
+  if (scm.signing !== undefined && (scm.purpose !== 'github' || scm.githubAppType !== 'standard'))
+    reject();
   if (
     scm.hostedRepositoryVerifiedAt !== undefined &&
     (repository.type !== 'github' || repository.hostedRepositoryId === undefined)
@@ -466,6 +506,7 @@ function assertScmGrantValid(
     if (
       scm.alias !== undefined ||
       scm.capability !== undefined ||
+      scm.signing !== undefined ||
       !scm.nativeToken ||
       (scm.purpose === 'gitlab') !== (scm.gitlab !== undefined)
     ) {
@@ -548,7 +589,7 @@ export function hasRuntimeCredentialProxy(grant: SessionCredentialGrant): boolea
   return (
     grant.containmentEnabled !== false &&
     grant.kilo.runtimeProxy !== undefined &&
-    (grant.kilo.runtimeCredentialKind === 'uts-inference' ||
+    (grant.kilo.runtimeCredentialKind !== undefined ||
       kiloTokenHasRuntimeAuthorization(grant.kilo.token))
   );
 }
@@ -558,6 +599,9 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
     Pick<
       Env,
       | 'GIT_TOKEN_SERVICE'
+      | 'STS'
+      | 'STS_BROKER_CALLER_HMAC_KEY'
+      | 'STS_ENVIRONMENT'
       | 'NEXTAUTH_SECRET'
       | 'WORKER_URL'
       | 'GITHUB_APP_SLUG'
@@ -565,6 +609,7 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
       | 'GITHUB_APP_BOT_USER_ID'
       | 'GITHUB_LITE_APP_BOT_USER_ID'
       | 'AGENT_ENV_VARS_PRIVATE_KEY'
+      | 'KMS_GCP'
     >
   > &
   KiloTargetEnv;
@@ -680,7 +725,8 @@ function runtimeProxyTargets(env: CredentialEnv): z.infer<typeof targetsSchema> 
   return deriveRuntimeProxyTargets(targets) ? targets : null;
 }
 
-function canonicalRepositoryUrl(
+/** The canonical https form of a repository URL; a managed one ends in `.git`. */
+export function canonicalRepositoryUrl(
   value: string,
   managed = false,
   diagnostic?: GrantDiagnostic
@@ -858,15 +904,20 @@ async function assertHostedGitHubRepositoryAccess(input: {
     diagnostic?.record(brokerGrantFailure('broker_authorization', reason));
     throw new EnvironmentMemberCredentialError(fullName, { cause: new Error(reason) });
   };
+  const params = {
+    userId,
+    organizationId,
+    integrationId,
+    primaryRepo: primary.fullName,
+    additionalRepositoryIds: additional.map(repository => repository.id),
+  };
   const resolve = async () => {
     try {
-      const request = binding?.resolveHostedWorkspaceGitHubRepositories?.({
-        userId,
-        organizationId,
-        integrationId,
-        primaryRepo: primary.fullName,
-        additionalRepositoryIds: additional.map(repository => repository.id),
-      });
+      const rpcAuth = await gitTokenRpcAuth(env, 'resolveHostedWorkspaceGitHubRepositories');
+      const request =
+        rpcAuth === undefined
+          ? binding?.resolveHostedWorkspaceGitHubRepositories?.(params)
+          : binding?.resolveHostedWorkspaceGitHubRepositories?.(params, rpcAuth);
       if (request === undefined) return undefined;
       return await withTimeout(request, timeoutMs, 'Hosted repository authorization timed out');
     } catch {
@@ -904,6 +955,67 @@ function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undef
 }
 
 /**
+ * The personal signing grant a capability issuance proved, or undefined. The
+ * runtime keeps it only for a personal GitHub authorization on a provider that
+ * can prove the caller's egress: the runtime proxy origin header, or the AWS
+ * stack proxy's grant row for an EC2 sandbox.
+ */
+function personalSigningGrant(
+  issued: { source: 'user' | 'installation'; gitSigning?: GitHubCommitSigningGrant },
+  provider: AgentSandboxProvider | undefined
+): GitSigningGrant | undefined {
+  if (issued.source !== 'user' || issued.gitSigning === undefined) return undefined;
+  if (provider === undefined || PROVIDER_DESCRIPTORS[provider].commitSigningProof === null)
+    return undefined;
+  return issued.gitSigning;
+}
+
+function sameGitSigning(left: GitSigningGrant, right: GitSigningGrant): boolean {
+  return (
+    left.authorizationId === right.authorizationId &&
+    left.connectionGeneration === right.connectionGeneration &&
+    left.signingKeyVersion === right.signingKeyVersion &&
+    left.publicKey === right.publicKey &&
+    left.email === right.email
+  );
+}
+
+/**
+ * The signing identity one grant's managed repository roots agree on, or null.
+ * Every root must carry the same identity; a mixed or unsigned root disables
+ * signing for the whole grant, so a sibling authorization is never borrowed.
+ */
+export function grantGitSigning(grant: SessionCredentialGrant): GitSigningGrant | null {
+  if (grant.containmentEnabled === false) return null;
+  if (PROVIDER_DESCRIPTORS[grant.provider].commitSigningProof === null) return null;
+  const signing = grant.scm?.signing;
+  if (signing === undefined || grant.scm?.purpose !== 'github') return null;
+  for (const entry of grant.additionalRepositories ?? []) {
+    const other = entry.scm.signing;
+    if (other === undefined || !sameGitSigning(signing, other)) return null;
+  }
+  return signing;
+}
+
+/**
+ * The one signing identity every live route of the sandbox agrees on, or null.
+ * A workspace mixes chats that share one runtime and one HOME, so one unsigned
+ * or differently authorized route disables signing for all of them.
+ */
+export function unanimousWorkspaceGitSigning(
+  grants: readonly SessionCredentialGrant[]
+): GitSigningGrant | null {
+  if (grants.length === 0) return null;
+  const first = grantGitSigning(grants[0]);
+  if (first === null) return null;
+  for (const grant of grants) {
+    const signing = grantGitSigning(grant);
+    if (signing === null || !sameGitSigning(first, signing)) return null;
+  }
+  return first;
+}
+
+/**
  * Returns `existingScm` unchanged while its cached capability is current for this container
  * (a GitHub grant must also record its app type).
  * Otherwise issues a new capability and keeps the existing alias and pinned SCM identity.
@@ -911,16 +1023,36 @@ function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undef
  */
 export async function refreshScmCapability(
   env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>,
-  grant: { userId: string; orgId?: string; sandboxId: string },
+  grant: {
+    userId: string;
+    orgId?: string;
+    sandboxId: string;
+    /** The sandbox provider decides whether a personal signing grant may be kept. */
+    provider?: AgentSandboxProvider;
+  },
   repository: CredentialRepository,
   outboundContainerId: string,
   now: number,
   existingScm: ScmGrant | undefined = undefined,
-  diagnostic?: GrantDiagnostic
+  diagnostic?: GrantDiagnostic,
+  reviewScope?: { pullRequestId?: number }
 ): Promise<ScmGrant> {
   if (repository.type === 'git') {
     throw new Error('A git repository carries no contained capability');
   }
+  const readOnly = repository.type === 'github' ? repository.readOnly : undefined;
+  if (
+    repository.type === 'github' &&
+    readOnly === true &&
+    (!grant.orgId ||
+      grant.provider !== 'cloudflare-containers' ||
+      repository.authentication !== 'managed' ||
+      repository.accessPurpose !== 'workflow' ||
+      repository.allowUserAuthorization ||
+      !repository.expectedIntegrationId ||
+      repository.githubRepositoryId === undefined)
+  )
+    invalidCredentials();
   // Hosted credentials are checked by stable ID before grant preparation or redemption.
   if (
     repository.type === 'github' &&
@@ -942,8 +1074,15 @@ export async function refreshScmCapability(
       throw new ScmCapabilityIssueError('github', authorized.error.reason);
     }
   }
+  const reviewScopeMatches =
+    repository.type !== 'bitbucket' ||
+    reviewScope === undefined ||
+    (existingScm?.reviewScope !== undefined &&
+      existingScm.reviewScope.pullRequestId === reviewScope.pullRequestId);
   if (
+    reviewScopeMatches &&
     isCapabilityCurrent(existingScm?.capability, outboundContainerId, now) &&
+    existingScm.capability.readOnly === readOnly &&
     (repository.type !== 'github' || existingScm?.githubAppType !== undefined)
   )
     return existingScm;
@@ -961,6 +1100,7 @@ export async function refreshScmCapability(
       githubRepo: repository.repo,
       accessPurpose: repository.accessPurpose ?? 'workflow',
       allowUserAuthorization: repository.allowUserAuthorization,
+      ...(readOnly === true ? { readOnly } : {}),
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
         : {}),
@@ -973,6 +1113,7 @@ export async function refreshScmCapability(
     if (
       !issued.success ||
       !('capability' in issued.value) ||
+      issued.value.readOnly !== readOnly ||
       (repository.hostedRepositoryId !== undefined && issued.value.source !== 'installation')
     ) {
       const rejectionProvenance =
@@ -986,21 +1127,41 @@ export async function refreshScmCapability(
           rejectionProvenance
         )
       );
-      throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
+      throw new ScmCapabilityIssueError(
+        'github',
+        issued.success ? 'unknown' : issued.error.reason,
+        rejectionProvenance
+      );
     }
+    const issuedSigning = personalSigningGrant(issued.value, grant.provider);
+    // A renewal must not replace or add signing authority. The refreshed grant
+    // keeps its identity only when the issued capability seals that same
+    // identity, so a rotated key cannot sign under an existing runtime grant.
+    const signing =
+      existingScm === undefined
+        ? issuedSigning
+        : existingScm.signing !== undefined &&
+            issuedSigning !== undefined &&
+            sameGitSigning(existingScm.signing, issuedSigning)
+          ? issuedSigning
+          : undefined;
     scm = {
       purpose: 'github',
       alias,
       gitUrl: `https://github.com/${repository.repo}.git`,
       author: issued.value.gitAuthor,
       githubAppType: issued.value.appType,
-      capability: cachedCapability(
-        issued.value.capability,
-        CURRENT_CAPABILITY_PREFIX.github,
-        outboundContainerId,
-        now,
-        diagnostic
-      ),
+      capability: {
+        ...cachedCapability(
+          issued.value.capability,
+          CURRENT_CAPABILITY_PREFIX.github,
+          outboundContainerId,
+          now,
+          diagnostic
+        ),
+        ...(readOnly === true ? { readOnly } : {}),
+      },
+      ...(signing === undefined ? {} : { signing }),
     };
   } else if (repository.type === 'gitlab') {
     const issued = await issueCloudAgentGitLabSessionCapability(env, {
@@ -1041,6 +1202,7 @@ export async function refreshScmCapability(
       diagnostic?.record({ grantPhase: 'validation', grantFailureReason: 'bitbucket_repository' });
       invalidCredentials();
     }
+    const bitbucketReviewScope = reviewScope ?? existingScm?.reviewScope;
     const issued = await issueCloudAgentBitbucketSessionCapability(env, {
       ...common,
       orgId: grant.orgId,
@@ -1050,6 +1212,7 @@ export async function refreshScmCapability(
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
         : {}),
+      ...(bitbucketReviewScope === undefined ? {} : { reviewScope: bitbucketReviewScope }),
     });
     if (!issued.success) {
       diagnostic?.record(brokerGrantFailure('broker_issuance', issued.reason));
@@ -1064,6 +1227,7 @@ export async function refreshScmCapability(
       purpose: 'bitbucket',
       alias,
       gitUrl,
+      ...(bitbucketReviewScope === undefined ? {} : { reviewScope: bitbucketReviewScope }),
       capability: cachedCapability(
         issued.value.capability,
         CURRENT_CAPABILITY_PREFIX.bitbucket,
@@ -1091,11 +1255,12 @@ export const ISSUED_CREDENTIAL_ENV_KEYS = [
   'GLAB_IS_OAUTH2',
   'GITLAB_HOST',
   'GITLAB_SUBFOLDER',
-  'BITBUCKET_TOKEN',
-  'KILO_BITBUCKET_WORKSPACE_SLUG',
-  'KILO_BITBUCKET_REPOSITORY_SLUG',
-  'KILO_BITBUCKET_WORKSPACE_UUID',
-  'KILO_BITBUCKET_REPOSITORY_UUID',
+  'GLAB_SEND_TELEMETRY',
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
   BITBUCKET_REVIEW_TARGET_ENV,
   ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
 ] as const;
@@ -1214,11 +1379,11 @@ function preparedPayload(input: {
     const repository = grant.repository;
     const canonical = parseCanonicalBitbucketCloneUrl(grant.scm.gitUrl);
     if (repository?.type !== 'bitbucket' || !canonical) invalidCredentials();
-    env.BITBUCKET_TOKEN = scmToken;
-    env.KILO_BITBUCKET_WORKSPACE_SLUG = canonical.workspaceSlug;
-    env.KILO_BITBUCKET_REPOSITORY_SLUG = canonical.repositorySlug;
-    env.KILO_BITBUCKET_WORKSPACE_UUID = `{${repository.workspaceUuid}}`;
-    env.KILO_BITBUCKET_REPOSITORY_UUID = `{${repository.repositoryUuid}}`;
+    env[BITBUCKET_TOKEN_ENV] = scmToken;
+    env[KILO_BITBUCKET_WORKSPACE_SLUG_ENV] = canonical.workspaceSlug;
+    env[KILO_BITBUCKET_REPOSITORY_SLUG_ENV] = canonical.repositorySlug;
+    env[KILO_BITBUCKET_WORKSPACE_UUID_ENV] = `{${repository.workspaceUuid}}`;
+    env[KILO_BITBUCKET_REPOSITORY_UUID_ENV] = `{${repository.repositoryUuid}}`;
     if (
       input.source.createdOnPlatform === 'code-review' &&
       reviewRepository?.type === 'bitbucket' &&
@@ -1271,9 +1436,9 @@ function repositoryTokenOf(
 }
 
 /**
- * B3 credentials: `hasModernRuntimeAuthorization` reads only the native Kilo
- * token, so the V2 Sandbox DO derives the same flag from the credential source
- * without needing session metadata.
+ * Checks whether a native Kilo token carries a legacy `runtimeAuthorization`
+ * claim. UTS inference delegations and bot runtime leases carry no such claim
+ * and instead identify themselves via `runtimeCredentialKind`.
  */
 export function kiloTokenHasRuntimeAuthorization(token: string | undefined): boolean {
   if (token === undefined) return false;
@@ -1356,6 +1521,11 @@ export type CredentialGrantPreparation = {
   refreshBacking?: boolean;
   existing?: SessionCredentialGrant;
   now?: number;
+  /**
+   * Repositories another grant holds, as a chat on a sandbox v1 workspace uses them. The issued
+   * grant does not store them; only the wrapper payload carries their aliases.
+   */
+  repositoryAuthority?: GrantRepositories;
 };
 
 export async function prepareCredentialGrant(
@@ -1377,6 +1547,7 @@ export async function prepareCredentialGrant(
     kiloSessionId: source.kiloSessionId,
   });
   const utsInference = source.runtimeCredentialKind === 'uts-inference';
+  const singleMemberRuntimeCredential = source.runtimeCredentialKind !== undefined;
   const token = realTokenSchema.optional().safeParse(source.kiloToken);
   if (!member.success || !token.success || (token.data === undefined) !== utsInference) {
     diagnostic?.record({
@@ -1385,7 +1556,8 @@ export async function prepareCredentialGrant(
     });
     invalidCredentials();
   }
-  const modernRuntimeAuthorization = utsInference || kiloTokenHasRuntimeAuthorization(token.data);
+  const modernRuntimeAuthorization =
+    singleMemberRuntimeCredential || kiloTokenHasRuntimeAuthorization(token.data);
   diagnostic?.fact({
     tokenClass: modernRuntimeAuthorization ? 'runtime_authorized' : 'legacy',
   });
@@ -1397,7 +1569,7 @@ export async function prepareCredentialGrant(
   if (secretError) throw new Error(secretError);
   if (!input.containmentEnabled) throw new SessionCredentialUpgradeRequiredError();
   // Upstream requests run in the control plane. The runtime uses the separately
-  // validated runtime-proxy facade, including for Vercel.
+  // validated runtime-proxy facade.
   const targets = deriveKiloSandboxTargets(env, token.data ?? '');
   if (!targets.success) {
     diagnostic?.record({ grantPhase: 'configuration', grantFailureReason: 'invalid_target' });
@@ -1480,7 +1652,7 @@ export async function prepareCredentialGrant(
       existing.outboundContainerId !== input.outboundContainerId ||
       existing.preparedAt > now ||
       existing.kilo.runtimeCredentialKind !== source.runtimeCredentialKind ||
-      (utsInference && existing.members[0]?.sessionId !== input.sessionId) ||
+      (singleMemberRuntimeCredential && existing.members[0]?.sessionId !== input.sessionId) ||
       JSON.stringify(existing.kilo.targets) !== JSON.stringify(targets.targets) ||
       JSON.stringify(existing.repository) !== JSON.stringify(repository) ||
       JSON.stringify((existing.additionalRepositories ?? []).map(entry => entry.repository)) !==
@@ -1534,7 +1706,12 @@ export async function prepareCredentialGrant(
       alias: existing?.kilo.alias ?? createControlPlaneCredential(sandboxId, 'kilo'),
       ...(utsInference
         ? { runtimeCredentialKind: 'uts-inference' as const }
-        : { token: kiloToken }),
+        : {
+            token: kiloToken,
+            ...(source.runtimeCredentialKind === 'bot-runtime'
+              ? { runtimeCredentialKind: 'bot-runtime' as const }
+              : {}),
+          }),
       targets: targets.targets,
       runtimeProxy: {
         targets: modernRuntimeProxy,
@@ -1569,10 +1746,19 @@ export async function prepareCredentialGrant(
       });
     }
     if (repository !== undefined && repository.type !== 'git') {
+      const launchReviewScope =
+        repository.type === 'bitbucket' && source.createdOnPlatform === 'code-review'
+          ? {
+              ...(source.repository?.type === 'bitbucket' && source.repository.reviewTarget
+                ? { pullRequestId: source.repository.reviewTarget.pullRequestId }
+                : {}),
+            }
+          : undefined;
       const prepareScm = async (
         member: CredentialRepository,
         existingScm: ScmGrant | undefined,
-        memberDiagnostic: GrantDiagnostic | undefined
+        memberDiagnostic: GrantDiagnostic | undefined,
+        reviewScope?: { pullRequestId?: number }
       ) => {
         const scm = await refreshScmCapability(
           env,
@@ -1581,11 +1767,12 @@ export async function prepareCredentialGrant(
           outboundContainerId,
           now,
           input.refreshBacking ? withoutCachedScmCapability(existingScm) : existingScm,
-          memberDiagnostic
+          memberDiagnostic,
+          reviewScope
         );
         return hosted === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt: now };
       };
-      const launchScm = await prepareScm(repository, existing?.scm, diagnostic);
+      const launchScm = await prepareScm(repository, existing?.scm, diagnostic, launchReviewScope);
       grant = { ...grant, scm: launchScm };
       if (additionalRepositories.length > 0) {
         // Each member records into its own diagnostic. The attempt keeps only the
@@ -1621,13 +1808,11 @@ export async function prepareCredentialGrant(
     }
   }
   grant = validateGrant(grant, diagnostic);
-  if (PROVIDER_DESCRIPTORS[provider].credentialTransport === 'network-policy')
-    buildControlNetworkPolicy([grant], undefined, env);
   return {
     grant,
     payload: preparedPayload({
       payload: input.payload,
-      grant,
+      grant: input.repositoryAuthority ? { ...grant, ...input.repositoryAuthority } : grant,
       existing,
       nativeKiloToken: source.kiloToken,
       nativeRepositoryToken: repositoryToken,
@@ -1711,10 +1896,11 @@ function credentialRepositoryFromMetadata(
 export function credentialSourceFromMetadata(
   metadata: SessionMetadata
 ): ControlPlaneCredentialSource {
-  const { kilocodeToken: kiloToken, runtimeCredentialKind } = metadata.auth;
+  const { kilocodeToken: kiloToken, runtimeCredentialKind, botRuntime } = metadata.auth;
   const kiloSessionId = metadata.auth.kiloSessionId;
   const userId = metadata.identity.userId;
   if (
+    (runtimeCredentialKind === 'uts-inference' && botRuntime === true) ||
     (kiloToken === undefined) !== (runtimeCredentialKind === 'uts-inference') ||
     typeof kiloSessionId !== 'string' ||
     typeof userId !== 'string'
@@ -1732,7 +1918,12 @@ export function credentialSourceFromMetadata(
       ? {}
       : { workspaceId: metadata.workspace.worktreeId }),
     kiloSessionId,
-    ...(runtimeCredentialKind === 'uts-inference' ? { runtimeCredentialKind } : { kiloToken }),
+    ...(runtimeCredentialKind === 'uts-inference'
+      ? { runtimeCredentialKind }
+      : {
+          kiloToken,
+          ...(botRuntime === true ? { runtimeCredentialKind: 'bot-runtime' as const } : {}),
+        }),
     ...(metadata.identity.orgId === undefined ? {} : { orgId: metadata.identity.orgId }),
     ...(metadata.identity.createdOnPlatform === undefined
       ? {}
@@ -1747,8 +1938,6 @@ export function credentialSourceFromMetadata(
 
 export async function prepareSessionCredentials(input: {
   env: CredentialEnv;
-  /** The invocation's context, for a secret read's bundle revalidation. */
-  ctx?: SecretsExecutionContext;
   metadata: SessionMetadata;
   sandboxId: string;
   outboundContainerId?: string;
@@ -1766,13 +1955,12 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  // A missing key stays optional, as before; the attach payload then carries no decrypted values.
-  const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
-    env,
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    input.ctx
-  ).catch(() => undefined);
-  const payload = buildSessionAttachPayload(metadata, undefined, agentEnvVarsPrivateKey);
+  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+  const payload = buildSessionAttachPayload(
+    metadata,
+    undefined,
+    await openSessionMcpServers(metadata, keys)
+  );
   return prepareCredentialGrant({
     env,
     source: credentialSourceFromMetadata(metadata),
@@ -1798,10 +1986,15 @@ export async function prepareSessionCredentials(input: {
  */
 export function sessionCredentialsPayloadFromGrant(
   grant: SessionCredentialGrant,
-  sessionId: string
+  sessionId: string,
+  signing?: ControlPlaneGitSigning
 ): {
   sessionId: string;
-  git?: { token: string; platform?: 'github' | 'gitlab' | 'bitbucket' };
+  git?: {
+    token: string;
+    platform?: 'github' | 'gitlab' | 'bitbucket';
+    signing?: ControlPlaneGitSigning;
+  };
   kilo: { token: string };
   gitCredentials?: ReturnType<typeof additionalGitCredentials>;
   proxy?: {
@@ -1827,6 +2020,7 @@ export function sessionCredentialsPayloadFromGrant(
           git: {
             token: scmToken,
             ...(grant.scm.purpose ? { platform: grant.scm.purpose } : {}),
+            ...(signing === undefined ? {} : { signing }),
           },
         }
       : {}),
@@ -1869,56 +2063,6 @@ export function removeSessionCredentialMembership(
       },
     ];
   });
-}
-
-export function buildControlNetworkPolicy(
-  grants: readonly SessionCredentialGrant[],
-  acceptedHandlesByScopeId?: ReadonlyMap<string, readonly string[]>,
-  env: { WORKER_URL?: string } = {},
-  originProof?: string
-): VercelSandboxNetworkPolicy {
-  return addVercelScmForwarding(
-    openVercelEgress(buildControlCredentialPolicy(grants, acceptedHandlesByScopeId, originProof)),
-    grants,
-    env
-  );
-}
-
-/** The credential rules of the contained grants, with no egress default and no forwarding. */
-export function buildControlCredentialPolicy(
-  grants: readonly SessionCredentialGrant[],
-  acceptedHandlesByScopeId?: ReadonlyMap<string, readonly string[]>,
-  originProof?: string
-): VercelSandboxNetworkPolicy {
-  const policies = grants.map(value => {
-    const grant = validateGrant(value);
-    if (
-      !isContainedSessionCredentialGrant(grant) ||
-      grant.provider !== 'vercel' ||
-      grant.sandboxId !== grants[0]?.sandboxId
-    ) {
-      invalidCredentials();
-    }
-    if (!grant.kilo.runtimeProxy) invalidCredentials();
-    return buildVercelCredentialNetworkPolicy({
-      rootSessionIds: grant.members.map(member => member.kiloSessionId),
-      organizationId: grant.orgId,
-      originProof,
-      runtimeProxy: {
-        ...grant.kilo.runtimeProxy,
-        handles: acceptedHandlesByScopeId?.get(grant.scopeId) ?? [],
-      },
-    });
-  });
-  const aliases = grants.flatMap(grant => [
-    grant.kilo.alias,
-    ...(grant.scm ? [grant.scm.alias] : []),
-  ]);
-  if (new Set(aliases).size !== aliases.length) invalidCredentials();
-  return buildVercelTransformNetworkPolicy(
-    [...new Set(policies.flatMap(policy => policy.allowedDomains))],
-    policies.flatMap(policy => policy.injectionRules)
-  );
 }
 
 export async function resolveSessionCredential(input: {

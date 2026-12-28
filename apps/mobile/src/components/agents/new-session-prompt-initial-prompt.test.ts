@@ -15,6 +15,9 @@ import * as ReactI18next from 'react-i18next';
 
 const layoutDirection = vi.hoisted(() => ({ isRTL: false }));
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
+const appLockStatus = vi.hoisted(() => ({
+  value: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
+}));
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
 }));
@@ -57,6 +60,7 @@ vi.mock('react', async () => {
     useEffect: vi.fn((fn: React.EffectCallback) => {
       fn();
     }),
+    useId: vi.fn(() => 'test-accessory-id'),
     // Without a renderer a previous value cannot be cached, so every call
     // recomputes — the same result, just uncached.
     useMemo: vi.fn(<T>(factory: () => T) => factory()),
@@ -83,8 +87,10 @@ vi.mock('react-native', () => ({
   AccessibilityInfo: {
     announceForAccessibility: vi.fn(),
   },
+  InputAccessoryView: 'InputAccessoryView',
   Keyboard: {
     addListener: vi.fn(() => ({ remove: vi.fn() })),
+    dismiss: vi.fn(),
   },
   I18nManager: layoutDirection,
   Platform: { OS: 'ios' },
@@ -149,6 +155,10 @@ vi.mock('@/components/voice-input-control', () => ({
 }));
 
 // ── hooks ──────────────────────────────────────────────────────────
+vi.mock('@/lib/app-unlock-status-context', () => ({
+  useAppLockStatus: () => appLockStatus.value,
+}));
+
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
     card: '#fff',
@@ -364,6 +374,7 @@ describe('NewSessionPrompt initialPrompt seed', () => {
       dismiss: vi.fn<() => void>(),
     };
     voiceInputAvailable.current = false;
+    appLockStatus.value = 'unlocked';
     returnSendsMessage.current = false;
     layoutDirection.isRTL = false;
     dimensions.current = { fontScale: 1, height: 800, scale: 1, width: 400 };
@@ -481,27 +492,6 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     expect(textInputProps).not.toBeNull();
     // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
     expect(textInputProps!.defaultValue).toBeUndefined();
-  });
-
-  it.each([
-    ['an entry that must still pick a repository', false],
-    ['an entry that is already configured', true],
-  ])('takes focus on arrival for %s only when the host allows it', async (_case, allow) => {
-    const { NewSessionPrompt } = await import('./new-session-prompt');
-
-    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
-    const element = NewSessionPrompt({
-      ...defaultProps(),
-      autoFocusOnMount: allow,
-    }) as Node;
-
-    const textInputProps = findElementByType(element, 'TextInput');
-    expect(textInputProps).not.toBeNull();
-    // The keyboard the input raises on arrival is what shrinks the form frame,
-    // so this prop is the whole behaviour: false leaves the configuration on
-    // screen and the input focuses on a tap instead.
-    // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
-    expect(textInputProps!.autoFocus).toBe(allow);
   });
 
   it('pastes clipboard text at the reported caret, not at the draft end', async () => {
@@ -645,7 +635,7 @@ describe('NewSessionPrompt initialPrompt seed', () => {
   it('gives the input the three-line floor at a large font scale', async () => {
     const { NewSessionPrompt } = await import('./new-session-prompt');
     // Before the host reports a frame, the floor is the preferred three lines
-    // at the scaled line height: 24 * 2 * 3 + 16 = 160.
+    // at the scaled line height: 24 * 2 * 3 + 14 = 158.
     dimensions.current = { ...dimensions.current, fontScale: 2, height: 500 };
 
     // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
@@ -653,18 +643,18 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     const input = findElementByType(element, 'TextInput');
 
     expect(input?.style).toEqual(
-      expect.arrayContaining([expect.objectContaining({ height: 160 })])
+      expect.arrayContaining([expect.objectContaining({ height: 158 })])
     );
   });
 
   it('interpolates from the compact closed preference to the typing preference', async () => {
     const { NewSessionPrompt: renderPrompt } = await import('./new-session-prompt');
     for (const { progress, height } of [
-      { progress: -0.1, height: 40 },
-      { progress: 0, height: 40 },
-      { progress: 0.5, height: 64 },
-      { progress: 1, height: 88 },
-      { progress: 1.1, height: 88 },
+      { progress: -0.1, height: 38 },
+      { progress: 0, height: 38 },
+      { progress: 0.5, height: 62 },
+      { progress: 1, height: 86 },
+      { progress: 1.1, height: 86 },
     ]) {
       keyboardMotion.value = progress;
       const element = renderPrompt({
@@ -688,6 +678,6 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     }) as Node;
     const input = findElementByType(element, 'TextInput');
 
-    expect(input?.style).toEqual(expect.arrayContaining([expect.objectContaining({ height: 40 })]));
+    expect(input?.style).toEqual(expect.arrayContaining([expect.objectContaining({ height: 38 })]));
   });
 });

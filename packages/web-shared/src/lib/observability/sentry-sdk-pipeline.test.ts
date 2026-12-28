@@ -18,7 +18,14 @@ import type * as TRPCServer from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { z } from 'zod';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
-import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+  cloudAgentSelfTargetMiddleware,
+} from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import type * as ServiceFetchTimeout from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
@@ -372,6 +379,62 @@ describe('initServerSentry through the real SDK pipeline', () => {
     expect(await sentEvents()).toHaveLength(0);
   });
 
+  test('classifies the deliberate self-target refusal and keeps a cross-session refusal reportable', async () => {
+    const workerRefusal = (clientErrorCode?: string) =>
+      Object.assign(new Error('Cloud Agent target cannot be the parent session'), {
+        name: 'TRPCClientError',
+        data: {
+          code: 'FORBIDDEN',
+          httpStatus: 403,
+          ...(clientErrorCode === undefined
+            ? {}
+            : {
+                clientError: {
+                  code: clientErrorCode,
+                  message: 'Cloud Agent target cannot be the parent session',
+                  retryable: false,
+                },
+              }),
+        },
+      });
+
+    const t = initTRPC.create();
+    const caller = t
+      .router({
+        selfTarget: t.procedure
+          .use(trpcMiddleware({ attachRpcInput: false }))
+          .use(cloudAgentSelfTargetMiddleware)
+          .query(() => {
+            throw workerRefusal(CLOUD_AGENT_SELF_TARGET_ERROR_CODE);
+          }),
+        crossSession: t.procedure
+          .use(trpcMiddleware({ attachRpcInput: false }))
+          .use(cloudAgentSelfTargetMiddleware)
+          .query(() => {
+            throw Object.assign(
+              new Error('Cloud Agent target is not a direct child of this parent'),
+              {
+                name: 'TRPCClientError',
+                data: { code: 'FORBIDDEN', httpStatus: 403 },
+              }
+            );
+          }),
+      })
+      .createCaller({});
+
+    await expect(caller.selfTarget()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+    });
+    expect(await sentEvents()).toHaveLength(0);
+
+    await expect(caller.crossSession()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    const [event] = await sentEvents();
+    expect(event?.exception?.values?.[0]?.value).toContain(
+      'Cloud Agent target is not a direct child of this parent'
+    );
+  });
+
   test.each([
     ['BAD_REQUEST', 400],
     ['FORBIDDEN', 403],
@@ -599,6 +662,64 @@ describe('initServerSentry through the real SDK pipeline', () => {
       code: 'SERVICE_UNAVAILABLE',
     });
     expect((await sentEvents()).map(event => event.contexts?.trpc?.procedure_path).sort()).toEqual([
+      'cliSessionsV2.getSessionMessages',
+      'cliSessionsV2.getSessionMessagesPage',
+    ]);
+  });
+
+  test('filters a retryable Session Ingest 503 on the session messages page only', async () => {
+    const t = initTRPC.create();
+    const procedure = t.procedure.use(trpcMiddleware({ attachRpcInput: false }));
+    const routeErrors: Error[] = [];
+    jest.isolateModules(() => {
+      const { TRPCError: RouteTRPCError } = jest.requireActual<typeof TRPCServer>('@trpc/server');
+      // Another bundle's copy of the client class: the filter matches it by
+      // name, so it must not be an instance of anything this test imports.
+      const unavailable = () =>
+        Object.assign(new Error('Session Ingest is temporarily unavailable'), {
+          name: 'SessionIngestUnavailableError',
+        });
+      routeErrors.push(
+        new RouteTRPCError({ code: 'SERVICE_UNAVAILABLE', cause: unavailable() }),
+        new RouteTRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          cause: new Error('Unexpected transcript failure'),
+        }),
+        new RouteTRPCError({ code: 'SERVICE_UNAVAILABLE', cause: unavailable() })
+      );
+    });
+    const [pageUnavailable, pageUnexpected, otherProcedureUnavailable] = routeErrors;
+    let pageError = pageUnavailable;
+    const caller = t
+      .router({
+        cliSessionsV2: t.router({
+          getSessionMessagesPage: procedure.query(() => {
+            throw pageError;
+          }),
+          getSessionMessages: procedure.query(() => {
+            throw otherProcedureUnavailable;
+          }),
+        }),
+      })
+      .createCaller({});
+
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(await sentEvents()).toHaveLength(0);
+
+    await expect(caller.cliSessionsV2.getSessionMessages()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect((await sentEvents()).map(event => event.contexts?.trpc?.procedure_path)).toEqual([
+      'cliSessionsV2.getSessionMessages',
+    ]);
+
+    pageError = pageUnexpected;
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect((await sentEvents()).map(event => event.contexts?.trpc?.procedure_path)).toEqual([
       'cliSessionsV2.getSessionMessages',
       'cliSessionsV2.getSessionMessagesPage',
     ]);

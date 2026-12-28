@@ -2,7 +2,7 @@
 
 nteract builds the output shell in its own release workflow and publishes it,
 attested, inside the Pages release archive. This folder pins that release
-(through `../pages/source.json`, by tag and sha256), downloads the archive,
+(through `../pages-prod/source.json`, by tag and sha256), downloads the archive,
 verifies it and deploys the already-built `output/worker.js` with
 `no_bundle: true`. Nothing from nteract's source is compiled, bundled or run
 here.
@@ -20,12 +20,13 @@ module with no imports. It serves the frame bootstrap at each path in the releas
 ## Source
 
 The shell ships inside the Pages release package, as `output/worker.js` and
-`output/wrangler.json`. There is one pin for both Workers:
-`../pages/source.json`. This folder has no `source.json` of its own, so the
-shell and the Pages viewer cannot drift to different releases.
+`output/wrangler.json`. It shares the production pin:
+`../pages-prod/source.json`. This folder has no `source.json` of its own, so the
+shell and production Pages cannot drift to different releases, and staging-only
+pin bumps in `../pages/source.json` do not mutate production's output shell.
 
 ```
-../pages/source.json → nteract release pages-<build_id> + sha256 of its archive
+../pages-prod/source.json → nteract release pages-<build_id> + sha256 of its archive
   → pnpm run build (../pages/scripts/pinned.mjs: download, check sha256, read archive; compiles nothing)
   → compare output/wrangler.json with wrangler.jsonc, check output/worker.js
     against the receipt's output_files
@@ -82,8 +83,8 @@ curl -s https://pages.kilousercontent.com/health
 ```
 
 It answers `pages-output-v2 <build_id>`. The build id matches the tag in
-`../pages/source.json` (`pages-<build_id>`) and the `build` that
-`https://pages-dev.kiloapps.io/health` reports.
+`../pages-prod/source.json` (`pages-<build_id>`) and the `build` that
+`https://pages.kiloapps.io/health` reports.
 
 ### Development
 

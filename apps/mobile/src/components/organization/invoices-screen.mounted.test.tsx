@@ -52,6 +52,10 @@ const boundaryState = vi.hoisted(() => ({
   hasOrg: true,
 }));
 
+const useRouteForegroundRefreshMock = vi.hoisted(() =>
+  vi.fn<(queryKeys: readonly (readonly unknown[])[]) => void>()
+);
+
 // Props each header boundary was rendered with: the boundary's own header and
 // the shared list header, which the resolved screen paints.
 const boundaryProps = vi.hoisted(() => ({
@@ -107,7 +111,7 @@ vi.mock('@/components/tab-screen', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: vi.fn(),
+  useRouteForegroundRefresh: useRouteForegroundRefreshMock,
 }));
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -133,6 +137,8 @@ vi.mock('@/lib/utils', () => ({
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
   firstNonEmpty: (...args: (string | null | undefined)[]) =>
     args.find(value => value != null && value !== '') ?? '',
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
 }));
 
 vi.mock('@/components/empty-state', () => ({
@@ -278,11 +284,61 @@ beforeEach(() => {
   boundaryState.hasOrg = true;
   boundaryProps.rendered = [];
   screenHeaders.rendered = [];
+  useRouteForegroundRefreshMock.mockClear();
+});
+
+describe('OrganizationInvoicesScreen foreground refresh', () => {
+  it('registers only the organization invoices page key prefix', async () => {
+    await renderScreen();
+
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledTimes(1);
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledWith([
+      [['organizations', 'invoicesPage']],
+    ]);
+  });
+
+  it('does not invalidate sibling organization queries when its keys are invalidated', async () => {
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(OrganizationInvoicesScreen)
+    );
+    const refreshKeys = useRouteForegroundRefreshMock.mock.calls[0]?.[0];
+    if (!refreshKeys) {
+      throw new Error('foreground refresh keys not registered');
+    }
+
+    const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
+    const invoicesKey = [
+      ['organizations', 'invoicesPage'],
+      { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
+    ] as const;
+    const siblingKeys = [
+      trpcQueryKey(['organizations', 'list']),
+      trpcQueryKey(['organizations', 'withMembers']),
+      trpcQueryKey(['organizations', 'usageStats']),
+      trpcQueryKey(['organizations', 'kiloPass', 'summary']),
+      trpcQueryKey(['organizations', 'creditTransactionsPage']),
+      trpcQueryKey(['organizations', 'seats']),
+      trpcQueryKey(['organizations', 'seatSubscription']),
+      trpcQueryKey(['organizations', 'autoTopUpConfig']),
+    ];
+    queryClient.setQueryData(invoicesKey, { pages: [], pageParams: [] });
+    for (const key of siblingKeys) {
+      queryClient.setQueryData(key, { marker: key[0].join('.') });
+    }
+
+    await Promise.all(refreshKeys.map(queryKey => queryClient.invalidateQueries({ queryKey })));
+
+    expect(queryClient.getQueryState(invoicesKey)?.isInvalidated).toBe(true);
+    for (const key of siblingKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, key[0].join('.')).not.toBe(true);
+    }
+    unmount();
+  });
 });
 
 describe('OrganizationInvoicesScreen status badges', () => {
-  it('gives the void status a band the row card does not already paint', async () => {
-    pageHook.entries = [{ ...INVOICE, id: 'inv-void', status: 'void' }];
+  it('gives a neutral status a band the row card does not already paint', async () => {
+    pageHook.entries = [{ ...INVOICE, id: 'inv-draft', status: 'draft' }];
 
     const { renderer } = await renderWithProviders(createElement(OrganizationInvoicesScreen));
 

@@ -2,7 +2,12 @@ import { describe, expect, test } from 'vitest';
 import {
   decodeConfigArchive,
   decodeSkillBundleArchive,
+  EXCLUDED_ARCHIVE_DIRECTORIES,
+  EXCLUDED_ARCHIVE_METADATA_PATTERNS,
+  EXCLUDED_ARCHIVE_ROOT_FILES,
   ImportArchiveError,
+  isExcludedArchiveDirectoryName,
+  isExcludedArchiveMetadataName,
   resolveConfigRoot,
   resolveSkillBundleRoot,
   type ImportArchiveErrorCode,
@@ -90,7 +95,7 @@ describe('decodeConfigArchive', () => {
     }
   });
 
-  test('bounds a deflated member with an under-declared expanded size', () => {
+  test('rejects a deflated member whose declared expanded size is too small', () => {
     const zip = buildZip({
       'instructions/big.md': 'x'.repeat(MAX_IMPORT_ENTRY_EXPANDED_BYTES + 1),
     });
@@ -100,10 +105,19 @@ describe('decodeConfigArchive', () => {
     expect(view.getUint16(centralOffset + 10, true)).toBe(8);
     view.setUint32(centralOffset + 24, 1, true);
 
-    // unzipSync supplies a fixed output buffer to inflateSync. A forged size
-    // truncates output rather than allocating the stream's expanded size.
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('decodes an entry name with invalid UTF-8 bytes without aborting', () => {
+    const zip = buildStoredZip([{ path: 'a', content: 'x' }]);
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const centralOffset = view.getUint32(zip.byteLength - 6, true);
+    const localOffset = view.getUint32(centralOffset + 42, true);
+    zip[localOffset + 30] = 0xff;
+    zip[centralOffset + 46] = 0xff;
+
     const decoded = decodeConfigArchive(zip);
-    expect(decoded.entries).toEqual([{ path: 'instructions/big.md', content: 'x' }]);
+    expect(decoded.entries).toEqual([{ path: '\uFFFD', content: 'x' }]);
   });
 
   test('keeps an unwrapped single-category archive at its root', () => {
@@ -111,11 +125,29 @@ describe('decodeConfigArchive', () => {
     expect(decoded.entries.map(entry => entry.path)).toEqual(['agent/reviewer.md']);
   });
 
+  test('shares canonical archive exclusion definitions across consumers', () => {
+    expect(EXCLUDED_ARCHIVE_DIRECTORIES).toEqual(['node_modules', '.git', '__MACOSX']);
+    expect(EXCLUDED_ARCHIVE_METADATA_PATTERNS).toEqual([
+      '.DS_Store',
+      '._*',
+      'Thumbs.db',
+      'desktop.ini',
+    ]);
+    expect(EXCLUDED_ARCHIVE_ROOT_FILES).toContain('package.json');
+    expect(EXCLUDED_ARCHIVE_ROOT_FILES).toContain('.bash-permission-migrated');
+    expect(isExcludedArchiveDirectoryName('NODE_MODULES')).toBe(true);
+    expect(isExcludedArchiveMetadataName('._SKILL.md')).toBe(true);
+    expect(isExcludedArchiveMetadataName('THUMBS.DB')).toBe(true);
+    expect(isExcludedArchiveDirectoryName('skills')).toBe(false);
+  });
+
   test('skips junk entries and directory members', () => {
     const decoded = decodeConfigArchive(
       buildZip({
         'agent/reviewer.md': 'Review.',
         '__MACOSX/agent/._reviewer.md': 'junk',
+        'node_modules/pkg/index.js': 'junk',
+        '.git/HEAD': 'junk',
         '.DS_Store': 'junk',
         'agent/': '',
       })
@@ -237,7 +269,7 @@ describe('decodeConfigArchive', () => {
       {
         path: 'agent/reviewer.md',
         content: 'Review.',
-        declaredCompressedSize: MAX_IMPORT_ENTRY_EXPANDED_BYTES + 1,
+        declaredCompressedSize: 6,
         declaredOriginalSize: 7,
       },
     ]);
@@ -246,33 +278,41 @@ describe('decodeConfigArchive', () => {
 
   test('reports a consistently oversized stored member from its allocation size', () => {
     const oversized = MAX_IMPORT_ENTRY_EXPANDED_BYTES + 1;
-    const zip = buildStoredZip([
-      {
-        path: 'agent/huge.md',
-        content: 'x',
-        declaredCompressedSize: oversized,
-        declaredOriginalSize: oversized,
-      },
-    ]);
+    const zip = buildStoredZip([{ path: 'agent/huge.md', content: new Uint8Array(oversized) }]);
     const decoded = decodeConfigArchive(zip);
     const issue = decoded.issues.find(candidate => candidate.code === 'entry-too-large');
     expect(issue?.severity).toBe('error');
     expect(issue?.path).toBe('agent/huge.md');
   });
 
-  test('counts stored members that share one payload against the aggregate cap', () => {
-    const entriesNeeded =
-      Math.floor(MAX_IMPORT_ARCHIVE_EXPANDED_BYTES / MAX_IMPORT_ENTRY_EXPANDED_BYTES) + 1;
-    const entries = Array.from({ length: entriesNeeded }, (_, index) => ({
-      path: `agent/shared-${index}.md`,
-      content: index === 0 ? new Uint8Array(MAX_IMPORT_ENTRY_EXPANDED_BYTES) : new Uint8Array(0),
-      declaredCompressedSize: MAX_IMPORT_ENTRY_EXPANDED_BYTES,
-      declaredOriginalSize: MAX_IMPORT_ENTRY_EXPANDED_BYTES,
-      declaredOffset: 0,
-    }));
-    const zip = buildStoredZip(entries);
-    expect(zip.byteLength).toBeLessThan(MAX_IMPORT_ZIP_BYTES);
-    expectArchiveError(() => decodeConfigArchive(zip), 'archive-expansion-limit-exceeded');
+  test('rejects overlapping stored Central Directory offsets', () => {
+    const zip = buildStoredZip([
+      { path: 'agent/a.md', content: 'First' },
+      { path: 'agent/b.md', content: 'Third', declaredOffset: 0 },
+    ]);
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('rejects overlapping deflated Central Directory offsets', () => {
+    const zip = buildZip({ 'agent/a.md': 'a'.repeat(1000), 'agent/b.md': 'b'.repeat(1000) });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    let eocdOffset = zip.byteLength - 22;
+    while (eocdOffset >= 0 && view.getUint32(eocdOffset, true) !== 0x06054b50) {
+      eocdOffset -= 1;
+    }
+    const centralOffset = view.getUint32(eocdOffset + 16, true);
+    const firstEntryEnd =
+      centralOffset +
+      46 +
+      view.getUint16(centralOffset + 28, true) +
+      view.getUint16(centralOffset + 30, true) +
+      view.getUint16(centralOffset + 32, true);
+    const firstLocalOffset = view.getUint32(centralOffset + 42, true);
+    expect(view.getUint16(centralOffset + 10, true)).toBe(8);
+    expect(view.getUint16(firstEntryEnd + 10, true)).toBe(8);
+    view.setUint32(firstEntryEnd + 42, firstLocalOffset, true);
+
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
   });
 
   test('counts directory and junk members against the entry limit before filtering', () => {

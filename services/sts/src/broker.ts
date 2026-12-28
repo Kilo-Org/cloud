@@ -1,21 +1,37 @@
 import {
   BundleRequestSchema,
+  SecretCrudChallengeLookupRequestSchema,
   WorkloadNameSchema,
+  type BrokerMethod,
   type BundleRequest,
   type BundleResult,
   type MintRequest,
   type MintResult,
+  type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
+import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
-import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from './constants';
+import { verifyBrokerCaller } from './broker-auth';
+import {
+  BUNDLE_OBJECT_DEADLINE_MS,
+  BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS,
+  BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+  SECRET_CRUD_CHALLENGE_DEADLINE_MS,
+} from './constants';
 import { errorName } from './dos/common';
-import { getBundleStub } from './dos/stubs';
+import { mintDoCapability } from './dos/capability-auth';
+import {
+  bundleObjectName,
+  getBundleStub,
+  getSecretCrudStub,
+  secretCrudObjectName,
+} from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
-import type { PolicyIndex } from './policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
@@ -32,9 +48,19 @@ type DeniedReason = BundleDenial['reason'];
 const CallerPropsSchema = z.strictObject({ caller: WorkloadNameSchema });
 
 /**
- * The in-account front door: a Worker binds this entrypoint with
- * `props: { caller: '<its own worker name>' }`, and STS authorizes on that value
- * against its policy files. Deploy-level trust, per design 6.4.
+ * The challenge lookup's opt-in, the RPC equivalent of the
+ * `STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER` HTTP header (`x-sts-challenge-context: 1`):
+ * only an explicit `includeContext: true` asks STS for requester/reason/ticket, so a caller
+ * on an older binary (which ignores this second argument) and an older consumer of the
+ * answer both stay on the legacy six-field view.
+ */
+const SecretCrudChallengeOptionsSchema = z.strictObject({
+  includeContext: z.boolean().optional(),
+});
+
+/**
+ * The in-account front door: STS verifies a per-workload proof for `props.caller`
+ * before authorizing that caller against its policy files.
  */
 export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
   /**
@@ -55,20 +81,57 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     this.#authority = new.target.mintAuthority;
   }
 
-  async getBundle(request: unknown): Promise<BundleResult> {
+  async #verifyCaller(
+    method: BrokerMethod,
+    proof: unknown,
+    args: readonly unknown[],
+    options: { allowedCaller?: string; warning?: string; denialKind?: 'bundle' | 'token' }
+  ): Promise<{ config: StsConfig; caller: string } | null> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success) {
-      // No caller name to audit: a binding without valid props is a deploy error.
-      console.warn('sts: bundle call refused: the binding carries no valid props.caller');
-      return { status: 'denied', reason: 'identity_rejected' };
+    if (
+      !props.success ||
+      (options.allowedCaller !== undefined && props.data.caller !== options.allowedCaller)
+    ) {
+      if (options.warning !== undefined) console.warn(options.warning);
+      return null;
     }
-    // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
-    // refusal, so an unauthorized caller's malformed body is still a denial, audited as one.
-    return await serveWorkerCall(
+    const callerVerdict = await verifyBrokerCaller(
       this.env,
       config,
+      method,
       props.data.caller,
+      proof,
+      Date.now(),
+      args
+    );
+    if (callerVerdict.mode === 'refused') {
+      if (options.denialKind !== undefined) {
+        recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
+          kind: options.denialKind,
+          channel: 'worker-binding',
+          reason: 'identity_rejected',
+          actor: props.data.caller,
+          claims: {},
+        });
+      }
+      return null;
+    }
+    return { config, caller: props.data.caller };
+  }
+
+  async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
+    // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
+    // refusal, so an unauthorized caller's malformed body is still a denial, audited as one.
+    const caller = await this.#verifyCaller('getBundle', proof, [request], {
+      warning: 'sts: bundle call refused: the binding carries no valid props.caller',
+      denialKind: 'bundle',
+    });
+    if (caller === null) return { status: 'denied', reason: 'identity_rejected' };
+    return await serveWorkerCall(
+      this.env,
+      caller.config,
+      caller.caller,
       request,
       promise => this.ctx.waitUntil(promise),
       'worker_rpc',
@@ -80,21 +143,61 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    * Service tokens for the caller named in props (design 6.1): one per requested audience, issued
    * or denied each by policy. One token-signer hop for the whole call.
    */
-  async mintTokens(request: MintRequest): Promise<MintResult> {
-    const config = readConfig(this.env);
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success) {
-      console.warn('sts: mint call refused: the binding carries no valid props.caller');
-      return { status: 'identity_rejected' };
-    }
+  async mintTokens(request: MintRequest, proof?: unknown): Promise<MintResult> {
+    const caller = await this.#verifyCaller('mintTokens', proof, [request], {
+      warning: 'sts: mint call refused: the binding carries no valid props.caller',
+      denialKind: 'token',
+    });
+    if (caller === null) return { status: 'identity_rejected' };
     return await serveWorkerMint(
       this.env,
-      config,
-      props.data.caller,
+      caller.config,
+      caller.caller,
       request,
       promise => this.ctx.waitUntil(promise),
       this.#authority
     );
+  }
+
+  /**
+   * The canonical change behind one secret-CRUD approval challenge, for the UTS-origin
+   * confirmation page. Only the `uts` caller may ask; the answer comes straight from the
+   * approval ledger, so the page renders exactly what STS recorded — never BFF-supplied
+   * fields. Any mismatch (unknown, consumed or expired challenge) answers null, and so does a
+   * failed or late ledger call: the answer is a plain copy, so the caller holds no disposer.
+   */
+  async secretCrudChallenge(
+    request: unknown,
+    options?: unknown,
+    proof?: unknown
+  ): Promise<SecretCrudChallengeLookupResult> {
+    const caller = await this.#verifyCaller('secretCrudChallenge', proof, [request, options], {
+      allowedCaller: 'uts',
+    });
+    if (caller === null) return null;
+    const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
+    if (!parsed.success) return null;
+    const parsedOptions = SecretCrudChallengeOptionsSchema.safeParse(options ?? {});
+    const includeContext = parsedOptions.success && parsedOptions.data.includeContext === true;
+    const outcome = await callWithDeadline(
+      async () =>
+        await getSecretCrudStub(this.env, caller.config).challengeView(
+          {
+            requestId: parsed.data.requestId,
+            nonceHash: parsed.data.nonceHash,
+            now: Date.now(),
+            includeContext,
+          },
+          await mintDoCapability(
+            this.env,
+            'SecretCrudDO',
+            'challengeView',
+            secretCrudObjectName(caller.config)
+          )
+        ),
+      SECRET_CRUD_CHALLENGE_DEADLINE_MS
+    );
+    return outcome.status === 'answered' ? outcome.value : null;
   }
 }
 
@@ -112,14 +215,13 @@ export async function serveWorkerMint(
 ): Promise<MintResult> {
   const policy = authority.policies.get(config.environment, caller);
   if (policy !== null && policy.identity.kind !== 'worker-binding') {
-    const hop = recordDenial(env, config, {
+    recordDenial(env, config, waitUntil, {
       kind: 'token',
       channel: 'worker-binding',
       reason: 'identity_rejected',
       actor: caller,
       claims: {},
     });
-    if (hop !== null) waitUntil(hop);
     return { status: 'identity_rejected' };
   }
   return await serveMint(env, config, {
@@ -166,14 +268,13 @@ export async function serveWorkerCall(
 ): Promise<BundleResult> {
   const reason = workerRefusal(policies, config, caller);
   if (reason !== null) {
-    const hop = recordDenial(env, config, {
+    recordDenial(env, config, waitUntil, {
       kind: 'bundle',
       channel: 'worker-binding',
       reason,
       actor: caller,
       claims: {},
     });
-    if (hop !== null) waitUntil(hop);
     return { status: 'denied', reason };
   }
   // A Worker binding's request crosses RPC unchecked: after the policy, so a refusal is a denial,
@@ -187,13 +288,16 @@ export async function serveWorkerCall(
       retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
     };
   }
-  return await serveBundle(env, config, caller, parsed.data, { channel });
+  return await serveBundle(env, config, caller, parsed.data, { channel, policies });
 }
 
 /**
  * One hop to the workload's bundle object. Deliberately not retried: a delivery appends an audit
  * row, so a retry after a committed append would audit the same read twice. A failed hop answers
- * `unavailable`; the caller keeps its copy and retries after 30 seconds.
+ * `unavailable`; the caller keeps its copy and retries after 30 seconds — after 5 seconds when
+ * the hop's connection dropped outright on an unconditional Worker RPC read, where the caller
+ * holds no copy and the lost connection is reconnectable at once. Conditional revalidations
+ * (the caller still holds a bundle), HTTP callers, deadlines and every other failure keep 30 s.
  *
  * The hop is bounded by `BUNDLE_OBJECT_DEADLINE_MS` (`options.deadlineMs` overrides it), after
  * which STS answers `unavailable` (`callWithDeadline`). The bundle object finishes its own work,
@@ -210,21 +314,32 @@ export async function serveBundle(
     channel: BundleChannel;
     deadlineMs?: number;
     run?: GithubRun | null;
-    vercelTarget?: string;
+    policies?: PolicyIndex;
   }
 ): Promise<BundleResult> {
   const started = performance.now();
-  const outcome = await callWithDeadline(
-    async () =>
-      await getBundleStub(env, config, workload).getBundle(
-        workload,
-        config.environment,
-        request,
-        options.run ?? null,
-        options.vercelTarget
+  // Rollout step 2: bind the digest of the exact policy that admitted this caller. A caller
+  // with no policy here sends none; the object denies it on its own policy lookup as before.
+  const policy = (options.policies ?? policyIndex).get(config.environment, workload);
+  const outcome = await callWithDeadline(async () => {
+    const [identityDigest, capability] = await Promise.all([
+      policy === null ? Promise.resolve(undefined) : mintPolicyIdentityDigest(policy),
+      mintDoCapability(
+        env,
+        'BundleDO',
+        'getBundle',
+        bundleObjectName(config.environment, workload)
       ),
-    options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
-  );
+    ]);
+    return await getBundleStub(env, config, workload).getBundle(
+      workload,
+      config.environment,
+      request,
+      options.run ?? null,
+      identityDigest,
+      capability
+    );
+  }, options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS);
   if (outcome.status === 'answered') return outcome.value;
   const elapsedMs = Math.round(performance.now() - started);
   if (outcome.status === 'failed') {
@@ -246,9 +361,16 @@ export async function serveBundle(
       elapsedMs,
     });
   }
+  const connectionLost =
+    outcome.status === 'failed' &&
+    options.channel === 'worker_rpc' &&
+    request.ifNoneMatch === undefined &&
+    isNetworkConnectionLost(outcome.error);
   return {
     status: 'unavailable',
     reason: 'internal',
-    retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    retryAfterSeconds: connectionLost
+      ? BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS
+      : BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   };
 }

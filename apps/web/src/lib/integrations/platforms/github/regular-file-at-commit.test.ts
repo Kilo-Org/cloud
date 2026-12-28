@@ -38,14 +38,18 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function fetchFile(path: string) {
-  return fetchGitHubRegularFileAtCommit({
+function fetchParams(path: string) {
+  return {
     token: 'synthetic-token',
     owner: 'acme',
     repo: 'guidelines',
     commitSha: COMMIT_SHA,
     path,
-  });
+  };
+}
+
+function fetchFile(path: string) {
+  return fetchGitHubRegularFileAtCommit(fetchParams(path));
 }
 
 it('walks real directories and reads a regular file blob by SHA', async () => {
@@ -118,4 +122,26 @@ it('propagates access failures', async () => {
   routes[ROOT] = { status: 403, body: { message: 'Forbidden' } };
 
   await expect(fetchFile('policy.md')).rejects.toMatchObject({ status: 403 });
+});
+
+it('silences expected 404 probes while still propagating other failures', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  try {
+    await jest.isolateModulesAsync(async () => {
+      // Octokit binds console.error when its module loads, so load a fresh module graph
+      // after installing the spy to observe the logger's output.
+      const { fetchGitHubRegularFileAtCommit: freshFetchFile } =
+        await import('./regular-file-at-commit');
+
+      delete routes[ROOT];
+      await expect(freshFetchFile(fetchParams('policy.md'))).resolves.toBeNull();
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      routes[ROOT] = { status: 403, body: { message: 'Forbidden' } };
+      await expect(freshFetchFile(fetchParams('policy.md'))).rejects.toMatchObject({ status: 403 });
+    });
+  } finally {
+    errorSpy.mockRestore();
+  }
 });

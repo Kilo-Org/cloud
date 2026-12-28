@@ -1,24 +1,24 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import type { BrowserInheritedMembership } from '@kilocode/uts-contracts';
+import { type BrowserInheritedMembership, utsScopeEntry } from '@kilocode/uts-contracts';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { z } from 'zod';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { orgResourceScopes, isOrgResourceScope } from '@/lib/auth/resource-delegation';
-import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
+import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  isSameOriginRequest,
   resourceTokenRefusal as refusal,
   withResourceTokenRetryAfter,
 } from '@/lib/auth/browser-resource-token-response';
 
+const MAX_TOKEN_BODY_BYTES = 4 * 1024;
+
 const UtsOrgResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
 });
-
-function isSameOriginRequest(request: NextRequest): boolean {
-  const origin = request.headers.get('origin');
-  return origin !== null && origin === request.nextUrl.origin;
-}
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   if (!isSameOriginRequest(request)) return refusal('invalid_origin', 403);
@@ -27,7 +27,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 }
 
 async function issueUtsOrganizationResourceToken(request: NextRequest, organizationId: string) {
-  const body: unknown = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_TOKEN_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return refusal('payload_too_large', 413);
+  }
   const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -59,12 +65,21 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
   const { user, organization, webSessionId, membershipSso } = context;
   const role = user.role;
   const inherited = context.membershipSource === 'inherited';
+  const inheritedRole = ORGANIZATION_MANAGE_ROLES.find(allowed => allowed === role);
   const inheritedMembership: BrowserInheritedMembership | undefined =
-    inherited && (role === 'owner' || role === 'admin') ? { source: 'inherited', role } : undefined;
+    inherited && inheritedRole !== undefined
+      ? { source: 'inherited', role: inheritedRole }
+      : undefined;
+  const scopeSubjects = utsScopeEntry(scope)?.subjects;
+  const scopeRoleDisallowed =
+    scopeSubjects === undefined ||
+    (scopeSubjects.kind === 'org_member' &&
+      scopeSubjects.roles !== 'any' &&
+      !scopeSubjects.roles.includes(role));
   if (
     (inherited && inheritedMembership === undefined) ||
     role === 'billing_manager' ||
-    (scope.startsWith('ai-attribution:') && role === 'admin')
+    scopeRoleDisallowed
   ) {
     return NextResponse.json(
       { error: 'Organization role cannot issue this resource token' },
@@ -85,20 +100,29 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
     return refusal('sso_required', 403);
   }
 
-  const minted = await mintBrowserResourceToken({
-    user,
+  const minted = await mintFromRequestSession({
+    session: context.utsBrowserSession,
+    userId: user.id,
     webSessionId,
-    scope,
-    org: organization.id,
-    cookieHeader: request.headers.get('cookie'),
-    ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+    target:
+      inheritedMembership === undefined
+        ? { scope, org: organization.id }
+        : { scope, org: organization.id, inheritedMembership },
+    requireSessionDeadline: true,
   });
+  if (minted.kind === 'invalid_session') return refusal('uts_session_stale', 401);
+  if (minted.kind === 'retryable') {
+    return refusal('resource_token_unavailable', 503, minted.retryAfterSeconds);
+  }
   if (minted.kind === 'refused') {
-    if (minted.reason === 'no_session') return refusal('uts_session_stale', 401);
+    if (minted.rejectedClaim === 'sid') return refusal('uts_session_stale', 401);
     if (minted.reason === 'unavailable') {
-      return refusal(minted.error, 503, minted.retryAfterSeconds);
+      return refusal('resource_token_unavailable', 503);
     }
-    return refusal(minted.error, 403);
+    if (minted.reason === 'invalid_request') {
+      return refusal(minted.error ?? 'invalid_scope', 403);
+    }
+    return refusal(minted.error ?? 'resource_token_denied', 403);
   }
 
   await createAuditLog({
@@ -111,10 +135,13 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
     message: `Resource token generated for organization ${organization.name}`,
   });
 
-  return NextResponse.json({
-    token: minted.token,
-    expiresAt: minted.expiresAt,
-    organizationId: organization.id,
-    scope,
-  });
+  return NextResponse.json(
+    {
+      token: minted.token,
+      expiresAt: minted.expiresAt,
+      organizationId: organization.id,
+      scope,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

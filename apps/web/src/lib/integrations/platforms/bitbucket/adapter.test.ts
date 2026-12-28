@@ -375,13 +375,16 @@ describe('Bitbucket OAuth adapter', () => {
         name: 'Kilo Workspace',
       },
     ]);
-    expect(fetchMock).toHaveBeenCalledWith('https://api.bitbucket.org/2.0/user/workspaces', {
-      redirect: 'manual',
-      headers: {
-        Accept: 'application/json',
-        Authorization: 'Bearer access-token',
-      },
-    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.bitbucket.org/2.0/user/workspaces?pagelen=100',
+      {
+        redirect: 'manual',
+        headers: {
+          Accept: 'application/json',
+          Authorization: 'Bearer access-token',
+        },
+      }
+    );
   });
 
   it.each(['uuid', 'slug', 'name'])('rejects a workspace response with a blank %s', async field => {
@@ -499,6 +502,39 @@ describe('Bitbucket OAuth adapter', () => {
     );
   });
 
+  it('requests the maximum workspace page size to reduce pagination requests', async () => {
+    const totalWorkspaces = 100;
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      const pageSize = Number(url.searchParams.get('pagelen') ?? '10');
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const start = (page - 1) * pageSize;
+      const end = Math.min(start + pageSize, totalWorkspaces);
+      return Response.json({
+        values: Array.from({ length: Math.max(0, end - start) }, (_, index) => ({
+          workspace: {
+            uuid: `{workspace-${start + index}}`,
+            slug: `workspace-${start + index}`,
+            name: `Workspace ${start + index}`,
+          },
+        })),
+        next:
+          end < totalWorkspaces
+            ? `https://api.bitbucket.org/2.0/user/workspaces?pagelen=${pageSize}&page=${page + 1}`
+            : undefined,
+      });
+    });
+
+    const workspaces = await fetchBitbucketWorkspaces('access-token');
+
+    expect(workspaces).toHaveLength(totalWorkspaces);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.bitbucket.org/2.0/user/workspaces?pagelen=100',
+      expect.objectContaining({ redirect: 'manual' })
+    );
+  });
+
   it('rejects workspace API redirects without following them', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
       new Response(null, {
@@ -541,8 +577,8 @@ describe('Bitbucket OAuth adapter', () => {
   });
 
   it('rejects workspace pagination cycles before refetching a page', async () => {
-    const firstUrl = 'https://api.bitbucket.org/2.0/user/workspaces';
-    const secondUrl = `${firstUrl}?cursor=second`;
+    const firstUrl = 'https://api.bitbucket.org/2.0/user/workspaces?pagelen=100';
+    const secondUrl = `${firstUrl}&cursor=second`;
     const fetchMock = jest
       .spyOn(global, 'fetch')
       .mockResolvedValueOnce(Response.json({ values: [], next: secondUrl }))

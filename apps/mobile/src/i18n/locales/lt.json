@@ -213,7 +213,8 @@
         "links": "Nuorodos",
         "images": "Paveikslėliai"
       }
-    }
+    },
+    "deleteTitle": "Ištrinti {{label}}?"
   },
   "language": {
     "restarting": "Paleidžiama iš naujo, kad būtų pakeista kalba",
@@ -228,8 +229,8 @@
   },
   "login": {
     "welcome": "Sveiki atvykę",
+    "subtitle": "Prisijunkite, kad tęstumėte „Kilo“.",
     "logo": "Kilo logotipas",
-    "openSignInPageInBrowser": "Atidaryti prisijungimo puslapį naršyklėje",
     "organizationUsesSso": "Jūsų organizacija naudoja bendrąjį prisijungimą.",
     "continueWithSso": "Tęsti naudojant SSO",
     "useDifferentEmail": "Naudoti kitą el. pašto adresą",
@@ -243,11 +244,6 @@
     "codeArrivalHint": "Jei šiuo adresu galima prisijungti, kodą gausite per minutę.",
     "verifyCode": "Patikrinti kodą",
     "resendCode": "Siųsti kodą iš naujo",
-    "termsPrefix": "Tęsdami sutinkate su mūsų ",
-    "termsInSentence": "Paslaugų teikimo sąlygomis",
-    "terms": "Naudojimo sąlygos",
-    "termsConnector": " ir ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Daugiau prisijungimo parinkčių",
     "passkeyCancelled": "Prisijungimas su priėjimo raktu atšauktas. Bandykite dar kartą.",
     "passkeyNotFound": "Šiam įrenginiui neišsaugotas joks priėjimo raktas. Prisijunkite naudodami Apple, Google arba savo el. paštą.",
@@ -260,7 +256,8 @@
     "codeSent": "Kodas išsiųstas",
     "pleaseEnterEmail": "Įveskite savo el. pašto adresą.",
     "signInCodeField": "Prisijungimo kodas",
-    "or": "arba"
+    "or": "arba",
+    "termsLeadIn": "Tęsdami sutinkate su:"
   },
   "pendingLink": {
     "description": "Paskyra su {{email}} jau yra. Prisijunk vienu iš jos būdų, kad pridėtum {{provider}}.",
@@ -268,14 +265,7 @@
     "continueInBrowser": "Tęsti naršyklėje",
     "startAgain": "Pradėti iš naujo",
     "expired": "Ši užklausa pridėti {{provider}} nebegalioja.",
-    "noMethods": "Ši paskyra neturi kito prisijungimo būdo, todėl {{provider}} pridėti negalima.",
-    "linked": "{{provider}} pridėtas prie tavo paskyros.",
-    "failedExpired": "{{provider}} nepridėtas, nes užklausa nebegalioja.",
-    "failedWrongAccount": "{{provider}} nepridėtas, nes prisijungei prie kitos paskyros.",
-    "failedAccountAlreadyLinked": "{{provider}} nepridėtas, nes jau susietas su kita paskyra.",
-    "failedProviderAlreadyLinked": "{{provider}} nepridėtas, nes tavo paskyra jau turi kitą {{provider}} prisijungimą.",
-    "failedLinking": "Nepavyko pridėti {{provider}} prie tavo paskyros.",
-    "notAdded": "Esi prisijungęs. {{provider}} nepridėtas prie tavo paskyros."
+    "noMethods": "Ši paskyra neturi kito prisijungimo būdo, todėl {{provider}} pridėti negalima."
   },
   "profile": {
     "creditHistorySubtitle": "Pirkimai, kvitai ir kreditų veikla",
@@ -379,13 +369,6 @@
     },
     "signInMethods": {
       "title": "Prisijungimo būdai",
-      "unlink": "Atsieti",
-      "unlinkProvider": "Atsieti {{provider}}",
-      "unlinkTitle": "Atsieti {{provider}}?",
-      "unlinkMessage": "Nebegalėsite prisijungti per {{provider}}. Kiti jūsų prisijungimo būdai liks nepakeisti.",
-      "unlinked": "Atsieta: {{provider}}",
-      "lastMethod": "Negalite atsieti savo vienintelio prisijungimo būdo. Pirmiausia susiekite kitą būdą.",
-      "notLinked": "{{provider}} nebėra susietas su jūsų paskyra.",
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",
@@ -433,7 +416,6 @@
       "testIncomplete": "Teikėjas užbaigė bandymą anksčiau, nei jis baigėsi. Bandykite dar kartą.",
       "testUnsupportedProvider": "Šis teikėjas nebepalaikomas. Pašalinkite raktą.",
       "testUnreadableKey": "Išsaugoto rakto perskaityti nepavyko. Bandykite dar kartą vėliau.",
-      "testDeprecatedProvider": "Šis teikėjas pasenęs, todėl jo rakto negalima išbandyti.",
       "keyManagedByCodingPlan": "Šio teikėjo raktą valdo programavimo planas, todėl raktas yra tik skaitomas. Norėdami pridėti savo raktą, atšaukite programavimo planą.",
       "providerUnavailable": "Šis teikėjas dar neprieinamas, todėl negalite jam pridėti rakto.",
       "testFailed": "Rakto bandymas nepavyko. Bandykite dar kartą.",
@@ -450,7 +432,6 @@
       "privateKeyBlockRequired": "Įklijuokite visą rakto bloką nuo BEGIN eilutės iki END eilutės.",
       "privateKeyEncrypted": "Šis rakto blokas apsaugotas slaptafraze. Įklijuokite paslaugos paskyros raktą be slaptafrazės.",
       "names": {
-        "codestral": "Tik pasenęs Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prisijungti per ChatGPT)",
         "xiaomi": "Xiaomi (mokama pagal naudojimą)",
@@ -462,7 +443,17 @@
       "mappingGatewayModel": "Šliuzo modelio identifikatorius",
       "mappingCustomModel": "Diegimo pavadinimas",
       "addMapping": "Pridėti susiejimą",
-      "removeMapping": "Pašalinti susiejimą {{number}}"
+      "removeMapping": "Pašalinti susiejimą {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Naudoti Kilo kreditus kaip atsarginį variantą",
+        "descriptionEnabled": "Užklausos, kurių negali aptarnauti organizacijos BYOK raktai, narių ChatGPT jungtys ar Claude nuoroda (nustatytas dažnio limitas, išnaudota kvota arba jos nepavyksta), toliau vykdomos naudojant pačios Kilo tiekėjus ir apmokestinamos organizacijos Kilo kreditais.",
+        "descriptionDisabled": "Užklausos, kurių negali aptarnauti organizacijos BYOK raktai, narių ChatGPT jungtys ar Claude nuoroda (nustatytas dažnio limitas, išnaudota kvota arba jos nepavyksta), nepavyksta ir grąžinama klaida. Joms niekada nenaudojami organizacijos Kilo kreditai.",
+        "scopeNote": "Užklausos modeliams, neturintiems BYOK maršruto, arba kurių raktai ir jungtys atjungti arba visi išjungti, visada naudoja Kilo kreditus. Automatiniai modeliai visada perjungiami į Kilo kreditus.",
+        "readOnly": "Šį nustatymą keisti gali tik organizacijos savininkai ir administratoriai.",
+        "loadFailed": "Nepavyko įkelti šio nustatymo.",
+        "personalDescriptionEnabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), toliau vykdomos naudojant Kilo nuosavus teikėjus ir nurašomos iš jūsų Kilo kreditų.",
+        "personalDescriptionDisabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), vietoj to užsibaigia klaida. Jūsų Kilo kreditai joms niekada nenaudojami."
+      }
     },
     "dataExport": {
       "title": "Jūsų duomenys",
@@ -565,6 +556,10 @@
       "chat": "pokalbis",
       "notifications": "pranešimai",
       "integrations": "integracijos"
+    },
+    "personalAccessTokens": {
+      "title": "Asmeniniai prieigos žetonai",
+      "rowSubtitle": "Atidaro asmeninių prieigos žetonų puslapį svetainėje kilo.ai"
     }
   },
   "preferences": {
@@ -1289,6 +1284,7 @@
       "replied": "Atsakymas išsiųstas",
       "empty": "Įrašykite atsakymą, tada jį siųskite.",
       "failed": "Nepavyko atsakyti. Bakstelėkite dar kartą, kad pabandytumėte.",
+      "locked": "Atidarykite Kilo, kad atrakintumėte ir atsakytumėte.",
       "unavailable": "Šios užklausos nebelaukiama."
     }
   },
@@ -2479,9 +2475,6 @@
       "saveAsProfile": "Išsaugoti kaip profilį",
       "saveProfileDescription": "Išsaugokite esamus aplinkos kintamuosius ir sąrankos komandas kaip pakartotinai naudojamą profilį.",
       "profileSaved": "Profilis „{{name}}“ išsaugotas",
-      "organizationProfiles": "Organizacijos profiliai",
-      "personalProfiles": "Asmeniniai profiliai",
-      "yourProfiles": "Jūsų profiliai",
       "nameTooLong": "Profilio pavadinimas per ilgas",
       "descriptionTooLong": "Aprašymas per ilgas",
       "secretsEncrypted": "Paslaptys užšifruojamos prieš išsaugant.",
@@ -3164,7 +3157,12 @@
       "discardReviewTitle": "Atmesti šį review?",
       "discardReviewMessage": "Jūsų komentarai bus prarasti.",
       "readOnlyReason": "Šioje sesijoje nėra Cloud Agent, todėl review komentarai išjungti.",
-      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review."
+      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review.",
+      "commentVerifying": "Tikrinama, ar šis komentaras atitinka naujausius pakeitimus…",
+      "commentUnapplied": "Šis komentaras nebeatitinka naujausių pakeitimų. Prieš siųsdami pašalinkite jį arba atnaujinkite.",
+      "commentUnverified": "Nepavyko patikrinti, ar šis komentaras atitinka naujausius pakeitimus.",
+      "commentsNotApplied": "Prieš siųsdami pašalinkite arba atnaujinkite komentarus, kurie nebeatitinka naujausių pakeitimų.",
+      "commentsUnverified": "Nepavyko patikrinti, ar visi komentarai atitinka naujausius pakeitimus. Prieš siųsdami bandykite dar kartą."
     },
     "autoApprove": {
       "title": "Automatinis tvirtinimas",
@@ -3212,6 +3210,9 @@
       "condensedLabel_other": "{{itemCount}} elementų; {{last}}",
       "condensedLabel_few": "{{itemCount}} elementai; {{last}}",
       "condensedLabel_many": "{{itemCount}} elementų; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Rezultatas sutrumpintas."
     }
   },
   "bootstrap": {
@@ -3431,7 +3432,8 @@
     "couldNotConnectToPlay": "Nepavyko prisijungti prie Google Play. Patikrinkite ryšį ir bandykite dar kartą.",
     "productsUnavailablePlay": "Google Play produktai nepasiekiami",
     "purchaseDifferentAccountPlay": "Šis Google Play pirkinys nesusietas su jūsų Kilo paskyra. Prisijunkite prie Google paskyros, naudotos pirkinį atlikti, tada bandykite dar kartą.",
-    "purchaseMissingPurchaseToken": "Google Play pirkinys neapėmė pirkimo ženklo."
+    "purchaseMissingPurchaseToken": "Google Play pirkinys neapėmė pirkimo ženklo.",
+    "shareReferral": "Bendrinti rekomendaciją"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3463,11 +3465,9 @@
     "aiProvidersTitle": "AI modelių teikėjai",
     "gatewayTitle": "Kilo Gateway (mūsų serverinė dalis)",
     "crashReportingTitle": "Strigčių ataskaitos",
-    "crashReportingNote": "Strigčių ataskaitose nėra ekrano vaizdų, nebent įjungtas neprivalomas bendrinimas (žr. žemiau). Niekada nefiksuojame ekrano rodinių hierarchijos.",
+    "crashReportingNote": "Strigčių ataskaitose niekada nebūna ekrano vaizdų ar ekrano rodinių hierarchijos.",
     "productAnalyticsTitle": "Naudojimo analizė",
     "productAnalyticsNote": "Užklausų ir pokalbių turinys nesiunčiamas naudojimo analizei.",
-    "errorScreenshotsTitle": "Ekrano kopijos įvykus klaidai ir sesijų įrašai",
-    "errorScreenshotsNote": "Prieš siunčiant bet kokius duomenis, tekstas ir paveikslėliai užmaskuojami jūsų įrenginyje.",
     "installAttributionTitle": "Įdiegimo šaltinio nustatymas",
     "voiceTranscriptionTitle": "Balso transkribavimas",
     "retentionPrefix": "Visus saugojimo terminus, jūsų teises ir kontaktinę informaciją rasite",
@@ -3505,12 +3505,6 @@
     "productAnalyticsWhat": "Programėlės įvykiai (paleidimai, peržiūrėti ekranai, funkcijų naudojimas), įrenginio tipas ir programėlės versija.",
     "productAnalyticsWhy": "Programėlės našumui matuoti ir funkcijų naudojimui suprasti.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Užmaskuotos ekrano kopijos įvykus klaidai ir nedidelės dalies sesijų įrašai su užmaskuotu turiniu.",
-    "errorScreenshotsWhy": "Pamatyti, ką programėlė rodė įvykus trikčiai.",
-    "performanceProfilingTitle": "Našumo profiliavimas",
-    "performanceProfilingWhat": "CPU profiliai iš nedidelės dalies sesijų, įskaitant funkcijų pavadinimus ir iškvietimų krūvas.",
-    "performanceProfilingWhy": "Rasti ir pataisyti kodą, kuris lėtina programėlę.",
-    "performanceProfilingNote": "Profiliai fiksuoja funkcijų pavadinimus ir iškvietimų krūvas, niekada – jūsų užklausas ar pokalbių turinį.",
     "installAttributionWhat": "Įdiegimo šaltinis ir kampanijų identifikatoriai.",
     "installAttributionWhy": "Suprasti, kurie kanalai pritraukia naujus naudotojus.",
     "installAttributionWho": "AppsFlyer.",
@@ -3682,7 +3676,7 @@
         "dataCollection": {
           "allowed": "Leidžiama",
           "denied": "Uždrausta",
-          "followSetting": "Pagal plėtinio nustatymą"
+          "followSetting": "Kilo numatytasis"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3815,7 +3809,8 @@
       "alreadyMember": "Šis asmuo jau yra šios organizacijos narys.",
       "seatsFull": "Visos vietos užimtos ({{used}}/{{total}}). Paprašykite organizacijos savininko pridėti vietų, prieš kviesdami daugiau narių.",
       "seatsFullCanInviteBilling": "Visos vietos užimtos ({{used}}/{{total}}). Vis tiek galite kviesti atsiskaitymų administratorius, nes jie neužima vietos.",
-      "noSeatsAvailable": "Visos vietos užimtos. Paprašykite organizacijos savininko pridėti vietų, prieš kviesdami daugiau narių."
+      "noSeatsAvailable": "Visos vietos užimtos. Paprašykite organizacijos savininko pridėti vietų, prieš kviesdami daugiau narių.",
+      "oneTimeLinkNote": "Bendrinkite arba nukopijuokite šią kvietimo nuorodą prieš uždarydami."
     },
     "invoices": {
       "downloadA11y": "Atsisiųsti sąskaitą {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3891,7 +3886,8 @@
       "ownerAuthority": "Tik organizacijos savininkas gali valdyti savininkus.",
       "ownRoleChange": "Negalite pakeisti savo paties vaidmens.",
       "inviteExpired": "Šio kvietimo galiojimas baigėsi.",
-      "inviteAccepted": "Šis kvietimas jau buvo priimtas."
+      "inviteAccepted": "Šis kvietimas jau buvo priimtas.",
+      "childTeamsSummary": "Dukterinės komandos: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organizacijos nustatymai žiniatinklyje",
@@ -4010,10 +4006,19 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "memberChildOrgs": {
+      "description": "Priskirkite šį patronuojančios organizacijos narį dukterinėms komandoms.",
+      "emptyDescription": "Ši organizacija dar neturi dukterinių komandų.",
+      "emptyTitle": "Nėra dukterinių komandų",
+      "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
+      "roleInChildTeam": "{{role}} dukterinėje komandoje",
+      "title": "Dukterinės komandos"
     }
   },
   "authErrors": {
     "differentOauth": "Paskyra su šiuo el. pašto adresu jau yra, bet joje naudojamas kitas prisijungimo būdas. Išbandyk kitą būdą arba pasirink „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Kad užbaigtum paskyros perkėlimą, prisijunk el. paštu arba naršyklėje ir patvirtink paskyros el. pašto adresą.",
     "ssoError": "Tavo organizacija reikalauja prisijungti per SSO. Pasirink „$t(login.moreSignInOptions)“.",
     "blocked": "Ši paskyra užblokuota. Susisiek su pagalbos komanda.",
     "signupRateLimited": "Per daug bandymų. Bandyk dar kartą vėliau.",
@@ -4033,7 +4038,10 @@
     "retryableAdmission": "Nepavyko patikrinti šio įrenginio. Bandyk dar kartą.",
     "couldNotOpenBrowser": "Nepavyko atidaryti naršyklės. Bandyk dar kartą.",
     "signInTimedOut": "Prisijungimui skirtas laikas baigėsi. Bandyk dar kartą.",
-    "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą."
+    "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą.",
+    "emailLinkSent": "Išsiuntėme prisijungimo nuorodą į tavo el. paštą. Atidaryk ją, kad prisijungtum, arba naudok „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Prisijungimo kodai šiuo metu nepasiekiami šiam el. pašto adresui. Naudok prisijungimo nuorodą savo pašto dėžutėje arba „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Per daug aktyvių prisijungimų. Atsijunk nuo įrenginio adresu app.kilo.ai/account/sessions ir bandyk dar kartą maždaug po 20 minučių."
   },
   "models": {
     "auto": {
@@ -5162,7 +5170,74 @@
     "historyPartialNotice": "Naudojimas iki {{date}} dar nepasiekiamas, todėl šios sumos gali būti nepilnos.",
     "historyNotBuiltNotice": "Naudojimo istorija dar nepasiekiama.",
     "viewDetails": "Peržiūrėti naudojimo informaciją",
-    "orgSelfEntryTitle": "Jūsų naudojimas"
+    "orgSelfEntryTitle": "Jūsų naudojimas",
+    "viewPicker": "Naudojimo rodinys",
+    "compute": {
+      "title": "Skaičiavimo išlaidos",
+      "groupPicker": "Grupuoti skaičiavimo išlaidas",
+      "byDay": "Pagal dieną",
+      "bySession": "Pagal sesiją",
+      "payerPersonal": "Asmeninė paskyra",
+      "payerNotice": "Apmokėjo: {{payer}}. Modelių išlaidos pateiktos atskirai. Datos pateiktos UTC laiku.",
+      "emptyTitle": "Šiuo laikotarpiu skaičiavimo išlaidų nėra.",
+      "truncated": "Yra daugiau išlaidų. Pasirinkite trumpesnį laikotarpį, kad jas peržiūrėtumėte.",
+      "sharedSession": "Bendras arba nepriskirtas skaičiavimas",
+      "unassignedMember": "Nepriskirtas",
+      "page": "Puslapis {{page}} · Iki 100 eilučių",
+      "previous": "Ankstesnis",
+      "next": "Kitas",
+      "selectOneOrg": "Pasirinkite vieną organizaciją, kad peržiūrėtumėte jos skaičiavimo išlaidas."
+    },
+    "filters": {
+      "title": "Filtruoti naudojimą",
+      "open": "Pridėti filtrą",
+      "dimensionPicker": "Filtro dimensija",
+      "directionPicker": "Filtro kryptis",
+      "exclude": "Neįtraukti",
+      "searchPlaceholder": "Ieškoti reikšmių",
+      "emptyTitle": "Nėra atitinkančių reikšmių",
+      "emptyDescription": "Pabandykite kitą paiešką arba dimensiją.",
+      "activeFilters": "Aktyvūs filtrai",
+      "removeFilter": "Pašalinti filtrą {{filter}}",
+      "chipInclude": "Įtraukti {{dimension}}: {{value}}",
+      "chipExclude": "Neįtraukti {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcija"
+      }
+    },
+    "breakdown": {
+      "title": "Išsamus suskirstymas",
+      "entrySubtitle": "Rikiuojama naudojimo lentelė su CSV eksportu",
+      "groupBy": "Grupuoti pagal",
+      "groupByNone": "Be grupavimo",
+      "tableTitle": "Naudojimo eilutės",
+      "exportSuccess": "CSV eksportuotas",
+      "exportFailed": "Nepavyko eksportuoti CSV. Bandykite dar kartą.",
+      "exportUnavailable": "Bendrinimas šiame įrenginyje negalimas.",
+      "exportA11y": "Eksportuoti naudojimo lentelę kaip CSV",
+      "sortBy": "Rikiuoti pagal {{column}}",
+      "sortAscending": "Rikiuoti pagal {{column}}, didėjančia tvarka",
+      "sortDescending": "Rikiuoti pagal {{column}}, mažėjančia tvarka",
+      "columnDate": "Data",
+      "columnHour": "Valanda",
+      "columnWeek": "Savaitė",
+      "columnMonth": "Mėnuo",
+      "csvCost": "Kaina (USD)",
+      "rowSummary": "{{requests}} užklausos · {{tokens}}",
+      "emptyTitle": "Naudojimo duomenų nėra"
+    },
+    "scope": {
+      "title": "Aprėptis",
+      "allUsage": "Visas naudojimas",
+      "myUsage": "Mano naudojimas",
+      "allOrganizations": "Visos organizacijos",
+      "myUsageNotice": "Matote savo naudojimą organizacijoje {{organization}}.",
+      "thisOrganization": "ši organizacija",
+      "viewOrgWide": "Peržiūrėti visos organizacijos naudojimą"
+    },
+    "topProjects": "Populiariausi projektai",
+    "topUsers": "Aktyviausi naudotojai",
+    "unattributed": "Nepriskirta"
   },
   "integrations": {
     "title": "Integracijos",
@@ -5200,7 +5275,9 @@
       "largeSandbox": "Didelė smėliadėžė",
       "earlierActivity": "Ankstesnė veikla",
       "now": "dabar",
-      "loadFailed": "Nepavyko įkelti skaičiavimo išteklių mokesčių."
+      "loadFailed": "Nepavyko įkelti skaičiavimo išteklių mokesčių.",
+      "noCharge": "Be mokesčio",
+      "additionalUncharged": "Papildomi skaičiavimo ištekliai naudoti nemokamai."
     },
     "preview": {
       "title": "Atidaryti peržiūrą",
@@ -5346,137 +5423,41 @@
     "statusFailed": "Nepavyko išsaugoti.",
     "inputTitle": "Įvesties apsaugos priemonės",
     "inputDescription": "Kiekviena įvestis nuskaitoma naudojant Enkrypt AI, įskaitant įrankių rezultatus. Kai Enkrypt nepasiekiamas, užklausos siunčiamos nenuskaitytos, užuot buvusios atmestos.",
-    "outputTitle": "Išvesties apsaugos priemonės",
-    "outputDescription": "Atsakymai nuskaitomi naudojant Enkrypt AI, kol nariai jų negauna. Išjungta, nebent įjungsite.",
     "detectorsHint": "Parinktis „Blokuoti“ atmeta pažymėtą užklausą. Parinktis „Tik registruoti“ ją įrašo nevilkdama užklausos.",
-    "detectorsHintOutput": "Parinktis „Blokuoti“ blokuoja pažymėtą atsakymą. Parinktis „Tik registruoti“ jį įrašo nevilkdama atsakymo.",
+    "blockingDelayNotice": "Enkrypt sparta ir pajėgumai riboti, todėl blokuojantys nuskaitymai gali uždelsti dideles užklausas arba užklausas, išsiųstas didelės apkrovos metu.",
     "choiceLog": "Tik registruoti",
     "applyTo": "Taikyti",
     "applyToAllMembers": "Visiems nariams",
-    "applyKiloDefault": "Taikyti „Kilo“ numatytąjį",
-    "applyKiloDefaultEnglishNote": "„Kilo“ numatytosios politikos tekstas yra anglų kalba, nes „Kilo Gateway“ ją taiko tiksliai taip, kaip parašyta.",
-    "applyKiloDefaultReplaceMessage": "„Kilo“ numatytoji politika parašyta anglų kalba ir pakeičia tai, ką nustatėte skiltyje Politikos pažeidimas. Politikos teksto lauke įvesto teksto atkurti negalima.",
     "invalidSavedTitle": "Nepavyksta nuskaityti išsaugotų įvesties detektorių nustatymų",
-    "invalidSavedBody": "Užklausos blokuojamos, kol įvesties detektoriai vėl bus išsaugoti. Toliau nurodyti detektoriai pradedami nuo „Kilo“ numatytųjų nustatymų.",
-    "invalidSavedOutputTitle": "Nepavyksta nuskaityti išsaugotų išvesties detektorių nustatymų",
-    "invalidSavedOutputBody": "Atsakymai sulaikomi, kol išvesties detektoriai vėl bus išsaugoti. Toliau pasirinkite išvesties detektorius.",
-    "blockingOutputNote": "Blokuojantis išvesties detektorius sulaiko atsakymą, kol Enkrypt patikrins visą jo turinį. Naudokite „Tik registruoti“, kad išvengtumėte delsimo.",
+    "invalidSavedBody": "Užklausos blokuojamos, kol įvesties detektoriai vėl bus išsaugoti.",
     "inputDetectorRequired": "Įjunkite bent vieną įvesties detektorių.",
-    "outputDetectorRequired": "Įjunkite bent vieną išvesties detektorių.",
-    "rulesTooMany": "Pridėkite iki {{max}} taisyklių.",
-    "ruleIdRequired": "Įveskite taisyklės identifikatorių.",
-    "ruleIdInvalid": "Taisyklės identifikatoriuje galima naudoti tik raides, skaičius, taškus, brūkšnelius ir pabraukimo ženklus.",
-    "ruleTextRequired": "Aprašykite, ką taisyklė draudžia arba ko reikalauja.",
-    "keywordTooLong": "Kiekvienas raktinis žodis gali būti iki {{max}} simbolių.",
-    "topicTooLong": "Kiekviena tema gali būti iki {{max}} simbolių.",
-    "keywordsTooMany": "Pridėkite iki {{max}} raktinių žodžių.",
-    "topicsTooMany": "Pridėkite iki {{max}} temų.",
     "piiEntityRequired": "Pasirinkite bent vieną aptinkamą duomenų tipą.",
-    "keywordRequired": "Pridėkite bent vieną raktinį žodį.",
-    "topicRequired": "Pridėkite bent vieną temą.",
-    "policyTextRequired": "Įveskite politikos tekstą.",
-    "ruleRequired": "Pridėkite bent vieną taisyklę.",
-    "ruleIdDuplicate": "Kiekviena taisyklė turi turėti savo taisyklės ID.",
     "piiEntities": "Aptinkami duomenys",
-    "keywordsLabel": "Raktiniai žodžiai",
-    "keywordsHint": "Vienas raktinis žodis eilutėje.",
-    "topicsHint": "Viena tema eilutėje.",
-    "policyFormat": "Politikos formatas",
-    "policyFormatRules": "Struktūrinės taisyklės",
-    "policyFormatRulesDescription": "Viena taisyklė vienam reikalavimui, su kategorija ir sunkumu. Rekomenduojama.",
-    "policyFormatText": "Politikos tekstas",
-    "policyFormatTextDescription": "Įklijuokite esamą politiką kaip paprastą tekstą.",
-    "rulesEmpty": "Taisyklių dar nėra. Kiekviena taisyklė aprašo vieną dalyką, kurio įvestyse neturi būti arba kurio neturi būti prašoma.",
-    "addRule": "Pridėti taisyklę",
-    "ruleNumber": "Taisyklė {{number}}",
-    "ruleRemove": "Pašalinti taisyklę {{number}}",
-    "ruleIdLabel": "Taisyklės identifikatorius",
-    "ruleNameLabel": "Pavadinimas (neprivalomas)",
-    "ruleTextLabel": "Taisyklė",
-    "ruleRiskCategory": "Rizikos kategorija",
-    "ruleApplicability": "Taikymo sritis",
-    "ruleFrameworks": "Reguliavimo sistemos",
     "detector": {
       "promptInjection": {
         "label": "Užklausos įterpimas",
         "description": "Aptinka bandymus nepaisyti instrukcijų arba apeiti modelio apsaugą."
       },
-      "policyViolation": {
-        "label": "Politikos pažeidimas",
-        "description": "Pažymi įvestis, kurios pažeidžia jūsų organizacijos politiką, užrašytą tekstu arba taisyklėmis.",
-        "descriptionOutput": "Pažymi atsakymus, kurie pažeidžia jūsų organizacijos politiką, užrašytą tekstu arba taisyklėmis."
-      },
       "pii": {
         "label": "PII ir slaptieji duomenys",
-        "description": "Aptinka asmens duomenis, prisijungimo duomenis, IP adresus ir URL adresus."
-      },
-      "keywords": {
-        "label": "Draudžiami raktiniai žodžiai",
-        "descriptionOutput": "Aptinka atsakymus, kuriuose yra bet kuris jūsų išvardytas raktinis žodis."
-      },
-      "topics": {
-        "label": "Temos",
-        "descriptionOutput": "Pažymi atsakymus, susijusius su bet kuria jūsų išvardyta tema."
-      },
-      "toxicity": {
-        "label": "Toksiškumas",
-        "description": "Aptinka toksišką, įžeidžiančią, grėsmingą ar neapykantą kurstančią kalbą."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Aptinka seksualinį ar kitaip darbo aplinkai netinkamą turinį."
-      },
-      "bias": {
-        "label": "Šališkumas",
-        "description": "Aptinka šališką ar diskriminacinę kalbą."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API raktai",
+      "contactInformation": "Kontaktinė informacija",
       "personalData": {
         "label": "Asmens duomenys",
         "description": "Vardai, el. pašto adresai, telefono numeriai."
       },
       "secrets": {
         "label": "Slaptieji duomenys",
-        "description": "API raktai, žetonai, slaptažodžiai."
-      },
-      "ipAddress": {
-        "label": "IP adresai",
-        "description": "IPv4 ir IPv6 adresai."
-      },
-      "url": {
-        "label": "URL adresai",
-        "description": "Interneto adresai."
+        "description": "API raktai, žetonai."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Saugumas ir sukčiavimas",
-      "safetyHarm": "Sauga ir žala",
-      "privacyDataProtection": "Privatumas ir duomenų apsauga",
-      "brandReputationTrust": "Prekės ženklas ir reputacija",
-      "biasFairnessEthical": "Šališkumas ir sąžiningumas",
-      "legalIpLiability": "Teisinė ir intelektinės nuosavybės atsakomybė",
-      "productMisuse": "Netinkamas produkto naudojimas",
-      "performanceQuality": "Veikimas ir kokybė"
-    },
-    "applicability": {
-      "user": "Naudotojo įvestis",
-      "userAssistant": "Naudotojo įvestis ir atsakymai"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 svarbiausių (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "ES dirbtinio intelekto aktas",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Įmonės funkcija",
-    "enterpriseOnly": "Teikėjai ir modeliai prieinami „Enterprise“ plane.",
     "readOnly": "Tik organizacijos savininkai ir administratoriai gali keisti šiuos nustatymus.",
     "loadError": "Nepavyko įkelti teikėjų ir modelių",
     "tabModels": "Modeliai",
@@ -5510,7 +5491,15 @@
       "eu": "Europos Sąjunga",
       "au": "Australija",
       "jp": "Japonija"
-    }
+    },
+    "autoRouting": "Automatinis maršrutizavimas",
+    "autoRoutingDescription": "Pasirinkite, kaip Kilo parenka modelius „Efficient“ ir „Frontier“, ir valdykite pasirinktinius maršrutizatorius šiai organizacijai.",
+    "autoRoutingReadOnly": "Tik organizacijos savininkai, administratoriai ir atsiskaitymų valdytojai gali keisti automatinio maršrutizavimo nustatymus. Čia galite juos peržiūrėti.",
+    "autoRoutingModeTitle": "Platformos maršrutizavimo režimas",
+    "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
+    "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
+    "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",
@@ -5525,5 +5514,397 @@
       "notifications": "įspėjimai|tiesioginiai pranešimai",
       "privacy": "analitika|sekimas"
     }
+  },
+  "codingPlans": {
+    "title": "Kodavimo planai",
+    "profileSubtitle": "Peržiūrėkite savo kodavimo planų prenumeratas",
+    "intro": "Tiekėjų planai, apmokami Kilo kreditais.",
+    "emptyTitle": "Nėra kodavimo planų",
+    "emptyDescription": "Čia bus rodomi kodavimo planai, kuriuos prenumeruojate.",
+    "sectionLive": "Aktyvūs planai",
+    "sectionEnded": "Pasibaigę planai",
+    "statusCanceled": "Atšauktas",
+    "priceMonthly": "{{amount}} per mėnesį",
+    "priceForDays": "{{amount}} kas {{days}} dienų",
+    "billingDateEndedAt": "Baigėsi",
+    "billingDateGraceExpires": "Atidėjimo laikotarpis baigiasi",
+    "billingDateAccessEnds": "Prieiga baigiasi",
+    "billingDateRenewsAt": "Atsinaujins",
+    "attentionPastDue": "Būtina atkurti mokėjimą iki {{date}}.",
+    "attentionPendingCancellation": "Prieiga išlieka aktyvi iki {{date}}.",
+    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Prisijunkite prie savo serverių.",
+    "storage": {
+      "lockedTitle": "Atrakinkite, kad galėtumėte naudotis SSH",
+      "lockedMessage": "Atrakinkite įrenginį ir bandykite dar kartą.",
+      "unavailableTitle": "Saugykla nepasiekiama",
+      "unavailableMessage": "Nepavyko atidaryti programėlės saugyklos šiame įrenginyje. Paleiskite Kilo iš naujo ir bandykite dar kartą."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH parinktys",
+      "emptyTitle": "Kol kas nėra hostų",
+      "emptyDescription": "Išsaugoti serveriai atidaro terminalą jūsų serveryje.",
+      "addHost": "Pridėti hostą",
+      "importConfig": "Importuoti iš SSH konfigūracijos",
+      "rowActions": "{{label}}, {{target}}. Palietus atidaromas terminalas; ilgai palaikius galima redaguoti arba ištrinti.",
+      "viaJump": "per {{label}}",
+      "deleteMessage": "Kartu bus pašalinti jo nustatymai ir prievadų peradresavimai. Šio veiksmo atšaukti negalima.",
+      "deleteFailed": "Nepavyko ištrinti hosto."
+    },
+    "editor": {
+      "newTitle": "Naujas hostas",
+      "editTitle": "Redaguoti hostą",
+      "label": "Žymė",
+      "labelPlaceholder": "Namų serveris",
+      "hostname": "Serverio vardas",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Prievadas",
+      "username": "Vartotojo vardas",
+      "password": "Slaptažodis",
+      "key": "SSH raktas",
+      "interactive": "Interaktyvusis",
+      "passwordPlaceholder": "Įvedamas jungiantis, jei neišsaugotas",
+      "savePassword": "Išsaugoti slaptažodį",
+      "savePasswordHint": "Saugomas šifruotoje šio įrenginio saugykloje.",
+      "chooseKey": "Pasirinkti raktą",
+      "privateKey": "Privatusis raktas",
+      "noKeys": "Kol kas nėra raktų",
+      "jumpHost": "Tarpinis hostas",
+      "directConnection": "Tiesioginis ryšys",
+      "tmuxAttach": "Prijungti tmux",
+      "tmuxSession": "tmux sesijos pavadinimas",
+      "saved": "Hostas išsaugotas.",
+      "saveFailed": "Nepavyko išsaugoti hosto.",
+      "fieldRequired": "Šis laukas privalomas"
+    },
+    "errors": {
+      "outputLimit": "Komanda sugeneravo daugiau išvesties, nei programa gali sutalpinti atmintyje. Nukreipkite išvestį į failą arba susiaurinkite komandos apimtį",
+      "bindTaken": "Šis adresas jau peradresuojamas kitu šio hosto peradresavimu.",
+      "invalidPort": "Naudokite prievadą nuo 1 iki 65535",
+      "invalidCharacters": "Šiame lauke yra simbolių, kurių negalima naudoti.",
+      "jumpCycle": "Tas hostas jau jungiasi per šį."
+    },
+    "import": {
+      "title": "Importuoti SSH konfigūraciją",
+      "description": "Įklijuokite savo SSH konfigūraciją arba pasirinkite failą.",
+      "sourceLabel": "SSH konfigūracija",
+      "chooseFile": "Pasirinkti failą",
+      "preview": "Peržiūra",
+      "apply": "Importuoti hostus",
+      "imported": "Hostai importuoti.",
+      "importFailed": "Nieko neimportuota.",
+      "nothingDescription": "Ši konfigūracija neaprašo nė vieno hosto, kurį ši programėlė galėtų importuoti.",
+      "notImported": "Neimportuota",
+      "needsKey": "Reikia rakto",
+      "warnNeedsKey": "Jo rakto failo importuoti negalima. Pasirinkite raktą redaktoriuje.",
+      "warnJumpMissing": "{{target}} nėra importuojamų hostų sąraše, todėl šis hostas jungiasi tiesiogiai.",
+      "warnJumpMultiHop": "Importuojamas tik pirmasis tarpinis hostas.",
+      "warnJumpCycle": "{{target}} jungiasi atgal per šį hostą, todėl jo tarpinis maršrutas atmestas.",
+      "warnForward": "Nepavyko perskaityti šio hosto peradresavimo eilutės.",
+      "skippedNoUsername": "{{alias}} neturi User eilutės.",
+      "skippedInvalidPort": "{{alias}} nurodytas prievadas nėra skaičius nuo 1 iki 65535.",
+      "unreadableFile": "Nepavyko perskaityti to failo."
+    },
+    "knownHosts": {
+      "title": "Žinomi hostai",
+      "emptyTitle": "Kol kas nėra patikimų hostų",
+      "emptyDescription": "Hosto raktas pripažįstamas patikimu pirmą kartą prisijungus prie jo.",
+      "deleteTitle": "Pamiršti {{pattern}}?",
+      "deleteMessage": "Kito prisijungimo metu vėl būsite paprašyti patvirtinti jo raktą.",
+      "deleteFailed": "Nepavyko pašalinti hosto rakto.",
+      "deleteLabel": "Pamiršti {{pattern}}",
+      "firstTrustedOn": "Patikimas nuo {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Atrakinkite, kad galėtumėte naudoti SSH raktą",
+      "connectingStage": "Jungiamasi prie {{target}}…",
+      "reconnectingStage": "Jungiamasi iš naujo prie {{target}}, bandymas {{attempt}}…",
+      "reconnectingTitle": "Jungiamasi iš naujo, bandymas {{attempt}}",
+      "retryNow": "Bandyti dar kartą",
+      "backToHosts": "Atgal į hostus",
+      "closedTitle": "Sesija baigta",
+      "closedDescription": "Šis apvalkalas nebėra atidarytas. Paleiskite naują iš hostų sąrašo.",
+      "disconnect": "Atsijungti",
+      "switcherTitle": "Sesijos",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Įklijuoti",
+      "hideKeyboard": "Slėpti klaviatūrą",
+      "pasteTitle": "Įklijuoti kelias eilutes?",
+      "pasteMultiLine": "Šis tekstas apima kelias eilutes ir bus išsiųstas kaip viena komanda.",
+      "hostKeyTitle": "Nežinomas hosto raktas",
+      "hostKeyBody": "Pirmas prisijungimas prie {{pattern}}. Prieš patikėdami palyginkite šį atspaudą su tuo, kurį rodo jūsų serveris.",
+      "hostKeyChangedTitle": "Hosto raktas pasikeitė",
+      "hostKeyChangedBody": "{{pattern}} pasiūlė kitokį {{algorithm}} raktą nei pasitiki šis įrenginys. Serveris galėjo būti perstatytas arba kažkas gali perimti ryšį.",
+      "hostKeyTrusted": "Patikimas",
+      "hostKeyOffered": "Dabar siūlomas",
+      "openKnownHosts": "Atidaryti žinomus hostus",
+      "passwordBody": "{{label}} neturi išsaugoto šio hosto slaptažodžio.",
+      "passphraseTitle": "Rakto slaptoji frazė",
+      "passphrase": "Slaptoji frazė",
+      "passphraseBody": "Atrakinkite {{label}} įvedę jo slaptąją frazę.",
+      "unlock": "Atrakinti",
+      "promptsSubmit": "Pateikti",
+      "promptLabel": "Atsakymas {{index}}",
+      "promptTitle": "Prisijungti prie serverio",
+      "state": {
+        "connecting": "Jungiamasi",
+        "hostKey": "Tikrinamas hosto raktas",
+        "reconnecting": "Jungiamasi iš naujo",
+        "prompt": "Laukiama jūsų atsakymo"
+      },
+      "reason": {
+        "network": "Nepavyko pasiekti serverio.",
+        "timeout": "Serveris laiku neatsakė.",
+        "channelClosed": "Serveris uždarė sesiją.",
+        "disconnected": "Ryšys nutrūko.",
+        "authFailed": "Serveris atmetė prisijungimą.",
+        "authCancelled": "Prisijungimas buvo atšauktas.",
+        "hostKeyRejected": "Hosto raktu nebuvo patikėta.",
+        "unsupportedAlgorithm": "Serveris ir šis įrenginys neturi bendro palaikomo algoritmo.",
+        "keyParse": "Nepavyko perskaityti to privataus rakto.",
+        "wrongPassphrase": "Ta slaptoji frazė neatrakino rakto.",
+        "protocol": "Ryšys nutrūko prieš atsidarant apvalkalui.",
+        "keyGeneration": "Nepavyko sugeneruoti rakto.",
+        "notFound": "Serveryje tame kelyje nieko nėra.",
+        "cancelled": "Seansas buvo atšauktas.",
+        "forwarding": "Prievado peradresavimas nepavyko, todėl seansas užsidarė.",
+        "localIo": "Šis įrenginys negalėjo skaityti arba rašyti šio ryšio.",
+        "keyMissing": "Raktas, kurį naudoja šis hostas, nebėra išsaugotas.",
+        "hostMissing": "Šis hostas buvo ištrintas.",
+        "unavailable": "Ši programėlės versija nepalaiko SSH.",
+        "closed": "Apvalkalas baigė darbą."
+      },
+      "trustOnce": "Patikėti kartą",
+      "trustAndSave": "Patikėti ir išsaugoti",
+      "menuTitle": "Sesijos veiksmai",
+      "notifyWhenIdle": "Pranešti, kai išvestis sustoja",
+      "notifyWhenIdleHint": "Siunčia pranešimą, kai komanda baigia darbą, o programėlė veikia fone.",
+      "commandFinished": "Komanda baigta"
+    },
+    "keys": {
+      "generate": "Sugeneruoti naują raktą",
+      "name": "Rakto pavadinimas",
+      "import": "Importuoti raktą",
+      "generateTitle": "Sugeneruoti raktą",
+      "generateDescription": "Raktas sugeneruojamas šiame įrenginyje ir niekada jo nepalieka. Pridėkite viešąjį raktą prie serverio leidžiamų raktų.",
+      "importTitle": "Importuoti raktą",
+      "importDescription": "Įklijuokite OpenSSH arba PEM privatųjį raktą arba pasirinkite jo failą.",
+      "fingerprint": "Atspaudas",
+      "publicKey": "Viešasis raktas",
+      "share": "Bendrinti raktą",
+      "copied": "Viešasis raktas nukopijuotas.",
+      "unreadable": "Nepavyko perskaityti to rakto.",
+      "unsupported": "Šio rakto algoritmas nepalaikomas.",
+      "createdTitle": "Raktas sukurtas",
+      "createdDescription": "Pridėkite šį viešąjį raktą prie serverio authorized_keys, tada prisijunkite su šiuo raktu.",
+      "copyPublicKey": "Kopijuoti raktą"
+    },
+    "backup": {
+      "exportTitle": "Eksportuoti užšifruotą atsarginę kopiją",
+      "importTitle": "Importuoti užšifruotą atsarginę kopiją",
+      "exportDescription": "Viskas, kas pateikta žemiau, užšifruojama jūsų slaptąja fraze. Laikykite ją atskirai; jos atkurti negalima.",
+      "importDescription": "Atidarykite Kilo SSH atsarginę kopiją, kad peržiūrėtumėte jos turinį prieš importuodami.",
+      "noFile": "Nepasirinktas atsarginės kopijos failas",
+      "confirmPassphrase": "Patvirtinti slaptąją frazę",
+      "strengthShort": "Naudokite bent 8 simbolius",
+      "strengthGood": "Geras ilgis · 12 ar daugiau simbolių yra saugiau",
+      "strengthLong": "Ilga slaptoji frazė · laikykite ją saugioje vietoje",
+      "mismatch": "Slaptosios frazės nesutampa.",
+      "share": "Užšifruoti ir bendrinti",
+      "unlock": "Atrakinti atsarginę kopiją",
+      "apply": "Importuoti atsarginę kopiją",
+      "mergeStrategy": "Praleisti dublikatus",
+      "mergeDescription": "Hostai išsaugomi, kai sutampa žyma, hosto vardas, prievadas ir naudotojas, raktai – kai sutampa atspaudas, o žinomi hostai – kai sutampa šablonas ir rakto algoritmas. Atitinkami fragmentai ir peradresavimų susiejimai taip pat išsaugomi.",
+      "conflicts": "Išsaugota šiame įrenginyje",
+      "outcomeTitle": "Importavimo rezultatas",
+      "toSkip": "Praleisti",
+      "counts": {
+        "hosts": "SSH hostai",
+        "keys": "Privatūs raktai",
+        "snippets": "Komandų fragmentai"
+      },
+      "wrongPassphrase": "Ši slaptoji frazė neatrakino atsarginės kopijos. Bandykite dar kartą.",
+      "invalidExport": "Šis failas nėra Kilo SSH atsarginė kopija. Pasirinkite kitą failą.",
+      "fileError": "Nepavyko perskaityti atsarginės kopijos failo.",
+      "storageError": "Nepavyko išsaugoti atsarginės kopijos. Nieko neimportuota.",
+      "unavailable": "Užšifruotos atsarginės kopijos operacija nepavyko. Bandykite dar kartą.",
+      "empty": "Nėra ko kurti atsarginės kopijos",
+      "previewTitle": "Atsarginės kopijos turinys",
+      "imported": "SSH atsarginė kopija importuota.",
+      "nothingNew": "Viskas šioje atsarginėje kopijoje jau yra šiame įrenginyje."
+    },
+    "keyBar": {
+      "title": "Raktų juosta",
+      "subtitle": "Vilkite raktą, kad jį perkeltumėte, arba išjunkite, kad jį paslėptumėte.",
+      "editHint": "Ilgai spauskite, kad pasirinktumėte ir pertvarkytumėte raktus",
+      "restoreDefault": "Atkurti numatytąjį",
+      "moveUp": "Perkelti {{label}} aukštyn",
+      "moveDown": "Perkelti {{label}} žemyn",
+      "show": "Rodyti {{label}}",
+      "keepOne": "Juostoje liks bent vienas raktas.",
+      "loadFailed": "Nepavyko įkelti raktų juostos."
+    },
+    "sandbox": {
+      "title": "Terminalas",
+      "subtitle": "Debesijos smėliadėžė",
+      "connectingTitle": "Atidaromas terminalas",
+      "connectingMessage": "Jungiamasi prie smėliadėžės apvalkalo.",
+      "reconnectingMessage": "Terminalo ryšys nutrūko. Smėliadėžė veikia toliau.",
+      "stoppedTitle": "Smėliadėžė sustabdyta",
+      "stoppedMessage": "Siųskite žinutę sesijoje, kad ją pažadintumėte, tada bandykite dar kartą.",
+      "exitedMessage": "Apvalkalas baigėsi. Naujas terminalas paleidžia naują apvalkalą.",
+      "newTerminal": "Naujas terminalas",
+      "disconnectedTitle": "Terminalas atsijungė",
+      "disconnectedMessage": "Sesija uždarė terminalą. Atidarykite jį iš naujo sesijoje.",
+      "unavailableTitle": "Terminalas nepasiekiamas",
+      "unavailableMessage": "Smėliadėžė negalėjo atidaryti terminalo. Bandykite dar kartą sesijoje.",
+      "forbiddenMessage": "Ši sesija neleidžia interaktyvaus terminalo.",
+      "notFoundMessage": "Šioje sesijoje nėra smėliadėžės, kurią ši paskyra galėtų atidaryti."
+    },
+    "sandboxes": {
+      "title": "Kilo smėliadėžės",
+      "unnamed": "Bevardė smėliadėžė",
+      "open": "{{title}}, atidaro terminalą savo smėliadėžėje"
+    },
+    "snippets": {
+      "title": "Fragmentai",
+      "subtitle": "Komandos vienu palietimu terminale.",
+      "manage": "Tvarkyti fragmentus",
+      "emptyTitle": "Kol kas nėra fragmentų",
+      "emptyDescription": "Išsaugokite komandą vieną kartą, tada siųskite ją iš bet kurio terminalo.",
+      "add": "Pridėti fragmentą",
+      "newTitle": "Naujas fragmentas",
+      "edit": "Redaguoti fragmentą",
+      "name": "Fragmento pavadinimas",
+      "namePlaceholder": "Įdiegti žiniatinklio programėlę",
+      "command": "Apvalkalo komanda",
+      "commandPlaceholder": "pvz. docker compose up -d",
+      "host": "Pasiekiama",
+      "everyHost": "Visi hostai",
+      "appendNewline": "Paleisti iš karto",
+      "appendNewlineHint": "Po komandos išsiunčiama nauja eilutė, todėl komanda įvykdoma, o ne lieka stovėti komandinėje eilutėje.",
+      "send": "{{label}}, išsiunčia šį fragmentą",
+      "rowActions": "{{label}}, redaguoti fragmentą",
+      "moveUp": "Perkelti aukščiau",
+      "moveDown": "Perkelti žemiau",
+      "deleteMessage": "Išsaugota komanda pašalinama iš kiekvieno terminalo, kuriame ji buvo pasiūlyta."
+    },
+    "files": {
+      "title": "Nuotoliniai failai",
+      "openAction": "Naršyti failus",
+      "openFolder": "Atidaryti aplanką",
+      "kindFolder": "Aplankas",
+      "openFolderHint": "Atidaro šį aplanką.",
+      "openFileHint": "Atidaro peržiūrą arba jo veiksmus.",
+      "currentFolder": "{{name}}, dabartinis aplankas",
+      "goUp": "Aukštyn vienu aplanku",
+      "emptyTitle": "Šis aplankas tuščias",
+      "emptyDescription": "Įkelti failai atsiranda čia.",
+      "errorTitle": "Nepavyko įkelti šio aplanko",
+      "waitingTitle": "Jungiamasi failams",
+      "waitingDescription": "Failai atsidarys, kai tik sesija prisijungs.",
+      "newFolder": "Naujas aplankas",
+      "upload": "Įkelti",
+      "fromFiles": "Pasirinkti failus",
+      "fromPhotos": "Pasirinkti nuotraukas",
+      "invalidFileName": "Neteisingas failo pavadinimas.",
+      "pickFailed": "Nepavyko atidaryti parinkiklio.",
+      "share": "Bendrinti failą",
+      "shareFailed": "Nepavyko bendrinti failo.",
+      "preview": "Peržiūrėti failą",
+      "previewLoading": "Įkeliama peržiūra…",
+      "renameTitle": "Pervardyti {{name}}",
+      "renameFailed": "Nepavyko pervadyti to įrašo.",
+      "create": "Sukurti",
+      "newNameLabel": "Naujas pavadinimas",
+      "nameHasSlash": "Pavadinime negali būti pasvirojo brūkšnio.",
+      "createFolderFailed": "Nepavyko sukurti aplanko.",
+      "deleteTitle": "Ištrinti {{name}}?",
+      "deleteFolderMessage": "Aplankas ir viskas jame pašalinami iš serverio.",
+      "deleteFileMessage": "Failas pašalinamas iš serverio.",
+      "deleteFailed": "Nepavyko ištrinti to įrašo.",
+      "transfers": {
+        "title": "Perdavimai",
+        "clear": "Išvalyti baigtus",
+        "cancel": "Atšaukti {{name}}",
+        "retry": "Bandyti dar kartą {{name}}",
+        "share": "Bendrinti {{name}}",
+        "done": "Išsaugota ({{size}})",
+        "active": "{{percent}}% · {{transferred}} iš {{total}}",
+        "activeUnknown": "Perduota {{size}}"
+      },
+      "errors": {
+        "network": "Ryšys su serveriu nutrūko.",
+        "permission": "Serveris to neleido.",
+        "notFound": "To failo nebėra serveryje.",
+        "local": "Nepavyko perskaityti ar įrašyti failo šiame įrenginyje.",
+        "cancelled": "Perdavimas buvo atšauktas.",
+        "other": "Perdavimas sustojo nepasibaigęs."
+      }
+    },
+    "forwards": {
+      "title": "Prievadų peradresavimai",
+      "add": "Pridėti peradresavimą",
+      "addTitle": "Naujas peradresavimas",
+      "editTitle": "Redaguoti peradresavimą",
+      "editAction": "{{name}}, redaguoti peradresavimą",
+      "direction": "Kryptis",
+      "local": "Vietinis peradresavimas",
+      "remote": "Nuotolinis peradresavimas",
+      "localHint": "Klausosi šiame įrenginyje ir pasiekia serverio tinklą.",
+      "remoteHint": "Klausosi serveryje ir perduoda šiam įrenginiui.",
+      "localLine": "Vietinis",
+      "remoteLine": "Nuotolinis",
+      "bindHost": "Klausymosi adresas",
+      "bindPort": "Klausymosi prievadas",
+      "destinationHost": "Paskirties hostas",
+      "destinationPort": "Paskirties prievadas",
+      "labelPlaceholder": "Žiniatinklio programėlė",
+      "autoStart": "Paleisti, kai sesija prisijungia",
+      "autoStartShort": "Automatinis paleidimas",
+      "hostRequired": "Įveskite adresą.",
+      "deleteTitle": "Pašalinti {{name}}?",
+      "deleteMessage": "Peradresavimas pašalinamas iš šio hosto.",
+      "emptyTitle": "Kol kas nėra peradresavimų",
+      "emptyDescription": "Peradresavimas pasiekia serverio prievadą iš šio įrenginio.",
+      "saveHostFirst": "Išsaugokite hostą, kad galėtumėte pridėti peradresavimų.",
+      "loadFailed": "Nepavyko įkelti peradresavimų.",
+      "listening": "Klausomasi prievado {{port}}",
+      "startAction": "Paleisti {{name}}",
+      "stopAction": "Stabdyti {{name}}",
+      "stopped": "Neveikia",
+      "openHint": "Atidaro šį peradresavimą naršyklėje.",
+      "manage": "Tvarkyti peradresavimus",
+      "errors": {
+        "portUnavailable": "Serveris neleido to prievado.",
+        "other": "Peradresavimas sustojo."
+      }
+    },
+    "notification": {
+      "body": "Atidarytos sesijos: {{sessions}}",
+      "disconnectAll": "Atsijungti nuo visų",
+      "sessions": "SSH sesijos"
+    }
+  },
+  "support": {
+    "title": "Pagalba",
+    "helpDescription": "Reikia pagalbos, turite funkcijos pasiūlymą ar norite pasikalbėti? Parašykite mums el. paštu ir mes jums atsakysime.",
+    "email": "El. pašto pagalba",
+    "emailAddress": "Susisiekite su mumis: {{email}}",
+    "installTitle": "Įdiegti Kilo",
+    "desktop": "Atsisiųsti Kilo Desktop",
+    "desktopSubtitle": "Nemokamai atsisiunčiama macOS, Windows ir Linux sistemoms.",
+    "vscode": "VS Code plėtinys",
+    "vscodeSubtitle": "Įdiekite Kilo Code plėtinį iš prekyvietės.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
+    "cliSubtitle": "Įdiekite Kilo CLI.",
+    "allOptions": "Peržiūrėti visas diegimo parinktis"
   }
 }

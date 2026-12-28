@@ -40,8 +40,8 @@ sts_url=${INPUT_STS_URL-}
 # The one STS deployment (services/sts/wrangler.jsonc in this repository): another origin
 # would receive the job's OIDC token.
 case $sts_url in
-  https://sts.kiloapps.io) ;;
-  *) fail "input sts-url must be https://sts.kiloapps.io" ;;
+  https://sts.kilo-sts.dev) ;;
+  *) fail "input sts-url must be https://sts.kilo-sts.dev" ;;
 esac
 [[ -n ${GITHUB_OUTPUT-} && -f $GITHUB_OUTPUT ]] || fail "GITHUB_OUTPUT is not set; run this action in a GitHub Actions job"
 [[ -n ${GITHUB_ACTION_PATH-} && -f $GITHUB_ACTION_PATH/action.yml ]] || fail "GITHUB_ACTION_PATH does not hold action.yml"
@@ -240,7 +240,7 @@ jq -s -e '
     and (keys == ["environment", "etag", "fetchedAt", "missing", "secrets", "stale", "status", "workload"])
     and .status == "ok"
     and (.workload | type == "string" and test("^[a-z0-9][a-z0-9-]{0,62}$"))
-    and (.environment | IN("development", "staging", "production"))
+    and (.environment | IN("development", "production"))
     and (.etag | type == "string" and test("^\"[A-Za-z0-9_-]{16,96}\"$"))
     and (.stale | type == "boolean")
     and (.fetchedAt | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"))

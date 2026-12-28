@@ -1,0 +1,160 @@
+import * as z from 'zod';
+import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  addAdminAuditMetadata,
+  inputFieldTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  createOrganizationServiceAccount,
+  deleteOrganizationServiceAccount,
+  listOrganizationServiceAccounts,
+  setOrganizationServiceAccountStatus,
+  updateOrganizationServiceAccount,
+} from '@/lib/service-accounts/service-account-service';
+import {
+  DailyLimitUsdSchema,
+  mapServiceAccountError,
+  MonthlyLimitUsdSchema,
+  ServiceAccountDescriptionSchema,
+  ServiceAccountNameSchema,
+  ServiceAccountStatusSchema,
+} from '@/routers/service-accounts-schemas';
+
+/**
+ * Admin CRUD for customer Organization Service Accounts across all organizations.
+ * Kilo special bots (`bot-internal-*`, product bots) have no row in
+ * `organization_service_accounts` and are structurally unreachable here.
+ * Staff admins cannot mint raw `kilo_bot_` secrets for customer organizations.
+ */
+export const adminServiceAccountsRouter = createTRPCRouter({
+  list: adminProcedure
+    .input(z.object({ organizationId: z.uuid() }))
+    .query(async ({ input }) => listOrganizationServiceAccounts(input.organizationId)),
+
+  create: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.create',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(
+      z.object({
+        organizationId: z.uuid(),
+        name: ServiceAccountNameSchema,
+        description: ServiceAccountDescriptionSchema,
+        dailyLimitUsd: DailyLimitUsdSchema,
+        monthlyLimitUsd: MonthlyLimitUsdSchema,
+        maxAccountsPerOrg: z.number().int().min(1).max(1000).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const created = await createOrganizationServiceAccount({
+          organizationId: input.organizationId,
+          name: input.name,
+          description: input.description,
+          createdByUserId: ctx.user.id,
+          dailyLimitUsd: input.dailyLimitUsd,
+          monthlyLimitUsd: input.monthlyLimitUsd,
+          maxAccountsPerOrg: input.maxAccountsPerOrg,
+        });
+        addAdminAuditMetadata({ serviceAccountId: created.id });
+        return created;
+      } catch (err) {
+        mapServiceAccountError(err);
+      }
+    }),
+
+  update: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.update',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(
+      z.object({
+        organizationId: z.uuid(),
+        serviceAccountId: z.uuid(),
+        name: ServiceAccountNameSchema.optional(),
+        description: ServiceAccountDescriptionSchema,
+        dailyLimitUsd: DailyLimitUsdSchema,
+        monthlyLimitUsd: MonthlyLimitUsdSchema,
+      })
+    )
+    .mutation(async ({ input }) => {
+      try {
+        addAdminAuditMetadata({ serviceAccountId: input.serviceAccountId });
+        return await updateOrganizationServiceAccount({
+          organizationId: input.organizationId,
+          serviceAccountId: input.serviceAccountId,
+          name: input.name,
+          description: input.description,
+          dailyLimitUsd: input.dailyLimitUsd,
+          monthlyLimitUsd: input.monthlyLimitUsd,
+        });
+      } catch (err) {
+        mapServiceAccountError(err);
+      }
+    }),
+
+  setStatus: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.set_status',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(
+      z.object({
+        organizationId: z.uuid(),
+        serviceAccountId: z.uuid(),
+        status: ServiceAccountStatusSchema,
+      })
+    )
+    .mutation(async ({ input }) => {
+      try {
+        addAdminAuditMetadata({
+          serviceAccountId: input.serviceAccountId,
+          status: input.status,
+        });
+        return await setOrganizationServiceAccountStatus({
+          organizationId: input.organizationId,
+          serviceAccountId: input.serviceAccountId,
+          status: input.status,
+        });
+      } catch (err) {
+        mapServiceAccountError(err);
+      }
+    }),
+
+  delete: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.delete',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(
+      z.object({
+        organizationId: z.uuid(),
+        serviceAccountId: z.uuid(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      try {
+        addAdminAuditMetadata({ serviceAccountId: input.serviceAccountId });
+        return await deleteOrganizationServiceAccount({
+          organizationId: input.organizationId,
+          serviceAccountId: input.serviceAccountId,
+        });
+      } catch (err) {
+        mapServiceAccountError(err);
+      }
+    }),
+});

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import type { HonoContext } from '../hono-context.js';
+import { declaredLength, readBoundedBytes } from '../sandbox-control/sandbox-transfer-http.js';
 import {
   environmentBuildEventsSchema,
   environmentBuildResultSchema,
@@ -60,9 +61,13 @@ async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
 }
 
 async function readJson(c: RunnerContext): Promise<unknown> {
-  const text = await c.req.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) throw new Error('body too large');
-  return JSON.parse(text) as unknown;
+  const declared = declaredLength(c.req.header('content-length'));
+  if (declared === 'invalid' || (declared !== undefined && declared > MAX_BODY_BYTES)) {
+    throw new Error('body too large');
+  }
+  const bytes = await readBoundedBytes(c.req.raw, MAX_BODY_BYTES);
+  if (bytes === undefined) throw new Error('body too large');
+  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
 function coordinator(c: RunnerContext, environmentId: string) {

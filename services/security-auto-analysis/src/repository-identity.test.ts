@@ -5,10 +5,11 @@ vi.mock('./github-egress', () => ({
   gitHubEgressFetchForOrganization: egressForOrganizationMock,
 }));
 
-import { resolveFindingRepository } from './repository-identity';
+import { resolveFindingRepository, RetryableGitHubRepositoryError } from './repository-identity';
 
 const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const REPOSITORY_ID = '4242';
+const DB = {} as never;
 
 function env(): CloudflareEnv {
   return {
@@ -23,6 +24,20 @@ function env(): CloudflareEnv {
 
 function repositoryResponse(): Response {
   return Response.json({ id: Number(REPOSITORY_ID), full_name: 'o/r' });
+}
+
+function forbiddenResponse(body: string): Response {
+  return new Response(body, { status: 403 });
+}
+
+function lookup() {
+  return resolveFindingRepository({
+    env: env(),
+    db: DB,
+    providerRepositoryId: REPOSITORY_ID,
+    userId: 'user-1',
+    expectedIntegrationId: 'integration-1',
+  });
 }
 
 let globalFetch: ReturnType<typeof vi.fn>;
@@ -44,13 +59,19 @@ describe('resolveFindingRepository egress routing', () => {
     await expect(
       resolveFindingRepository({
         env: env(),
+        db: DB,
         providerRepositoryId: REPOSITORY_ID,
         userId: 'user-1',
         expectedIntegrationId: 'integration-1',
       })
-    ).resolves.toEqual({ status: 'ok', fullName: 'o/r', token: 'installation-token' });
+    ).resolves.toEqual({
+      status: 'ok',
+      fullName: 'o/r',
+      token: 'installation-token',
+      githubFetch: null,
+    });
 
-    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), undefined);
+    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), DB, undefined);
     expect(globalFetch).toHaveBeenCalledWith(
       `https://api.github.com/repositories/${REPOSITORY_ID}`,
       expect.anything()
@@ -64,14 +85,20 @@ describe('resolveFindingRepository egress routing', () => {
     await expect(
       resolveFindingRepository({
         env: env(),
+        db: DB,
         providerRepositoryId: REPOSITORY_ID,
         userId: 'user-1',
         orgId: ORGANIZATION,
         expectedIntegrationId: 'integration-1',
       })
-    ).resolves.toEqual({ status: 'ok', fullName: 'o/r', token: 'installation-token' });
+    ).resolves.toEqual({
+      status: 'ok',
+      fullName: 'o/r',
+      token: 'installation-token',
+      githubFetch: egressFetch,
+    });
 
-    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), ORGANIZATION);
+    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), DB, ORGANIZATION);
     expect(egressFetch).toHaveBeenCalledWith(
       `https://api.github.com/repositories/${REPOSITORY_ID}`,
       expect.objectContaining({
@@ -79,5 +106,37 @@ describe('resolveFindingRepository egress routing', () => {
       })
     );
     expect(globalFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveFindingRepository 403 rate-limit classification', () => {
+  it('treats a primary rate-limit body as retryable without rate-limit headers', async () => {
+    globalFetch.mockResolvedValue(
+      forbiddenResponse('{"message":"API rate limit exceeded for installation ID 12345."}')
+    );
+
+    await expect(lookup()).rejects.toBeInstanceOf(RetryableGitHubRepositoryError);
+  });
+
+  it('treats a secondary rate-limit and abuse-detection body as retryable', async () => {
+    globalFetch.mockResolvedValue(
+      forbiddenResponse(
+        '{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}'
+      )
+    );
+    await expect(lookup()).rejects.toBeInstanceOf(RetryableGitHubRepositoryError);
+
+    globalFetch.mockResolvedValue(
+      forbiddenResponse('{"message":"You have triggered an abuse detection mechanism."}')
+    );
+    await expect(lookup()).rejects.toBeInstanceOf(RetryableGitHubRepositoryError);
+  });
+
+  it('treats a permission-denial body as a missing repository', async () => {
+    globalFetch.mockResolvedValue(
+      forbiddenResponse('{"message":"Resource not accessible by integration"}')
+    );
+
+    await expect(lookup()).resolves.toEqual({ status: 'missing' });
   });
 });

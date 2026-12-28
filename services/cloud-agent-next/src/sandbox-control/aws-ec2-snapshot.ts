@@ -7,6 +7,8 @@ import {
   awsEc2InstanceIdSchema,
 } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsEc2Client, AwsEc2Image } from '@kilocode/worker-utils/aws-ec2-client';
+import { awsEc2RequestRejected, awsEc2RetryableRejection } from '../byoc/aws-errors.js';
+import { logger } from '../logger.js';
 import type { SnapshotCaptureResult } from './snapshots.js';
 
 const CAPTURE_SETTLE_MS = 5 * 60_000;
@@ -58,8 +60,12 @@ export function createAwsEc2SnapshotCapture(deps: {
       return { ...operation, imageId };
     });
   }
-  async function find(captureId: string, operation: AwsEc2SnapshotOperation) {
-    const ec2 = await deps.client(operation.source.config);
+  async function find(
+    captureId: string,
+    operation: AwsEc2SnapshotOperation,
+    resolved?: ImageClient
+  ) {
+    const ec2 = resolved ?? (await deps.client(operation.source.config));
     const found = await ec2.findImage(
       operation.source.config,
       operation.imageId ? { id: operation.imageId } : { captureId }
@@ -100,19 +106,20 @@ export function createAwsEc2SnapshotCapture(deps: {
       // Resolve credentials before claiming the one non-idempotent request.
       const ec2 = await deps.client(checked.config);
       let reserved = false;
+      let existing: AwsEc2SnapshotOperation | undefined;
       await deps.storage.update(captureId, raw => {
         const previous = awsEc2SnapshotOperationSchema.optional().parse(raw);
         reserved = previous === undefined;
         if (!previous) return operation;
         if (JSON.stringify(previous.source) !== JSON.stringify(checked))
           throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
+        existing = previous;
         return previous;
       });
       if (!reserved) {
-        const current = await read(captureId);
-        if (!current) throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
-        if (current.imageId) return 'accepted';
-        const { found } = await find(captureId, current);
+        if (!existing) throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
+        if (existing.imageId) return 'accepted';
+        const { found } = await find(captureId, existing, ec2);
         if (!found) return 'uncertain';
         await accepted(captureId, found.id);
         return 'accepted';
@@ -127,7 +134,31 @@ export function createAwsEc2SnapshotCapture(deps: {
         await accepted(captureId, imageId);
         return 'accepted';
       } catch (error) {
-        if (!(error instanceof AwsRequestError) || error.status === 0 || error.status >= 500)
+        if (awsEc2RequestRejected(error)) {
+          if (!awsEc2RetryableRejection(error)) throw error;
+          // AWS definitively rejected CreateImage without creating an image, and a retry may
+          // succeed. Clear the reservation so the next capture pass can issue CreateImage again.
+          // A permanent rejection keeps the reservation so the next pass reconciles by tag and
+          // fails after settlement instead of reissuing CreateImage every tick until the build
+          // deadline.
+          await deps.storage.delete(captureId).catch(writeError => {
+            logger
+              .withFields({
+                logTag: 'aws_ec2_snapshot_reservation_clear_failed',
+                provider: 'aws-ec2',
+                captureId,
+                errorName: writeError instanceof Error ? writeError.name : 'unknown',
+              })
+              .warn('AWS EC2 snapshot reservation clear failed');
+          });
+          throw error;
+        }
+        if (
+          !(error instanceof AwsRequestError) ||
+          error.status === 0 ||
+          error.status === 408 ||
+          error.status >= 500
+        )
           return 'uncertain';
         throw error;
       }

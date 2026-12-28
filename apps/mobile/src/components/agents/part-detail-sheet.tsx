@@ -9,6 +9,7 @@ import { SheetHeader } from '@/components/sheet-header';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { getLanguageSnapshot } from '@/i18n';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useTranslatedToolSummary } from '@/lib/tool-summary-translation/use-translated-tool-summary';
@@ -24,6 +25,8 @@ import {
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolPartDetailBody } from './tool-part-detail-body';
+import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
 
@@ -84,10 +87,29 @@ export function PartDetailSheet({
 }: Readonly<PartDetailSheetProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
-  const detailTitle = part ? getPartDetailTitle(part) : null;
+  const untrusted = useIsUntrustedTranscript();
+  const detailTitle = useMemo(
+    () => (part ? getPartDetailTitle(part) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the language snapshot is a real input: getPartDetailTitle resolves its copy through i18n, so the title must re-derive when the app language changes
+    [part, getLanguageSnapshot()]
+  );
+  const resultKind: ResultRowsKind | null =
+    part !== null &&
+    isToolPart(part) &&
+    (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list')
+      ? part.tool
+      : null;
+  const resultOutput =
+    part !== null && isToolPart(part) && part.state.status === 'completed'
+      ? part.state.output
+      : undefined;
+  const resultModel = useMemo(
+    () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
+    [resultKind, resultOutput]
+  );
   const shownText = useTranslatedToolSummary(
     detailTitle?.text ?? t('common.details'),
-    detailTitle?.translatable ?? false,
+    (detailTitle?.translatable ?? false) && !untrusted,
     part?.id
   );
   // The translated summary is the row's own text, so the header opens on the
@@ -116,17 +138,19 @@ export function PartDetailSheet({
     enabled: visible && shouldAutoFollowPartDetail(part),
     resetKey: visible ? 'open' : 'closed',
   });
-  const attachmentUri = useToolCardImageUri(part?.id ?? '');
+  const attachmentUri = useToolCardImageUri(part?.id ?? '', !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part?.id && failedImage.uri === attachmentUri;
   const centered =
-    part !== null && shouldCenterPartDetail(part, attachmentUri !== undefined, imageFailed);
+    part !== null &&
+    shouldCenterPartDetail(part, attachmentUri !== undefined, { imageFailed, resultModel });
   const content =
     part === null ? null : (
       <MonoScrollSheetProvider value={sheetContext}>
         {isToolPart(part) ? (
           <ToolPartDetailBody
             part={part}
+            resultModel={resultModel}
             imageFailed={imageFailed}
             onImageError={uri => {
               setFailedImage({ partId: part.id, uri });

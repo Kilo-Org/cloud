@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { HomeScreen } from '@/components/home/home-screen';
 
 vi.mock('@/../assets/images/logo.png', () => ({ default: 1 }));
+vi.mock('expo-router', () => ({
+  useFocusEffect: () => undefined,
+}));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));
 vi.mock('react-native', () => ({
@@ -73,6 +76,7 @@ vi.mock('@/components/tab-screen', () => ({
 vi.mock('@/lib/hooks/use-agent-sessions', () => ({
   useLiveAgentSessions: () => ({ activeSessions: [], hasAcceptedSuccess: false }),
 }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 describe('HomeScreen copy', () => {
   it('does not show the first-time welcome headline on the main page', () => {

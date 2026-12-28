@@ -22,7 +22,8 @@ import {
   toolsOfSession,
   wipeChats,
 } from './store';
-import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
+import { chatPlaceOf } from './scope';
+import { DERIVED_CHAT_TEXT_MAX_LENGTH, DERIVED_CHAT_TEXT_SOURCE_WINDOW } from './title';
 
 /**
  * The list and the delete run against the real schema of both owners: the SDK's
@@ -92,7 +93,26 @@ const watchedDatabase = (database: DatabaseSync, refuseAt?: number) => {
   return { db, counts };
 };
 
-/** How many rows one of the store's count queries answers, read back as a number. */
+/**
+ * The same database with its reads recorded, so a test can ask SQLite how it
+ * would run the statement the store actually built rather than a copy.
+ */
+const recordingDatabase = (database: DatabaseSync) => {
+  const plain = chatDatabase(database);
+  const queries: { readonly source: string; readonly params: (string | number)[] }[] = [];
+  const db: ChatDatabase = {
+    ...plain,
+    getAllSync: <T>(source: string, params: (string | number)[]) => {
+      queries.push({ source, params });
+      return plain.getAllSync<T>(source, params);
+    },
+  };
+  return { db, queries };
+};
+
+/**
+ * How many rows one of the store's count queries answers, read back as a number.
+ */
 const tally = (source: string): number => db.getAllSync<{ n: number }>(source, [])[0]?.n ?? 0;
 
 /**
@@ -204,6 +224,59 @@ describe('listChats', () => {
     expect(row?.preview).toBe(row?.title);
   });
 
+  it('reads only the derived-text window of the first and latest bodies', async () => {
+    const codePointLength = (value: string): number => value.match(/[\s\S]/gu)?.length ?? 0;
+    const first = `first ascii ${'ascii '.repeat(1000)}`;
+    const latest = `latest astral ${'🚀'.repeat(5000)}`;
+    await write(
+      Effect.gen(function* conversing() {
+        const store = yield* SessionStore;
+        yield* store.create({ id: 'bounded', system: 'be brief', model: 'kilo/one' });
+        yield* store.append({
+          sessionId: 'bounded',
+          turns: [said('bounded', 'user', first), said('bounded', 'assistant', latest)],
+          prompted: 10,
+        });
+        yield* store.flush();
+      })
+    );
+    rememberChat(db, { sessionId: 'bounded', scope: 'me:personal', at: 1 });
+
+    const plain = chatDatabase(database);
+    const rows: { readonly title: string | null; readonly preview: string | null }[] = [];
+    const recording: ChatDatabase = {
+      ...plain,
+      getAllSync: <T>(source: string, params: (string | number)[]) => {
+        const result = plain.getAllSync<T>(source, params);
+        rows.push(
+          ...(result as unknown as {
+            readonly title: string | null;
+            readonly preview: string | null;
+          }[])
+        );
+        return result;
+      },
+    };
+
+    const [row] = listChats(recording, 'me:personal');
+    expect(rows).toHaveLength(1);
+    const [stored] = rows;
+    expect(stored).toBeDefined();
+    expect(codePointLength(stored?.title ?? '')).toBe(
+      Math.min(DERIVED_CHAT_TEXT_SOURCE_WINDOW, codePointLength(first))
+    );
+    expect(codePointLength(stored?.preview ?? '')).toBe(
+      Math.min(DERIVED_CHAT_TEXT_SOURCE_WINDOW, codePointLength(latest))
+    );
+    expect(stored?.preview?.endsWith('🚀')).toBe(true);
+    expect(row?.title).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    expect(row?.title.startsWith('first ascii')).toBe(true);
+    expect(row?.title.endsWith('…')).toBe(true);
+    expect(codePointLength(row?.preview ?? '')).toBe(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    expect(row?.preview.startsWith('latest astral 🚀')).toBe(true);
+    expect(row?.preview.endsWith('…')).toBe(true);
+  });
+
   it('shows a name the person gave a long chat exactly as it was typed', async () => {
     const long = 'tell me about the composer '.repeat(200);
     await write(conversation('named', 'kilo/one', long));
@@ -211,6 +284,27 @@ describe('listChats', () => {
     renameChat(db, 'named', '  Composer notes  ');
 
     expect(listChats(db, 'me:personal')[0]?.title).toBe('  Composer notes  ');
+  });
+
+  it('answers both subqueries from the parts session index without scanning or sorting', () => {
+    const recording = recordingDatabase(database);
+    listChats(recording.db, 'me:personal');
+
+    expect(recording.queries).toHaveLength(1);
+    const query = recording.queries[0];
+    if (!query) {
+      throw new Error('the list did not query the database');
+    }
+    const details = database
+      .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
+      .all(...query.params)
+      .map(row => String(row.detail));
+    expect(details.filter(detail => detail.includes('parts'))).toEqual([
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+    ]);
+    expect(details.some(detail => detail.includes('SCAN parts'))).toBe(false);
+    expect(details.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
   });
 });
 
@@ -375,6 +469,31 @@ describe('wipeChats', () => {
     await wipeChats(db, 'me');
 
     expect(listChats(db, 'mendel:personal')).toHaveLength(1);
+  });
+
+  it('treats SQL wildcard characters in the account as literal', async () => {
+    const mine = chatPlaceOf('me_x', null)?.chatScope;
+    const wildcard = chatPlaceOf('me%x', null)?.chatScope;
+    const otherUnderscore = chatPlaceOf('meax', null)?.chatScope;
+    const otherPercent = chatPlaceOf('meZZx', null)?.chatScope;
+    for (const [sessionId, scope] of [
+      ['mine', mine],
+      ['wildcard', wildcard],
+      ['otherUnderscore', otherUnderscore],
+      ['otherPercent', otherPercent],
+    ] as const) {
+      if (scope === undefined) {
+        throw new Error('missing chat scope');
+      }
+      rememberChat(db, { sessionId, scope, at: 100 });
+    }
+
+    expect(await wipeChats(db, 'me_x')).toEqual(['mine']);
+    expect(scopeOfChat(db, 'otherUnderscore')).toBe(otherUnderscore);
+    expect(scopeOfChat(db, 'wildcard')).toBe(wildcard);
+
+    expect(await wipeChats(db, 'me%x')).toEqual(['wildcard']);
+    expect(scopeOfChat(db, 'otherPercent')).toBe(otherPercent);
   });
 
   it('answers with the chats it removed, so their settings go with them', async () => {

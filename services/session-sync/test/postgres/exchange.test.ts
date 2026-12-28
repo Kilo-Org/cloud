@@ -37,6 +37,7 @@ beforeAll(() => {
   }
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString } as Hyperdrive,
     ENVIRONMENT: 'development',
@@ -276,6 +277,7 @@ describe('UTS token exchange against the account database', () => {
       exp: now + lifetime,
     });
     return exchange(request(token, organizationID), {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
       UTS_FEED: feed,
@@ -296,6 +298,7 @@ describe('UTS token exchange against the account database', () => {
         exp,
       });
       const exchangeEnv = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
         UTS_FEED: feed,

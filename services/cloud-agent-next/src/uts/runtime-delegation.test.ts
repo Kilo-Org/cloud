@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { MintBinding } from '@kilocode/service-token-client';
+import type * as RuntimeAuthorizationContract from '@kilocode/worker-utils/runtime-authorization-contract';
 import { UTS_ENDPOINTS, resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   createRuntimeDelegation,
   renewRuntimeDelegation,
   revokeRuntimeDelegation,
+  runtimeDelegationCall,
   runtimeDelegationDeadlineSeconds,
   delegationCallerToken,
   type DelegationCallerToken,
@@ -11,6 +14,26 @@ import {
 } from './runtime-delegation.js';
 
 const callerOk: DelegationCallerToken = async () => ({ status: 'ok', token: 'sts-token' });
+
+const stalledCaller: DelegationCallerToken = signal =>
+  new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+
+async function settleBefore<T>(promise: Promise<T>, ms = 1_000): Promise<T | 'did-not-settle'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<'did-not-settle'>(resolve => {
+        timer = setTimeout(() => resolve('did-not-settle'), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function call(fetchImpl: typeof fetch): RuntimeDelegationCall {
   return { environment: 'production', callerToken: callerOk, fetch: fetchImpl };
@@ -29,7 +52,7 @@ const issued = {
   token_type: 'Bearer',
   expires_in: 300,
   scope: 'kilo-gateway:inference',
-  delegation_id: '11111111-1111-4111-8111-111111111111',
+  delegation_id: '00000000-0000-0000-0000-000000000000',
 };
 
 describe('runtime delegation deadline', () => {
@@ -44,6 +67,25 @@ describe('runtime delegation deadline', () => {
         1_000_000
       )
     ).toBe(1_000_000 / 1000 + 600);
+  });
+
+  it('caps the deadline at the issuer maximum when the Worker ceiling drifts higher', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/worker-utils/runtime-authorization-contract', async importOriginal => {
+      const actual = (await importOriginal()) as typeof RuntimeAuthorizationContract;
+      return {
+        ...actual,
+        runtimeAuthorizationMaximumLifetimeMs: () => 48 * 60 * 60 * 1000,
+      };
+    });
+    try {
+      const { runtimeDelegationDeadlineSeconds: deadline } =
+        await import('./runtime-delegation.js');
+      expect(deadline({}, 1_000_000)).toBe(1_000_000 / 1000 + 24 * 3600);
+    } finally {
+      vi.doUnmock('@kilocode/worker-utils/runtime-authorization-contract');
+      vi.resetModules();
+    }
   });
 
   it('ignores the override outside development', () => {
@@ -69,7 +111,7 @@ describe('createRuntimeDelegation', () => {
       status: 'issued',
       accessToken: 'inference-token',
       expiresInSeconds: 300,
-      delegationId: '11111111-1111-4111-8111-111111111111',
+      delegationId: '00000000-0000-0000-0000-000000000000',
     });
     const [target, init] = fetchImpl.mock.calls[0] ?? [];
     expect(target).toBe(`${UTS_ENDPOINTS.production.issuer}/token`);
@@ -172,7 +214,7 @@ describe('renewRuntimeDelegation', () => {
       jsonResponse({ ...issued, delegation_id: undefined })
     );
     const result = await renewRuntimeDelegation(call(fetchImpl), {
-      delegationId: '11111111-1111-4111-8111-111111111111',
+      delegationId: '00000000-0000-0000-0000-000000000000',
       signal: new AbortController().signal,
     });
 
@@ -185,7 +227,7 @@ describe('renewRuntimeDelegation', () => {
     expect(target).toBe(`${UTS_ENDPOINTS.production.issuer}/internal/delegations/renew`);
     const body: unknown = init?.body;
     expect(JSON.parse(typeof body === 'string' ? body : '')).toEqual({
-      delegation_id: '11111111-1111-4111-8111-111111111111',
+      delegation_id: '00000000-0000-0000-0000-000000000000',
     });
   });
 
@@ -193,11 +235,34 @@ describe('renewRuntimeDelegation', () => {
     const result = await renewRuntimeDelegation(
       call(vi.fn<typeof fetch>(async () => jsonResponse({ error: 'invalid_grant' }, 400))),
       {
-        delegationId: '11111111-1111-4111-8111-111111111111',
+        delegationId: '00000000-0000-0000-0000-000000000000',
         signal: new AbortController().signal,
       }
     );
     expect(result).toEqual({ status: 'refused', reason: 'invalid_grant' });
+  });
+
+  it('aborts a stalled caller-token acquisition at fetchTimeoutMs without calling the issuer', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ...issued, delegation_id: undefined })
+    );
+    const result = await settleBefore(
+      renewRuntimeDelegation(
+        { environment: 'production', callerToken: stalledCaller, fetch: fetchImpl },
+        {
+          delegationId: '00000000-0000-0000-0000-000000000000',
+          signal: new AbortController().signal,
+          fetchTimeoutMs: 25,
+        }
+      )
+    );
+
+    expect(result).toEqual({
+      status: 'refused',
+      reason: 'caller_unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
 
@@ -207,7 +272,7 @@ describe('revokeRuntimeDelegation', () => {
       revokeRuntimeDelegation(
         call(vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))),
         {
-          delegationId: '11111111-1111-4111-8111-111111111111',
+          delegationId: '00000000-0000-0000-0000-000000000000',
           signal: new AbortController().signal,
         }
       )
@@ -223,18 +288,174 @@ describe('revokeRuntimeDelegation', () => {
           )
         ),
         {
-          delegationId: '11111111-1111-4111-8111-111111111111',
+          delegationId: '00000000-0000-0000-0000-000000000000',
           signal: new AbortController().signal,
         }
       )
     ).resolves.toEqual({ status: 'refused', retryAfterSeconds: 3 });
   });
+
+  it('aborts a stalled caller-token acquisition at fetchTimeoutMs without calling the issuer', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    const result = await settleBefore(
+      revokeRuntimeDelegation(
+        { environment: 'production', callerToken: stalledCaller, fetch: fetchImpl },
+        {
+          delegationId: '00000000-0000-0000-0000-000000000000',
+          signal: new AbortController().signal,
+          fetchTimeoutMs: 25,
+        }
+      )
+    );
+
+    expect(result).toEqual({ status: 'refused', retryAfterSeconds: 5 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 401, 429, 503])('cancels the response body on a %i refusal', async status => {
+    const cancel = vi.fn(async () => {});
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(body, {
+          status,
+          headers: status === 429 ? { 'retry-after': '2' } : undefined,
+        })
+    );
+
+    const result = await revokeRuntimeDelegation(call(fetchImpl), {
+      delegationId: '00000000-0000-0000-0000-000000000000',
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toEqual(
+      status === 429 ? { status: 'refused', retryAfterSeconds: 2 } : { status: 'refused' }
+    );
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('renewRuntimeDelegation response-stream resilience', () => {
+  it('maps an interrupted renewal body stream to invalid_response instead of throwing', async () => {
+    const brokenBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('stream interrupted'));
+      },
+    });
+    await expect(
+      renewRuntimeDelegation(
+        call(vi.fn<typeof fetch>(async () => new Response(brokenBody, { status: 200 }))),
+        {
+          delegationId: '00000000-0000-0000-0000-000000000000',
+          signal: new AbortController().signal,
+        }
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'invalid_response' });
+  });
+
+  it('maps an interrupted revocation body stream to a refusal instead of throwing', async () => {
+    const brokenBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('stream interrupted'));
+      },
+    });
+    await expect(
+      revokeRuntimeDelegation(
+        call(vi.fn<typeof fetch>(async () => new Response(brokenBody, { status: 500 }))),
+        {
+          delegationId: '00000000-0000-0000-0000-000000000000',
+          signal: new AbortController().signal,
+        }
+      )
+    ).resolves.toEqual({ status: 'refused' });
+  });
 });
 
 describe('delegationCallerToken', () => {
   it('denies without a binding and never reaches the network', async () => {
-    await expect(delegationCallerToken(undefined)(new AbortController().signal)).resolves.toEqual({
-      status: 'denied',
+    const token = delegationCallerToken(undefined, undefined, {
+      key: 'synthetic-cloud-agent-next-test-broker-key',
+      caller: 'cloud-agent-next',
+      environment: 'production',
     });
+    await expect(token(new AbortController().signal)).resolves.toEqual({ status: 'denied' });
   });
+});
+
+describe('runtimeDelegationCall', () => {
+  it.each(['exchange', 'lifecycle'] as const)(
+    'forwards waitUntil so a %s renewal returns the usable cached STS token immediately',
+    async action => {
+      vi.useFakeTimers();
+      const start = Date.UTC(2026, 10, 26, 12, 0, 0);
+      vi.setSystemTime(start);
+      const renewal = Promise.withResolvers<void>();
+      try {
+        let calls = 0;
+        const binding: MintBinding = {
+          mintTokens: vi.fn<MintBinding['mintTokens']>(async request => {
+            calls += 1;
+            if (calls > 1) {
+              await renewal.promise;
+              return {
+                status: 'ok' as const,
+                tokens: request.tokens.map(({ audience, scope }) => ({
+                  status: 'issued' as const,
+                  audience,
+                  scope,
+                  token: `${scope}:renewed`,
+                  jti: `jti-${scope}:renewed`,
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                })),
+              };
+            }
+            return {
+              status: 'ok' as const,
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued' as const,
+                audience,
+                scope,
+                token: `${scope}:first`,
+                jti: `jti-${scope}`,
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          }),
+        };
+        const waitUntil = vi.fn((promise: Promise<unknown>) => {
+          void promise.catch(() => {});
+        });
+        const env = {
+          ENVIRONMENT: 'production',
+          STS: binding,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        };
+        const call = runtimeDelegationCall(env, action, waitUntil);
+        const signal = new AbortController().signal;
+
+        const first = call.callerToken(signal);
+        await vi.advanceTimersByTimeAsync(20);
+        const minted = await first;
+        expect(minted.status).toBe('ok');
+        const token = minted.status === 'ok' ? minted.token : '';
+        expect(waitUntil).toHaveBeenCalledTimes(1);
+        waitUntil.mockClear();
+
+        await vi.advanceTimersByTimeAsync(241_000);
+        let settled = false;
+        const renewalRead = call.callerToken(signal).then(answer => {
+          settled = true;
+          return answer;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(true);
+        await expect(renewalRead).resolves.toEqual({ status: 'ok', token });
+        expect(waitUntil).toHaveBeenCalledTimes(1);
+      } finally {
+        renewal.resolve();
+        await vi.advanceTimersByTimeAsync(20);
+        vi.useRealTimers();
+      }
+    }
+  );
 });

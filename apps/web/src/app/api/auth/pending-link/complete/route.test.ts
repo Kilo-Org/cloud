@@ -1,3 +1,4 @@
+import { NextResponse } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 
@@ -91,6 +92,18 @@ function postComplete(body?: unknown): Promise<Response> {
 
 const codeProof = { code: '123456', challengeId: CHALLENGE_ID };
 
+/** The read `getUserFromSessionForCredentialIssuance` answers when the session check is down. */
+function sessionCheckUnavailable() {
+  return {
+    user: null,
+    authFailedResponse: NextResponse.json(
+      { success: false, error: 'Session check unavailable' },
+      { status: 503, headers: { 'Retry-After': '7' } }
+    ),
+    sessionCheckUnavailable: { retryAfterSeconds: 7 },
+  } as never;
+}
+
 describe('/api/auth/pending-link/complete', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -98,7 +111,7 @@ describe('/api/auth/pending-link/complete', () => {
     mockGetPending.mockResolvedValue(liveRow);
     mockSession.mockResolvedValue({ user: sessionUser, webSessionId: 'web-session-1' } as never);
     mockIsLive.mockResolvedValue(true);
-    mockAuthorize.mockResolvedValue(null);
+    mockAuthorize.mockResolvedValue({ refusal: null, ssoAuthority: null });
     mockConsumeCode.mockResolvedValue('ok');
   });
 
@@ -119,6 +132,35 @@ describe('/api/auth/pending-link/complete', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
+  it('GET answers a styled retryable 503 HTML page when the session cannot be checked, keeping the link', async () => {
+    mockSession.mockResolvedValue(sessionCheckUnavailable());
+
+    const response = await GET(new Request(completeUrl));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('7');
+    expect(response.headers.get('content-type')).toContain('text/html');
+    const html = await response.text();
+    expect(html).toContain('Sign-in could not be checked');
+    expect(html).toContain('href="/api/auth/pending-link/complete"');
+    expect(mockClearCookie).not.toHaveBeenCalled();
+    expect(mockConsumeCode).not.toHaveBeenCalled();
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it('POST answers a retryable JSON 503 when the session cannot be checked, keeping the link', async () => {
+    mockSession.mockResolvedValue(sessionCheckUnavailable());
+
+    const response = await postComplete(codeProof);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('7');
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(mockClearCookie).not.toHaveBeenCalled();
+    expect(mockConsumeCode).not.toHaveBeenCalled();
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
   it('GET with another account signed in redirects with WRONG_ACCOUNT', async () => {
     mockSession.mockResolvedValue({ user: { id: 'someone-else' } } as never);
 
@@ -128,13 +170,14 @@ describe('/api/auth/pending-link/complete', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
-  it('POST refuses a foreign Origin without attaching', async () => {
-    const response = await POST(
-      new Request(completeUrl, {
-        method: 'POST',
-        headers: { Origin: 'https://evil.example', Host: appHost },
-      })
-    );
+  it.each<[string, Record<string, string>]>([
+    ['a foreign Origin', { Origin: 'https://evil.example', Host: appHost }],
+    [
+      'a cross-site Fetch Metadata report',
+      { Origin: appOrigin, Host: appHost, 'Sec-Fetch-Site': 'cross-site' },
+    ],
+  ])('POST refuses %s without attaching', async (_label, headers) => {
+    const response = await POST(new Request(completeUrl, { method: 'POST', headers }));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'INVALID_ORIGIN' });
@@ -197,7 +240,7 @@ describe('/api/auth/pending-link/complete', () => {
       '123456',
       CHALLENGE_ID
     );
-    expect(mockComplete).toHaveBeenCalledWith('secret-1', 'user-1');
+    expect(mockComplete).toHaveBeenCalledWith('secret-1', 'user-1', null);
     expect(mockClearCookie).toHaveBeenCalled();
   });
 
@@ -242,7 +285,7 @@ describe('/api/auth/pending-link/complete', () => {
   });
 
   it('POST refuses a link that the single sign-on policy forbids, without spending the code', async () => {
-    mockAuthorize.mockResolvedValue('ssoLinkNotAllowed');
+    mockAuthorize.mockResolvedValue({ refusal: 'ssoLinkNotAllowed', ssoAuthority: null });
 
     const response = await postComplete(codeProof);
 
@@ -251,6 +294,19 @@ describe('/api/auth/pending-link/complete', () => {
       error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.ssoLinkNotAllowed,
     });
     expect(mockConsumeCode).not.toHaveBeenCalled();
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it('POST refuses an explicit link when SSO became required after the link started', async () => {
+    mockGetPending.mockResolvedValue(explicitRow);
+    mockAuthorize.mockResolvedValue({ refusal: 'ssoLinkNotAllowed', ssoAuthority: null });
+
+    const response = await postComplete();
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.ssoLinkNotAllowed,
+    });
     expect(mockComplete).not.toHaveBeenCalled();
   });
 

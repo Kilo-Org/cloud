@@ -8,10 +8,8 @@ import {
 } from '@/lib/coding-plans/usage';
 import { CodingPlanUsageError, type CodingPlanUsageSnapshot } from './usage-contract';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-}));
 jest.mock('@/lib/coding-plans', () => ({
   getAssignedCodingPlanApiKey: jest.fn(),
   getAssignedCodingPlanUsageContext: jest.fn(),
@@ -28,11 +26,22 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     set: jest.fn(),
     del: jest.fn(),
   };
-  return { redisClient, getRedisClient: async () => redisClient };
+  const replicaReadRedisClient = {
+    get: jest.fn(),
+    set: jest.fn(),
+    del: jest.fn(),
+  };
+  return {
+    redisClient,
+    replicaReadRedisClient,
+    getRedisClient: async () => redisClient,
+    getReplicaReadRedisClient: async () => replicaReadRedisClient,
+  };
 });
-const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
-  '@kilocode/web-shared/lib/redis'
-);
+const { redisClient, replicaReadRedisClient } = jest.requireMock<{
+  redisClient: RedisClient;
+  replicaReadRedisClient: RedisClient;
+}>('@kilocode/web-shared/lib/redis');
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
@@ -60,13 +69,17 @@ const mockedGetAssignedCodingPlanApiKey = jest.mocked(getAssignedCodingPlanApiKe
 const mockedGetAssignedCodingPlanUsageContext = jest.mocked(getAssignedCodingPlanUsageContext);
 const mockedGetBytePlusUsage = jest.mocked(getBytePlusUsage);
 const mockedGetMiniMaxUsage = jest.mocked(getMiniMaxUsage);
-const mockedRedisGet = jest.mocked(redisClient.get);
+const mockedRedisGet = jest.mocked(replicaReadRedisClient.get);
+const mockedReplicaRedisSet = jest.mocked(replicaReadRedisClient.set);
+const mockedReplicaRedisDel = jest.mocked(replicaReadRedisClient.del);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedRedisDel = jest.mocked(redisClient.del);
+const originalSecretRead = globalThis.__kilocodeServerSecretRead;
 
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
+    BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
     BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
   });
   mockedGetAssignedCodingPlanApiKey.mockResolvedValue('managed-api-key');
@@ -77,11 +90,14 @@ beforeEach(() => {
     seatId: 'seat-id',
   });
   mockedRedisGet.mockResolvedValue(null);
+  mockedReplicaRedisSet.mockResolvedValue('OK');
+  mockedReplicaRedisDel.mockResolvedValue(1);
   mockedRedisSet.mockResolvedValue('OK');
   mockedRedisDel.mockResolvedValue(1);
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = originalSecretRead;
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
@@ -100,20 +116,36 @@ describe('Coding Plan usage cache', () => {
     );
   });
 
-  it('validates the assigned credential before serving a cache hit', async () => {
+  it('skips credential lookup when serving a cache hit', async () => {
     mockedRedisGet.mockResolvedValue(JSON.stringify(snapshot));
 
     await expect(getCodingPlanUsageResponse('user-id', subscription)).resolves.toMatchObject({
       fetchedAt: snapshot.fetchedAt,
     });
-    expect(mockedGetAssignedCodingPlanApiKey).toHaveBeenCalledTimes(1);
+    expect(mockedGetAssignedCodingPlanApiKey).not.toHaveBeenCalled();
     expect(mockedGetMiniMaxUsage).not.toHaveBeenCalled();
+  });
 
+  it('rejects a corrupt inventory assignment before touching Redis', async () => {
+    await expect(
+      getCodingPlanUsageResponse('user-id', { ...subscription, hasAssignedInventory: false })
+    ).rejects.toBeInstanceOf(CodingPlanUsageUnavailableError);
+    await expect(
+      getCodingPlanUsageResponse('user-id', { ...subscription, keyInventoryId: null })
+    ).rejects.toBeInstanceOf(CodingPlanUsageUnavailableError);
+
+    expect(mockedRedisGet).not.toHaveBeenCalled();
+    expect(mockedGetAssignedCodingPlanApiKey).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing assigned credential on a cache miss without caching', async () => {
     mockedGetAssignedCodingPlanApiKey.mockResolvedValueOnce(null);
+
     await expect(getCodingPlanUsageResponse('user-id', subscription)).rejects.toBeInstanceOf(
       CodingPlanUsageUnavailableError
     );
-    expect(mockedRedisGet).toHaveBeenCalledTimes(1);
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(mockedGetMiniMaxUsage).not.toHaveBeenCalled();
   });
 
   it('treats malformed and unavailable Redis entries as cache misses', async () => {
@@ -125,7 +157,21 @@ describe('Coding Plan usage cache', () => {
     await getCodingPlanUsageResponse('other-user-id', subscription);
 
     expect(mockedRedisDel).toHaveBeenCalledTimes(1);
+    expect(mockedReplicaRedisDel).not.toHaveBeenCalled();
     expect(mockedGetMiniMaxUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads through the replica read client and invalidates malformed entries through the primary client', async () => {
+    mockedRedisGet.mockResolvedValueOnce('{}').mockResolvedValueOnce(JSON.stringify(snapshot));
+
+    await getCodingPlanUsageResponse('user-id', subscription);
+    await getCodingPlanUsageResponse('other-user-id', subscription);
+
+    expect(mockedRedisGet).toHaveBeenCalledTimes(2);
+    expect(mockedRedisDel).toHaveBeenCalledTimes(1);
+    expect(mockedReplicaRedisDel).not.toHaveBeenCalled();
+    expect(mockedRedisSet).toHaveBeenCalledTimes(1);
+    expect(mockedReplicaRedisSet).not.toHaveBeenCalled();
   });
 
   it('fails open when a successful provider response cannot be cached', async () => {
@@ -159,6 +205,7 @@ describe('Coding Plan usage cache', () => {
     ]);
 
     expect(first).toEqual(second);
+    expect(mockedGetAssignedCodingPlanApiKey).toHaveBeenCalledTimes(1);
     expect(mockedRedisGet).toHaveBeenCalledTimes(1);
     expect(mockedGetMiniMaxUsage).toHaveBeenCalledTimes(1);
     expect(mockedRedisSet).toHaveBeenCalledTimes(1);
@@ -180,22 +227,50 @@ describe('Coding Plan usage cache', () => {
 });
 
 describe('Coding Plan usage capability', () => {
-  it('selects BytePlus for Lite and Pro and requires a resolved seat', () => {
-    const byteplus = {
-      id: 'byteplus-subscription-id',
-      planId: 'byteplus-coding-plan-team-lite',
-      providerId: 'byteplus-coding',
-      status: 'active',
-      keyInventoryId: 'byteplus-inventory-id',
-      hasUpstreamUsageId: true,
-    };
+  const byteplusSubscription = {
+    id: 'byteplus-subscription-id',
+    planId: 'byteplus-coding-plan-team-lite',
+    providerId: 'byteplus-coding',
+    status: 'active',
+    keyInventoryId: 'byteplus-inventory-id',
+    hasUpstreamUsageId: true,
+  };
 
-    expect(canQueryCodingPlanUsage(byteplus)).toBe(true);
-    expect(canQueryCodingPlanUsage({ ...byteplus, planId: 'byteplus-coding-plan-team-pro' })).toBe(
-      true
+  it('selects BytePlus for Lite and Pro and requires a resolved seat', () => {
+    expect(canQueryCodingPlanUsage(byteplusSubscription)).toBe(true);
+    expect(
+      canQueryCodingPlanUsage({ ...byteplusSubscription, planId: 'byteplus-coding-plan-team-pro' })
+    ).toBe(true);
+    expect(canQueryCodingPlanUsage({ ...byteplusSubscription, hasUpstreamUsageId: false })).toBe(
+      false
     );
-    expect(canQueryCodingPlanUsage({ ...byteplus, hasUpstreamUsageId: false })).toBe(false);
-    expect(canQueryCodingPlanUsage({ ...byteplus, keyInventoryId: null })).toBe(false);
+    expect(canQueryCodingPlanUsage({ ...byteplusSubscription, keyInventoryId: null })).toBe(false);
+
+    process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = ' \t';
+    expect(canQueryCodingPlanUsage(byteplusSubscription)).toBe(false);
+  });
+
+  it('serves cached BytePlus usage when the enrolled credentials cannot be fetched', async () => {
+    delete process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID;
+    delete process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY;
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('STS is unavailable');
+        },
+        { fromSts: (name: string) => name.startsWith('BYTEPLUS_CODING_PLAN_') }
+      )
+    );
+    mockedRedisGet.mockResolvedValue(JSON.stringify(snapshot));
+
+    expect(canQueryCodingPlanUsage(byteplusSubscription)).toBe(true);
+    await expect(
+      getCodingPlanUsageResponse('user-id', byteplusSubscription)
+    ).resolves.toMatchObject({
+      fetchedAt: snapshot.fetchedAt,
+      subscription: { windows: snapshot.windows },
+    });
+    expect(mockedGetBytePlusUsage).not.toHaveBeenCalled();
   });
 
   it('requires a live subscription, retained assignment, and registered adapter', () => {
@@ -212,15 +287,6 @@ describe('Coding Plan usage capability', () => {
   });
 
   it('uses only the BytePlus seat context and keeps the inventory-based cache key', async () => {
-    const byteplusSubscription = {
-      id: 'byteplus-subscription-id',
-      planId: 'byteplus-coding-plan-team-lite',
-      providerId: 'byteplus-coding',
-      status: 'active',
-      keyInventoryId: 'byteplus-inventory-id',
-      hasUpstreamUsageId: true,
-    };
-
     await expect(
       getCodingPlanUsageResponse('user-id', byteplusSubscription)
     ).resolves.toMatchObject({

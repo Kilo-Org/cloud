@@ -18,6 +18,7 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
 import { UtsBrowserSessionRefusal } from '@kilocode/web-shared/lib/trpc/init';
 import { logTRPCError } from '@kilocode/web-shared/lib/trpc/error-utils';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import type * as Init from '@kilocode/web-shared/lib/trpc/init';
 import { createTRPCRouteHandler } from './route-handler';
@@ -132,6 +133,32 @@ describe('createTRPCRouteHandler step-up mapping', () => {
       error: 'Admin access required',
       message: 'Admin access required',
     });
+  });
+});
+
+describe('createTRPCRouteHandler unchecked credential', () => {
+  it('answers 503 with Retry-After and no-store, unlogged', async () => {
+    jest.mocked(logTRPCError).mockClear();
+    const handle = handlerThrowing(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'The credential could not be checked; retry later',
+        cause: new SessionCheckUnavailableError(60),
+      })
+    );
+
+    const response = await handle(new Request('http://localhost/api/test') as never, caller =>
+      caller.run()
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      error: 'The credential could not be checked; retry later',
+      message: 'The credential could not be checked; retry later',
+    });
+    expect(logTRPCError).not.toHaveBeenCalled();
   });
 });
 

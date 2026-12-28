@@ -5,15 +5,20 @@ import {
   type ServiceSenderCredentialFailure,
 } from './service-credential-failure';
 import type { StsTokenFailure } from './sts-service-tokens';
+import { isLoopbackHostname } from './loopback-host';
+import {
+  isLocalStsIssuer,
+  stsEnvironmentOfRuntime,
+  type StsDeploymentRuntime,
+} from './sts-deployment';
 
 /**
- * The credential switch of a web sender to a Kilo service whose receiver has no staging STS
- * deployment (D59). Exact lowercase values:
+ * The credential switch of a web sender to a Kilo service (D59). Exact lowercase values:
  * - unset, empty or `legacy`: the edge's shared credential, exactly as before the switch existed;
  * - `sts`: only an STS service token in `Authorization: Bearer`, never the shared credential and no
  *   return to it when the mint or the request fails. Vercel production mints from production STS
- *   and a process outside Vercel (local development) from its loopback STS. The staging custom
- *   environment and previews refuse `sts`, since no receiver verifies staging STS tokens.
+ *   and a process outside Vercel (local development) from its loopback STS. All other targets
+ *   refuse `sts`.
  * Any other value is refused: nothing is sent. Confirmed Vercel production always resolves `sts`,
  * so no switch value can return it to the shared credential there.
  *
@@ -29,10 +34,7 @@ export type ServiceSenderToken =
   | { kind: 'failed'; failure: StsTokenFailure };
 
 /** The deployment's runtime variables; `process.env` itself in production. */
-export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
-  VERCEL_ENV?: string;
-  VERCEL_TARGET_ENV?: string;
-};
+export type VercelRuntime = StsDeploymentRuntime;
 
 /**
  * Whether this build is the `web` workload STS grants the web-only scopes to. Only an explicit
@@ -40,18 +42,6 @@ export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
  */
 export function isWebStsWorkload(): boolean {
   return (process.env.KILO_STS_WORKLOAD ?? 'web') === 'web';
-}
-
-/**
- * The sender's environment selects the issuer: Vercel production pins production STS,
- * and the local development stack uses its loopback issuer.
- * Every other deployment has none.
- */
-function stsEnvironmentOf(runtime: VercelRuntime): ServiceSenderStsEnvironment | null {
-  const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
-  if (environment === 'production' && target === 'production') return 'production';
-  if (environment === undefined && target === undefined) return 'development';
-  return null;
 }
 
 /**
@@ -82,7 +72,8 @@ export class ServiceSenderCredentialError extends Error {
 
 /**
  * The typed error a failed token read raises. A denial is STS policy and cannot be retried; every
- * other failure is a mint that may succeed on a later attempt.
+ * other failure is a mint that may succeed on a later attempt. `code` is carried through so a
+ * caller can classify the failure without reading the reason text.
  */
 export function serviceSenderCredentialError(
   failure: StsTokenFailure
@@ -90,10 +81,9 @@ export function serviceSenderCredentialError(
   return new ServiceSenderCredentialError({
     kind: failure.deniedReason === undefined ? 'unavailable' : 'refused',
     reason: failure.deniedReason ?? failure.reason ?? 'mint_failed',
+    ...(failure.code === undefined ? {} : { code: failure.code }),
   });
 }
-
-const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
 /**
  * Whether an STS token of `environment` may go to `url`: a production token only over HTTPS, a
@@ -105,7 +95,7 @@ function urlCarriesToken(url: string, environment: ServiceSenderStsEnvironment):
   const { protocol, hostname } = new URL(url);
   return environment === 'production'
     ? protocol === 'https:'
-    : (protocol === 'http:' || protocol === 'https:') && LOOPBACK_HOSTS.includes(hostname);
+    : (protocol === 'http:' || protocol === 'https:') && isLoopbackHostname(hostname);
 }
 
 /**
@@ -130,14 +120,22 @@ function isProductionOriginUrl(url: string, origin: string): boolean {
  * for a scope STS grants only to the `web` workload.
  */
 export function resolveServiceSenderAuth(config: {
-  auth: string | undefined;
+  auth?: string;
+  /** Select development STS when the local deployment names the registered issuer. */
+  localSts?: boolean;
   url: string;
   productionOrigin?: string;
   runtime: VercelRuntime;
   webOnly?: boolean;
 }): ServiceSenderAuth {
-  const environment = stsEnvironmentOf(config.runtime);
-  const auth = SenderAuthSchema.safeParse(environment === 'production' ? 'sts' : config.auth);
+  const environment = stsEnvironmentOfRuntime(config.runtime);
+  const localSts =
+    config.localSts === true &&
+    environment === 'development' &&
+    isLocalStsIssuer(config.runtime.STS_URL);
+  const auth = SenderAuthSchema.safeParse(
+    environment === 'production' || localSts ? 'sts' : config.auth
+  );
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
@@ -174,7 +172,7 @@ export function serviceSenderRefusalMessage(
  * The credential headers of one request: the edge's legacy headers, or `Authorization: Bearer` with
  * a token for `request`. It throws rather than send a request without its credential: a refused
  * switch, or no token (the token client's closed reasons are logged under `label`, never a token or
- * an error message).
+ * an error message). A sender resolved to `sts` alone needs no `legacyHeaders`.
  */
 export async function serviceSenderHeaders(config: {
   sender: ServiceSenderAuth;
@@ -182,11 +180,14 @@ export async function serviceSenderHeaders(config: {
   label: string;
   request: ServiceTokenRequest;
   authorizationHeader?: string;
-  legacyHeaders: () => Promise<Record<string, string>>;
+  legacyHeaders?: () => Promise<Record<string, string>>;
 }): Promise<Record<string, string>> {
   const { sender } = config;
   switch (sender.kind) {
     case 'legacy':
+      if (config.legacyHeaders === undefined) {
+        throw new ServiceSenderCredentialError({ kind: 'refused', reason: 'invalid_auth' });
+      }
       return config.legacyHeaders();
     case 'refused':
       console.error(`${config.label}: invalid sender configuration; request refused`, {

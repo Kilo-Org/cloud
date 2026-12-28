@@ -10,6 +10,7 @@ import {
   BOUNCER_AFTER_RESPONSE_WAIT,
   BOUNCER_BREAKER_THRESHOLD,
   BOUNCER_COUNT_LOG_INTERVAL_MS,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   BOUNCER_NO_WAIT,
   BOUNCER_SIGNUP_WAIT,
   BOUNCER_SIGNUP_WAIT_MS,
@@ -29,6 +30,7 @@ import {
   type BouncerCaller,
   type BouncerScope,
   type BouncerTokenRead,
+  type BouncerTransport,
   type BouncerTransportHooks,
 } from './sts-auth-contract';
 
@@ -41,6 +43,7 @@ type Line = Record<string, unknown> & { level: 'info' | 'warn' };
 type Harness = {
   auth: BouncerAuth;
   read: jest.MockedFunction<BouncerTokenRead>;
+  getHeld: jest.MockedFunction<BouncerTransport['getHeld']>;
   exchangeReady: jest.MockedFunction<() => Promise<boolean>>;
   skipJitter: jest.MockedFunction<() => void>;
   loadTransport: jest.MockedFunction<BouncerAuthOptions['loadTransport']>;
@@ -58,12 +61,13 @@ function harness(
   extra: Partial<BouncerAuthOptions> = {}
 ): Harness {
   const read = jest.fn<BouncerTokenRead>();
+  const getHeld = jest.fn<BouncerTransport['getHeld']>(() => ({ status: 'not_held' }));
   const exchangeReady = jest.fn(async () => true);
   const skipJitter = jest.fn<() => void>();
   let hooks: BouncerTransportHooks | null = null;
   const loadTransport = jest.fn<BouncerAuthOptions['loadTransport']>(async given => {
     hooks = given;
-    return { read, exchangeReady, skipJitter };
+    return { read, getHeld, exchangeReady, skipJitter };
   });
   const waitUntil = jest.fn<BouncerAuthOptions['waitUntil']>();
   const logged: Line[] = [];
@@ -80,6 +84,7 @@ function harness(
   return {
     auth,
     read,
+    getHeld,
     exchangeReady,
     skipJitter,
     loadTransport,
@@ -93,7 +98,9 @@ function harness(
   };
 }
 
-/** An admission call (`true`: decide's 250 ms wait) or an outbox delivery (`false`: none). */
+/**
+ * An admission call (`true`: decide's 250 ms wait) or a no-wait call (`false`, usage-event outbox).
+ */
 function call(
   scope: BouncerScope,
   wait: boolean | BouncerTokenWait,
@@ -160,6 +167,57 @@ afterEach(() => {
 });
 
 describe('createBouncerAuth', () => {
+  it('primes held tokens and refusals synchronously without another read or timer', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES, { preload: true });
+    await jest.advanceTimersByTimeAsync(0);
+    h.getHeld.mockReturnValueOnce({ status: 'token', token: TOKEN });
+    h.getHeld.mockReturnValueOnce({ status: 'unavailable', error: denied() });
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    expect(h.getHeld).toHaveBeenCalledTimes(2);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(h.waitUntil).not.toHaveBeenCalled();
+    expect(h.read).not.toHaveBeenCalled();
+  });
+
+  it('shares one cold prime and warms usage only after decide succeeds', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
+    const mint = Promise.withResolvers<string>();
+    h.read.mockResolvedValue(TOKEN).mockReturnValueOnce(mint.promise);
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    mint.resolve(TOKEN);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read.mock.calls.map(([target]) => target.scope)).toEqual([
+      'bouncer:decide',
+      'bouncer:usage.write',
+    ]);
+    expect(h.skipJitter).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips jitter when priming over an in-flight non-admission read', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
+    const mint = Promise.withResolvers<string>();
+    h.read.mockResolvedValue(TOKEN).mockReturnValueOnce(mint.promise);
+    const afterResponse = h.auth.headers({ ...decideCall, wait: BOUNCER_AFTER_RESPONSE_WAIT });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.skipJitter).not.toHaveBeenCalled();
+
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.skipJitter).toHaveBeenCalledTimes(1);
+
+    mint.resolve(TOKEN);
+    await expect(afterResponse).resolves.toMatchObject({ authorization: `Bearer ${TOKEN}` });
+  });
+
   it('never reads a scope the app is not granted', async () => {
     const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
     h.read.mockResolvedValue(TOKEN);
@@ -207,23 +265,138 @@ describe('createBouncerAuth', () => {
   });
 
   it.each([
-    ['kilocode-app', WEB_SCOPES, ['bouncer:usage.write', 'bouncer:signup.decide']],
-    ['kilocode-ai-gateway', GATEWAY_SCOPES, ['bouncer:usage.write']],
+    ['kilocode-app', WEB_SCOPES],
+    ['kilocode-ai-gateway', GATEWAY_SCOPES],
   ] as const)(
-    'reads the other scopes %s is granted, and only those, on every call',
-    async (caller, scopes, siblings) => {
+    'primes only bouncer:usage.write on %s cold decide traffic, never the signup scope',
+    async (caller, scopes) => {
       const h = harness(caller, scopes);
       h.read.mockResolvedValue(TOKEN);
       await h.auth.headers(decideCall);
       await h.auth.headers(decideCall);
-      const read = h.read.mock.calls.map(([target]) => target.scope);
-      expect(read.filter(scope => scope === 'bouncer:decide')).toHaveLength(2);
-      for (const sibling of siblings) {
-        expect(read.filter(scope => scope === sibling)).toHaveLength(2);
-      }
-      expect(new Set(read)).toEqual(new Set(['bouncer:decide', ...siblings]));
+      // Cold decide primes usage.write (readScope on a `not_held` probe) but never cold-mints
+      // the signup scope: warming it would spend an STS call on every instance for a route the
+      // instance may never serve.
+      expect(h.read.mock.calls.map(([target]) => target.scope)).toEqual([
+        'bouncer:decide',
+        'bouncer:usage.write',
+        'bouncer:decide',
+        'bouncer:usage.write',
+      ]);
+      expect(h.read.mock.calls.map(([target]) => target.scope)).not.toContain(
+        'bouncer:signup.decide'
+      );
     }
   );
+
+  it('primes bouncer:usage.write from a cold decide when getHeld answers not_held, without touching signup', async () => {
+    const h = harness('kilocode-app', WEB_SCOPES);
+    h.read.mockResolvedValue(TOKEN);
+    await h.auth.headers(decideCall);
+    // The probe asked about usage.write (and decide falls through the read path on the first
+    // call only); the not_held answer started its read, priming it in memory.
+    expect(h.getHeld.mock.calls.map(([target]) => target.scope)).toEqual(['bouncer:usage.write']);
+    expect(h.read.mock.calls.map(([target]) => target.scope)).toEqual([
+      'bouncer:decide',
+      'bouncer:usage.write',
+    ]);
+    expect(h.getHeld.mock.calls.map(([target]) => target.scope)).not.toContain(
+      'bouncer:signup.decide'
+    );
+    expect(h.read.mock.calls.map(([target]) => target.scope)).not.toContain(
+      'bouncer:signup.decide'
+    );
+  });
+
+  it('answers a held token via getHeld before any timer race or read', async () => {
+    const h = harness('kilocode-app', WEB_SCOPES);
+    const getHeld = jest.fn<BouncerTransport['getHeld']>(() => ({
+      status: 'token',
+      token: TOKEN,
+    }));
+    h.loadTransport.mockResolvedValue({
+      read: h.read,
+      exchangeReady: h.exchangeReady,
+      skipJitter: h.skipJitter,
+      getHeld,
+    });
+    h.read.mockResolvedValue(TOKEN);
+    // The first call loads the transport through the read path and attaches.
+    await expect(h.auth.headers(decideCall)).resolves.toMatchObject({
+      authorization: `Bearer ${TOKEN}`,
+    });
+    getHeld.mockClear();
+    h.read.mockClear();
+
+    const pending = h.auth.headers(decideCall);
+    // Asked synchronously, in the call itself: decide's token, plus the usage.write warm probe
+    // decide traffic always makes (signup is never probed).
+    expect(getHeld).toHaveBeenCalledTimes(2);
+    expect(getHeld).toHaveBeenCalledWith(
+      { audience: 'bouncer', scope: 'bouncer:decide' },
+      {
+        waitUntil: h.waitUntil,
+      }
+    );
+    expect(getHeld.mock.calls.map(([target]) => target.scope)).toEqual([
+      'bouncer:decide',
+      'bouncer:usage.write',
+    ]);
+    // ...and settled with no timer advancing: the old `race(reading, 0)` waited for a 0 ms timer.
+    await expect(pending).resolves.toMatchObject({ authorization: `Bearer ${TOKEN}` });
+    expect(h.read).not.toHaveBeenCalled();
+  });
+
+  it('answers a held refusal via getHeld at once, without reading', async () => {
+    const h = harness();
+    const getHeld = jest.fn<BouncerTransport['getHeld']>(() => ({
+      status: 'unavailable',
+      error: denied(),
+    }));
+    h.loadTransport.mockResolvedValue({
+      read: h.read,
+      exchangeReady: h.exchangeReady,
+      skipJitter: h.skipJitter,
+      getHeld,
+    });
+    h.read.mockResolvedValue(TOKEN);
+    await h.auth.headers(decideCall);
+    getHeld.mockClear();
+    h.read.mockClear();
+
+    await expect(h.auth.headers(decideCall)).resolves.toEqual({
+      'x-kilo-caller': 'kilocode-app',
+    });
+    expect(h.read).not.toHaveBeenCalled();
+    expect(await counts(h)).toMatchObject({ missed: { 'bouncer:decide': { denied: 1 } } });
+  });
+
+  it('warms held siblings through getHeld, and never probes the never-held signup scope', async () => {
+    const h = harness('kilocode-app', WEB_SCOPES);
+    const getHeld = jest.fn<BouncerTransport['getHeld']>(() => ({
+      status: 'token',
+      token: TOKEN,
+    }));
+    h.loadTransport.mockResolvedValue({
+      read: h.read,
+      exchangeReady: h.exchangeReady,
+      skipJitter: h.skipJitter,
+      getHeld,
+    });
+    h.read.mockResolvedValue(TOKEN);
+    // Attach decide (loads the transport), then usage.write through the fast path.
+    await h.auth.headers(decideCall);
+    await h.auth.headers(call('bouncer:usage.write', true));
+    getHeld.mockClear();
+    h.read.mockClear();
+
+    await h.auth.headers(decideCall);
+    const warmed = getHeld.mock.calls.map(([target]) => target.scope);
+    // decide itself, plus the held usage.write — never the never-held signup scope.
+    expect(warmed).toContain('bouncer:usage.write');
+    expect(warmed).not.toContain('bouncer:signup.decide');
+    expect(h.read).not.toHaveBeenCalled();
+  });
 
   it('loads the transport once for every later call', async () => {
     const h = harness('kilocode-app', WEB_SCOPES);
@@ -518,11 +691,15 @@ describe('createBouncerAuth', () => {
       await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
     });
 
-    it('waits for a renewal mint after the response, never moving the breaker', async () => {
+    it('waits for the credit-event cron drain mint after the response, never moving the breaker', async () => {
+      expect(BOUNCER_CREDIT_EVENT_OUTBOX_WAIT).toEqual({
+        ms: BOUNCER_TOKEN_WAIT_MS,
+        admission: false,
+      });
       const h = harness('kilocode-app', WEB_SCOPES);
       const renewal = Promise.withResolvers<string>();
       h.read.mockReturnValue(renewal.promise);
-      const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_AFTER_RESPONSE_WAIT));
+      const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_CREDIT_EVENT_OUTBOX_WAIT));
       expect(await settledAt(pending, 100)).toBe(false);
       renewal.resolve(TOKEN);
       await expect(pending).resolves.toMatchObject({ authorization: `Bearer ${TOKEN}` });
@@ -530,14 +707,14 @@ describe('createBouncerAuth', () => {
       expect(h.skipJitter).not.toHaveBeenCalled();
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD + 1; index += 1) {
-        const late = h.auth.headers(call('bouncer:usage.write', BOUNCER_AFTER_RESPONSE_WAIT));
+        const late = h.auth.headers(call('bouncer:usage.write', BOUNCER_CREDIT_EVENT_OUTBOX_WAIT));
         await jest.advanceTimersByTimeAsync(BOUNCER_TOKEN_WAIT_MS);
         await expect(late).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
       }
       expect(breakerOpened(h)).toBe(0);
     });
 
-    it('never waits on an outbox delivery', async () => {
+    it('never waits on a usage-event outbox delivery', async () => {
       const h = harness('kilocode-app', WEB_SCOPES);
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_NO_WAIT));
@@ -683,6 +860,7 @@ describe('createBouncerAuth', () => {
       const h = harness(caller, scopes);
       h.loadTransport.mockResolvedValue({
         read: async (target, ctx) => await tokens.get(target, ctx),
+        getHeld: (target, ctx) => tokens.getHeld(target, ctx),
         exchangeReady: async () => true,
         skipJitter: () => {},
       });
@@ -731,7 +909,14 @@ describe('createBouncerAuth', () => {
       await expect(cold).resolves.toMatchObject({
         authorization: `Bearer bouncer:decide@${start}`,
       });
-      // Decide every 10 s for 270 s; its calls also read usage.write, which renews it past 80 %.
+      // Hold usage.write once (its own admission call waits out the cold mint); only a held
+      // scope is warmed by decide traffic from here on.
+      const usageCold = h.auth.headers(call('bouncer:usage.write', true));
+      await jest.advanceTimersByTimeAsync(20);
+      await expect(usageCold).resolves.toMatchObject({
+        authorization: `Bearer bouncer:usage.write@${start}`,
+      });
+      // Decide every 10 s for 270 s; its calls also warm usage.write, which renews it past 80 %.
       for (let index = 0; index < 27; index += 1) {
         await jest.advanceTimersByTimeAsync(10_000);
         await expect(h.auth.headers(decideCall)).resolves.toMatchObject({

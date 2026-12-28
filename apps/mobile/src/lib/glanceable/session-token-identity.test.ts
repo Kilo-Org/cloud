@@ -6,9 +6,12 @@ import {
   _resetSessionTokenIdentityForTests,
   _setSessionTokenIdentityStoreForTests,
   forgetSessionTokenIdentity,
+  readScopeTokenIdentitiesForAccount,
   readSessionTokenIdentities,
   readSessionTokenIdentity,
+  rememberScopeTokenIdentity,
   rememberSessionTokenIdentity,
+  retireScopeTokenIdentities,
   retireSessionTokenIdentities,
 } from './session-token-identity';
 import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
@@ -122,7 +125,7 @@ describe('session token identities', () => {
       'ExponentPushToken[second]',
     ]);
 
-    retireSessionTokenIdentities(CTX, new Set());
+    await retireSessionTokenIdentities(CTX, new Set());
     await vi.waitFor(() => {
       expect(stored.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('ExponentPushToken');
     });
@@ -226,5 +229,130 @@ describe('session token identities', () => {
     expect(await readSessionTokenIdentities('session-1', CTX)).toContain(
       'ExponentPushToken[second]'
     );
+  });
+
+  it('persists scope activity tokens per account across restarts, merged and bounded', async () => {
+    const account = { userId: 'user-1' };
+    const other = { userId: 'user-2' };
+    await rememberScopeTokenIdentity(account, 'scope-one');
+    await rememberScopeTokenIdentity(account, 'scope-two');
+    await rememberScopeTokenIdentity(account, 'scope-three');
+    await rememberScopeTokenIdentity(account, 'scope-four');
+    await rememberScopeTokenIdentity(other, 'other-scope');
+
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([
+      'scope-two',
+      'scope-three',
+      'scope-four',
+    ]);
+    expect(await readScopeTokenIdentitiesForAccount(other)).toEqual(['other-scope']);
+
+    restart();
+
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([
+      'scope-two',
+      'scope-three',
+      'scope-four',
+    ]);
+    expect(await readScopeTokenIdentitiesForAccount(other)).toEqual(['other-scope']);
+
+    await rememberScopeTokenIdentity(account, 'scope-five');
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([
+      'scope-three',
+      'scope-four',
+      'scope-five',
+    ]);
+    restart();
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([
+      'scope-three',
+      'scope-four',
+      'scope-five',
+    ]);
+  });
+
+  it('retires only the scope tokens whose delete succeeded and keeps failures', async () => {
+    const account = { userId: 'user-1' };
+    await rememberScopeTokenIdentity(account, 'scope-kept');
+    await rememberScopeTokenIdentity(account, 'scope-failed');
+
+    await retireScopeTokenIdentities(account, new Set(['scope-failed']));
+
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual(['scope-failed']);
+    restart();
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual(['scope-failed']);
+
+    await retireScopeTokenIdentities(account, new Set());
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([]);
+    restart();
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([]);
+  });
+
+  it('starts the next process without waiting on a write left pending by the previous one', async () => {
+    const oldWriteStarted = Promise.withResolvers<undefined>();
+    const releaseOldWrite = Promise.withResolvers<undefined>();
+    const oldValues = new Map<string, string>([
+      [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+    ]);
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(oldValues.get(key) ?? null),
+      setItemAsync: async (key: string, value: string) => {
+        oldWriteStarted.resolve(undefined);
+        await releaseOldWrite.promise;
+        oldValues.set(key, value);
+      },
+    });
+    rememberSessionTokenIdentity('session-old', CTX, 'old-token');
+    await oldWriteStarted.promise;
+    rememberSessionTokenIdentity('session-queued', CTX, 'queued-token');
+
+    const nextValues = new Map<string, string>([
+      [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+    ]);
+    let nextWriteCount = 0;
+    _resetSessionTokenIdentityForTests();
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(nextValues.get(key) ?? null),
+      setItemAsync: async (key: string, value: string) => {
+        nextWriteCount += 1;
+        nextValues.set(key, value);
+        await Promise.resolve();
+      },
+    });
+
+    const nextWrite = rememberScopeTokenIdentity({ userId: 'user-1' }, 'next-token');
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('next-token');
+
+    releaseOldWrite.resolve(undefined);
+    await nextWrite;
+    await oldWriteStarted.promise;
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(nextWriteCount).toBe(1);
+    expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('queued-token');
+    expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('old-token');
+  });
+
+  it('reads a version 1 record without a scopes field cleanly', async () => {
+    stored.set(
+      SESSION_TOKEN_IDENTITY_KEY,
+      JSON.stringify({
+        version: 1,
+        sessions: {
+          'session-1': {
+            userId: 'user-1',
+            organizationId: 'org-1',
+            version: 1,
+            tokens: [STORED_AT],
+          },
+        },
+      })
+    );
+
+    expect(await readSessionTokenIdentities('session-1', CTX)).toEqual([STORED_AT]);
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'user-1' })).toEqual([]);
   });
 });

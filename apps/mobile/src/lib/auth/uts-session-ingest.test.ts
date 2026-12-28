@@ -70,15 +70,15 @@ describe('the Session Ingest diff credential', () => {
     expect(token).not.toHaveBeenCalled();
   });
 
-  it('refuses an environment that registers no Session Ingest origin', async () => {
-    const { mobileSessionIngestDiffCredential, MobileUtsError } = await load({
+  it('refuses the retired staging environment before requesting a token', async () => {
+    const { mobileSessionIngestDiffCredential } = await load({
       dev: false,
       webBaseUrl: 'https://staging-app.kilo.ai',
       sessionIngestWsUrl: 'wss://ingest.kilosessions.ai',
     });
-    const refusal = await mobileSessionIngestDiffCredential(EPOCH).catch((error: unknown) => error);
-    expect(refusal).toBeInstanceOf(MobileUtsError);
-    expect((refusal as InstanceType<typeof MobileUtsError>).code).toBe('resource_not_available');
+    await expect(mobileSessionIngestDiffCredential(EPOCH)).rejects.toThrow(
+      'Mobile sign-in is unavailable for this API environment or scope set'
+    );
     expect(token).not.toHaveBeenCalled();
   });
 });

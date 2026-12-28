@@ -4,9 +4,17 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Effect } from 'effect';
-import { ended } from './credential.js';
+import { invalidateSessions } from './connection.js';
+import { ended, guardAuthProvider, withAuthorizationEndpointValidation } from './credential.js';
 import { failed } from './failure.js';
-import { bounded, makeDeadline, type RemoteMcpAbort, type RemoteMcpRequest } from './http.js';
+import {
+  bounded,
+  destinationPolicyFor,
+  makeDeadline,
+  type RemoteMcpAbort,
+  type RemoteMcpHostResolver,
+  type RemoteMcpRequest,
+} from './http.js';
 import type { RemoteMcpError, RemoteMcpServer } from './server.js';
 
 /** How long a sign-in may take, the person's time in the browser included. */
@@ -20,6 +28,8 @@ interface RemoteMcpSignInProvider extends OAuthClientProvider {
 
 interface RemoteMcpSignInDeps {
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
+  /** Resolves a hostname to every address it answers with, when available. */
+  resolveHostAddresses?: RemoteMcpHostResolver;
   authProvider: RemoteMcpSignInProvider;
   signal?: RemoteMcpAbort;
   /** How long the whole sign-in may take. Five minutes by default. */
@@ -46,25 +56,31 @@ const remoteMcpSignIn = (
         Effect.sync(() => makeDeadline(deps.timeoutMs ?? defaultSignInTimeoutMs, deps.signal)),
         made => Effect.sync(made.stop)
       );
-      const options = { serverUrl: server.url, fetchFn: bounded(deps, deadline) };
+      const policy = destinationPolicyFor(deps, deadline, server.url);
+      const fetchFn = withAuthorizationEndpointValidation(bounded(deps, deadline, server.url));
+      const options = { serverUrl: server.url, fetchFn };
+      const authProvider = guardAuthProvider(deps.authProvider, policy);
       /* Raced against the deadline, because the browser wait inside
          `redirectToAuthorization` is the caller's and no request signal reaches it. */
       const signedIn = Effect.tryPromise({
         try: async () => {
-          if ((await auth(deps.authProvider, options)) === 'AUTHORIZED') {
+          if ((await auth(authProvider, options)) === 'AUTHORIZED') {
             return;
           }
-          const authorizationCode = deps.authProvider.takeAuthorizationCode();
+          const authorizationCode = authProvider.takeAuthorizationCode();
           if (authorizationCode === undefined) {
             throw new UnauthorizedError('the sign-in ended without an authorization code');
           }
-          if ((await auth(deps.authProvider, { ...options, authorizationCode })) !== 'AUTHORIZED') {
+          if ((await auth(authProvider, { ...options, authorizationCode })) !== 'AUTHORIZED') {
             throw new UnauthorizedError('the authorization server did not issue a token');
           }
         },
         catch: cause => failed(server, cause),
       });
       yield* Effect.raceFirst(signedIn, ended(server, deadline));
+      yield* Effect.sync(() => {
+        invalidateSessions(server.url);
+      });
     })
   );
 

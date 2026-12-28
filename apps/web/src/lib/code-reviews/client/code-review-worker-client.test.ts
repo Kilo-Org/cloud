@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenError as ServiceTokenErrorClass } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import type * as WorkerClientModule from './code-review-worker-client';
 
@@ -29,7 +33,7 @@ jest.mock('@kilocode/service-token-client', () => ({
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const LOCAL = {};
-const WORKER_URL = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
+const WORKER_URL = CODE_REVIEW_PRODUCTION_ORIGIN;
 const LOCAL_URL = 'http://localhost:8789';
 const TOKEN = 'sts-service-token';
 const REVIEW_ID = 'rev-1';
@@ -115,7 +119,13 @@ const ACTIONS = {
     url: `${WORKER_URL}/reviews/${REVIEW_ID}/retry-fresh`,
     response: { success: true, reviewId: REVIEW_ID },
     call: (client: typeof WorkerClientModule) =>
-      client.codeReviewWorkerClient.retryReviewFresh(REVIEW_ID, { reason: 'sandbox_error' }),
+      client.codeReviewWorkerClient.retryReviewFresh(REVIEW_ID, {
+        sessionId: 'agent-retry-1',
+        reason: 'sandbox_error',
+        failedAttemptId: '00000000-0000-0000-0000-000000000121',
+        retryAttemptId: '00000000-0000-0000-0000-000000000122',
+        authToken: 'retry-workflow-token',
+      }),
   },
 } as const;
 
@@ -156,7 +166,7 @@ describe('code review worker client, credential', () => {
     expect(init?.redirect).toBe('error');
   });
 
-  test('sends nothing outside production: the Worker has no staging deployment', async () => {
+  test('sends nothing from a retired staging target', async () => {
     const url = 'https://code-review.example.test';
     const { client } = await loadClient({ runtime: STAGING, url });
     await expect(
@@ -188,6 +198,29 @@ describe('code review worker client, credential', () => {
 
 describe('code review worker client, responses', () => {
   const marker = 'synthetic-worker-provider-detail';
+
+  test('retry-fresh sends the workflow token and the attempt identity in the request body', async () => {
+    answer('retryFresh');
+    const { client } = await loadClient({});
+
+    await expect(ACTIONS.retryFresh.call(client)).resolves.toEqual({
+      success: true,
+      reviewId: REVIEW_ID,
+    });
+
+    const [url, init] = mockFetch.mock.calls[0] ?? [];
+    expect(url).toBe(ACTIONS.retryFresh.url);
+    expect(init?.method).toBe('POST');
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      sessionId: 'agent-retry-1',
+      reason: 'sandbox_error',
+      failedAttemptId: '00000000-0000-0000-0000-000000000121',
+      retryAttemptId: '00000000-0000-0000-0000-000000000122',
+    });
+    expect(typeof body.authToken).toBe('string');
+    expect(body.authToken).toBe('retry-workflow-token');
+  });
 
   test('preserves only the allowlisted transport code needed for manual review recovery', async () => {
     const { client } = await loadClient({});
@@ -247,6 +280,24 @@ describe('code review worker client, responses', () => {
 
     await expect(ACTIONS.statusRead.call(client)).resolves.toBeNull();
   });
+
+  test('sends the caller terminal reason in a cancel request', async () => {
+    answer('cancel');
+    const { client } = await loadClient({});
+
+    await client.codeReviewWorkerClient.cancelReview(
+      REVIEW_ID,
+      'Cancelled by user',
+      undefined,
+      'user_cancelled'
+    );
+
+    const [, init] = mockFetch.mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      reason: 'Cancelled by user',
+      terminalReason: 'user_cancelled',
+    });
+  });
 });
 
 describe('code review worker client, sts', () => {
@@ -271,14 +322,26 @@ describe('code review worker client, sts', () => {
     }
   );
 
-  test('the four scopes are those of the E4 scope handoff', async () => {
+  test('the four route URLs are built from the shared worker route contract', async () => {
+    const canonical = await import('@kilocode/app-shared/code-review');
+    expect(Object.fromEntries(ACTION_NAMES.map(name => [name, ACTIONS[name].url]))).toEqual(
+      Object.fromEntries(
+        ACTION_NAMES.map(name => [
+          name,
+          `${WORKER_URL}${canonical.CODE_REVIEW_WORKER_ROUTE_PATHS[name].replace(':reviewId', REVIEW_ID)}`,
+        ])
+      )
+    );
+  });
+
+  test('the four scopes are the canonical @kilocode/sts-contracts exports', async () => {
     const { client } = await loadClient({});
-    expect(client.CODE_REVIEW_WORKER_SCOPES).toEqual({
-      dispatch: { audience: 'code-review', scope: 'code-review:review.dispatch' },
-      statusRead: { audience: 'code-review', scope: 'code-review:review.status-read' },
-      cancel: { audience: 'code-review', scope: 'code-review:review.cancel' },
-      retryFresh: { audience: 'code-review', scope: 'code-review:review.retry-fresh' },
-    });
+    // Same module registry as the freshly loaded client, so identity means the same export.
+    const canonical = await import('@kilocode/sts-contracts');
+    expect(client.CODE_REVIEW_WORKER_SCOPES.dispatch).toBe(canonical.STS_CODE_REVIEW_DISPATCH);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.statusRead).toBe(canonical.STS_CODE_REVIEW_STATUS_READ);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.cancel).toBe(canonical.STS_CODE_REVIEW_CANCEL);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.retryFresh).toBe(canonical.STS_CODE_REVIEW_RETRY_FRESH);
   });
 
   test('sts needs no worker token', async () => {
@@ -308,7 +371,7 @@ describe('code review worker client, sts', () => {
       ...process.env,
       NODE_ENV: 'development',
       VERCEL: undefined,
-      STS_URL: STS_ISSUERS.staging,
+      STS_URL: 'https://sts.example.test',
     });
     const { client } = await loadClient({ url: LOCAL_URL, runtime: LOCAL });
     await expect(
@@ -352,12 +415,14 @@ describe('code review worker client, sts', () => {
             errorName: 'ServiceTokenError',
             reason: 'denied',
             deniedReason: 'unknown_scope',
+            code: 'denied',
           }
         : kind === 'unavailable'
           ? {
               variable: 'code review worker sender',
               errorName: 'ServiceTokenError',
               reason: 'unavailable',
+              code: 'upstream_unavailable',
             }
           : { variable: 'code review worker sender', errorName: 'Error' }
     );

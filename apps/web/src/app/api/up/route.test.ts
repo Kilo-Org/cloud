@@ -5,8 +5,7 @@ import { JWKS_PATH, STS_ISSUERS, WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // Outside Vercel this process's STS environment is staging.
-  STS_URL: 'https://sts-staging.kiloapps.io',
+  STS_URL: 'http://localhost:8825',
 }));
 
 const mockFindFirst = jest.fn();
@@ -45,7 +44,7 @@ function makeRequest(token: string | null = 'test-probe-secret') {
 
 const UNHEALTHY = { database: false, recentAIActivity: false };
 
-const STS_ISSUER = STS_ISSUERS.staging;
+const STS_ISSUER = STS_ISSUERS.development;
 const STS_KID = 'web-health-route-test';
 
 function requestWith(authorization?: string) {
@@ -60,7 +59,7 @@ async function stsBearer(key: CryptoKey, scope: string): Promise<string> {
   const token = await new SignJWT({
     client_id: 'web-health-check',
     req: 'web-health-check',
-    env: 'staging',
+    env: 'development',
     scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
@@ -95,6 +94,7 @@ describe('GET /api/up', () => {
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual(UNHEALTHY);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
@@ -118,6 +118,8 @@ describe('GET /api/up', () => {
       const stale = await GET(makeRequest('retired-monitor-secret'));
       expect(stale.status).toBe(401);
       await expect(stale.json()).resolves.toEqual(UNHEALTHY);
+      expect(stale.headers.get('www-authenticate')).toBe('Bearer');
+      expect(stale.headers.get('cache-control')).toBe('no-store');
     } finally {
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_TARGET_ENV;
@@ -136,7 +138,6 @@ describe('GET /api/up', () => {
         : nativeFetch(input, init)) as typeof fetch;
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    process.env.UPTIME_PROBE_RECEIVER_AUTH = 'dual';
 
     try {
       mockFindFirst.mockResolvedValue({ id: 'usage-1' });
@@ -158,7 +159,6 @@ describe('GET /api/up', () => {
       else process.env.VERCEL_ENV = vercel;
       if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
       else process.env.VERCEL_TARGET_ENV = target;
-      delete process.env.UPTIME_PROBE_RECEIVER_AUTH;
     }
   });
 
@@ -193,6 +193,8 @@ describe('GET /api/up', () => {
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual(UNHEALTHY);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
@@ -202,6 +204,8 @@ describe('GET /api/up', () => {
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual(UNHEALTHY);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 

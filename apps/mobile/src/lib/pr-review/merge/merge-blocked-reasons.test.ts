@@ -10,6 +10,7 @@ import {
   getAllowedMergeMethods,
   getMergeabilityStatus,
   getMergeBlockedReasons,
+  isAllowedMergeMethod,
   type MergeBlockedReasonsArgs,
   prMergeMethodName,
 } from './merge-blocked-reasons';
@@ -25,6 +26,14 @@ type MergeCatalog = {
 };
 
 const MERGE_METHODS = ['merge', 'squash', 'rebase'] as const;
+
+describe('isAllowedMergeMethod', () => {
+  it('accepts every supported merge method and rejects unknown values', () => {
+    expect(['merge', 'squash', 'rebase'].every(method => isAllowedMergeMethod(method))).toBe(true);
+    expect(isAllowedMergeMethod('MERGE')).toBe(false);
+    expect(isAllowedMergeMethod('')).toBe(false);
+  });
+});
 
 function repo(overrides: Partial<MergeBlockedReasonsArgs> = {}): MergeBlockedReasonsArgs {
   return {

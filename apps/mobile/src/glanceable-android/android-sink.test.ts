@@ -32,6 +32,7 @@ vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'en-US' }],
   getCalendars: () => [{ uses24hourClock: false }],
 }));
+vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 
 const mocks = vi.hoisted(() => {
   type Card = {
@@ -43,6 +44,8 @@ const mocks = vi.hoisted(() => {
     openLabel: string;
     openUrl: string;
     approveLabel: string | null;
+    approveSessionId: string | null;
+    approvePermissionId: string | null;
     newAgentLabel: string | null;
     newAgentUrl: string;
   };
@@ -746,6 +749,8 @@ describe('androidSink approve action', () => {
     androidSink.startOrUpdate(PERMISSION, CTX);
     await flushAsync();
     expect(mocks.getNotification()?.approveLabel).toBe(i18n.t('common.approve'));
+    expect(mocks.getNotification()?.approveSessionId).toBe('ses_approve');
+    expect(mocks.getNotification()?.approvePermissionId).toBe('perm_1');
     expect(mocks.native.start).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
@@ -753,6 +758,8 @@ describe('androidSink approve action', () => {
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions/ses_approve',
         approveLabel: i18n.t('common.approve'),
+        approveSessionId: 'ses_approve',
+        approvePermissionId: 'perm_1',
         compactText: '1',
       }),
       'needs-input',
@@ -911,6 +918,75 @@ describe('androidSink app-state retry', () => {
 
     expect(mocks.native.start).not.toHaveBeenCalled();
     expect(delivery.registerTokens).not.toHaveBeenCalled();
+  });
+
+  it('starts from the newer stored snapshot when work changed while the start was pending', async () => {
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('denied'));
+    const deferred = snapshotFor([{ status: 'busy' }], 0);
+    androidSink.startOrUpdate(deferred, CTX);
+    await flushAsync();
+    const newer = snapshotFor([{ status: 'permission' }, { status: 'busy' }], 1);
+    androidSink.publish(newer);
+
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('granted'));
+    await handleAppStateActive();
+
+    expect(mocks.native.start).toHaveBeenCalledTimes(1);
+    expect(mocks.getNotification()).toMatchObject({
+      title: '1 Needs input',
+      text: '1 Working',
+      channelId: 'needs-input',
+    });
+    expect(delivery.registerTokens).toHaveBeenCalledWith(newer, CTX.organizationId, CTX.userId);
+  });
+
+  it('does not start when the authoritative stored snapshot is no longer eligible', async () => {
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('denied'));
+    androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    await flushAsync();
+    const privacy = snapshotFor([{ status: 'busy' }], 1, 'privacy');
+    mocks.native.setWidgetSnapshot(JSON.stringify(privacy), 0);
+
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('granted'));
+    await handleAppStateActive();
+
+    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(delivery.registerTokens).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the stored snapshot after channel setup before posting', async () => {
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('denied'));
+    androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    await flushAsync();
+    const beforeChannels = snapshotFor([{ status: 'busy' }], 1);
+    androidSink.publish(beforeChannels);
+    const channels = Promise.withResolvers<boolean>();
+    mocks.ensureAndroidNotificationChannels.mockReturnValueOnce(channels.promise);
+
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('granted'));
+    const retry = handleAppStateActive();
+    await flushAsync();
+    const duringChannels = snapshotFor([{ status: 'permission' }], 2);
+    mocks.native.setWidgetSnapshot(JSON.stringify(duringChannels), 0);
+    channels.resolve(true);
+    await retry;
+
+    expect(mocks.getNotification()).toMatchObject({
+      title: '1 Needs input',
+      text: '',
+      channelId: 'needs-input',
+    });
+    expect(delivery.registerTokens).toHaveBeenCalledWith(
+      duringChannels,
+      CTX.organizationId,
+      CTX.userId
+    );
   });
 });
 
@@ -1202,6 +1278,27 @@ describe('the Home widget Approve on the ongoing card', () => {
     });
     expect(mocks.getNotification()?.text).not.toBe(i18n.t('glanceable.approving'));
   });
+
+  it.each(['approving', 'couldNotApprove'] as const)(
+    'drops stale widget %s feedback when the waiting ask changes',
+    async feedback => {
+      recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_old' }));
+      setSurfaceExtras({ newestSessionTitle: null, actionFeedback: feedback });
+      recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_new' }));
+
+      androidSink.publish(MIXED);
+      androidSink.startOrUpdate(MIXED, CTX);
+      await flushAsync();
+
+      expect(getCurrentWidgetProps()?.actionFeedback).toBeNull();
+      expect(mocks.getNotification()).toMatchObject({
+        title: '2 Needs input',
+        text: '4 Working · 3 Idle',
+        textIsError: false,
+        approveLabel: i18n.t('common.approve'),
+      });
+    }
+  );
 });
 
 describe('androidSink widget publish and end', () => {
@@ -1214,6 +1311,28 @@ describe('androidSink widget publish and end', () => {
     );
     expect(getCurrentWidgetProps()?.statusLine).toBeNull();
     expect(runningCount()).toBe('1');
+  });
+
+  it('renders a native privacy blank immediately over an earlier publish', () => {
+    androidSink.publish(MIXED);
+    expect(runningCount()).toBe('4');
+
+    const privacy = snapshotFor([], MIXED.revision + 1, 'privacy');
+    mocks.native.setWidgetSnapshot(JSON.stringify(privacy), 0);
+
+    expect(getCurrentWidgetProps()?.statusLine).toBe('Open Kilo to see agents');
+    expect(getCurrentWidgetProps()?.countLines).toEqual([]);
+  });
+
+  it('renders a restored native snapshot immediately over an earlier publish', () => {
+    androidSink.publish(MIXED);
+    expect(runningCount()).toBe('4');
+
+    const restored = snapshotFor([{ status: 'busy' }], MIXED.revision + 1);
+    mocks.native.setWidgetSnapshot(JSON.stringify(restored), Date.parse(restored.expiresAt));
+
+    expect(runningCount()).toBe('1');
+    expect(getCurrentWidgetProps()?.statusLine).toBeNull();
   });
 
   it('publishes the last-known time and retained counts through the native bridge', async () => {

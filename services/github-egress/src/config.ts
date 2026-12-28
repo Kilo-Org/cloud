@@ -1,4 +1,5 @@
-import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { DEFAULT_MAX_REQUEST_BYTES } from './egress';
 import type { LimitConfig } from './limits';
 import {
   DEFAULT_CONNECT_TIMEOUT_MS,
@@ -27,6 +28,7 @@ export type EgressConfig = {
   limits: LimitConfig;
   connectTimeoutMs: number;
   upstreamTimeoutMs: number;
+  maxRequestBytes: number;
   maxResponseBytes: number;
 };
 
@@ -80,28 +82,6 @@ function publicUrl(env: NodeJS.ProcessEnv): string {
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
-function environments(env: NodeJS.ProcessEnv): StsEnvironment[] {
-  const raw = env.GITHUB_EGRESS_STS_ENVIRONMENTS ?? 'production';
-  const values = raw
-    .split(',')
-    .map(value => value.trim())
-    .filter(value => value !== '');
-  if (values.length === 0) {
-    throw new ConfigurationError('GITHUB_EGRESS_STS_ENVIRONMENTS', 'must name an environment');
-  }
-  const parsed = values.map(value => {
-    const result = StsEnvironmentSchema.safeParse(value);
-    if (!result.success) {
-      throw new ConfigurationError(
-        'GITHUB_EGRESS_STS_ENVIRONMENTS',
-        'must be a comma-separated list of sts environments'
-      );
-    }
-    return result.data;
-  });
-  return [...new Set(parsed)];
-}
-
 export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
   const limits: LimitConfig = {
     orgPerMinute: integer(
@@ -137,7 +117,7 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
   return {
     port: integer(env, 'GITHUB_EGRESS_PORT', DEFAULT_PORT, 1, 65_535),
     publicUrl: publicUrl(env),
-    environments: environments(env),
+    environments: ['production'],
     limits,
     connectTimeoutMs: integer(
       env,
@@ -152,6 +132,13 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
       DEFAULT_UPSTREAM_TIMEOUT_MS,
       1_000,
       120_000
+    ),
+    maxRequestBytes: integer(
+      env,
+      'GITHUB_EGRESS_MAX_REQUEST_BYTES',
+      DEFAULT_MAX_REQUEST_BYTES,
+      1_024,
+      1_073_741_824
     ),
     maxResponseBytes: integer(
       env,

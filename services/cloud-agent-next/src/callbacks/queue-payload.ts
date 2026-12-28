@@ -48,7 +48,7 @@ function jsonStringUtf8ByteLength(value: string): number {
   return byteLength;
 }
 
-function serializedJsonByteLength(value: unknown, arrayEntry = false): number | undefined {
+export function serializedJsonByteLength(value: unknown, arrayEntry = false): number | undefined {
   if (value === null) return 4;
 
   switch (typeof value) {
@@ -121,35 +121,6 @@ function utf8ByteLength(value: string): number {
   return byteLength;
 }
 
-function sliceAtUnicodeBoundary(value: string, end: number): string {
-  let boundary = end;
-  if (boundary > 0 && boundary < value.length) {
-    const previousCodeUnit = value.charCodeAt(boundary - 1);
-    if (previousCodeUnit >= 0xd800 && previousCodeUnit <= 0xdbff) {
-      boundary -= 1;
-    }
-  }
-  return value.slice(0, boundary);
-}
-
-type TruncateCallbackText = (
-  job: CallbackJob,
-  text: string,
-  originalUtf8ByteLength: number
-) => CallbackJob;
-
-type CallbackTextFitResult =
-  | {
-      status: 'ready';
-      job: CallbackJob;
-      serializedByteLength: number;
-    }
-  | {
-      status: 'too-large';
-      minimizedJob: CallbackJob;
-      serializedByteLength: number;
-    };
-
 function omittedAssistantTextJob(job: CallbackJob, originalUtf8ByteLength: number): CallbackJob {
   const payload = { ...job.payload };
   delete payload.lastAssistantMessageText;
@@ -168,7 +139,8 @@ function omittedAssistantTextJob(job: CallbackJob, originalUtf8ByteLength: numbe
 function truncatedErrorMessageJob(
   job: CallbackJob,
   text: string,
-  originalUtf8ByteLength: number
+  originalUtf8ByteLength: number,
+  retainedUtf8ByteLength: number
 ): CallbackJob {
   return {
     ...job,
@@ -177,52 +149,98 @@ function truncatedErrorMessageJob(
       errorMessage: text,
       errorMessageTruncation: {
         originalUtf8ByteLength,
-        retainedUtf8ByteLength: utf8ByteLength(text),
+        retainedUtf8ByteLength,
       },
     },
   };
 }
 
-function fitCallbackTextToQueueLimit(
+function fitErrorMessageToQueueLimit(
   job: CallbackJob,
-  text: string,
-  truncate: TruncateCallbackText
-): CallbackTextFitResult {
+  text: string
+):
+  | { status: 'ready'; job: CallbackJob; serializedByteLength: number }
+  | { status: 'too-large'; serializedByteLength: number } {
   const originalUtf8ByteLength = utf8ByteLength(text);
-  const emptyTextJob = truncate(job, '', originalUtf8ByteLength);
+  const emptyTextJob = truncatedErrorMessageJob(job, '', originalUtf8ByteLength, 0);
   const emptyTextJobByteLength = serializedCallbackJobByteLength(emptyTextJob);
   if (emptyTextJobByteLength > CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
-    return {
-      status: 'too-large',
-      minimizedJob: emptyTextJob,
-      serializedByteLength: emptyTextJobByteLength,
-    };
+    return { status: 'too-large', serializedByteLength: emptyTextJobByteLength };
   }
 
-  let lowerBound = 0;
-  let upperBound = Math.min(text.length, CALLBACK_QUEUE_MAX_SERIALIZED_BYTES);
-  let fittedJob = emptyTextJob;
-  let fittedByteLength = emptyTextJobByteLength;
+  let boundary = 0;
+  let retainedUtf8ByteLength = 0;
+  let escapedByteLength = 0;
 
-  while (lowerBound <= upperBound) {
-    const midpoint = Math.floor((lowerBound + upperBound) / 2);
-    const candidateText = sliceAtUnicodeBoundary(text, midpoint);
-    const candidateJob = truncate(job, candidateText, originalUtf8ByteLength);
-    const candidateByteLength = serializedCallbackJobByteLength(candidateJob);
+  while (boundary < text.length) {
+    const codeUnit = text.charCodeAt(boundary);
+    let unitCount = 1;
+    let rawByteLength: number;
+    let escapedUnitByteLength: number;
 
-    if (candidateByteLength <= CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
-      fittedJob = candidateJob;
-      fittedByteLength = candidateByteLength;
-      lowerBound = midpoint + 1;
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+      const nextCodeUnit = text.charCodeAt(boundary + 1);
+      if (nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff) {
+        unitCount = 2;
+        rawByteLength = 4;
+        escapedUnitByteLength = 4;
+      } else {
+        rawByteLength = 3;
+        escapedUnitByteLength = 6;
+      }
+    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
+      rawByteLength = 3;
+      escapedUnitByteLength = 6;
+    } else if (
+      codeUnit === 0x22 ||
+      codeUnit === 0x5c ||
+      codeUnit === 0x08 ||
+      codeUnit === 0x09 ||
+      codeUnit === 0x0a ||
+      codeUnit === 0x0c ||
+      codeUnit === 0x0d
+    ) {
+      rawByteLength = 1;
+      escapedUnitByteLength = 2;
+    } else if (codeUnit <= 0x1f) {
+      rawByteLength = 1;
+      escapedUnitByteLength = 6;
+    } else if (codeUnit <= 0x7f) {
+      rawByteLength = 1;
+      escapedUnitByteLength = 1;
+    } else if (codeUnit <= 0x7ff) {
+      rawByteLength = 2;
+      escapedUnitByteLength = 2;
     } else {
-      upperBound = midpoint - 1;
+      rawByteLength = 3;
+      escapedUnitByteLength = 3;
     }
+
+    const nextRetainedUtf8ByteLength = retainedUtf8ByteLength + rawByteLength;
+    const nextEscapedByteLength = escapedByteLength + escapedUnitByteLength;
+    const nextByteLength =
+      emptyTextJobByteLength +
+      nextEscapedByteLength +
+      String(nextRetainedUtf8ByteLength).length -
+      1;
+
+    if (nextByteLength > CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) break;
+
+    boundary += unitCount;
+    retainedUtf8ByteLength = nextRetainedUtf8ByteLength;
+    escapedByteLength = nextEscapedByteLength;
   }
 
   return {
     status: 'ready',
-    job: fittedJob,
-    serializedByteLength: fittedByteLength,
+    job: truncatedErrorMessageJob(
+      job,
+      text.slice(0, boundary),
+      originalUtf8ByteLength,
+      retainedUtf8ByteLength
+    ),
+    serializedByteLength:
+      emptyTextJobByteLength + escapedByteLength + String(retainedUtf8ByteLength).length - 1,
   };
 }
 
@@ -268,11 +286,7 @@ export function fitCallbackJobToQueueLimit(job: CallbackJob): CallbackJobQueueFi
 
   const errorMessage = candidateJob.payload.errorMessage;
   if (errorMessage !== undefined) {
-    const errorResult = fitCallbackTextToQueueLimit(
-      candidateJob,
-      errorMessage,
-      truncatedErrorMessageJob
-    );
+    const errorResult = fitErrorMessageToQueueLimit(candidateJob, errorMessage);
     if (errorResult.status === 'ready') return errorResult;
     serializedByteLength = errorResult.serializedByteLength;
   }

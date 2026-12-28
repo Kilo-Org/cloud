@@ -1,9 +1,9 @@
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { computeKiloPassMonthlyRampBonusPercent } from '@kilocode/app-shared/commerce';
 import {
   computeMonthlyCadenceBonusPercent,
   getMonthlyWelcomePromoMonth,
   computeYearlyCadenceMonthlyBonusUsd,
-  isKiloPassSelectionEligibleForKiloclawCommitUpsell,
 } from './bonus';
 
 import {
@@ -13,29 +13,27 @@ import {
 
 describe('kilo pass bonus utilities', () => {
   describe('monthly ramp (non-promo)', () => {
-    it('caps at 0.40 for all tiers', () => {
-      expect(
-        computeMonthlyCadenceBonusPercent({
-          tier: KiloPassTier.Tier19,
-          streakMonths: 100,
-          isFirstTimeSubscriberEver: false,
-        })
-      ).toBeCloseTo(KILO_PASS_TIER_CONFIG.tier_19.monthlyCapBonusPercent);
-      expect(
-        computeMonthlyCadenceBonusPercent({
-          tier: KiloPassTier.Tier49,
-          streakMonths: 100,
-          isFirstTimeSubscriberEver: false,
-        })
-      ).toBeCloseTo(KILO_PASS_TIER_CONFIG.tier_49.monthlyCapBonusPercent);
-      expect(
-        computeMonthlyCadenceBonusPercent({
-          tier: KiloPassTier.Tier199,
-          streakMonths: 100,
-          isFirstTimeSubscriberEver: false,
-        })
-      ).toBeCloseTo(KILO_PASS_TIER_CONFIG.tier_199.monthlyCapBonusPercent);
-    });
+    it.each([KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199])(
+      'ramps from 0.05 and caps at 0.40 for %s',
+      tier => {
+        const bonus = (streakMonths: number) =>
+          computeMonthlyCadenceBonusPercent({
+            tier,
+            streakMonths,
+            isFirstTimeSubscriberEver: false,
+          });
+        for (const [streakMonths, expected] of [
+          [1, 0.05],
+          [2, 0.1],
+          [3, 0.15],
+          [8, 0.4],
+          [100, 0.4],
+        ] as const) {
+          expect(bonus(streakMonths)).toBeCloseTo(expected);
+          expect(computeKiloPassMonthlyRampBonusPercent(tier, streakMonths)).toBeCloseTo(expected);
+        }
+      }
+    );
   });
 
   describe('monthly welcome promo cutoff', () => {
@@ -107,39 +105,5 @@ describe('kilo pass bonus utilities', () => {
         );
       }
     );
-  });
-
-  describe('isKiloPassSelectionEligibleForKiloclawCommitUpsell', () => {
-    const commitCostMicrodollars = 48_000_000;
-
-    it('rejects monthly tiers whose configured price is below the commit threshold', () => {
-      expect(
-        isKiloPassSelectionEligibleForKiloclawCommitUpsell({
-          tier: KiloPassTier.Tier19,
-          cadence: KiloPassCadence.Monthly,
-          commitCostMicrodollars,
-        })
-      ).toBe(false);
-    });
-
-    it('allows monthly tiers whose configured price covers the commit threshold', () => {
-      expect(
-        isKiloPassSelectionEligibleForKiloclawCommitUpsell({
-          tier: KiloPassTier.Tier49,
-          cadence: KiloPassCadence.Monthly,
-          commitCostMicrodollars,
-        })
-      ).toBe(true);
-    });
-
-    it('keeps annual tiers eligible under current upsell policy', () => {
-      expect(
-        isKiloPassSelectionEligibleForKiloclawCommitUpsell({
-          tier: KiloPassTier.Tier19,
-          cadence: KiloPassCadence.Yearly,
-          commitCostMicrodollars,
-        })
-      ).toBe(true);
-    });
   });
 });

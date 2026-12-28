@@ -465,7 +465,12 @@ function runChild(validated, lease) {
     const timedOut = child.error?.code === 'ETIMEDOUT';
     let parseStatus = 'unparsed';
     let result = null;
-    if (child.status === 0 && child.error === undefined) {
+    // A script may exit non-zero by design (the secret-rotation revocation
+    // with `--require-realtime-close` exits 1 while still printing parseable
+    // counts): parse those counts into the artifact, but keep returning the
+    // child's non-zero status below.
+    const parseOnNonZero = SCRIPTS[validated.scriptId]?.parseOnNonZero === true;
+    if (child.error === undefined && !timedOut && (child.status === 0 || parseOnNonZero)) {
       try {
         result = parseOutput(validated.scriptId, child.stdout ?? '', { args: validated.args });
         parseStatus = 'parsed';

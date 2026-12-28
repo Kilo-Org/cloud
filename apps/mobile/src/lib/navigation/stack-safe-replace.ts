@@ -105,53 +105,65 @@ export function useStackSafeReplace(): StackSafeReplaceRouter {
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, undefined>>>();
   const pendingSourcesRef = useRef<Map<string, PendingSource>>(new Map());
 
-  useEffect(
-    () =>
-      navigation.addListener('transitionEnd', () => {
-        const pendingSources = pendingSourcesRef.current;
-        if (pendingSources.size === 0) {
-          return;
-        }
-        const state = navigation.getState();
-        const focusedKey = state.routes[state.index]?.key;
-        const now = Date.now();
-        // Keep a key pending only while it can still be retired; a source that
-        // left the stack some other way, that some other navigation made the
-        // focused screen, or whose push never settled is no longer ours to
-        // remove.
-        const outcomes = new Map(
-          [...pendingSources].map(([key, source]) => [
-            key,
-            pendingSourceOutcome({ key, source, routes: state.routes, focusedKey, now }),
-          ])
-        );
-        const retirable = new Set(
-          [...outcomes].filter(([, outcome]) => outcome === 'retire').map(([key]) => key)
-        );
-        for (const [key, outcome] of outcomes) {
-          if (outcome === 'drop') {
-            pendingSources.delete(key);
-          }
-        }
-        if (retirable.size === 0) {
-          return;
-        }
-        const routes = state.routes.filter(route => !retirable.has(route.key));
-        // The reset would empty the navigator: leave the stack alone rather
-        // than commit a bad reset.
-        if (routes.length === 0) {
-          return;
-        }
-        for (const key of retirable) {
+  useEffect(() => {
+    if (process.env.EXPO_OS === 'ios') {
+      return undefined;
+    }
+    return navigation.addListener('transitionEnd', () => {
+      const pendingSources = pendingSourcesRef.current;
+      if (pendingSources.size === 0) {
+        return;
+      }
+      const state = navigation.getState();
+      const focusedKey = state.routes[state.index]?.key;
+      const now = Date.now();
+      // Keep a key pending only while it can still be retired; a source that
+      // left the stack some other way, that some other navigation made the
+      // focused screen, or whose push never settled is no longer ours to
+      // remove.
+      const outcomes = new Map(
+        [...pendingSources].map(([key, source]) => [
+          key,
+          pendingSourceOutcome({ key, source, routes: state.routes, focusedKey, now }),
+        ])
+      );
+      const retirable = new Set(
+        [...outcomes].filter(([, outcome]) => outcome === 'retire').map(([key]) => key)
+      );
+      for (const [key, outcome] of outcomes) {
+        if (outcome === 'drop') {
           pendingSources.delete(key);
         }
-        navigation.reset({ ...state, routes, index: routes.length - 1 });
-      }),
-    [navigation]
-  );
+      }
+      if (retirable.size === 0) {
+        return;
+      }
+      const routes = state.routes.filter(route => !retirable.has(route.key));
+      // The reset would empty the navigator: leave the stack alone rather
+      // than commit a bad reset.
+      if (routes.length === 0) {
+        return;
+      }
+      for (const key of retirable) {
+        pendingSources.delete(key);
+      }
+      navigation.reset({ ...state, routes, index: routes.length - 1 });
+    });
+  }, [navigation]);
 
   const replace = useCallback(
     (href: Href) => {
+      // KILO-APP-25 (`addViewAt: The specified child already has a parent`) is
+      // an Android Fabric crash. On iOS, pushing a non-modal route above a
+      // `presentation: 'modal'` route (such as `tour`) causes
+      // `@react-navigation/native-stack` to promote the pushed route and its
+      // successors into stacked page sheets on regular-width displays (iPad,
+      // unfolded iPhone Duo), so iOS keeps the native atomic replace.
+      if (process.env.EXPO_OS === 'ios') {
+        router.replace(href);
+        return;
+      }
+
       const state = navigation.getState();
       const sourceKey = state.routes[state.index]?.key ?? null;
       if (sourceKey !== null) {

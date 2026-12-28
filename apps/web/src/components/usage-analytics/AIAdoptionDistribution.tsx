@@ -24,19 +24,51 @@ type AIAdoptionDistributionProps = {
   isLoading?: boolean;
 };
 
+type HistogramBucket = {
+  range: string;
+  min: number;
+  max: number;
+  count: number;
+  color: string;
+};
+
+type TooltipPayload = {
+  payload?: HistogramBucket;
+};
+
+type CustomTooltipProps = {
+  active?: boolean;
+  payload?: TooltipPayload[];
+};
+
+function CustomTooltip({ active, payload }: CustomTooltipProps) {
+  if (!active || !payload || !payload.length) return null;
+
+  const data = payload[0]?.payload;
+
+  return (
+    <div
+      className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
+      style={{
+        backgroundColor: 'rgba(17, 24, 39, 0.95)',
+        backdropFilter: 'blur(8px)',
+      }}
+    >
+      <p className="mb-1 text-xs font-medium text-gray-400">Score Range: {data?.range}%</p>
+      <p className="text-sm font-bold text-gray-100">
+        {data?.count} {data?.count === 1 ? 'user' : 'users'}
+      </p>
+    </div>
+  );
+}
+
 export function AIAdoptionDistribution({ userScores, isLoading }: AIAdoptionDistributionProps) {
   // Create histogram buckets in 5% increments
   const histogramData = useMemo(() => {
     if (!userScores || userScores.length === 0) return [];
 
     // Create 20 buckets (0-5, 5-10, ..., 95-100)
-    const buckets: Array<{
-      range: string;
-      min: number;
-      max: number;
-      count: number;
-      color: string;
-    }> = [];
+    const buckets: HistogramBucket[] = [];
     for (let i = 0; i < 100; i += 5) {
       // Color gradient from red to green
       let color;
@@ -64,29 +96,6 @@ export function AIAdoptionDistribution({ userScores, isLoading }: AIAdoptionDist
 
     return buckets;
   }, [userScores]);
-
-  // Custom tooltip
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const CustomTooltip = ({ active, payload }: any) => {
-    if (!active || !payload || !payload.length) return null;
-
-    const data = payload[0]?.payload;
-
-    return (
-      <div
-        className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
-        style={{
-          backgroundColor: 'rgba(17, 24, 39, 0.95)',
-          backdropFilter: 'blur(8px)',
-        }}
-      >
-        <p className="mb-1 text-xs font-medium text-gray-400">Score Range: {data?.range}%</p>
-        <p className="text-sm font-bold text-gray-100">
-          {data?.count} {data?.count === 1 ? 'user' : 'users'}
-        </p>
-      </div>
-    );
-  };
 
   if (isLoading) {
     return (

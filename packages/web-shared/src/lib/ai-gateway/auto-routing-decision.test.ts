@@ -11,7 +11,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import {
-  EFFICIENT_DECISION_TIMEOUT_MS,
   fetchAutoRoutingPreview,
   fetchCustomRouterDecision,
   fetchEfficientAutoDecision,
@@ -22,6 +21,7 @@ import {
   detectRequiredInputModalities,
   estimateRoutingTokens,
   normalizeClassifierInput,
+  type ClassifierPolicy,
   type CustomRouterDefinition,
 } from '@kilocode/auto-routing-contracts';
 
@@ -104,7 +104,15 @@ describe('fetchAutoRoutingPreview', () => {
   it('never calls the live decide route when the worker is too old to preview', async () => {
     mockedFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
 
-    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith('Auto routing preview worker unavailable', {
+        status: 404,
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     expect(mockedFetch).toHaveBeenCalledWith(
       new URL('https://auto-routing.example.com/preview'),
@@ -117,6 +125,37 @@ describe('fetchAutoRoutingPreview', () => {
       'decide',
       expect.objectContaining({ url: new URL(options.workerUrl) })
     );
+  });
+
+  it('tells a classifier refusal from an unavailable worker', async () => {
+    mockedFetch.mockResolvedValueOnce(
+      Response.json({ error: 'classifier_not_allowed' }, { status: 403 })
+    );
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBe('classifier_not_allowed');
+  });
+
+  it('logs cfRay and contentType when preview returns a non-OK response', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetch.mockResolvedValueOnce(
+      new Response('<html>Blocked</html>', {
+        status: 403,
+        headers: {
+          'content-type': 'text/html; charset=UTF-8',
+          'cf-ray': 'a6df405acafe3267-BEG',
+        },
+      })
+    );
+
+    try {
+      await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith('Auto routing preview worker unavailable', {
+        status: 403,
+        cfRay: 'a6df405acafe3267-BEG',
+        contentType: 'text/html',
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('leaves the worker uncalled when the sender has no credential', async () => {
@@ -520,6 +559,46 @@ describe('fetchEfficientAutoDecision', () => {
     expect(body).not.toHaveProperty('parentSessionId');
   });
 
+  it.each([
+    [{ classifierProvider: { data_collection: 'deny', zdr: true } } as const],
+    [
+      {
+        allowedClassifiers: {
+          'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] },
+        },
+      },
+    ],
+    [{ allowedClassifiers: {} }],
+    [
+      {
+        allowedClassifiers: {},
+        regionalClassifiers: {
+          region: 'eu' as const,
+          models: { 'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] } },
+        },
+      },
+    ],
+    [{ classifierProvider: {} }, {}],
+  ])('sends the classifier policy %j', async (policy: ClassifierPolicy, expected = policy) => {
+    mockedFetch.mockImplementation(async () => Response.json(validResponse));
+    const params = { ...makeParams(), ...policy };
+
+    await fetchEfficientAutoDecision(params, options);
+    await fetchCustomRouterDecision(
+      { ...params, customRouter: { scope: 'user', slug: 'mine' } },
+      options
+    );
+
+    const sent = mockedFetch.mock.calls.map(([, init]) => JSON.parse(init?.body as string));
+    expect(
+      sent.map(({ classifierProvider, allowedClassifiers, regionalClassifiers }) => ({
+        classifierProvider,
+        allowedClassifiers,
+        regionalClassifiers,
+      }))
+    ).toEqual([expected, expected]);
+  });
+
   it('keeps the omitted router on the efficient default payload', async () => {
     mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
 
@@ -597,10 +676,6 @@ describe('fetchEfficientAutoDecision', () => {
     });
   });
 
-  it('allows the current worker miss path five seconds to complete', () => {
-    expect(EFFICIENT_DECISION_TIMEOUT_MS).toBe(5_000);
-  });
-
   it('includes denied model ids in the worker payload', async () => {
     mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
 
@@ -627,16 +702,71 @@ describe('fetchEfficientAutoDecision', () => {
     });
   });
 
-  it('returns null and calls onError on a non-OK response', async () => {
+  it('returns null and logs status, cfRay, and normalized contentType on a non-OK response', async () => {
     const onError = jest.fn();
-    mockedFetch.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockedFetch.mockResolvedValueOnce(
+      new Response('<html>Blocked</html>', {
+        status: 403,
+        headers: {
+          'content-type': 'text/html; charset=UTF-8',
+          'cf-ray': 'a6df405acafe3267-BEG',
+        },
+      })
+    );
 
-    const result = await fetchEfficientAutoDecision(makeParams(), { ...options, onError });
+    try {
+      const result = await fetchEfficientAutoDecision(makeParams(), { ...options, onError });
 
-    expect(result).toBeNull();
-    expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
-      error: 'status 500',
-    });
+      expect(result).toBeNull();
+      expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
+        error: 'status 403',
+        cfRay: 'a6df405acafe3267-BEG',
+        contentType: 'text/html',
+      });
+      const eventLine = logSpy.mock.calls
+        .map(args => String(args[0]))
+        .find(line => line.includes('"auto_routing_decide_client"'));
+      expect(eventLine).toBeDefined();
+      expect(JSON.parse(eventLine!)).toMatchObject({
+        event: 'auto_routing_decide_client',
+        outcome: 'http_error',
+        status: 403,
+        cfRay: 'a6df405acafe3267-BEG',
+        contentType: 'text/html',
+      });
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('omits cfRay and contentType when absent on a non-OK response', async () => {
+    const onError = jest.fn();
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockedFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+    try {
+      const result = await fetchEfficientAutoDecision(makeParams(), { ...options, onError });
+
+      expect(result).toBeNull();
+      expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
+        error: 'status 500',
+      });
+      const eventLine = logSpy.mock.calls
+        .map(args => String(args[0]))
+        .find(line => line.includes('"auto_routing_decide_client"'));
+      expect(eventLine).toBeDefined();
+      const parsed = JSON.parse(eventLine!);
+      expect(parsed).toMatchObject({
+        event: 'auto_routing_decide_client',
+        outcome: 'http_error',
+        status: 500,
+      });
+      expect(parsed).not.toHaveProperty('cfRay');
+      expect(parsed).not.toHaveProperty('contentType');
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('returns null and calls onError when fetch rejects (timeout/abort)', async () => {
@@ -827,9 +957,7 @@ describe('fetchCustomRouterDecision', () => {
   });
 
   function errorResponse(code: string, status: number) {
-    return new Response(JSON.stringify({ error: { code, message: `${code} message` } }), {
-      status,
-    });
+    return Response.json({ error: { code, message: `${code} message` } }, { status });
   }
 
   it('sends the router reference without client entries and returns the decision', async () => {
@@ -927,6 +1055,7 @@ describe('fetchCustomRouterDecision', () => {
       });
       expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
         error: `status ${status}`,
+        contentType: 'application/json',
       });
     }
   );

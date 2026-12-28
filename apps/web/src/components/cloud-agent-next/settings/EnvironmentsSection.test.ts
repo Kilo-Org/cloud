@@ -2,12 +2,18 @@
 import { act } from 'react';
 import * as React from 'react';
 import type { ReactNode } from 'react';
-import type { createRoot as createReactRoot, Root } from 'react-dom/client';
-import { createRequire } from 'node:module';
 import type { EnvironmentResponse, EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
 import type { EnvironmentRepositoryChoice } from '@/hooks/useEnvironmentRepositoryChoices';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import {
+  click,
+  clickButton,
+  findButton,
+  installLinkedomDom,
+  mount as mountDom,
+  type InstalledLinkedomDom,
+} from '../linkedom-test-utils';
 
 Object.assign(globalThis, { React });
 
@@ -16,6 +22,7 @@ let nextCreatedId = 'env-created';
 let mockEnvironments: EnvironmentSummary[] = [];
 let mockDetails: Record<string, EnvironmentResponse | undefined> = {};
 let mockRepoChoices: EnvironmentRepositoryChoice[] = [];
+const mockUseEnvironmentRepositoryChoices = jest.fn((_organizationId?: string) => mockRepoChoices);
 let mockDetailErrorId: string | null = null;
 let mockListHasData = true;
 let mockListLoading = false;
@@ -86,8 +93,52 @@ const mockStartSetup = jest.fn<(input: StartSetupInput) => Promise<{ kiloSession
 const mockRouterPush = jest.fn();
 const setupModel = 'anthropic/claude-sonnet-4.5';
 
+type OpenSetupRunSummary = {
+  id: string;
+  status:
+    | 'starting'
+    | 'running'
+    | 'needs_input'
+    | 'verifying'
+    | 'publish_conflict'
+    | 'failed'
+    | 'published'
+    | 'reverted'
+    | 'cancelled';
+  draftEnvironmentId: string | null;
+  targetEnvironmentId: string | null;
+  publishedEnvironmentId: string | null;
+};
+
+const openSetupRunStatuses = new Set<OpenSetupRunSummary['status']>([
+  'starting',
+  'running',
+  'needs_input',
+  'verifying',
+  'publish_conflict',
+  'failed',
+]);
+
+let mockOpenSetupRunsData: OpenSetupRunSummary[] = [];
+const mockUseOpenEnvironmentSetupRuns = jest.fn(
+  (_options?: { organizationId?: string; enabled?: boolean }) => ({ data: mockOpenSetupRunsData })
+);
+const mockUseEnvironmentSetupRunsForEnvironment = jest.fn(() => ({ data: [] }));
+
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
-  useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
+  useOpenEnvironmentSetupRuns: (options?: { organizationId?: string; enabled?: boolean }) =>
+    mockUseOpenEnvironmentSetupRuns(options),
+  openSetupRunEnvironmentIds: (runs: OpenSetupRunSummary[] | undefined) => {
+    const ids = new Set<string>();
+    for (const run of runs ?? []) {
+      if (!openSetupRunStatuses.has(run.status)) continue;
+      if (run.draftEnvironmentId) ids.add(run.draftEnvironmentId);
+      if (run.targetEnvironmentId) ids.add(run.targetEnvironmentId);
+      if (run.publishedEnvironmentId) ids.add(run.publishedEnvironmentId);
+    }
+    return ids;
+  },
+  useEnvironmentSetupRunsForEnvironment: () => mockUseEnvironmentSetupRunsForEnvironment(),
   isOpenEnvironmentSetupRun: () => false,
   useEnvironmentSetupEnabled: () => ({
     data: { enabled: true, canStart: mockSetupCanStart },
@@ -127,7 +178,7 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ lastSelected: null, setLastSelected: jest.fn() }),
+  useModelPreferences: () => ({ lastSelected: null, isLoading: false, setLastSelected: jest.fn() }),
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
@@ -184,7 +235,13 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => {
 });
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
-  useEnvironmentRepositoryChoices: () => mockRepoChoices,
+  useEnvironmentRepositoryChoices: (organizationId?: string) =>
+    mockUseEnvironmentRepositoryChoices(organizationId),
+  useEnvironmentRepositoryChoicesState: () => ({
+    choices: mockRepoChoices,
+    isLoading: false,
+    isError: false,
+  }),
 }));
 
 jest.mock('@/hooks/useEnvironmentProfiles', () => ({
@@ -202,9 +259,52 @@ jest.mock('sonner', () => ({
 
 jest.mock('@/components/ui/popover', () => {
   const react = jest.requireActual<typeof React>('react');
-  const content = ({ children }: { children?: ReactNode }) =>
-    react.createElement(react.Fragment, null, children);
-  return { Popover: content, PopoverTrigger: content, PopoverContent: content };
+  type PopoverContextValue = { open: boolean; onOpenChange?: (open: boolean) => void };
+  const PopoverContext = react.createContext<PopoverContextValue>({ open: false });
+
+  const Popover = ({
+    open: controlledOpen,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+  }) => {
+    const [uncontrolledOpen, setUncontrolledOpen] = react.useState(false);
+    const open = controlledOpen ?? uncontrolledOpen;
+    return react.createElement(
+      PopoverContext.Provider,
+      {
+        value: {
+          open,
+          onOpenChange: next => {
+            if (controlledOpen === undefined) setUncontrolledOpen(next);
+            onOpenChange?.(next);
+          },
+        },
+      },
+      children
+    );
+  };
+
+  const PopoverTrigger = ({
+    children,
+  }: {
+    children: React.ReactElement<{ onClick?: () => void }>;
+  }) => {
+    const context = react.useContext(PopoverContext);
+    return react.cloneElement(children, {
+      onClick: () => context.onOpenChange?.(!context.open),
+    });
+  };
+
+  const PopoverContent = ({ children }: { children?: ReactNode }) => {
+    const context = react.useContext(PopoverContext);
+    return context.open ? react.createElement('div', null, children) : null;
+  };
+
+  return { Popover, PopoverTrigger, PopoverContent };
 });
 
 jest.mock('@/components/ui/command', () => {
@@ -214,7 +314,13 @@ jest.mock('@/components/ui/command', () => {
   return {
     Command: content,
     CommandEmpty: content,
-    CommandGroup: content,
+    CommandGroup: ({ heading, children }: { heading?: ReactNode; children?: ReactNode }) =>
+      react.createElement(
+        'div',
+        null,
+        heading ? react.createElement('div', null, heading) : null,
+        children
+      ),
     CommandList: content,
     CommandInput: () => react.createElement('input'),
     CommandItem: ({ children, onSelect }: { children?: ReactNode; onSelect?: () => void }) =>
@@ -246,8 +352,6 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 jest.mock('../EnvironmentSandboxField', () => ({ EnvironmentSandboxField: () => null }));
-
-jest.mock('../EnvironmentNetworkField', () => ({ EnvironmentNetworkField: () => null }));
 
 jest.mock('../EnvironmentBuildPanel', () => {
   const react = jest.requireActual<typeof React>('react');
@@ -333,6 +437,9 @@ beforeEach(() => {
   ];
   nextCreatedId = 'env-created';
   mockSetupCanStart = false;
+  mockOpenSetupRunsData = [];
+  mockUseOpenEnvironmentSetupRuns.mockClear();
+  mockUseEnvironmentSetupRunsForEnvironment.mockClear();
   mockStartSetup.mockClear();
   mockRouterPush.mockClear();
   mockDetailErrorId = null;
@@ -351,108 +458,26 @@ beforeEach(() => {
   mockRefetchDetail.mockClear();
 });
 
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    options: {
-      setTimeout: typeof setTimeout;
-      clearTimeout: typeof clearTimeout;
-      location: URL;
-    }
-  ) => {
-    window: typeof globalThis & {
-      HTMLElement: typeof HTMLElement;
-      HTMLInputElement: typeof HTMLInputElement;
-      HTMLButtonElement: typeof HTMLButtonElement;
-      Element: typeof Element;
-      Node: typeof Node;
-      Text: typeof Text;
-      Comment: typeof Comment;
-      DocumentFragment: typeof DocumentFragment;
-      Document: typeof Document;
-      SVGElement: typeof SVGElement;
-      Event: typeof Event;
-      CustomEvent: typeof CustomEvent;
-      navigator: Navigator;
-    };
-    document: Document;
-  };
+const linkedomParseHtmlOptions = {
+  setTimeout,
+  clearTimeout,
+  location: new URL('https://example.test/'),
 };
 
-const requireFromHere = createRequire(__filename);
-
-function loadLinkedom(): LinkedomModule {
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  return requireFromNext('linkedom') as LinkedomModule;
+function configureSectionDom(dom: InstalledLinkedomDom): void {
+  dom.document.oninput = null;
+  Object.assign(dom.window, { confirm: mockConfirm });
 }
 
-function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
-  const { parseHTML } = loadLinkedom();
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>',
-    { setTimeout, clearTimeout, location: new URL('http://localhost/') }
-  );
-  document.oninput = null;
-  Object.assign(window, { confirm: mockConfirm });
-
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    HTMLInputElement: globalThis.HTMLInputElement,
-    HTMLButtonElement: globalThis.HTMLButtonElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Text: globalThis.Text,
-    Comment: globalThis.Comment,
-    DocumentFragment: globalThis.DocumentFragment,
-    Document: globalThis.Document,
-    SVGElement: globalThis.SVGElement,
-    Event: globalThis.Event,
-    CustomEvent: globalThis.CustomEvent,
-    navigator: globalThis.navigator,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
-    getComputedStyle: globalThis.getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    HTMLButtonElement: window.HTMLButtonElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    getComputedStyle: (() => ({ animationName: 'none' })) as unknown as typeof getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: true,
+function mount(element: React.ReactElement) {
+  return mountDom(element, {
+    parseHTML: linkedomParseHtmlOptions,
+    configure: configureSectionDom,
   });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => {
-      Object.assign(globalThis, previous);
-    },
-  };
 }
 
-const bootstrapDom = installLinkedomDom();
+const bootstrapDom = installLinkedomDom(linkedomParseHtmlOptions);
+configureSectionDom(bootstrapDom);
 const { EnvironmentsSection } = require('./EnvironmentsSection') as {
   EnvironmentsSection: React.ComponentType<{
     organizationId?: string;
@@ -463,50 +488,8 @@ const { EnvironmentsSection } = require('./EnvironmentsSection') as {
 };
 bootstrapDom.cleanup();
 
-function mount(element: React.ReactElement): {
-  container: HTMLElement;
-  rerender: (element: React.ReactElement) => void;
-  cleanup: () => void;
-} {
-  const dom = installLinkedomDom();
-  const { createRoot } = require('react-dom/client') as { createRoot: typeof createReactRoot };
-  let root!: Root;
-  act(() => {
-    root = createRoot(dom.container);
-    root.render(element);
-  });
-
-  return {
-    container: dom.container,
-    rerender: (nextElement: React.ReactElement) => {
-      act(() => {
-        root.render(nextElement);
-      });
-    },
-    cleanup: () => {
-      act(() => {
-        root.unmount();
-      });
-      dom.cleanup();
-    },
-  };
-}
-
-function findButton(container: ParentNode, text: string): HTMLButtonElement | undefined {
-  return Array.from(container.querySelectorAll('button')).find(button =>
-    button.textContent?.includes(text)
-  ) as HTMLButtonElement | undefined;
-}
-
 function selectedLabel(container: ParentNode): string | null {
   return container.querySelector('button[aria-pressed="true"]')?.getAttribute('aria-label') ?? null;
-}
-
-function click(element: Element | null | undefined): void {
-  if (!element) throw new Error('element not found');
-  act(() => {
-    (element as HTMLElement).click();
-  });
 }
 
 async function clickAndFlush(element: Element | null | undefined): Promise<void> {
@@ -517,10 +500,9 @@ async function clickAndFlush(element: Element | null | undefined): Promise<void>
   });
 }
 
-function clickButton(container: ParentNode, text: string): void {
-  const button = findButton(container, text);
-  if (!button) throw new Error(`button not found: ${text}`);
-  click(button);
+function chooseNewEnvironment(container: ParentNode, label = 'Kilo-Org/new-repo'): void {
+  if (!findButton(container, label)) clickButton(container, 'Add environment');
+  clickButton(container, label);
 }
 
 async function clickButtonAndFlush(container: ParentNode, text: string): Promise<void> {
@@ -704,7 +686,7 @@ describe('EnvironmentsSection inline detail pane', () => {
       expect(mounted.container.textContent).toContain('No environments');
 
       mockConfirm.mockReturnValue(false);
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
 
       expect(mockConfirm).not.toHaveBeenCalled();
       expect(mounted.container.textContent).toContain('New environment');
@@ -722,7 +704,7 @@ describe('EnvironmentsSection inline detail pane', () => {
       await activateTab(mounted.container, 'Variables');
       expect(mounted.container.querySelector('textarea')).not.toBeNull();
 
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       expect(mounted.container.textContent).toContain('New environment');
       await activateTab(mounted.container, 'Variables');
       expect(mounted.container.querySelector('textarea')).not.toBeNull();
@@ -802,6 +784,92 @@ describe('EnvironmentsSection inline detail pane', () => {
     }
   });
 
+  test('defers repository choices for read-only viewers', () => {
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, { organizationId: 'org-1', canManage: false })
+    );
+    try {
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('defers repository choices for inactive sections even when the picker was open', () => {
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, { organizationId: 'org-1', canManage: true })
+    );
+    try {
+      clickButton(mounted.container, 'Add environment');
+      expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledTimes(1);
+
+      mockUseEnvironmentRepositoryChoices.mockClear();
+      mounted.rerender(
+        React.createElement(EnvironmentsSection, {
+          organizationId: 'org-1',
+          canManage: true,
+          active: false,
+        })
+      );
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      mounted.rerender(
+        React.createElement(EnvironmentsSection, {
+          organizationId: 'org-1',
+          canManage: true,
+          active: true,
+        })
+      );
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      clickButton(mounted.container, 'Add environment');
+      expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('loads grouped repository choices only after an active manager opens the picker', () => {
+    mockRepoChoices = [
+      ...mockRepoChoices,
+      {
+        platform: 'gitlab',
+        label: 'group/project',
+        repository: { platform: 'gitlab', projectPath: 'group/project' },
+      },
+      {
+        platform: 'bitbucket',
+        label: 'workspace/repo',
+        repository: {
+          platform: 'bitbucket',
+          fullName: 'workspace/repo',
+          workspaceUuid: 'ws-1',
+          repositoryUuid: 'repo-1',
+        },
+      },
+    ];
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, { organizationId: 'org-1', canManage: true })
+    );
+    try {
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      clickButton(mounted.container, 'Add environment');
+      expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledWith('org-1');
+      expect(mounted.container.textContent).toContain('GitHub');
+      expect(mounted.container.textContent).toContain('GitLab');
+      expect(mounted.container.textContent).toContain('Bitbucket');
+      expect(findButton(mounted.container, 'Kilo-Org/new-repo')).toBeDefined();
+      expect(findButton(mounted.container, 'group/project')).toBeDefined();
+      expect(findButton(mounted.container, 'workspace/repo')).toBeDefined();
+
+      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      expect(draftRow(mounted.container)?.textContent).toContain('Kilo-Org/new-repo');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
   test('disables the owner query when inactive', () => {
     const mounted = mount(
       React.createElement(EnvironmentsSection, { canManage: true, active: false })
@@ -817,7 +885,7 @@ describe('EnvironmentsSection inline detail pane', () => {
   test('creates an environment inline and selects the created environment', async () => {
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       expect(mounted.container.textContent).toContain('New environment');
       expect(findButton(mounted.container, 'Cancel')).toBeDefined();
 
@@ -846,8 +914,8 @@ describe('EnvironmentsSection inline detail pane', () => {
       expect(mockUpdate).toHaveBeenCalledTimes(1);
       expect(mockUpdate.mock.calls[0][0]).toMatchObject({
         environmentId: 'env-1',
-        name: 'Kilo Environment',
       });
+      expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('name');
       expect(mockToastSuccess).toHaveBeenCalledWith('Environment saved');
       expect(selectedLabel(mounted.container)).toBe('Edit environment Kilo Environment');
     } finally {
@@ -909,19 +977,19 @@ describe('EnvironmentsSection inline detail pane', () => {
   test('remounts the create form when the same repository is chosen after discarding edits', () => {
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       const input = mounted.container.querySelector<HTMLInputElement>('#environment-name');
       if (!input) throw new Error('environment name input not found');
       setInputValue(input, 'Edited new environment');
 
       mockConfirm.mockReturnValue(false);
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       expect(mounted.container.querySelector<HTMLInputElement>('#environment-name')?.value).toBe(
         'Edited new environment'
       );
 
       mockConfirm.mockReturnValue(true);
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       expect(mounted.container.querySelector<HTMLInputElement>('#environment-name')?.value).toBe(
         ''
       );
@@ -941,6 +1009,7 @@ describe('EnvironmentsSection inline detail pane', () => {
     );
     const mounted = mount(renderSection(true));
     try {
+      clickButton(mounted.container, 'Add environment');
       const saveButton = findButton(mounted.container, 'Save environment');
       if (!saveButton) throw new Error('save button not found');
       await act(async () => {
@@ -1032,7 +1101,7 @@ describe('EnvironmentsSection new environment draft row', () => {
     const mounted = mount(renderSection(true));
     try {
       expect(draftRow(mounted.container)).toBeNull();
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
 
       const row = draftRow(mounted.container);
       expect(row?.textContent).toContain('New environment');
@@ -1054,7 +1123,7 @@ describe('EnvironmentsSection new environment draft row', () => {
     const mounted = mount(renderSection(true));
     try {
       expect(mounted.container.textContent).toContain('No environments yet.');
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       expect(draftRow(mounted.container)?.textContent).toContain('Kilo-Org/new-repo');
       expect(mounted.container.textContent).not.toContain('No environments yet.');
     } finally {
@@ -1073,15 +1142,83 @@ describe('EnvironmentsSection new environment draft row', () => {
     ];
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
-      const addInForm = Array.from(mounted.container.querySelectorAll('button')).filter(button =>
-        button.textContent?.includes('Kilo-Org/second-repo')
-      );
-      click(addInForm.at(-1));
+      chooseNewEnvironment(mounted.container);
+      clickButton(mounted.container, 'Add repository');
+      clickButton(mounted.container, 'Kilo-Org/second-repo');
 
       expect(draftRow(mounted.container)?.textContent).toContain('Kilo-Org/second-repo');
     } finally {
       mounted.cleanup();
+    }
+  });
+});
+
+describe('EnvironmentsSection setup-in-progress badges', () => {
+  test('loads open setup runs once and badges only matching environments', () => {
+    mockEnvironments = [
+      ...mockEnvironments,
+      makeEnvironmentSummary('env-3', 'Idle Environment', 'Kilo-Org/idle'),
+    ];
+    mockOpenSetupRunsData = [
+      {
+        id: 'run-1',
+        status: 'running',
+        draftEnvironmentId: 'env-draft',
+        targetEnvironmentId: 'env-1',
+        publishedEnvironmentId: 'env-2',
+      },
+      {
+        id: 'run-terminal',
+        status: 'cancelled',
+        draftEnvironmentId: null,
+        targetEnvironmentId: 'env-3',
+        publishedEnvironmentId: null,
+      },
+    ];
+    const mounted = mount(renderSection(true));
+    try {
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalled();
+      expect(
+        mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === true)
+      ).toBe(true);
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+      const buttons = Array.from(
+        mounted.container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')
+      );
+      expect(buttons).toHaveLength(3);
+      expect(buttons[0].textContent).toContain('Setup in progress');
+      expect(buttons[1].textContent).toContain('Setup in progress');
+      expect(buttons[2].textContent).not.toContain('Setup in progress');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('does not query open setup runs while inactive or without environments', () => {
+    const inactive = mount(
+      React.createElement(EnvironmentsSection, { canManage: true, active: false })
+    );
+    try {
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalled();
+      expect(
+        mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === false)
+      ).toBe(true);
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+    } finally {
+      inactive.cleanup();
+    }
+
+    mockEnvironments = [];
+    mockUseOpenEnvironmentSetupRuns.mockClear();
+    const empty = mount(renderSection(true));
+    try {
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalled();
+      expect(
+        mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === false)
+      ).toBe(true);
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+    } finally {
+      empty.cleanup();
     }
   });
 });
@@ -1097,7 +1234,7 @@ describe('EnvironmentsSection with agent setup', () => {
       React.createElement(EnvironmentsSection, { canManage: true, onSetupStarted })
     );
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
 
       expect(mounted.container.textContent).toContain('What should this environment run?');
       expect(mounted.container.querySelector('#environment-name')).toBeNull();
@@ -1130,7 +1267,7 @@ describe('EnvironmentsSection with agent setup', () => {
     mockStartSetup.mockImplementationOnce(() => started.promise);
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       await submitWith(mounted.container, 'Start setup');
       expect(findButton(mounted.container, 'Add environment')?.disabled).toBe(true);
       expect(findButton(mounted.container, 'Discard')?.disabled).toBe(true);
@@ -1151,7 +1288,7 @@ describe('EnvironmentsSection with agent setup', () => {
   test('Configure manually switches the draft to the manual form', async () => {
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironment(mounted.container);
       clickButton(mounted.container, 'Configure manually');
 
       expect(mounted.container.textContent).not.toContain('What should this environment run?');
@@ -1177,7 +1314,7 @@ describe('EnvironmentsSection with agent setup', () => {
     ];
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'group/project');
+      chooseNewEnvironment(mounted.container, 'group/project');
       expect(mounted.container.textContent).not.toContain('What should this environment run?');
       expect(mounted.container.querySelector('#environment-name')).not.toBeNull();
     } finally {
@@ -1193,6 +1330,7 @@ describe('EnvironmentsSection with agent setup', () => {
       expect(mounted.container.querySelector('input[type="radio"]')).toBeNull();
       expect(findButton(mounted.container, 'Save environment')).toBeDefined();
 
+      clickButton(mounted.container, 'Update with agent');
       const request = mounted.container.querySelector<HTMLTextAreaElement>(
         'textarea[placeholder^="For example: add Playwright"]'
       );
@@ -1214,6 +1352,7 @@ describe('EnvironmentsSection with agent setup', () => {
   test('unsaved edits block an agent update until they are saved', () => {
     const mounted = mount(renderSection(true));
     try {
+      clickButton(mounted.container, 'Update with agent');
       expect(findButton(mounted.container, 'Start update')?.disabled).toBe(false);
       const input = mounted.container.querySelector<HTMLInputElement>('#environment-name');
       if (!input) throw new Error('environment name input not found');

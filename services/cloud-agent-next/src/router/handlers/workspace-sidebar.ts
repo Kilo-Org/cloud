@@ -5,6 +5,33 @@ import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../../cloud-agent-authority
 import { assertCloudAgentChildTarget } from '../../cloud-agent-child-management.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { t } from '../auth.js';
+import type { TRPCContext } from '../../types.js';
+
+function requireSidebarAuthority(ctx: TRPCContext) {
+  const authority = ctx.cloudAgentAuthority;
+  if (!authority || ctx.userId !== authority.ownerId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
+  }
+  return authority;
+}
+
+async function translateSidebarStubError<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED) ||
+        error.message.includes('Workspace authority denied'))
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
+    }
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
+  }
+}
 
 export const authorizeWorkspaceSidebar = t.procedure
   .input(
@@ -14,10 +41,7 @@ export const authorizeWorkspaceSidebar = t.procedure
     })
   )
   .mutation(async ({ input, ctx }) => {
-    const authority = ctx.cloudAgentAuthority;
-    if (!authority || ctx.userId !== authority.ownerId) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
-    }
+    const authority = requireSidebarAuthority(ctx);
     if (input.operation.type === 'move') {
       await assertCloudAgentChildTarget({
         env: ctx.env,
@@ -26,23 +50,27 @@ export const authorizeWorkspaceSidebar = t.procedure
         expectedWorktreeId: input.operation.worktreeId,
       });
     }
-    try {
-      return await getWorkspaceStub(
-        ctx.env,
-        authority.ownerId,
-        authority.parentSessionId
-      ).authorizeSidebar({ authority, ...input });
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        (error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED) ||
-          error.message.includes('Workspace authority denied'))
-      ) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
-      }
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Workspace authority is temporarily unavailable',
-      });
-    }
+    return translateSidebarStubError(async () =>
+      getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId).authorizeSidebar({
+        authority,
+        ...input,
+      })
+    );
+  });
+
+/**
+ * The visibility read behind the scoped MCP folder tools. It answers whether a
+ * sidebar operation would be allowed now; it is a mutation only because the
+ * worker admits a Cloud Agent authority token on POST, no-query procedures.
+ * Folder calls still use `authorizeWorkspaceSidebar` and its proof.
+ */
+export const workspaceSidebarStatus = t.procedure
+  .input(z.strictObject({}))
+  .mutation(async ({ ctx }) => {
+    const authority = requireSidebarAuthority(ctx);
+    return translateSidebarStubError(async () =>
+      getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId).sidebarGrantStatus(
+        authority
+      )
+    );
   });

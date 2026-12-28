@@ -34,6 +34,14 @@ describe('getSpawnedAgentSessionPath', () => {
   });
 });
 
+describe('getAgentSessionPath', () => {
+  it('keeps an id with route characters inside its own segment', () => {
+    expect(getAgentSessionPath('../settings?x=1#y')).toBe(
+      '/(app)/agent-chat/..%2Fsettings%3Fx%3D1%23y'
+    );
+  });
+});
+
 describe('replaceWithAgentSession', () => {
   it('replaces with the org-scoped detail path, not the spawn path', () => {
     // Regression: the non-spawn callers (push notifications, deep links) keep

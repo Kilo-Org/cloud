@@ -192,6 +192,22 @@ describe('ShellSecurityRequestSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  it.each([
+    ['findings', { findings: Array(2_001).fill(VALID_PAYLOAD.audit.findings[0]) }],
+    [
+      'a finding detail',
+      { findings: [{ ...VALID_PAYLOAD.audit.findings[0], detail: 'x'.repeat(50_001) }] },
+    ],
+    ['secretDiagnostics', { secretDiagnostics: Array(2_001).fill({}) }],
+    ['deep', { deep: Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`k${i}`, 1])) }],
+  ])('rejects oversized %s', (_field, change) => {
+    const result = ShellSecurityRequestSchema.safeParse({
+      ...VALID_PAYLOAD,
+      audit: { ...VALID_PAYLOAD.audit, ...change },
+    });
+    expect(result.success).toBe(false);
+  });
+
   it('rejects non-object payload', () => {
     expect(ShellSecurityRequestSchema.safeParse('hello').success).toBe(false);
     expect(ShellSecurityRequestSchema.safeParse(42).success).toBe(false);

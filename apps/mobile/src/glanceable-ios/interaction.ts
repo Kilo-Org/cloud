@@ -4,15 +4,19 @@ import { type UserInteractionEvent } from 'expo-widgets';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glanceable/approve-ask';
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
+import { readSignedInScope } from '@/lib/glanceable/scope';
 import { readWaitingAsk, recordWaitingAsk } from '@/lib/glanceable/waiting-ask';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  getLiveActivityEnabled,
+  whenLiveActivityPreferenceLoaded,
+} from '@/lib/hooks/use-live-activity-preference';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import {
   renderStoredSnapshotWithNotice,
   setGlanceableActionApproving,
@@ -25,6 +29,7 @@ import {
   type SessionActivity,
   sessionCardPressKey,
 } from './session-card-press';
+import { isSessionCardScopeCurrent, readSessionCardScopes } from './session-card-scope';
 
 /**
  * What a button press on the Live Activity does.
@@ -40,7 +45,7 @@ import {
  */
 
 /** The Approve target the layout's button carries. */
-export const GLANCEABLE_APPROVE_TARGET = 'approve';
+export { GLANCEABLE_APPROVE_TARGET };
 
 /** The one failure line the toast carries; the card keeps its Approve tap. */
 const APPROVE_FAILED_KEY = 'glanceable.approveFailed';
@@ -86,6 +91,20 @@ function isActiveAgentsLiveActivity(source: string): boolean {
 }
 
 /**
+ * The stored switch after its read settles, for a press with no mounted app
+ * root. `null` means the read could not confirm the stored value (a locked
+ * keychain or a failed read), so the default is never read as an enabled
+ * switch.
+ */
+async function liveActivityEnabled(): Promise<boolean | null> {
+  const confirmed = await whenLiveActivityPreferenceLoaded();
+  if (!confirmed) {
+    return null;
+  }
+  return getLiveActivityEnabled();
+}
+
+/**
  * Answer through the shared flow. `runGlanceableApprove` classifies its own
  * failures; anything that still escapes is a failure the user can retry, never
  * a missing answer.
@@ -108,7 +127,7 @@ async function approveResult(): Promise<GlanceableApproveResult> {
 async function showApproveFailed(): Promise<void> {
   setGlanceableActionNotice(i18n.t(APPROVE_FAILED_KEY));
   try {
-    await renderStoredSnapshotWithNotice();
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
   } catch {
     // The next publish corrects the surface; the card keeps its actions.
   }
@@ -122,7 +141,7 @@ async function showApproveFailed(): Promise<void> {
 async function showApproving(): Promise<void> {
   setGlanceableActionApproving(true);
   try {
-    await renderStoredSnapshotWithNotice();
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
   } catch {
     // The answer still runs; the flag is cleared and re-rendered after it.
   }
@@ -140,17 +159,21 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
   // produces is translated below: the toast, the card's failure notice, and the
   // widget props the republish renders. Switching i18n first is what keeps them
   // in the user's language instead of English.
-  await applyStoredLanguage();
-  // The same background launch leaves the persisted glanceable unrestored, and
-  // the mirrored ask's cross-scope fence compares against the scope key that
-  // restore fills: reading the ask first would accept a record left by a
-  // signed-out account or another organization and answer it.
-  await restorePersistedGlanceable();
+  // The language and the persisted glanceable are independent background
+  // restores. The mirrored ask's cross-scope fence compares against the scope
+  // key that restore fills: reading the ask before both settle would accept a
+  // record left by a signed-out account or another organization and answer it.
+  await Promise.all([applyStoredLanguage(), restorePersistedGlanceable()]);
   const ask = await readWaitingAsk();
-  await showApproving();
+  // Set the flag synchronously, then let the optimistic render overlap the
+  // answer request; it is awaited before any post-answer write so ActivityKit
+  // updates stay ordered.
+  const approvingRender = showApproving();
   let failureShown = false;
+  let clearedShown = false;
   try {
     const result = await approveResult();
+    await approvingRender;
     // The answer is in: the published states below no longer carry the pill.
     setGlanceableActionApproving(false);
     if (result.kind === 'retryable') {
@@ -162,10 +185,24 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
       await showApproveFailed();
       return result;
     }
+    if (result.kind === 'locked') {
+      // Biometric App Lock is enabled: nothing was answered. The finally block
+      // clears the in-flight pill and redraws the card with Approve still in
+      // place; there is no failure line and no republish to poll as answered.
+      return result;
+    }
     if (result.kind === 'gone') {
       // Answered elsewhere or no longer pending: dropping the record drops the
       // tap, the same way the Android headless task drops it.
       recordWaitingAsk(null);
+    }
+    // Clear the pill on the card now rather than after the tray-refresh poll
+    // loop, so the user sees the answered state immediately.
+    clearedShown = true;
+    try {
+      await renderStoredSnapshotWithNotice({ skipRestore: true });
+    } catch {
+      // The next publish corrects the surface.
     }
     if (ask !== null) {
       // The republish skips that session's stale tray row only for an ended
@@ -180,13 +217,13 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
     return result;
   } finally {
     // Every outcome — answered, gone, nothing to answer, failed, or a throw —
-    // ends the in-flight pill. The republish publishes only a changed snapshot,
-    // so the card is re-rendered here to drop the pill either way; a failure
-    // already re-rendered with its line.
+    // ends the in-flight pill. A failure already re-rendered with its line, and
+    // cleared outcomes rendered before the tray poll; only a path that never
+    // drew the cleared state (locked, or an escaping throw) redraws here.
     setGlanceableActionApproving(false);
-    if (!failureShown) {
+    if (!failureShown && !clearedShown) {
       try {
-        await renderStoredSnapshotWithNotice();
+        await renderStoredSnapshotWithNotice({ skipRestore: true });
       } catch {
         // The next publish corrects the surface.
       }
@@ -197,18 +234,36 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
 /**
  * Answer one session card's request. Every session card ends on an
  * organization switch, so the stored selection is the scope the card was
- * started in. A locked keychain throws, which is a failed press the user can
- * retry.
+ * started in. An unreadable or unconfirmed scope is a failed press the user
+ * can retry; a signed-out or blank user answers nothing.
  */
 async function answerSessionCard(
   kiloSessionId: string,
   approvalKey: string
 ): Promise<GlanceableApproveResult> {
   try {
-    const organizationId = await readStoredValue(ORGANIZATION_STORAGE_KEY);
+    const scope = await readSignedInScope();
+    if (scope.status === 'unavailable') {
+      return { kind: 'retryable' };
+    }
+    if (scope.status !== 'known' || scope.userId.length === 0) {
+      return { kind: 'none' };
+    }
+    const scopes = await readSessionCardScopes();
+    if (scopes === null) {
+      return { kind: 'retryable' };
+    }
+    if (
+      !isSessionCardScopeCurrent(scopes.get(kiloSessionId), {
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+      })
+    ) {
+      return { kind: 'none' };
+    }
     return await runGlanceableApprove({
       now: () => Date.now(),
-      target: { kiloSessionId, organizationId, approvalKey },
+      target: { kiloSessionId, organizationId: scope.organizationId, approvalKey },
     });
   } catch {
     return { kind: 'retryable' };
@@ -237,8 +292,8 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
   if (attempt === null) {
     return { kind: 'none' };
   }
-  await renderSessionCardPress(activity, key);
-  const result = await answerSessionCard(sessionId, approvalKey);
+  const optimistic = renderSessionCardPress(activity, key);
+  const [result] = await Promise.all([answerSessionCard(sessionId, approvalKey), optimistic]);
   if (result.kind === 'retryable') {
     toast.error(i18n.t(APPROVE_FAILED_KEY));
     // The entry stays: the card keeps its failure line while this request is
@@ -248,7 +303,7 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
     return result;
   }
   attempt.abandon();
-  await renderSessionCardPress(activity, key, result.kind !== 'none');
+  await renderSessionCardPress(activity, key, result.kind === 'approved' || result.kind === 'gone');
   return result;
 }
 
@@ -264,13 +319,20 @@ export async function handleGlanceableInteraction(
     return { kind: 'ignored' };
   }
   try {
-    if (event.target === GLANCEABLE_APPROVE_TARGET) {
-      return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
+    if (event.target !== GLANCEABLE_APPROVE_TARGET) {
+      return { kind: 'unhandled' };
     }
+    const enabled = await liveActivityEnabled();
+    if (enabled === null) {
+      return { kind: 'retryable' };
+    }
+    if (!enabled) {
+      return { kind: 'none' };
+    }
+    return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
   } catch {
     // An escaping throw is a failed press, not a crash: the card keeps its
     // Approve, and the tap that failed is the tap the user can repeat.
     return { kind: 'retryable' };
   }
-  return { kind: 'unhandled' };
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, type ReactNode, type RefObject } from 'react';
+import { memo, useMemo, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -127,28 +127,34 @@ export const ToolMarkdown = memo(function ToolMarkdown({
   streaming?: boolean;
 }) {
   const parseCache = useMarkdownParseCache();
-  const plugins =
-    parseCache && !streaming
-      ? [remarkGfm, createMarkdownParseCachePlugin(parseCache)]
-      : baseRemarkPlugins;
+  const plugins = useMemo(
+    () =>
+      parseCache ? [remarkGfm, createMarkdownParseCachePlugin(parseCache)] : baseRemarkPlugins,
+    [parseCache]
+  );
 
   return (
     <div
       role="region"
       tabIndex={0}
       aria-label="Tool output"
+      aria-busy={streaming || undefined}
       className={cn(
         'prose prose-sm prose-invert prose-headings:text-foreground prose-strong:text-foreground prose-code:text-foreground prose-th:text-foreground prose-headings:my-2 prose-headings:text-xs prose-headings:font-semibold prose-p:my-1 prose-p:whitespace-pre-wrap prose-ul:my-1 prose-ol:my-1 prose-li:my-0 prose-li:whitespace-pre-wrap prose-pre:my-2 text-foreground focus-visible:ring-ring max-h-80 min-w-0 max-w-none overflow-auto text-xs leading-relaxed focus-visible:ring-2 focus-visible:outline-none [overflow-wrap:anywhere]',
         className
       )}
     >
-      <ReactMarkdown
-        remarkPlugins={plugins}
-        components={markdownComponents}
-        urlTransform={toSafeHttpUrl}
-      >
-        {content}
-      </ReactMarkdown>
+      {streaming ? (
+        <div className="whitespace-pre-wrap">{content}</div>
+      ) : (
+        <ReactMarkdown
+          remarkPlugins={plugins}
+          components={markdownComponents}
+          urlTransform={toSafeHttpUrl}
+        >
+          {content}
+        </ReactMarkdown>
+      )}
     </div>
   );
 });

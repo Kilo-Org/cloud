@@ -1,12 +1,23 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
+import { TRPCError } from '@trpc/server';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { buildGitLabOAuthUrl } from '@/lib/integrations/platforms/gitlab/adapter';
 import { createGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
 import { storeGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
@@ -20,6 +31,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/oauth-credentials', () => ({
   storeGitLabOAuthCredentials: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
 
@@ -71,6 +83,42 @@ describe('GET /api/integrations/gitlab/connect', () => {
     mockedBuildGitLabOAuthUrl.mockReturnValue('https://gitlab.com/oauth/authorize?state=signed');
   });
 
+  test.each([
+    '..',
+    '//evil.example',
+    '../..//evil.example',
+    'de96a4cb-f8ee-4597-9b27-c8acdf818b14/../../evil',
+  ])('GET rejects malformed organization ID %s before authentication', async organizationId => {
+    const response = await callGitLabConnect(
+      makeRequest(
+        `/api/integrations/gitlab/connect?organizationId=${encodeURIComponent(organizationId)}`
+      )
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    '..',
+    '//evil.example',
+    '../..//evil.example',
+    'de96a4cb-f8ee-4597-9b27-c8acdf818b14/../../evil',
+  ])('POST rejects malformed organization ID %s after authentication', async organizationId => {
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', { organizationId })
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
   test('creates signed personal OAuth state before redirecting to GitLab', async () => {
     const response = await callGitLabConnect(makeRequest('/api/integrations/gitlab/connect'));
 
@@ -97,7 +145,9 @@ describe('GET /api/integrations/gitlab/connect', () => {
     } as never);
 
     const response = await callGitLabConnect(
-      makeRequest('/api/integrations/gitlab/connect?organizationId=org-gitlab-123')
+      makeRequest(
+        '/api/integrations/gitlab/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     const location = response.headers.get('location');
@@ -105,7 +155,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
     const url = new URL(location ?? '');
     expect(url.pathname).toBe('/users/sign_in');
     expect(url.searchParams.get('callbackPath')).toBe(
-      '/api/integrations/gitlab/connect?organizationId=org-gitlab-123'
+      '/api/integrations/gitlab/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
     );
     expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
     expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
@@ -120,7 +170,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
 
     const response = await callGitLabConnect(
       makeRequest(
-        '/api/integrations/gitlab/connect?organizationId=org-gitlab-123&instanceUrl=https%3A%2F%2Fgitlab.example.com&clientId=client-id&clientSecret=client-secret'
+        '/api/integrations/gitlab/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14&instanceUrl=https%3A%2F%2Fgitlab.example.com&clientId=client-id&clientSecret=client-secret'
       )
     );
 
@@ -129,7 +179,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
     const url = new URL(location ?? '');
     expect(url.pathname).toBe('/users/sign_in');
     expect(url.searchParams.get('callbackPath')).toBe(
-      '/organizations/org-gitlab-123/integrations/gitlab'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/gitlab'
     );
     expect(location).not.toContain('clientSecret');
     expect(location).not.toContain('client-secret');
@@ -327,5 +377,106 @@ describe('GET /api/integrations/gitlab/connect', () => {
       expect.objectContaining({ instanceUrl: instanceUrl.replace(/\/$/, ''), returnTo }),
       USER_ID
     );
+  });
+
+  test('refuses an organization-scoped bearer token targeting personal scope on GET', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
+    } as never);
+
+    const response = await callGitLabConnect(makeRequest('/api/integrations/gitlab/connect'));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('refuses a personal-scope-only bearer token targeting an organization on POST before caching credentials', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
+        instanceUrl: 'https://gitlab.example.com',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization GET connect when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callGitLabConnect(
+      makeRequest(
+        '/api/integrations/gitlab/connect?organizationId=DE96A4CB-F8EE-4597-9B27-C8ACDF818B14'
+      )
+    );
+
+    expectRedirectLocation(
+      response,
+      '/organizations/DE96A4CB-F8EE-4597-9B27-C8ACDF818B14/integrations/gitlab?error=sso_required'
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization POST connect with 403 sso_required when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
+        instanceUrl: 'https://gitlab.example.com',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'sso_required' });
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('admits an organization-scoped bearer token matching the POST organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
+    } as never);
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: 'DE96A4CB-F8EE-4597-9B27-C8ACDF818B14',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedCreateGitLabOAuthState).toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).toHaveBeenCalled();
   });
 });

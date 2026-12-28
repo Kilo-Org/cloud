@@ -2,10 +2,14 @@ import 'server-only';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { CONTRIBUTOR_CHAMPION_TEAM_EMAILS } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
-import { readGitHubAdminJson } from '@/lib/integrations/platforms/github/admin-response';
+import {
+  logGitHubAdminFailure,
+  readGitHubAdminJson,
+} from '@/lib/integrations/platforms/github/admin-response';
 import { withGitHubAdminStatsToken } from '@/lib/github/sts-admin-stats-token';
+import { gitHubEgressFetchForKiloOrganization } from '@/lib/integrations/platforms/github/egress';
 import teamLoginsJson from '@/data/contributor-champion-kilo-team.json';
 import {
   contributor_champion_contributors,
@@ -35,37 +39,30 @@ const TEAM_LOGIN_LIST = (() => {
 const TEAM_LOGIN_SET = new Set(TEAM_LOGIN_LIST.map(login => login.trim().toLowerCase()));
 
 const TEAM_EMAIL_DOMAINS = new Set(['kilocode.ai', 'kilo.ai']);
-const TEAM_EMAILS = new Set(
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS.split(',')
-    .map(email => email.trim().toLowerCase())
-    .filter(Boolean)
-);
-function isTeamEmail(email: string | null): boolean {
+async function readTeamEmails(): Promise<ReadonlySet<string>> {
+  const emails = await readServerSecret('CONTRIBUTOR_CHAMPION_TEAM_EMAILS');
+  return new Set(
+    emails
+      .split(',')
+      .map(email => email.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function isTeamEmail(email: string | null, teamEmails: ReadonlySet<string>): boolean {
   if (!email) return false;
   const lower = email.trim().toLowerCase();
   const domain = lower.split('@')[1];
-  return (domain !== undefined && TEAM_EMAIL_DOMAINS.has(domain)) || TEAM_EMAILS.has(lower);
+  return (domain !== undefined && TEAM_EMAIL_DOMAINS.has(domain)) || teamEmails.has(lower);
 }
 
 const REPO_OWNER = 'Kilo-Org';
 const REPO_NAME = 'kilocode';
 const REPO_FULL_NAME = `${REPO_OWNER}/${REPO_NAME}`;
 
-const CONTRIBUTOR_TIERS = {
-  contributor: 'contributor',
-  ambassador: 'ambassador',
-  champion: 'champion',
-} as const;
-
-const CONTRIBUTOR_TIER_SCHEMA = z.enum([
-  CONTRIBUTOR_TIERS.contributor,
-  CONTRIBUTOR_TIERS.ambassador,
-  CONTRIBUTOR_TIERS.champion,
-]);
-
-type ContributorTier = (typeof CONTRIBUTOR_TIERS)[keyof typeof CONTRIBUTOR_TIERS];
-
-import { TIER_CREDIT_USD } from './constants';
+import { ContributorChampionTier } from '@kilocode/db/schema-types';
+import { parseContributorTier, TIER_CREDIT_USD, type DrillInWindow } from './constants';
+import { isEnrolledContributorRow, isReviewQueueContributorRow } from './leaderboard';
 
 const CREDIT_EXPIRY_HOURS = 30 * 24; // 30 days
 
@@ -182,6 +179,64 @@ async function grantContributorChampionCredit(
   return { grantedMicrodollars, failed: false };
 }
 
+async function enrollContributorMembershipWithCredit(input: {
+  contributorId: string;
+  selectedTier: ContributorChampionTier;
+  enrolledTier: ContributorChampionTier;
+  creditAmountMicrodollars: number;
+  linkedKiloUserId: string | null;
+}): Promise<boolean> {
+  const now = new Date().toISOString();
+
+  return db.transaction(async tx => {
+    // Lock the contributor row to serialize concurrent enrollments; the credit window
+    // is read after the lock.
+    await tx.execute(
+      sql`SELECT id FROM contributor_champion_contributors WHERE id = ${input.contributorId} FOR UPDATE`
+    );
+
+    const existing = await readContributorMembershipCreditState(tx, input.contributorId);
+    const window = existing?.window ?? { active: false, grantedMicrodollars: 0 };
+
+    await tx
+      .insert(contributor_champion_memberships)
+      .values({
+        contributor_id: input.contributorId,
+        selected_tier: input.selectedTier,
+        enrolled_tier: input.enrolledTier,
+        enrolled_at: now,
+        credit_amount_microdollars: input.creditAmountMicrodollars,
+        linked_kilo_user_id: input.linkedKiloUserId,
+      })
+      .onConflictDoUpdate({
+        target: contributor_champion_memberships.contributor_id,
+        set: {
+          selected_tier: input.selectedTier,
+          enrolled_tier: input.enrolledTier,
+          enrolled_at: now,
+          credit_amount_microdollars: input.creditAmountMicrodollars,
+          linked_kilo_user_id: input.linkedKiloUserId,
+          // Preserve the credit window columns across a re-enrollment; clearing them
+          // would restart the 30-day cycle.
+          credits_last_granted_at: sql`contributor_champion_memberships.credits_last_granted_at`,
+          credits_window_granted_microdollars: sql`contributor_champion_memberships.credits_window_granted_microdollars`,
+          updated_at: sql`now()`,
+        },
+      });
+
+    // Grants the part of the target amount the current window has not granted yet.
+    const grant = await grantContributorChampionCredit(tx, {
+      contributorId: input.contributorId,
+      linkedKiloUserId: input.linkedKiloUserId,
+      targetMicrodollars: input.creditAmountMicrodollars,
+      window,
+      now,
+    });
+
+    return grant.grantedMicrodollars > 0;
+  });
+}
+
 const SEARCH_PULL_REQUEST_LIST_ITEM_SCHEMA = z.object({
   number: z.number().int().nonnegative(),
   html_url: z.string().url(),
@@ -194,7 +249,7 @@ const SEARCH_PULL_REQUEST_LIST_ITEM_SCHEMA = z.object({
   user: z
     .object({
       login: z.string().min(1),
-      id: z.number().int().nonnegative().optional(),
+      id: z.number().int().nonnegative(),
       type: z.string().optional(),
       html_url: z.string().url().optional(),
     })
@@ -206,29 +261,45 @@ const SEARCH_PULL_REQUEST_LIST_SCHEMA = z.object({
   items: z.array(SEARCH_PULL_REQUEST_LIST_ITEM_SCHEMA),
 });
 
-const PULL_REQUEST_COMMITS_SCHEMA = z.array(
-  z.object({
+const PR_COMMITS_GRAPHQL_BATCH_SIZE = 25;
+const PR_COMMITS_GRAPHQL_PAGE_SIZE = 100;
+
+const GRAPHQL_COMMIT_AUTHOR_SCHEMA = z.object({
+  commit: z.object({
     author: z
       .object({
-        login: z.string().min(1),
+        email: z.string().nullable().optional(),
+        user: z
+          .object({
+            login: z.string().min(1),
+          })
+          .nullable(),
       })
       .nullable(),
-    commit: z.object({
-      author: z
-        .object({
-          email: z.string().nullable().optional(),
-        })
-        .nullable(),
-    }),
-  })
-);
+  }),
+});
+
+const GRAPHQL_PULL_REQUEST_COMMITS_SCHEMA = z.object({
+  commits: z.object({
+    nodes: z.array(GRAPHQL_COMMIT_AUTHOR_SCHEMA),
+  }),
+});
+
+const GRAPHQL_PULL_REQUEST_COMMITS_RESPONSE_SCHEMA = z.object({
+  data: z
+    .object({
+      repository: z.record(z.string(), GRAPHQL_PULL_REQUEST_COMMITS_SCHEMA.nullable()),
+    })
+    .nullable(),
+  errors: z.array(z.unknown()).optional(),
+});
 
 type MergedPullRequest = {
   number: number;
   title: string;
   url: string;
   authorLogin: string;
-  authorGithubUserId: number | null;
+  authorGithubUserId: number;
   authorProfileUrl: string;
   mergedAt: string;
 };
@@ -244,17 +315,15 @@ type LeaderboardRow = {
   contributionsAllTime: number;
   contributions30d: number;
   contributions90d: number;
-  suggestedTier: ContributorTier | null;
-  selectedTier: ContributorTier | null;
-  enrolledTier: ContributorTier | null;
+  suggestedTier: ContributorChampionTier | null;
+  selectedTier: ContributorChampionTier | null;
+  enrolledTier: ContributorChampionTier | null;
   enrolledAt: string | null;
   creditAmountUsd: number | null;
   creditsLastGrantedAt: string | null;
   linkedKiloUserId: string | null;
   hasGithubIntegration: boolean;
 };
-
-type DrillInWindow = 'all_time' | 'rolling_30_days';
 
 type ContributionDrillInRow = {
   eventId: string;
@@ -278,7 +347,7 @@ type SyncSummary = {
 };
 
 type ContributorChampionProfileBadge = {
-  tier: ContributorTier;
+  tier: ContributorChampionTier;
   enrolledAt: string;
 };
 
@@ -295,13 +364,13 @@ type AutoUpgradeSummary = {
   upgrades: Array<{
     contributorId: string;
     githubLogin: string;
-    fromTier: ContributorTier;
-    toTier: ContributorTier;
+    fromTier: ContributorChampionTier;
+    toTier: ContributorChampionTier;
   }>;
 };
 
 type EnrollResult = {
-  enrolledTier: ContributorTier;
+  enrolledTier: ContributorChampionTier;
   creditAmountUsd: number;
   creditGranted: boolean;
   /** The Kilo account the membership credits, null when none is linked. */
@@ -311,35 +380,33 @@ type EnrollResult = {
 function getContributorTierSuggestion(input: {
   contributionsAllTime: number;
   contributions90d: number;
-}): ContributorTier | null {
-  if (input.contributionsAllTime >= 15) return CONTRIBUTOR_TIERS.champion;
-  if (input.contributions90d >= 5) return CONTRIBUTOR_TIERS.ambassador;
-  if (input.contributions90d >= 1) return CONTRIBUTOR_TIERS.contributor;
+}): ContributorChampionTier | null {
+  if (input.contributionsAllTime >= 15) return ContributorChampionTier.Champion;
+  if (input.contributions90d >= 5) return ContributorChampionTier.Ambassador;
+  if (input.contributions90d >= 1) return ContributorChampionTier.Contributor;
   return null;
 }
 
-function parseContributorTier(value: string | null): ContributorTier | null {
-  if (value === null) return null;
-  const result = CONTRIBUTOR_TIER_SCHEMA.safeParse(value);
-  return result.success ? result.data : null;
-}
-
-async function githubRequest(url: string): Promise<Response> {
+async function githubRequest(url: string, init?: RequestInit): Promise<Response> {
+  const egress = await gitHubEgressFetchForKiloOrganization();
   return await withGitHubAdminStatsToken(token =>
     fetchWithBackoff(
       url,
       {
-        method: 'GET',
+        ...init,
         headers: {
           Accept: 'application/vnd.github+json',
           Authorization: providerApiKeyHeaderValue(token, 'bearer'),
+          'User-Agent': 'kilo-cloud-web',
           'X-GitHub-Api-Version': '2022-11-28',
+          ...(init?.headers ?? {}),
         },
       },
       {
         retryResponse: response => response.status === 429 || response.status >= 500,
         maxDelayMs: 10_000,
         requestErrorMessage: 'GitHub contributor champions request failed',
+        ...(egress === null ? {} : { fetch: egress }),
       }
     )
   );
@@ -426,7 +493,7 @@ async function listMergedPullRequestsSince(options: {
         title: pullRequest.title,
         url: pullRequest.html_url,
         authorLogin,
-        authorGithubUserId: pullRequest.user.id ?? null,
+        authorGithubUserId: pullRequest.user.id,
         authorProfileUrl: pullRequest.user.html_url ?? `https://github.com/${authorLogin}`,
         mergedAt,
       });
@@ -438,38 +505,109 @@ async function listMergedPullRequestsSince(options: {
   return merged;
 }
 
-async function getPullRequestAuthorEmail(options: {
-  pullRequestNumber: number;
-  authorLogin: string;
-}): Promise<string | null> {
-  const url = new URL(
-    `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/pulls/${options.pullRequestNumber}/commits`
-  );
-  url.searchParams.set('per_page', '250');
+async function fetchPullRequestCommitAuthorBatch(options: {
+  pullRequests: ReadonlyArray<{ number: number; authorLogin: string }>;
+}): Promise<Map<number, string | null>> {
+  const aliases = options.pullRequests.map((pullRequest, index) => ({
+    alias: `pr${index}`,
+    pullRequest,
+  }));
+  const pullRequestFields = aliases
+    .map(
+      ({ alias, pullRequest }) => `${alias}: pullRequest(number: ${pullRequest.number}) {
+        commits(first: ${PR_COMMITS_GRAPHQL_PAGE_SIZE}) {
+          nodes {
+            commit {
+              author {
+                email
+                user { login }
+              }
+            }
+          }
+        }
+      }`
+    )
+    .join('\n');
 
-  const response = await githubRequest(url.toString());
+  const query = `query ContributorPullRequestCommits($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      ${pullRequestFields}
+    }
+  }`;
+
+  const response = await githubRequest('https://api.github.com/graphql', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query,
+      variables: { owner: REPO_OWNER, name: REPO_NAME },
+    }),
+  });
+
+  const emails = new Map<number, string | null>();
   if (!response.ok) {
-    return null;
+    await logGitHubAdminFailure(response, 'list PR commits');
+    for (const { pullRequest } of aliases) {
+      emails.set(pullRequest.number, null);
+    }
+    return emails;
   }
 
-  const commits = await readGitHubAdminJson(
+  const parsed = await readGitHubAdminJson(
     response,
-    PULL_REQUEST_COMMITS_SCHEMA,
+    GRAPHQL_PULL_REQUEST_COMMITS_RESPONSE_SCHEMA,
     'list PR commits'
   );
-  const authorLoginLower = options.authorLogin.toLowerCase();
-
-  // Only an email from a commit GitHub attributes to the PR author identifies the contributor.
-  for (const commit of commits) {
-    const commitAuthorLogin = commit.author?.login;
-    const commitEmail = commit.commit.author?.email;
-    if (!commitAuthorLogin || !commitEmail) continue;
-    if (commitAuthorLogin.toLowerCase() === authorLoginLower) {
-      return commitEmail.toLowerCase();
-    }
+  if (parsed.errors && parsed.errors.length > 0) {
+    throw new Error('GitHub list PR commits returned an invalid response');
+  }
+  const repository = parsed.data?.repository;
+  if (!repository) {
+    throw new Error('GitHub list PR commits returned an invalid response');
   }
 
-  return null;
+  for (const { alias, pullRequest } of aliases) {
+    const connection = repository[alias];
+    if (!connection) {
+      throw new Error('GitHub list PR commits returned an invalid response');
+    }
+
+    const authorLoginLower = pullRequest.authorLogin.toLowerCase();
+    let email: string | null = null;
+    // Only an email from a commit GitHub attributes to the PR author identifies the contributor.
+    for (const node of connection.commits.nodes) {
+      const commitAuthorLogin = node.commit.author?.user?.login;
+      const commitEmail = node.commit.author?.email;
+      if (!commitAuthorLogin || !commitEmail) continue;
+      if (commitAuthorLogin.toLowerCase() === authorLoginLower) {
+        email = commitEmail.toLowerCase();
+        break;
+      }
+    }
+    emails.set(pullRequest.number, email);
+  }
+
+  return emails;
+}
+
+async function getPullRequestAuthorEmails(
+  pullRequests: ReadonlyArray<{ number: number; authorLogin: string }>
+): Promise<Map<number, string | null>> {
+  const batches: Array<Array<{ number: number; authorLogin: string }>> = [];
+  for (let index = 0; index < pullRequests.length; index += PR_COMMITS_GRAPHQL_BATCH_SIZE) {
+    batches.push(pullRequests.slice(index, index + PR_COMMITS_GRAPHQL_BATCH_SIZE));
+  }
+
+  const batchEmails = await mapWithConcurrencyLimit(batches, 4, batch =>
+    fetchPullRequestCommitAuthorBatch({ pullRequests: batch })
+  );
+  const emails = new Map<number, string | null>();
+  for (const batch of batchEmails) {
+    for (const [prNumber, email] of batch) {
+      emails.set(prNumber, email);
+    }
+  }
+  return emails;
 }
 
 export async function syncContributorChampionData(): Promise<SyncSummary> {
@@ -508,25 +646,70 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
     };
   }
 
-  const pullRequestsWithEmail = await mapWithConcurrencyLimit(
-    mergedPullRequests,
-    4,
-    async pullRequest => {
-      const email = await getPullRequestAuthorEmail({
-        pullRequestNumber: pullRequest.number,
-        authorLogin: pullRequest.authorLogin,
-      });
-      return {
-        ...pullRequest,
-        authorEmail: email,
-      };
-    }
-  );
+  const authorEmailsByPrNumber = await getPullRequestAuthorEmails(mergedPullRequests);
+  const pullRequestsWithEmail = mergedPullRequests.map(pullRequest => ({
+    ...pullRequest,
+    authorEmail: authorEmailsByPrNumber.get(pullRequest.number) ?? null,
+  }));
 
+  const teamEmails = await readTeamEmails();
   let insertedContributionEvents = 0;
   let upsertedContributors = 0;
 
+  type SyncedContributor = {
+    github_user_id: number;
+    github_login: string;
+    github_profile_url: string;
+    mergedAt: string;
+  };
+  const contributorsByUserId = new Map<number, SyncedContributor>();
+  for (const pullRequest of pullRequestsWithEmail) {
+    if (isTeamEmail(pullRequest.authorEmail, teamEmails)) continue;
+    const existing = contributorsByUserId.get(pullRequest.authorGithubUserId);
+    if (existing && existing.mergedAt >= pullRequest.mergedAt) continue;
+    contributorsByUserId.set(pullRequest.authorGithubUserId, {
+      github_user_id: pullRequest.authorGithubUserId,
+      github_login: pullRequest.authorLogin,
+      github_profile_url: pullRequest.authorProfileUrl,
+      mergedAt: pullRequest.mergedAt,
+    });
+  }
+
+  // Distinct GitHub users can appear with the same historical handle in one batch when a
+  // handle was claimed by a new owner. Let the latest merge keep the handle and give older
+  // claimants a distinct placeholder login.
+  const claimsByLogin = new Map<string, SyncedContributor[]>();
+  for (const contributor of contributorsByUserId.values()) {
+    const key = contributor.github_login.toLowerCase();
+    const claims = claimsByLogin.get(key);
+    if (claims) claims.push(contributor);
+    else claimsByLogin.set(key, [contributor]);
+  }
+  for (const claims of claimsByLogin.values()) {
+    if (claims.length < 2) continue;
+    claims.sort((left, right) =>
+      left.mergedAt > right.mergedAt
+        ? -1
+        : left.mergedAt < right.mergedAt
+          ? 1
+          : left.github_user_id - right.github_user_id
+    );
+    const owner = claims[0];
+    if (!owner) continue;
+    for (const claimant of claims.slice(1)) {
+      claimant.github_login = `${owner.github_login}#${claimant.github_user_id}`;
+      claimant.github_profile_url = '#';
+    }
+  }
+  const contributorValues = Array.from(contributorsByUserId.values(), contributor => ({
+    github_user_id: contributor.github_user_id,
+    github_login: contributor.github_login,
+    github_profile_url: contributor.github_profile_url,
+  }));
+
   await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${REPO_FULL_NAME}, 0))`);
+
     const normalizedTeamLogins = Array.from(TEAM_LOGIN_SET);
     if (normalizedTeamLogins.length > 0) {
       await tx.execute(sql`
@@ -538,35 +721,95 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
       `);
     }
 
-    for (const pullRequest of pullRequestsWithEmail) {
-      if (isTeamEmail(pullRequest.authorEmail)) continue;
+    const contributorIdByUserId = new Map<string, string>();
+    if (contributorValues.length > 0) {
+      const incomingValues = sql.join(
+        contributorValues.map(
+          contributor =>
+            sql`(${contributor.github_user_id}::bigint, ${contributor.github_login}::text, ${contributor.github_profile_url}::text)`
+        ),
+        sql`, `
+      );
 
-      const contributorRows = await tx
-        .insert(contributor_champion_contributors)
-        .values({
-          github_login: pullRequest.authorLogin,
-          github_profile_url: pullRequest.authorProfileUrl,
-          github_user_id: pullRequest.authorGithubUserId,
-        })
-        .onConflictDoUpdate({
-          target: contributor_champion_contributors.github_login,
-          set: {
-            github_profile_url: pullRequest.authorProfileUrl,
-            github_user_id: pullRequest.authorGithubUserId,
-            updated_at: sql`now()`,
-          },
-        })
-        .returning({
-          id: contributor_champion_contributors.id,
-        });
+      // Vacate logins claimed by a different or unowned (manually enrolled) row before
+      // updating or inserting, so handle takeovers and swaps cannot overwrite identity.
+      // manualEnrollContributor recognizes the "#<id>" suffix as a displaced login.
+      await tx.execute(sql`
+        WITH incoming(github_user_id, github_login, github_profile_url) AS (
+          VALUES ${incomingValues}
+        ),
+        winners AS (
+          SELECT DISTINCT ON (github_user_id) id, github_user_id
+          FROM contributor_champion_contributors
+          WHERE github_user_id IN (SELECT github_user_id FROM incoming)
+          ORDER BY github_user_id, all_time_contributions DESC, created_at ASC, id ASC
+        )
+        UPDATE contributor_champion_contributors AS c
+        SET
+          github_login = c.github_login || '#' || c.id::text,
+          github_profile_url = '#',
+          updated_at = now()
+        WHERE EXISTS (
+          SELECT 1
+          FROM incoming AS i
+          WHERE lower(c.github_login) = lower(i.github_login)
+            AND (
+              c.github_user_id IS DISTINCT FROM i.github_user_id
+              OR NOT EXISTS (SELECT 1 FROM winners AS w WHERE w.id = c.id)
+            )
+        )
+      `);
 
-      const contributorId = contributorRows[0]?.id;
-      if (!contributorId) continue;
-      upsertedContributors += 1;
+      const updatedRows = await tx.execute<{ id: string; github_user_id: string }>(sql`
+        WITH incoming(github_user_id, github_login, github_profile_url) AS (
+          VALUES ${incomingValues}
+        ),
+        winners AS (
+          SELECT DISTINCT ON (github_user_id) id, github_user_id
+          FROM contributor_champion_contributors
+          WHERE github_user_id IN (SELECT github_user_id FROM incoming)
+          ORDER BY github_user_id, all_time_contributions DESC, created_at ASC, id ASC
+        )
+        UPDATE contributor_champion_contributors AS c
+        SET
+          github_login = i.github_login,
+          github_profile_url = i.github_profile_url,
+          updated_at = now()
+        FROM incoming AS i
+        JOIN winners AS w ON w.github_user_id = i.github_user_id
+        WHERE c.id = w.id
+        RETURNING c.id, c.github_user_id
+      `);
+      for (const row of updatedRows.rows) {
+        contributorIdByUserId.set(String(row.github_user_id), row.id);
+      }
 
-      const insertedRows = await tx
-        .insert(contributor_champion_events)
-        .values({
+      const newContributors = contributorValues.filter(
+        contributor => !contributorIdByUserId.has(String(contributor.github_user_id))
+      );
+      if (newContributors.length > 0) {
+        const insertedRows = await tx
+          .insert(contributor_champion_contributors)
+          .values(newContributors)
+          .returning({
+            id: contributor_champion_contributors.id,
+            github_user_id: contributor_champion_contributors.github_user_id,
+          });
+        for (const row of insertedRows) {
+          if (row.github_user_id !== null) {
+            contributorIdByUserId.set(String(row.github_user_id), row.id);
+          }
+        }
+      }
+      upsertedContributors = contributorValues.length;
+    }
+
+    const eventValues = pullRequestsWithEmail.flatMap(pullRequest => {
+      if (isTeamEmail(pullRequest.authorEmail, teamEmails)) return [];
+      const contributorId = contributorIdByUserId.get(String(pullRequest.authorGithubUserId));
+      if (!contributorId) return [];
+      return [
+        {
           contributor_id: contributorId,
           repo_full_name: REPO_FULL_NAME,
           github_pr_number: pullRequest.number,
@@ -575,35 +818,49 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
           github_author_login: pullRequest.authorLogin,
           github_author_email: pullRequest.authorEmail,
           merged_at: pullRequest.mergedAt,
-        })
+        },
+      ];
+    });
+
+    if (eventValues.length > 0) {
+      const insertedRows = await tx
+        .insert(contributor_champion_events)
+        .values(eventValues)
         .onConflictDoNothing()
         .returning({
           id: contributor_champion_events.id,
+          contributor_id: contributor_champion_events.contributor_id,
         });
+      insertedContributionEvents = insertedRows.length;
 
-      if (insertedRows.length > 0) {
-        insertedContributionEvents += 1;
+      const touchedContributorIds = Array.from(
+        new Set(insertedRows.map(row => row.contributor_id))
+      );
+      if (touchedContributorIds.length > 0) {
+        await tx.execute(sql`
+          UPDATE contributor_champion_contributors AS c
+          SET
+            all_time_contributions = stats.contribution_count,
+            first_contribution_at = stats.first_merged_at,
+            last_contribution_at = stats.last_merged_at,
+            updated_at = now()
+          FROM (
+            SELECT
+              contributor_id,
+              count(*)::int AS contribution_count,
+              min(merged_at) AS first_merged_at,
+              max(merged_at) AS last_merged_at
+            FROM contributor_champion_events
+            WHERE contributor_id IN (${sql.join(
+              touchedContributorIds.map(id => sql`${id}`),
+              sql`, `
+            )})
+            GROUP BY contributor_id
+          ) AS stats
+          WHERE c.id = stats.contributor_id
+        `);
       }
     }
-
-    await tx.execute(sql`
-      UPDATE contributor_champion_contributors AS c
-      SET
-        all_time_contributions = stats.contribution_count,
-        first_contribution_at = stats.first_merged_at,
-        last_contribution_at = stats.last_merged_at,
-        updated_at = now()
-      FROM (
-        SELECT
-          contributor_id,
-          count(*)::int AS contribution_count,
-          min(merged_at) AS first_merged_at,
-          max(merged_at) AS last_merged_at
-        FROM contributor_champion_events
-        GROUP BY contributor_id
-      ) AS stats
-      WHERE c.id = stats.contributor_id
-    `);
 
     const maxMergedAt = pullRequestsWithEmail
       .map(pullRequest => pullRequest.mergedAt)
@@ -713,8 +970,9 @@ export async function getContributorChampionLeaderboard(): Promise<LeaderboardRo
       c.github_login ASC
   `);
 
+  const teamEmails = await readTeamEmails();
   return rows.rows
-    .filter(row => !isTeamEmail(row.email))
+    .filter(row => !isTeamEmail(row.email, teamEmails))
     .map(row => {
       const suggestedTier = getContributorTierSuggestion({
         contributionsAllTime: row.contributions_all_time,
@@ -752,8 +1010,20 @@ export async function getContributorContributionDrillIn(input: {
 }): Promise<ContributionDrillInRow[]> {
   const whereClauses = [eq(contributor_champion_events.contributor_id, input.contributorId)];
 
-  if (input.window === 'rolling_30_days') {
-    whereClauses.push(gte(contributor_champion_events.merged_at, sql`now() - interval '30 days'`));
+  switch (input.window) {
+    case 'all_time':
+      break;
+    case 'rolling_30_days':
+      whereClauses.push(
+        gte(contributor_champion_events.merged_at, sql`now() - interval '30 days'`)
+      );
+      break;
+    default: {
+      const unsupported: never = input.window;
+      throw new Error(
+        `Unsupported contributor contribution drill-in window: ${String(unsupported)}`
+      );
+    }
   }
 
   const rows = await db
@@ -776,7 +1046,7 @@ export async function getContributorContributionDrillIn(input: {
 
 export async function upsertContributorSelectedTier(input: {
   contributorId: string;
-  selectedTier: ContributorTier;
+  selectedTier: ContributorChampionTier;
 }): Promise<void> {
   await db
     .insert(contributor_champion_memberships)
@@ -795,14 +1065,12 @@ export async function upsertContributorSelectedTier(input: {
 
 export async function getContributorChampionReviewQueue(): Promise<LeaderboardRow[]> {
   const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(
-    row => row.enrolledTier === null && row.enrolledAt === null && row.contributions90d > 0
-  );
+  return leaderboard.filter(isReviewQueueContributorRow);
 }
 
 export async function enrollContributorChampion(input: {
   contributorId: string;
-  tier: ContributorTier | null;
+  tier: ContributorChampionTier | null;
 }): Promise<EnrollResult> {
   const leaderboard = await getContributorChampionLeaderboard();
   const row = leaderboard.find(value => value.contributorId === input.contributorId);
@@ -821,55 +1089,12 @@ export async function enrollContributorChampion(input: {
   // email-derived match so re-enrolling a manually enrolled contributor still grants credits.
   const linkedKiloUserId = row.linkedKiloUserId ?? row.linkedUserId;
 
-  const now = new Date().toISOString();
-
-  // Use a transaction with FOR UPDATE on the contributor row to serialize concurrent
-  // enrollments; the credit window is read after the lock.
-  const creditGranted = await db.transaction(async tx => {
-    // Lock the contributor row for the duration of this transaction so concurrent
-    // enroll requests are serialized rather than racing.
-    await tx.execute(
-      sql`SELECT id FROM contributor_champion_contributors WHERE id = ${input.contributorId} FOR UPDATE`
-    );
-
-    const existing = await readContributorMembershipCreditState(tx, input.contributorId);
-    const window = existing?.window ?? { active: false, grantedMicrodollars: 0 };
-
-    await tx
-      .insert(contributor_champion_memberships)
-      .values({
-        contributor_id: input.contributorId,
-        selected_tier: row.selectedTier ?? resolvedTier,
-        enrolled_tier: resolvedTier,
-        enrolled_at: now,
-        credit_amount_microdollars: creditAmountMicrodollars,
-        linked_kilo_user_id: linkedKiloUserId,
-      })
-      .onConflictDoUpdate({
-        target: contributor_champion_memberships.contributor_id,
-        set: {
-          selected_tier: row.selectedTier ?? resolvedTier,
-          enrolled_tier: resolvedTier,
-          enrolled_at: now,
-          credit_amount_microdollars: creditAmountMicrodollars,
-          linked_kilo_user_id: linkedKiloUserId,
-          // Preserve the credit window columns across a re-enrollment.
-          credits_last_granted_at: sql`contributor_champion_memberships.credits_last_granted_at`,
-          credits_window_granted_microdollars: sql`contributor_champion_memberships.credits_window_granted_microdollars`,
-          updated_at: sql`now()`,
-        },
-      });
-
-    // Grants the part of the target amount the current window has not granted yet.
-    const grant = await grantContributorChampionCredit(tx, {
-      contributorId: input.contributorId,
-      linkedKiloUserId,
-      targetMicrodollars: creditAmountMicrodollars,
-      window,
-      now,
-    });
-
-    return grant.grantedMicrodollars > 0;
+  const creditGranted = await enrollContributorMembershipWithCredit({
+    contributorId: input.contributorId,
+    selectedTier: row.selectedTier ?? resolvedTier,
+    enrolledTier: resolvedTier,
+    creditAmountMicrodollars,
+    linkedKiloUserId,
   });
 
   return {
@@ -881,7 +1106,7 @@ export async function enrollContributorChampion(input: {
 }
 
 type UpgradeResult = {
-  upgradedTier: ContributorTier;
+  upgradedTier: ContributorChampionTier;
   creditGrantedUsd: number;
   /** Amount still due inside the current window, with no Kilo account linked. */
   creditPendingUsd: number;
@@ -891,7 +1116,7 @@ type UpgradeResult = {
 
 export async function upgradeContributorChampionTier(input: {
   contributorId: string;
-  newTier: ContributorTier;
+  newTier: ContributorChampionTier;
 }): Promise<UpgradeResult> {
   const leaderboard = await getContributorChampionLeaderboard();
   const row = leaderboard.find(value => value.contributorId === input.contributorId);
@@ -981,7 +1206,7 @@ export async function upgradeContributorChampionTier(input: {
 
 export async function getEnrolledContributorChampions(): Promise<LeaderboardRow[]> {
   const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(row => row.enrolledTier !== null || row.enrolledAt !== null);
+  return leaderboard.filter(isEnrolledContributorRow);
 }
 
 export async function refreshContributorChampionCredits(): Promise<CreditRefreshSummary> {
@@ -1015,12 +1240,11 @@ export async function refreshContributorChampionCredits(): Promise<CreditRefresh
         // lock is held until the transaction commits. If another cron run already
         // claimed this row, it will be skipped.
         const rows = await tx.execute<{
-          id: string;
           contributor_id: string;
           credit_amount_microdollars: string;
           linked_kilo_user_id: string | null;
         }>(sql`
-          SELECT id, contributor_id, credit_amount_microdollars, linked_kilo_user_id
+          SELECT contributor_id, credit_amount_microdollars, linked_kilo_user_id
           FROM contributor_champion_memberships
           WHERE id = ${id}
             AND enrolled_tier IS NOT NULL
@@ -1035,45 +1259,22 @@ export async function refreshContributorChampionCredits(): Promise<CreditRefresh
 
         summary.processed += 1;
 
-        if (!row.linked_kilo_user_id) {
-          summary.skippedNoUser += 1;
-          return;
-        }
-
-        const [linkedUser] = await tx
-          .select()
-          .from(kilocode_users)
-          .where(eq(kilocode_users.id, row.linked_kilo_user_id))
-          .limit(1);
-
-        if (!linkedUser) {
-          summary.skippedNoUser += 1;
-          return;
-        }
-
-        const amountUsd = fromMicrodollars(Number(row.credit_amount_microdollars));
-        const result = await grantCreditForCategory(linkedUser, {
-          credit_category: 'contributor-champion-credits',
-          amount_usd: amountUsd,
-          expiry_hours: CREDIT_EXPIRY_HOURS,
-          counts_as_selfservice: false,
-          dbOrTx: tx,
+        const grant = await grantContributorChampionCredit(tx, {
+          contributorId: row.contributor_id,
+          linkedKiloUserId: row.linked_kilo_user_id,
+          targetMicrodollars: Number(row.credit_amount_microdollars),
+          // Candidates are outside the 30-day window, so the grant opens a new one
+          // with the full monthly amount.
+          window: { active: false, grantedMicrodollars: 0 },
+          now: new Date().toISOString(),
         });
 
-        if (result.success) {
-          await tx
-            .update(contributor_champion_memberships)
-            .set({
-              credits_last_granted_at: new Date().toISOString(),
-              // The refresh opens a new window with the full monthly amount.
-              credits_window_granted_microdollars: Number(row.credit_amount_microdollars),
-              updated_at: sql`now()`,
-            })
-            .where(eq(contributor_champion_memberships.id, row.id));
-
-          summary.granted += 1;
-        } else {
+        if (grant.failed) {
           summary.errored += 1;
+        } else if (grant.grantedMicrodollars <= 0) {
+          summary.skippedNoUser += 1;
+        } else {
+          summary.granted += 1;
         }
       });
     } catch (error) {
@@ -1118,7 +1319,7 @@ export async function processAutoTierUpgrades(): Promise<AutoUpgradeSummary> {
       const currentTier = parseContributorTier(row.enrolledTier);
       if (!currentTier) continue;
 
-      let newTier: ContributorTier | null = null;
+      let newTier: ContributorChampionTier | null = null;
 
       // Auto-upgrade uses all-time PR count (not 90-day rolling window).
       // This intentionally differs from getContributorTierSuggestion() which uses 90d.
@@ -1161,30 +1362,34 @@ export async function getContributorChampionProfileBadgeForUser(input: {
     enrolled_tier: string;
     enrolled_at: string;
   }>(sql`
-    WITH last_email AS (
-      SELECT DISTINCT ON (contributor_id)
-        contributor_id,
-        github_author_email
-      FROM contributor_champion_events
-      WHERE github_author_email IS NOT NULL
-      ORDER BY contributor_id, merged_at DESC
-    ),
-    -- One linked account per contributor, resolved the same way as enrollment and upgrades:
-    -- the membership link an admin set explicitly, otherwise the latest resolved email.
-    contributor_link AS (
-      SELECT
-        m.contributor_id,
-        COALESCE(m.linked_kilo_user_id, u.id) AS linked_user_id,
-        m.enrolled_tier,
-        m.enrolled_at
-      FROM contributor_champion_memberships m
-      LEFT JOIN last_email le ON le.contributor_id = m.contributor_id
-      LEFT JOIN kilocode_users u ON lower(u.google_user_email) = lower(le.github_author_email)
-    )
     SELECT enrolled_tier, enrolled_at
-    FROM contributor_link
-    WHERE linked_user_id = ${input.userId}
-      AND enrolled_tier IS NOT NULL AND enrolled_at IS NOT NULL
+    FROM (
+      -- Explicit membership links use the linked_kilo_user_id index without touching events.
+      SELECT m.enrolled_tier, m.enrolled_at
+      FROM contributor_champion_memberships m
+      WHERE m.linked_kilo_user_id = ${input.userId}
+        AND m.enrolled_tier IS NOT NULL
+        AND m.enrolled_at IS NOT NULL
+      UNION ALL
+      -- Unlinked memberships resolve the contributor's latest non-null commit email once,
+      -- then match it against the current user.
+      SELECT m.enrolled_tier, m.enrolled_at
+      FROM contributor_champion_memberships m
+      CROSS JOIN LATERAL (
+        SELECT lower(e.github_author_email) AS email
+        FROM contributor_champion_events e
+        WHERE e.contributor_id = m.contributor_id
+          AND e.github_author_email IS NOT NULL
+        ORDER BY e.merged_at DESC
+        LIMIT 1
+      ) latest_email
+      JOIN kilocode_users u
+        ON u.id = ${input.userId}
+        AND lower(u.google_user_email) = latest_email.email
+      WHERE m.linked_kilo_user_id IS NULL
+        AND m.enrolled_tier IS NOT NULL
+        AND m.enrolled_at IS NOT NULL
+    ) matches
     ORDER BY enrolled_at DESC
     LIMIT 1
   `);
@@ -1233,7 +1438,7 @@ export async function searchKiloUsersByEmail(query: string): Promise<KiloUserSea
 export async function manualEnrollContributor(input: {
   email: string;
   githubLogin: string | null;
-  tier: ContributorTier;
+  tier: ContributorChampionTier;
   kiloUserId: string | null;
 }): Promise<EnrollResult> {
   const resolvedTier = input.tier;
@@ -1264,73 +1469,63 @@ export async function manualEnrollContributor(input: {
     input.githubLogin ?? `manual-${input.email.replace('@', '-at-').replace(/\./g, '-')}`;
   const githubProfileUrl = input.githubLogin ? `https://github.com/${input.githubLogin}` : '#';
 
-  const contributorRows = await db
-    .insert(contributor_champion_contributors)
-    .values({
-      github_login: githubLogin,
-      github_profile_url: githubProfileUrl,
-      manual_email: input.email,
-    })
-    .onConflictDoUpdate({
-      target: contributor_champion_contributors.github_login,
-      set: {
-        manual_email: input.email,
-        updated_at: sql`now()`,
-      },
-    })
-    .returning({ id: contributor_champion_contributors.id });
+  const contributorId = await db.transaction(async tx => {
+    // Serialize with sync and other manual enrollments so contributor rows cannot be
+    // resolved, displaced, or inserted concurrently.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${REPO_FULL_NAME}, 0))`);
 
-  const contributorId = contributorRows[0]?.id;
-  if (!contributorId) {
-    throw new Error('Failed to create contributor record');
-  }
+    // A sync pass can displace an unowned manual row by suffixing its login with
+    // "#<id>". Match both active manual rows and displaced ones whose stored login
+    // still identifies the requested handle.
+    const existingRows = await tx.execute<{ id: string }>(sql`
+      SELECT id
+      FROM contributor_champion_contributors
+      WHERE lower(github_login) = lower(${githubLogin})
+        OR (
+          github_user_id IS NULL
+          AND lower(github_login) = lower(${githubLogin}::text || '#' || id::text)
+        )
+      ORDER BY
+        CASE
+          WHEN github_user_id IS NULL AND lower(github_login) = lower(${githubLogin}) THEN 0
+          WHEN github_user_id IS NULL THEN 1
+          ELSE 2
+        END,
+        created_at ASC,
+        id ASC
+      LIMIT 1
+    `);
+    const existing = existingRows.rows[0];
+    if (existing) {
+      await tx
+        .update(contributor_champion_contributors)
+        .set({ manual_email: input.email, updated_at: sql`now()` })
+        .where(eq(contributor_champion_contributors.id, existing.id));
+      return existing.id;
+    }
 
-  const now = new Date().toISOString();
-
-  // Serialize concurrent manual enrollments on the contributor row, then read the
-  // credit window under that lock.
-  const creditGranted = await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT id FROM contributor_champion_contributors WHERE id = ${contributorId} FOR UPDATE`
-    );
-
-    const existing = await readContributorMembershipCreditState(tx, contributorId);
-    const window = existing?.window ?? { active: false, grantedMicrodollars: 0 };
-
-    await tx
-      .insert(contributor_champion_memberships)
+    const contributorRows = await tx
+      .insert(contributor_champion_contributors)
       .values({
-        contributor_id: contributorId,
-        selected_tier: resolvedTier,
-        enrolled_tier: resolvedTier,
-        enrolled_at: now,
-        credit_amount_microdollars: creditAmountMicrodollars,
-        linked_kilo_user_id: linkedKiloUserId,
+        github_login: githubLogin,
+        github_profile_url: githubProfileUrl,
+        manual_email: input.email,
       })
-      .onConflictDoUpdate({
-        target: contributor_champion_memberships.contributor_id,
-        set: {
-          selected_tier: resolvedTier,
-          enrolled_tier: resolvedTier,
-          enrolled_at: now,
-          credit_amount_microdollars: creditAmountMicrodollars,
-          linked_kilo_user_id: linkedKiloUserId,
-          // Preserve the credit window — clearing it would restart the 30-day cycle.
-          credits_last_granted_at: sql`contributor_champion_memberships.credits_last_granted_at`,
-          credits_window_granted_microdollars: sql`contributor_champion_memberships.credits_window_granted_microdollars`,
-          updated_at: sql`now()`,
-        },
-      });
+      .returning({ id: contributor_champion_contributors.id });
 
-    const grant = await grantContributorChampionCredit(tx, {
-      contributorId,
-      linkedKiloUserId,
-      targetMicrodollars: creditAmountMicrodollars,
-      window,
-      now,
-    });
+    const insertedId = contributorRows[0]?.id;
+    if (!insertedId) {
+      throw new Error('Failed to create contributor record');
+    }
+    return insertedId;
+  });
 
-    return grant.grantedMicrodollars > 0;
+  const creditGranted = await enrollContributorMembershipWithCredit({
+    contributorId,
+    selectedTier: resolvedTier,
+    enrolledTier: resolvedTier,
+    creditAmountMicrodollars,
+    linkedKiloUserId,
   });
 
   return {
@@ -1342,7 +1537,7 @@ export async function manualEnrollContributor(input: {
 }
 
 export type {
-  ContributorTier,
+  ContributorChampionTier,
   DrillInWindow,
   LeaderboardRow,
   ContributionDrillInRow,

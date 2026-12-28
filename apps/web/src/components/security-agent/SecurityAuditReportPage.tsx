@@ -1,8 +1,9 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import React, { type FormEvent, type ReactNode, useEffect, useReducer } from 'react';
+import React, { type FormEvent, type ReactNode, useEffect, useReducer, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { isTRPCClientError } from '@trpc/client';
 import { differenceInCalendarDays, format as formatCalendarDateLabel } from 'date-fns';
 import {
   Activity,
@@ -45,6 +46,15 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  SECURITY_SEVERITIES,
+  SecurityAuditLogAction,
+  isSecurityFindingDbStatus,
+  isSecuritySeverity,
+  type SecurityFindingStatus,
+  type SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -53,6 +63,7 @@ import { SeverityBadge } from './SeverityBadge';
 import type {
   SecurityAgentAuditReport,
   SecurityAgentAuditReportEvent,
+  SecurityAgentAuditReportInput,
   SecurityFindingAuditSection,
 } from '@/lib/security-agent/db/security-audit-report';
 
@@ -61,8 +72,8 @@ type DateRange = {
   endDate: string;
 };
 
-type AuditReportSeverityFilter = 'all' | 'critical' | 'high' | 'medium' | 'low';
-type AuditReportStateFilter = 'all' | 'open' | 'fixed' | 'ignored' | 'superseded' | 'deleted';
+type AuditReportSeverityFilter = 'all' | SecuritySeverity;
+type AuditReportStateFilter = 'all' | SecurityFindingStatus | 'superseded' | 'deleted';
 
 export type AuditReportFilters = {
   severity: AuditReportSeverityFilter;
@@ -108,10 +119,14 @@ type AuditReportControlsAction =
     }
   | {
       type: 'clear-filters';
+    }
+  | {
+      type: 'clear-stale-repository';
+      repository: string;
     };
 
-const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
-const FINDING_SUPERSEDED_ACTION = 'security.finding.superseded';
+const SEVERITY_ORDER = SECURITY_SEVERITIES;
+const FINDING_SUPERSEDED_ACTION = SecurityAuditLogAction.FindingSuperseded;
 const MAX_AUDIT_REPORT_DAYS = 90;
 const MAX_AUDIT_REPORT_RANGE_NIGHTS = MAX_AUDIT_REPORT_DAYS - 1;
 const ALL_AUDIT_REPORT_FILTERS: AuditReportFilters = {
@@ -176,16 +191,6 @@ const REPORT_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en', {
   timeZone: 'UTC',
   timeZoneName: 'short',
 });
-const REPORT_DATE_TIME_24_HOUR_FORMATTER = new Intl.DateTimeFormat('en', {
-  year: 'numeric',
-  month: 'short',
-  day: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-  timeZone: 'UTC',
-  timeZoneName: 'short',
-});
 const AUDIT_EVENT_TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit',
   minute: '2-digit',
@@ -199,6 +204,16 @@ export function hasSecurityAgentAuditReportOwnerContext(
   organizationId: string | undefined
 ): boolean {
   return !isOrg || Boolean(organizationId);
+}
+
+export function isAuditReportPermissionError(error: unknown): boolean {
+  if (!isTRPCClientError(error)) return false;
+  const code = getQueryErrorCode(error);
+  return code === 'UNAUTHORIZED' || code === 'FORBIDDEN';
+}
+
+export function shouldRetryAuditReportQuery(failureCount: number, error: unknown): boolean {
+  return isRetryableQueryError(error) && failureCount < 3;
 }
 
 export function createAuditReportControlsState({
@@ -265,6 +280,16 @@ export function auditReportControlsReducer(
         draftFilters: ALL_AUDIT_REPORT_FILTERS,
         submittedFilters: ALL_AUDIT_REPORT_FILTERS,
       };
+    case 'clear-stale-repository':
+      if (state.submittedFilters.repository !== action.repository) return state;
+      return {
+        ...state,
+        draftFilters:
+          state.draftFilters.repository === action.repository
+            ? { ...state.draftFilters, repository: null }
+            : state.draftFilters,
+        submittedFilters: { ...state.submittedFilters, repository: null },
+      };
   }
 }
 
@@ -273,7 +298,8 @@ export function SecurityAuditReportPage() {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { isOrg, organizationId } = useSecurityAgent();
+  const currentSearchParams = searchParams.toString();
+  const { isOrg, organizationId, canViewAuditReport } = useSecurityAgent();
   const requestedRange = {
     startDate: searchParams.get('startDate') ?? '',
     endDate: searchParams.get('endDate') ?? '',
@@ -301,8 +327,14 @@ export function SecurityAuditReportPage() {
     isRangePickerOpen,
     isSelectingRangeEnd,
   } = controlsState;
+  const pendingUrlReplacementRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (pendingUrlReplacementRef.current !== null) {
+      const isSelfReplacement = pendingUrlReplacementRef.current === currentSearchParams;
+      pendingUrlReplacementRef.current = null;
+      if (isSelfReplacement) return;
+    }
     dispatchControlsState({
       type: 'sync-from-url',
       range: { startDate: initialStartDate, endDate: initialEndDate },
@@ -312,53 +344,101 @@ export function SecurityAuditReportPage() {
         repository: initialRepository,
       },
     });
-  }, [initialStartDate, initialEndDate, initialSeverity, initialState, initialRepository]);
+  }, [
+    initialStartDate,
+    initialEndDate,
+    initialSeverity,
+    initialState,
+    initialRepository,
+    currentSearchParams,
+  ]);
 
   const completeDraftRange = toAuditReportDateRange(draftRange);
   const latestSelectableDate = utcDateAsLocalCalendarDate(new Date());
   const hasOwnerContext = hasSecurityAgentAuditReportOwnerContext(isOrg, organizationId);
+  const canLoadReport = hasOwnerContext && canViewAuditReport;
 
+  const queryInput = buildAuditReportQueryInput(submittedRange, submittedFilters);
   const queryOptions = isOrg
     ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
         organizationId: organizationId ?? '',
-        ...submittedRange,
+        ...queryInput,
       })
-    : trpc.securityAgent.getAuditReport.queryOptions(submittedRange);
+    : trpc.securityAgent.getAuditReport.queryOptions(queryInput);
 
   const {
     data: reportQueryData,
     isFetching: isReportFetching,
     isLoading: isReportLoading,
     isError: isReportError,
+    error: reportError,
     refetch: refetchReport,
   } = useQuery({
     ...queryOptions,
-    enabled: hasOwnerContext,
+    enabled: canLoadReport,
+    retry: shouldRetryAuditReportQuery,
+    staleTime: 0,
   });
+  const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
+  const showPermissionNotice = !canViewAuditReport || isPermissionError;
 
   const unfilteredReport = reportQueryData?.status === 'ok' ? reportQueryData.report : null;
-  const repositoryOptions = getAuditReportRepositoryOptions(unfilteredReport?.findings ?? []);
+  const repositoryOptions = unfilteredReport?.availableRepositories ?? [];
   const effectiveDraftFilters = unfilteredReport
     ? normalizeAuditReportRepositoryFilter(draftFilters, repositoryOptions)
     : draftFilters;
   const effectiveSubmittedFilters = unfilteredReport
     ? normalizeAuditReportRepositoryFilter(submittedFilters, repositoryOptions)
     : submittedFilters;
-  const report = unfilteredReport
-    ? filterSecurityAgentAuditReport(unfilteredReport, effectiveSubmittedFilters)
-    : null;
+  const staleSubmittedRepository =
+    unfilteredReport &&
+    submittedFilters.repository !== null &&
+    !repositoryOptions.includes(submittedFilters.repository)
+      ? submittedFilters.repository
+      : null;
+  const report = staleSubmittedRepository ? null : unfilteredReport;
 
   function replaceReportUrl(range: DateRange, filters: AuditReportFilters) {
     const queryString = buildAuditReportSearchParams(searchParams.toString(), range, filters);
     router.replace(`${pathname}?${queryString}`, { scroll: false });
   }
 
+  useEffect(() => {
+    if (staleSubmittedRepository === null) return;
+    const cleanup = getStaleRepositoryCleanupDecision({
+      staleRepository: staleSubmittedRepository,
+      submittedRepository: submittedFilters.repository,
+      urlRepository: initialRepository,
+    });
+    if (!cleanup.clearSubmitted) return;
+    dispatchControlsState({
+      type: 'clear-stale-repository',
+      repository: staleSubmittedRepository,
+    });
+    if (!cleanup.rewriteUrl) return;
+    const queryString = buildAuditReportSearchParams(
+      currentSearchParams,
+      { startDate: initialStartDate, endDate: initialEndDate },
+      { severity: initialSeverity, state: initialState, repository: null }
+    );
+    pendingUrlReplacementRef.current = queryString;
+    router.replace(`${pathname}?${queryString}`, { scroll: false });
+  }, [
+    staleSubmittedRepository,
+    submittedFilters.repository,
+    initialStartDate,
+    initialEndDate,
+    initialSeverity,
+    initialState,
+    initialRepository,
+    currentSearchParams,
+    pathname,
+    router,
+  ]);
+
   function handleGenerateReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!completeDraftRange) return;
-    const isSameRange =
-      completeDraftRange.startDate === submittedRange.startDate &&
-      completeDraftRange.endDate === submittedRange.endDate;
 
     dispatchControlsState({
       type: 'submit-report',
@@ -366,7 +446,16 @@ export function SecurityAuditReportPage() {
       filters: effectiveDraftFilters,
     });
     replaceReportUrl(completeDraftRange, effectiveDraftFilters);
-    if (isSameRange) void refetchReport();
+    if (
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: submittedRange,
+        nextRange: completeDraftRange,
+        previousFilters: submittedFilters,
+        nextFilters: effectiveDraftFilters,
+      })
+    ) {
+      void refetchReport();
+    }
   }
 
   function handleDateRangeSelect(_nextRange: DayPickerDateRange | undefined, selectedDate: Date) {
@@ -397,7 +486,18 @@ export function SecurityAuditReportPage() {
         </div>
       )}
 
-      {hasOwnerContext && (
+      {hasOwnerContext && showPermissionNotice && (
+        <Alert variant="warning">
+          <TriangleAlert aria-hidden="true" />
+          <AlertTitle>You do not have permission to view this audit report</AlertTitle>
+          <AlertDescription>
+            The Security Agent audit report is limited to organization owners, admins, and billing
+            managers. Contact an organization owner if you need access.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {hasOwnerContext && !showPermissionNotice && (
         <>
           <SecurityAgentActionBar label="Audit report filters" asChild>
             <form onSubmit={handleGenerateReport}>
@@ -564,9 +664,9 @@ export function SecurityAuditReportPage() {
         </>
       )}
 
-      {hasOwnerContext && isReportLoading && <AuditReportSkeleton />}
+      {canLoadReport && !showPermissionNotice && isReportLoading && <AuditReportSkeleton />}
 
-      {hasOwnerContext && isReportError && (
+      {canLoadReport && isReportError && !isPermissionError && (
         <Alert variant="destructive">
           <TriangleAlert aria-hidden="true" />
           <AlertTitle>Audit report could not be loaded</AlertTitle>
@@ -577,7 +677,7 @@ export function SecurityAuditReportPage() {
         </Alert>
       )}
 
-      {hasOwnerContext && reportQueryData?.status === 'query_failed' && (
+      {canLoadReport && !showPermissionNotice && reportQueryData?.status === 'query_failed' && (
         <Alert variant="warning">
           <TriangleAlert aria-hidden="true" />
           <AlertTitle>Report query did not finish</AlertTitle>
@@ -588,10 +688,10 @@ export function SecurityAuditReportPage() {
         </Alert>
       )}
 
-      {hasOwnerContext && report && unfilteredReport && (
+      {canLoadReport && !showPermissionNotice && report && unfilteredReport && (
         <AuditReportView
           report={report}
-          totalFindingCount={unfilteredReport.summary.findingCount}
+          totalFindingCount={report.totalFindingCount}
           hasActiveFilters={hasActiveAuditReportFilters(effectiveSubmittedFilters)}
           onClearFilters={handleClearFilters}
         />
@@ -989,35 +1089,35 @@ function getSlaTone(status: SecurityFindingAuditSection['sla']['status']): Tone 
 
 function getEventPresentation(event: SecurityAgentAuditReportEvent): EventPresentation {
   switch (event.action) {
-    case 'security.finding.severity_changed':
+    case SecurityAuditLogAction.FindingSeverityChanged:
       return { icon: TriangleAlert, tone: 'warning' };
-    case 'security.finding.status_change':
+    case SecurityAuditLogAction.FindingStatusChange:
       return event.afterState?.status === 'fixed'
         ? { icon: CheckCircle2, tone: 'success' }
         : { icon: XCircle, tone: 'neutral' };
-    case 'security.finding.dismissed':
-    case 'security.finding.auto_dismissed':
+    case SecurityAuditLogAction.FindingDismissed:
+    case SecurityAuditLogAction.FindingAutoDismissed:
       return { icon: XCircle, tone: 'neutral' };
-    case 'security.finding.superseded':
+    case SecurityAuditLogAction.FindingSuperseded:
       return { icon: GitMerge, tone: 'neutral' };
-    case 'security.finding.analysis_completed':
+    case SecurityAuditLogAction.FindingAnalysisCompleted:
       if (event.afterState?.is_exploitable === true) return { icon: Brain, tone: 'destructive' };
       if (event.afterState?.is_exploitable === false) return { icon: Brain, tone: 'success' };
       return { icon: Brain, tone: 'warning' };
-    case 'security.finding.analysis_failed':
-    case 'security.remediation.failed':
+    case SecurityAuditLogAction.FindingAnalysisFailed:
+    case SecurityAuditLogAction.RemediationFailed:
       return { icon: XCircle, tone: 'destructive' };
-    case 'security.remediation.queued':
+    case SecurityAuditLogAction.RemediationQueued:
       return { icon: event.actor.type === 'user' ? UserRound : Activity, tone: 'neutral' };
-    case 'security.remediation.pr_opened':
+    case SecurityAuditLogAction.RemediationPrOpened:
       return { icon: GitPullRequest, tone: 'success' };
-    case 'security.remediation.blocked':
+    case SecurityAuditLogAction.RemediationBlocked:
       return { icon: TriangleAlert, tone: 'warning' };
-    case 'security.remediation.no_changes_needed':
+    case SecurityAuditLogAction.RemediationNoChangesNeeded:
       return { icon: ShieldCheck, tone: 'success' };
-    case 'security.remediation.cancelled':
+    case SecurityAuditLogAction.RemediationCancelled:
       return { icon: XCircle, tone: 'neutral' };
-    case 'security.finding.deleted':
+    case SecurityAuditLogAction.FindingDeleted:
       return { icon: Trash2, tone: 'neutral' };
     default:
       return { icon: Activity, tone: 'neutral' };
@@ -1061,29 +1161,30 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
   const metadata = event.metadata ?? {};
 
   switch (event.action) {
-    case 'security.finding.created':
+    case SecurityAuditLogAction.FindingCreated:
       return presentEventDetails([
         eventDetail('Severity', after.severity, 'severity'),
         eventDetail('State', after.status, 'status'),
         eventDetail('Dependabot alert', metadata.source_alert_number, 'source_alert_number'),
       ]);
-    case 'security.finding.severity_changed':
+    case SecurityAuditLogAction.FindingSeverityChanged:
       return presentEventDetails([
         eventDetail('Severity', after.severity, 'severity', before.severity),
       ]);
-    case 'security.finding.status_change':
+    case SecurityAuditLogAction.FindingStatusChange:
       return presentEventDetails([
         eventDetail('State', after.status, 'status', before.status),
+        eventDetail('Reason', after.reason_code, 'reason_code'),
         eventDetail('Fixed', after.fixed_at, 'fixed_at'),
       ]);
-    case 'security.finding.dismissed':
-    case 'security.finding.auto_dismissed':
-    case 'security.finding.superseded':
+    case SecurityAuditLogAction.FindingDismissed:
+    case SecurityAuditLogAction.FindingAutoDismissed:
+    case SecurityAuditLogAction.FindingSuperseded:
       return presentEventDetails([
         eventDetail('State', after.status, 'status', before.status),
         eventDetail('Reason', after.reason_code ?? metadata.reason_code, 'reason_code'),
       ]);
-    case 'security.finding.analysis_completed': {
+    case SecurityAuditLogAction.FindingAnalysisCompleted: {
       const structuredExtractionStatus = after.structured_extraction_status;
       const structuredExtractionFailed = structuredExtractionStatus === 'failed';
       return presentEventDetails([
@@ -1102,14 +1203,14 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
         ),
       ]);
     }
-    case 'security.finding.analysis_failed':
+    case SecurityAuditLogAction.FindingAnalysisFailed:
       return presentEventDetails([eventDetail('Reason', metadata.failure_code, 'failure_code')]);
-    case 'security.remediation.queued':
+    case SecurityAuditLogAction.RemediationQueued:
       return presentEventDetails([
         eventDetail('Attempt', after.attempt_number, 'attempt_number'),
         eventDetail('Requested', metadata.origin, 'origin'),
       ]);
-    case 'security.remediation.pr_opened': {
+    case SecurityAuditLogAction.RemediationPrOpened: {
       const pullRequest = eventDetail('Pull request', after.pr_number, 'pr_number');
       if (pullRequest && typeof metadata.pr_url === 'string' && isSafeHttpUrl(metadata.pr_url)) {
         pullRequest.href = metadata.pr_url;
@@ -1120,11 +1221,11 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
         eventDetail('Validation checks', metadata.validation_count, 'validation_count'),
       ]);
     }
-    case 'security.remediation.failed':
+    case SecurityAuditLogAction.RemediationFailed:
       return presentEventDetails([
         eventDetail('Reason', after.failure_code ?? metadata.failure_code, 'failure_code'),
       ]);
-    case 'security.remediation.blocked':
+    case SecurityAuditLogAction.RemediationBlocked:
       return presentEventDetails([
         eventDetail(
           'Reason',
@@ -1132,7 +1233,7 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
           'blocked_reason_code'
         ),
       ]);
-    case 'security.finding.deleted':
+    case SecurityAuditLogAction.FindingDeleted:
       return presentEventDetails([eventDetail('Previous state', before.status, 'status')]);
     default:
       return [];
@@ -1303,21 +1404,48 @@ export function parseAuditReportFilters(searchParams: SearchParamsReader): Audit
   };
 }
 
+export function buildAuditReportQueryInput(
+  range: DateRange,
+  filters: AuditReportFilters
+): SecurityAgentAuditReportInput {
+  const input: SecurityAgentAuditReportInput = {
+    startDate: range.startDate,
+    endDate: range.endDate,
+  };
+  if (filters.severity !== 'all') input.severity = filters.severity;
+  if (filters.state !== 'all') input.state = filters.state;
+  if (filters.repository !== null) input.repoFullName = filters.repository;
+  return input;
+}
+
+function areAuditReportFiltersEqual(left: AuditReportFilters, right: AuditReportFilters): boolean {
+  return (
+    left.severity === right.severity &&
+    left.state === right.state &&
+    left.repository === right.repository
+  );
+}
+
+export function shouldRefetchAuditReportOnSubmit(params: {
+  previousRange: DateRange;
+  nextRange: DateRange;
+  previousFilters: AuditReportFilters;
+  nextFilters: AuditReportFilters;
+}): boolean {
+  const isSameRange =
+    params.previousRange.startDate === params.nextRange.startDate &&
+    params.previousRange.endDate === params.nextRange.endDate;
+  return isSameRange && areAuditReportFiltersEqual(params.previousFilters, params.nextFilters);
+}
+
 function parseAuditReportSeverityFilter(value: string | null): AuditReportSeverityFilter {
-  if (value === 'critical' || value === 'high' || value === 'medium' || value === 'low') {
-    return value;
-  }
+  if (value !== null && isSecuritySeverity(value)) return value;
   return 'all';
 }
 
 function parseAuditReportStateFilter(value: string | null): AuditReportStateFilter {
-  if (
-    value === 'open' ||
-    value === 'fixed' ||
-    value === 'ignored' ||
-    value === 'superseded' ||
-    value === 'deleted'
-  ) {
+  if (value === null) return 'all';
+  if (isSecurityFindingDbStatus(value) || value === 'superseded' || value === 'deleted') {
     return value;
   }
   return 'all';
@@ -1350,6 +1478,19 @@ export function normalizeAuditReportRepositoryFilter(
   return { ...filters, repository: null };
 }
 
+export function getStaleRepositoryCleanupDecision(params: {
+  staleRepository: string | null;
+  submittedRepository: string | null;
+  urlRepository: string | null;
+}): { clearSubmitted: boolean; rewriteUrl: boolean } {
+  const clearSubmitted =
+    params.staleRepository !== null && params.submittedRepository === params.staleRepository;
+  return {
+    clearSubmitted,
+    rewriteUrl: clearSubmitted && params.urlRepository === params.staleRepository,
+  };
+}
+
 export function filterSecurityAgentAuditReport(
   report: SecurityAgentAuditReport,
   filters: AuditReportFilters
@@ -1367,12 +1508,9 @@ export function filterSecurityAgentAuditReport(
       filters.repository === null || finding.repository === filters.repository;
     return matchesSeverity && matchesState && matchesRepository;
   });
-  const bySeverity = {
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-  } satisfies SecurityAgentAuditReport['summary']['bySeverity'];
+  const bySeverity = Object.fromEntries(
+    SECURITY_SEVERITIES.map(severity => [severity, 0])
+  ) as SecurityAgentAuditReport['summary']['bySeverity'];
   const byAction: Record<string, number> = {};
   let activityCount = 0;
 
@@ -1489,10 +1627,6 @@ function formatDateTime(value: string): string {
   return REPORT_DATE_TIME_FORMATTER.format(new Date(value));
 }
 
-export function formatDateTime24Hour(value: string): string {
-  return REPORT_DATE_TIME_24_HOUR_FORMATTER.format(new Date(value));
-}
-
 export function formatAuditEventTime(value: string): string {
   return AUDIT_EVENT_TIME_FORMATTER.format(new Date(value));
 }
@@ -1535,13 +1669,6 @@ function formatPackageEcosystem(ecosystem: string): string {
 }
 
 const EVIDENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
-  analysis_status: {
-    unknown: 'Previous state unavailable',
-    pending: 'Pending',
-    running: 'In progress',
-    completed: 'Completed',
-    failed: 'Failed',
-  },
   blocked_reason_code: {
     COVERED_BY_EXISTING_REMEDIATION_PR:
       'An existing remediation pull request already covers this package',
@@ -1574,33 +1701,19 @@ const EVIDENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
     bulk_existing: 'Automatically for existing findings',
   },
   reason_code: {
+    fix_started: 'Fix started',
     not_used: 'Vulnerable code is not used',
     tolerable_risk: 'Risk accepted',
     inaccurate: 'Finding is inaccurate',
     no_bandwidth: 'Deferred due to capacity',
     superseded: 'Superseded by another finding',
-  },
-  remediation_status: {
-    queued: 'Requested',
-    launching: 'Starting',
-    running: 'In progress',
-    pr_opened: 'Pull request opened',
-    failed: 'Failed',
-    blocked: 'Blocked',
-    no_changes_needed: 'No changes needed',
-    cancelled: 'Cancelled',
+    withdrawn: 'Advisory withdrawn on GitHub',
   },
   severity: {
     critical: 'Critical',
     high: 'High',
     medium: 'Medium',
     low: 'Low',
-  },
-  source_state: {
-    open: 'Open',
-    fixed: 'Fixed',
-    dismissed: 'Dismissed',
-    auto_dismissed: 'Automatically dismissed',
   },
   status: {
     open: 'Open',
@@ -1637,7 +1750,6 @@ function formatEvidenceScalar(value: unknown, fieldKey: string): string {
       return EVIDENCE_VALUE_LABELS.is_exploitable[String(value)] ?? 'Unknown';
     }
     if (fieldKey === 'pr_draft') return value ? 'Draft' : 'Ready for review';
-    if (fieldKey === 'deleted') return value ? 'Deleted' : 'Active';
     return value ? 'Yes' : 'No';
   }
   if (typeof value === 'number') {

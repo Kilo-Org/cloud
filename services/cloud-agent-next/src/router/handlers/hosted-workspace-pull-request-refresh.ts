@@ -1,8 +1,17 @@
 import { TRPCError } from '@trpc/server';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess } from '@kilocode/worker-utils';
+import {
+  parseTraceContext,
+  traceHeaders,
+  type TraceContext,
+} from '../../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import {
+  cloudAgentWorktreeIdSchema,
+  hostedWorkspacePullRequestRefreshResultSchema,
+  hostedWorkspacePullRequestRefreshStatusSchema,
+} from '@kilocode/session-ingest-contracts';
+import { hasOrganizationAccess, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { readCloudAgentNextSecret } from '../../secrets.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
@@ -15,34 +24,16 @@ import {
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import type { Env } from '../../types.js';
-import {
-  WEB_HOSTED_WORKSPACE_PR_REFRESH,
-  webInternalCredential,
-  webSenderAuth,
-} from '../../web-internal-auth.js';
+import { STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH } from '@kilocode/sts-contracts';
+import { webInternalCredential } from '../../web-internal-auth.js';
 import { protectedProcedure } from '../auth.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
 const REFRESH_TIMEOUT_MS = 110_000;
+const REFRESH_RESPONSE_MAX_BYTES = 256 * 1024;
 
-const refreshStatusSchema = z.enum([
-  'refreshed',
-  'no_pr',
-  'no_integration',
-  'rate_limited',
-  'throttled',
-  'unavailable',
-  'failed',
-]);
-
-const internalRefreshResultSchema = z
-  .object({
-    status: refreshStatusSchema,
-    retryAt: z.string().min(1).nullable(),
-  })
-  .strict();
-
-type RefreshResult = z.infer<typeof internalRefreshResultSchema>;
+type RefreshResult = z.infer<typeof hostedWorkspacePullRequestRefreshResultSchema>;
 
 export const refreshHostedWorkspacePullRequestInput = z
   .object({ workspaceId: cloudAgentWorktreeIdSchema })
@@ -54,7 +45,7 @@ export const refreshHostedWorkspacePullRequestOutput = z
     pullRequest: workspacePullRequestSummarySchema.nullable(),
     refresh: z
       .object({
-        status: refreshStatusSchema,
+        status: hostedWorkspacePullRequestRefreshStatusSchema,
         retryAt: z.string().nullable(),
       })
       .strict(),
@@ -81,6 +72,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
       if (!allowed) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
       }
+      await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
     }
 
     const refresh = await requestWorkspacePullRequestRefresh(
@@ -90,7 +82,8 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
         userId: workspace.userId,
         organizationId: workspace.organizationId,
       },
-      ctx.executionCtx
+      ctx.executionCtx,
+      parseTraceContext(ctx.request.headers)
     );
     const summaries = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
@@ -108,19 +101,19 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
 async function requestWorkspacePullRequestRefresh(
   env: Env,
   body: { workspaceId: string; userId: string; organizationId: string | null },
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  traceContext?: TraceContext
 ): Promise<RefreshResult> {
   const backendUrl = (env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL)
     .trim()
     .replace(/\/+$/, '');
   const url = `${backendUrl}${REFRESH_PATH}`;
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env, 'PR_REFRESH_SENDER_AUTH'),
     sts: env.STS,
-    stsIssuer: env.STS_ISSUER,
+    brokerProof: () => stsBrokerProof(env),
     production: env.ENVIRONMENT === 'production',
     url,
-    token: WEB_HOSTED_WORKSPACE_PR_REFRESH,
+    token: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
     legacySecret: () => readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET', ctx),
     ctx,
   });
@@ -137,6 +130,7 @@ async function requestWorkspacePullRequestRefresh(
     const response = await fetch(url, {
       method: 'POST',
       headers: {
+        ...traceHeaders(traceContext),
         'content-type': 'application/json',
         ...credential.headers,
       },
@@ -160,7 +154,27 @@ async function requestWorkspacePullRequestRefresh(
       return { status: 'failed', retryAt: null };
     }
 
-    const parsed = internalRefreshResultSchema.safeParse(await response.json());
+    if (response.body === null) {
+      logger.error('hosted workspace PR refresh returned an unreadable result');
+      return { status: 'failed', retryAt: null };
+    }
+    const read = await readBoundedBody(response.body, REFRESH_RESPONSE_MAX_BYTES, {
+      deadlineMs: REFRESH_TIMEOUT_MS,
+    });
+    if (!read.ok) {
+      logger.error('hosted workspace PR refresh returned an unreadable result');
+      return { status: 'failed', retryAt: null };
+    }
+    let responseBody: unknown;
+    try {
+      responseBody = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
+      );
+    } catch {
+      logger.error('hosted workspace PR refresh returned an invalid result');
+      return { status: 'failed', retryAt: null };
+    }
+    const parsed = hostedWorkspacePullRequestRefreshResultSchema.safeParse(responseBody);
     if (!parsed.success) {
       logger.error('hosted workspace PR refresh returned an invalid result');
       return { status: 'failed', retryAt: null };

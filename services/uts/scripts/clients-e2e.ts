@@ -9,9 +9,8 @@
  * exchange, the broker exchange to `kilo-api:mcp.read` (300 s, `act` kilo-mcp), refusals for an
  * undelegated scope and a subject token with 20 s left, the withdrawal on the apps page (its
  * `third_party_family` entry reaches a vouching feed object), the refusal after it, then both 429
- * limits. For each case it counts the exchange statements (`pg_stat_user_functions`, which needs
- * `track_functions = 'all'` on the local server) and the audit rows the case wrote. Synthetic data
- * only; it prints token ids, never a token.
+ * limits. For each case it logs the audit rows the case wrote. Synthetic data only; it prints
+ * token ids, never a token.
  *
  *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:9120/
  *   UTS_E2E_ADMIN_URL  admin login to the local identity-store database
@@ -21,10 +20,18 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { type Server, createServer } from 'node:http';
 import {
+  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_TYPE,
+  LOCAL_STS_ISSUER,
+  SERVICE_TOKEN_LIFETIME_SECONDS,
+} from '@kilocode/sts-contracts';
+import { serviceClaims } from '@kilocode/sts-contracts/testing';
+import {
   KILO_API_MCP_READ_SCOPE,
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_READ_SCOPE,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
@@ -87,42 +94,35 @@ function metadataHost(): Server {
 
 /** The run's fake STS signer: its public key set over HTTP, its tokens signed in this process. */
 async function fakeSts() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+  const { publicKey, privateKey } = await generateKeyPair(ACCESS_TOKEN_ALGORITHM, {
+    extractable: true,
+  });
   const kid = `sts-e2e-${randomUUID()}`;
-  const jwks = { keys: [{ ...(await exportJWK(publicKey)), kid, alg: 'EdDSA', use: 'sig' }] };
+  const jwks = {
+    keys: [{ ...(await exportJWK(publicKey)), kid, alg: ACCESS_TOKEN_ALGORITHM, use: 'sig' }],
+  };
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(jwks));
   }).listen(stsPort, '127.0.0.1');
   const sign = async (workload: string, scope: string) => {
     const now = Math.floor(Date.now() / 1000);
-    return await new SignJWT({
-      aud: 'uts',
-      sub: `service:${workload}`,
-      client_id: workload,
-      req: workload,
+    const claims = serviceClaims({
+      issuer: LOCAL_STS_ISSUER,
+      workload,
+      audience: UTS_ACCOUNT_AUDIENCE,
       scope,
-      jti: randomUUID(),
-      env: 'staging',
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
-      .setIssuer('http://localhost:8825')
-      .setIssuedAt(now)
-      .setExpirationTime(now + 300)
+      environment: 'development',
+      issuedAt: now,
+      lifetimeSeconds: SERVICE_TOKEN_LIFETIME_SECONDS,
+    });
+    return await new SignJWT(claims)
+      .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid })
       .sign(privateKey);
   };
   return { server, sign };
 }
 
 const admin = new pg.Client({ connectionString: adminUrl });
-
-async function exchangeCalls(): Promise<number> {
-  await admin.query('SELECT pg_stat_clear_snapshot()');
-  const result = await admin.query<{ calls: string | null }>(
-    `SELECT sum(calls)::text AS calls FROM pg_stat_user_functions
-     WHERE schemaname = 'uts' AND funcname = 'exchange_delegated_token'`
-  );
-  return Number(result.rows[0].calls ?? '0');
-}
 
 async function auditCounts(): Promise<Record<string, number>> {
   const result = await admin.query<{ event_type: string; count: number }>(
@@ -133,12 +133,8 @@ async function auditCounts(): Promise<Record<string, number>> {
   return Object.fromEntries(result.rows.map(row => [row.event_type, row.count]));
 }
 
-/**
- * Runs one case and logs what it cost: exchange statements and audit rows by type. A closed
- * connection flushes its statistics, so the count waits a moment after the case.
- */
+/** Runs one case and logs the audit rows it wrote by type. */
 async function measured<Result>(name: string, work: () => Promise<Result>): Promise<Result> {
-  const callsBefore = await exchangeCalls();
   const auditBefore = await auditCounts();
   const result = await work();
   await new Promise(resolve => setTimeout(resolve, 1_500));
@@ -148,7 +144,7 @@ async function measured<Result>(name: string, work: () => Promise<Result>): Prom
     const delta = count - (auditBefore[type] ?? 0);
     if (delta !== 0) audit[type.replace('ai.kilo.uts.', '')] = delta;
   }
-  log(`cost: ${name}`, { exchangeStatements: (await exchangeCalls()) - callsBefore, audit });
+  log(`cost: ${name}`, { audit });
   return result;
 }
 
@@ -257,6 +253,8 @@ async function main() {
     check(screen.status === 200, `consent screen answered ${screen.status}`);
     check(html.includes(KILO_MCP_CATALOG_CONSENT_TEXT.replace("'", '&#39;')), 'the consent line');
     check(html.includes(CLIENT_ID), 'the metadata URL');
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(html)?.[1];
+    check(confirmation !== undefined, 'the consent page binds the form');
     log('1 consent screen', {
       status: screen.status,
       shows: ['E2E MCP client', 'metadata URL', 'consent line'],
@@ -270,7 +268,11 @@ async function main() {
         Origin: origin,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
-      body: new URLSearchParams({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+      body: new URLSearchParams({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation,
+      }),
     });
     const location = new URL(allowed.headers.get('Location') ?? 'about:blank');
     const code = location.searchParams.get('code');

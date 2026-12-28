@@ -1,17 +1,20 @@
 /* eslint-disable max-lines -- The scroll gate and both clip-edge fade bands share one native-mock harness and the same mount helpers, so a second file would duplicate that harness. */
-import { createElement, useRef } from 'react';
+import { useRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
-
-import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
+import { act, type ReactTestRenderer } from '@/test/renderer';
 
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
   resolveNewSessionPromptHeight,
 } from '@/components/agents/chat-composer-input-height';
-import { NewSessionPrompt } from '@/components/agents/new-session-prompt';
+import {
+  findPromptInput,
+  makeProps,
+  mountPrompt,
+  type PromptProps,
+} from './new-session-prompt.mounted.test-helpers';
 
 /**
  * The platform the component reads at render. The input's scroll gate is the
@@ -27,6 +30,7 @@ const platform = vi.hoisted(() => ({ OS: 'ios' as 'android' | 'ios' }));
  * and sets the value.
  */
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
+const keyboardDismissMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
@@ -43,6 +47,8 @@ function reactNativeMock() {
   return {
     AccessibilityInfo: { announceForAccessibility: vi.fn() },
     I18nManager: { isRTL: false },
+    InputAccessoryView: 'InputAccessoryView',
+    Keyboard: { dismiss: keyboardDismissMock },
     Platform: platform,
     Pressable: 'Pressable',
     Text: 'Text',
@@ -139,60 +145,6 @@ const PROMPT_HEIGHT = resolveNewSessionPromptHeight(
   NEW_SESSION_PROMPT_LINE_HEIGHT,
   NEW_SESSION_PROMPT_DEFAULT_LINES
 );
-
-type PromptProps = Parameters<typeof NewSessionPrompt>[0];
-
-function noop() {
-  return undefined;
-}
-
-function makeProps(overrides: Partial<PromptProps> = {}): PromptProps {
-  return {
-    attachmentMax: 5,
-    attachments: [],
-    isCreating: false,
-    isLoadingModels: false,
-    isModelsError: false,
-    mode: 'code',
-    model: 'anthropic/claude-sonnet-4',
-    modelOptions: [],
-    onChangeText: noop,
-    onAddAttachment: noop,
-    onModeChange: noop,
-    onModelSelect: noop,
-    onMoveAttachment: noop,
-    onPrefillAttachments: () => Promise.resolve(),
-    onRefetchModels: noop,
-    onRemoveAttachment: noop,
-    onReorderAttachments: noop,
-    onRetryAttachment: noop,
-    variant: 'medium',
-    voiceInputSettlerRef: { current: null },
-    ...overrides,
-  };
-}
-
-/** The prompt surface's one editable field, found by its own character cap. */
-function findPromptInput(renderer: ReactTestRenderer) {
-  return renderer.root.find(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === 'TextInput' &&
-      node.props.maxLength === CLOUD_AGENT_PROMPT_MAX_LENGTH
-  );
-}
-
-async function mountPrompt(overrides: Partial<PromptProps> = {}): Promise<ReactTestRenderer> {
-  const holder: { current?: ReactTestRenderer } = {};
-  await act(async () => {
-    await Promise.resolve();
-    holder.current = TestRenderer.create(createElement(NewSessionPrompt, makeProps(overrides)));
-  });
-  if (!holder.current) {
-    throw new Error('prompt did not mount');
-  }
-  return holder.current;
-}
 
 /**
  * Mount the prompt again after the platform flips. The band offsets and the
@@ -363,15 +315,58 @@ describe('NewSessionPrompt top fade band', () => {
  * A scroll offset where the iOS field's bottom edge lands inside its line: with
  * the three-line field, the edge falls 19 points into the line.
  */
-const BOTTOM_SCROLLED_OFFSET = 10;
+const BOTTOM_SCROLLED_OFFSET = 12;
 
 /**
  * A scroll offset that leaves the bottom line 88% inside the field: the
- * three-line field puts the cut edge at the offset plus 81 points, so 12.12
+ * three-line field puts the cut edge at the offset plus 79 points, so 14.12
  * lands it 21.12 points into the line and 2.88 points of the line's box are
  * past the edge.
  */
-const ALMOST_WHOLE_LINE_SCROLLED_OFFSET = 12.12;
+const ALMOST_WHOLE_LINE_SCROLLED_OFFSET = 14.12;
+
+describe('NewSessionPrompt iOS keyboard Done accessory', () => {
+  beforeEach(() => {
+    keyboardDismissMock.mockReset();
+  });
+
+  it('wires an InputAccessoryView Done button on iOS that dismisses the keyboard', async () => {
+    platform.OS = 'ios';
+    const { platformAct, renderer } = await mountPromptAfterPlatformChange();
+    const input = findPromptInput(renderer);
+    const accessoryId = input.props.inputAccessoryViewID as string | undefined;
+    expect(accessoryId).toBeTruthy();
+
+    const accessory = renderer.root.find(node => String(node.type) === 'InputAccessoryView');
+    expect(accessory.props.nativeID).toBe(accessoryId);
+
+    const doneButton = accessory.find(
+      node => String(node.type) === 'Pressable' && node.props.accessibilityRole === 'button'
+    );
+    expect(String(doneButton.props.className)).toContain('min-h-[44px]');
+    expect(String(doneButton.props.className)).toContain('min-w-[44px]');
+    await platformAct(() => {
+      (doneButton.props.onPress as () => void)();
+    });
+
+    expect(keyboardDismissMock).toHaveBeenCalledTimes(1);
+    await platformAct(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('omits the iOS keyboard accessory on Android', async () => {
+    platform.OS = 'android';
+    const { platformAct, renderer } = await mountPromptAfterPlatformChange();
+    const input = findPromptInput(renderer);
+    expect(input.props.inputAccessoryViewID).toBeUndefined();
+    const accessories = renderer.root.findAll(node => String(node.type) === 'InputAccessoryView');
+    expect(accessories).toHaveLength(0);
+    await platformAct(() => {
+      renderer.unmount();
+    });
+  });
+});
 
 describe('NewSessionPrompt bottom fade band', () => {
   beforeEach(() => {
@@ -432,7 +427,7 @@ describe('NewSessionPrompt bottom fade band', () => {
     // The field renders between its keyboard-closed floor and its
     // keyboard-open floor while the keyboard lands, so the band's cut edge
     // moves with it. One closed line and three open lines put the rendered
-    // height at 52 points a quarter of the way through the motion, which places
+    // height at 50 points a quarter of the way through the motion, which places
     // the cut edge 9 points into its line: the edge leaves 15 points of the line
     // past it, so the band takes the 9 points inside the field. The closed
     // height would place the edge 21 points in and make the band 6, the open
@@ -444,10 +439,10 @@ describe('NewSessionPrompt bottom fade band', () => {
     );
     const progress = 0.25;
     const renderedHeight = closedHeight + (openHeight - closedHeight) * progress;
-    const scrollY = 12;
+    const scrollY = 14;
 
-    // The precondition: the motion renders the field at 52 points.
-    expect(renderedHeight).toBe(52);
+    // The precondition: the motion renders the field at 50 points.
+    expect(renderedHeight).toBe(50);
 
     keyboardMotion.value = progress;
     const renderer = await mountPrompt({

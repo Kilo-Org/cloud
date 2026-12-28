@@ -1,5 +1,4 @@
-/* eslint-disable max-lines -- one cohesive suite: the fake dispatcher, the ack contracts, and the failure paths share the same harness */
-import * as React from 'react';
+/* eslint-disable max-lines -- one cohesive suite: the ack contracts and the failure paths share the same harness */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,8 +7,9 @@ import {
   isAttentionAcked,
   shouldShowNeedsInput,
 } from '@/lib/session-attention';
+import { PermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
 
-import { useInteractionHandlers } from './use-interaction-handlers';
+import { renderInteractionHandlers } from './use-interaction-handlers.test-helpers';
 
 const toastError = vi.hoisted(() => vi.fn());
 const captureEvent = vi.hoisted(() => vi.fn());
@@ -29,73 +29,6 @@ vi.mock('@/lib/analytics/posthog', () => ({
   PERMISSION_RESPONDED_EVENT: 'permission_responded',
   QUESTION_ANSWERED_EVENT: 'question_answered',
 }));
-
-type ReactInternals = {
-  __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
-    H: unknown;
-  };
-};
-
-type HookDispatcher = {
-  useCallback: <T>(callback: T) => T;
-  useState: <T>(initialValue: T) => [T, (value: T | ((previous: T) => T)) => void];
-};
-
-type InteractionHandlersArgs = Parameters<typeof useInteractionHandlers>[0];
-type InteractionHandlersResult = ReturnType<typeof useInteractionHandlers>;
-
-function renderInteractionHandlers(
-  args: Omit<InteractionHandlersArgs, 'readObservedRaise'> &
-    Partial<Pick<InteractionHandlersArgs, 'readObservedRaise'>>
-) {
-  // Read per render: the scoping cases mutate `args` between renders.
-  const readObservedRaise = args.readObservedRaise ?? (() => null);
-  const reactInternals = React as typeof React & ReactInternals;
-  const hookState: unknown[] = [];
-  let hookIndex = 0;
-
-  const dispatcher: HookDispatcher = {
-    useCallback: hookCallback => {
-      hookIndex += 1;
-      return hookCallback;
-    },
-    useState: initialValue => {
-      const stateIndex = hookIndex;
-      hookIndex += 1;
-      if (hookState[stateIndex] === undefined) {
-        hookState[stateIndex] = initialValue;
-      }
-      const setState = (
-        value: typeof initialValue | ((previous: typeof initialValue) => typeof initialValue)
-      ) => {
-        hookState[stateIndex] =
-          typeof value === 'function'
-            ? (value as (previous: typeof initialValue) => typeof initialValue)(
-                hookState[stateIndex] as typeof initialValue
-              )
-            : value;
-      };
-      return [hookState[stateIndex] as typeof initialValue, setState];
-    },
-  };
-
-  function render(): InteractionHandlersResult {
-    const previousDispatcher =
-      reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H;
-    hookIndex = 0;
-    reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H = dispatcher;
-    try {
-      // Alias avoids rules-of-hooks lexical false positives under the fake dispatcher.
-      const mountHandlers = useInteractionHandlers;
-      return mountHandlers({ ...args, readObservedRaise });
-    } finally {
-      reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H =
-        previousDispatcher;
-    }
-  }
-
-  return { render };
-}
 
 describe('useInteractionHandlers attention ack', () => {
   beforeEach(() => {
@@ -358,6 +291,28 @@ describe('useInteractionHandlers attention ack', () => {
     await expect(render().handleRespondToPermission('once')).resolves.toBe('terminal');
 
     expect(toastError).toHaveBeenCalledWith('This permission request is no longer available.');
+  });
+
+  it('reports terminal without acking when the permission is no longer pending', async () => {
+    const manager = {
+      answerQuestion: vi.fn(),
+      rejectQuestion: vi.fn(),
+      respondToPermission: vi.fn().mockRejectedValue(new PermissionNotPendingError()),
+    };
+    const { render } = renderInteractionHandlers({
+      manager: manager as never,
+      kiloSessionId: 'kilo-session-1',
+      activeQuestion: null,
+      activePermission: { requestId: 'p1' },
+      surface: 'remote-session',
+      readObservedRaise: () => ({
+        status: 'permission',
+        statusUpdatedAt: '2026-09-18T21:00:00.000Z',
+      }),
+    });
+
+    await expect(render().handleRespondToPermission('once')).resolves.toBe('terminal');
+    expect(isAttentionAcked('kilo-session-1', { raiseId: '2026-09-18T21:00:00.000Z' })).toBe(false);
   });
 
   it('does not ack when answer submit fails', async () => {

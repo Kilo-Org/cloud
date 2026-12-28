@@ -29,7 +29,8 @@ const PROJECTOR_FILE: GgufTransfer = {
  * `refuseMove` makes every move throw, as a permission or I/O refusal does; `hideFiles`
  * omits both names from the listing, so the move finds no file to place.
  * `refuseHash` makes the device refuse to compute a digest: a number refuses
- * that many hashes of a file and then works, `'always'` refuses every one.
+ * that many hashes in a row and then works, `'always'` refuses every one.
+ * `refuseHashOn` refuses only the named file's first hashes.
  * `wrongDigest` makes a computed digest differ from the published one.
  */
 function storageOf(
@@ -37,11 +38,13 @@ function storageOf(
     readonly refuseMove?: boolean;
     readonly hideFiles?: boolean;
     readonly refuseHash?: number | 'always';
+    readonly refuseHashOn?: { readonly name: string; readonly times: number };
     readonly wrongDigest?: boolean;
   } = {}
 ): GgufStorage & { readonly hashed: string[] } {
   const hashed: string[] = [];
   let refused = 0;
+  let refusedOn = 0;
   return {
     hashed,
     freeBytes: () => 8_000_000_000,
@@ -52,6 +55,11 @@ function storageOf(
       const limit = options.refuseHash;
       if (limit === 'always' || (typeof limit === 'number' && refused < limit)) {
         refused += 1;
+        throw new Error('read failed');
+      }
+      const target = options.refuseHashOn;
+      if (target?.name === name && refusedOn < target.times) {
+        refusedOn += 1;
         throw new Error('read failed');
       }
       if (options.wrongDigest === true) {
@@ -115,7 +123,9 @@ describe('verifying a downloaded model', () => {
 
     expect(verdict).toMatchObject({ ok: true, model: { fileId: 'eyes', vision: true } });
     expect(inspect).toHaveBeenCalledTimes(2);
-    expect(storage.hashed).toHaveLength(4);
+    // The load retried, and both checksums were verified only once.
+    expect(storage.hashed).toHaveLength(2);
+    expect(storage.hashed).toEqual([MODEL_FILE.part, PROJECTOR_FILE.part]);
   });
 
   it('gives up after the second refused load', async () => {
@@ -140,10 +150,27 @@ describe('verifying a downloaded model', () => {
     const verdict = await verifyModel(storage, inspect, INPUT);
 
     expect(verdict).toMatchObject({ ok: true, model: { fileId: 'eyes' } });
-    // One refused hash, then the whole second pass: no digest was computed the
-    // first time, so the refusal is not a verdict on the bytes.
+    // The refused file hashed again, and the projector behind it hashed once:
+    // no digest was computed the first time, so the refusal is not a verdict.
     expect(storage.hashed).toHaveLength(3);
-    expect(storage.hashed[0]).toBe(MODEL_FILE.part);
+    expect(storage.hashed).toEqual([MODEL_FILE.part, MODEL_FILE.part, PROJECTOR_FILE.part]);
+  });
+
+  it('hashes an earlier verified file once when a later file hash is refused once', async () => {
+    const storage = storageOf({
+      refuseHashOn: { name: PROJECTOR_FILE.part, times: 1 },
+    });
+    const inspect = vi.fn(async (): Promise<GgufInspection> => ({
+      contextWindow: 4096,
+      tools: false,
+      vision: true,
+      thinking: false,
+    }));
+
+    const verdict = await verifyModel(storage, inspect, INPUT);
+
+    expect(verdict).toMatchObject({ ok: true, model: { fileId: 'eyes' } });
+    expect(storage.hashed).toEqual([MODEL_FILE.part, PROJECTOR_FILE.part, PROJECTOR_FILE.part]);
   });
 
   it('reports a hash the device would not compute twice as unreadable', async () => {

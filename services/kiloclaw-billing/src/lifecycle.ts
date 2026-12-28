@@ -27,8 +27,14 @@ import {
 import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
 import {
   listOrganizationTrialExpiryEnforcementCandidates,
+  organizationHardExpiryBoundaryExpression,
   type OrganizationTrialExpiryCandidateRow,
 } from '@kilocode/db/kiloclaw-organization-trial-expiry-candidates';
+import {
+  billingOrganization,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 import type {
   KiloclawDestroyReason,
   KiloclawStartReason,
@@ -49,7 +55,6 @@ import {
   kiloclaw_subscriptions,
   kilocode_users,
   organization_memberships,
-  organization_seats_purchases,
   organizations,
 } from '@kilocode/db/schema';
 import { KiloClawTerminalRenewalFailureCode } from '@kilocode/db/schema-types';
@@ -83,7 +88,7 @@ import type {
 } from './types.js';
 import { logger, withLogTags, type BillingLogFields } from './logger.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readKiloclawBillingSecret } from './secrets.js';
+import { billingSideEffectsCredential, kiloclawPlatformCredential } from './sender-auth.js';
 
 const MS_PER_DAY = 86_400_000;
 const DESTRUCTION_GRACE_DAYS = 7;
@@ -983,14 +988,8 @@ async function callBillingSideEffect<T extends SideEffectRequest>(
   request: T,
   entityFields: BillingEntityFields = {}
 ): Promise<SideEffectResponse<T>> {
-  const internalApiSecret = await readKiloclawBillingSecret(
-    env,
-    'INTERNAL_API_SECRET',
-    context.ctx
-  );
-  if (!internalApiSecret) {
-    throw new Error('INTERNAL_API_SECRET is not configured');
-  }
+  const url = `${env.KILOCODE_BACKEND_BASE_URL}/api/internal/kiloclaw/billing-side-effects`;
+  const credential = await billingSideEffectsCredential(env, url, context.ctx);
 
   const billingCallId = crypto.randomUUID();
   const startedAt = performance.now();
@@ -1010,7 +1009,7 @@ async function callBillingSideEffect<T extends SideEffectRequest>(
     async () => {
       const headers = new Headers({
         'content-type': 'application/json',
-        'x-internal-api-key': internalApiSecret,
+        [credential.header]: credential.value,
       });
       const correlationHeaders = createBillingCorrelationHeaders(callContext);
       for (const key of Object.keys(correlationHeaders)) {
@@ -1018,15 +1017,14 @@ async function callBillingSideEffect<T extends SideEffectRequest>(
         headers.set(key, value);
       }
 
-      const response = await fetch(
-        `${env.KILOCODE_BACKEND_BASE_URL}/api/internal/kiloclaw/billing-side-effects`,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(request),
-          signal: AbortSignal.timeout(BILLING_SIDE_EFFECT_TIMEOUT_MS),
-        }
-      );
+      const response = await fetch(url, {
+        method: 'POST',
+        // A redirect target must never receive the credential.
+        redirect: 'manual',
+        headers,
+        body: JSON.stringify(request),
+        signal: AbortSignal.timeout(BILLING_SIDE_EFFECT_TIMEOUT_MS),
+      });
 
       const durationMs = performance.now() - startedAt;
       if (!response.ok) {
@@ -1055,14 +1053,7 @@ async function requestKiloClaw<T>(
   entityFields: BillingEntityFields = {},
   options: { handledErrorStatuses?: readonly number[] } = {}
 ): Promise<T> {
-  const internalApiSecret = await readKiloclawBillingSecret(
-    env,
-    'INTERNAL_API_SECRET',
-    context.ctx
-  );
-  if (!internalApiSecret) {
-    throw new Error('INTERNAL_API_SECRET is not configured');
-  }
+  const credential = await kiloclawPlatformCredential(env, context.ctx);
 
   const billingCallId = crypto.randomUUID();
   const startedAt = performance.now();
@@ -1082,7 +1073,7 @@ async function requestKiloClaw<T>(
     async () => {
       const headers = new Headers(init?.headers);
       headers.set('content-type', 'application/json');
-      headers.set('x-internal-api-key', internalApiSecret);
+      headers.set(credential.header, credential.value);
       const correlationHeaders = createBillingCorrelationHeaders(callContext);
       for (const key of Object.keys(correlationHeaders)) {
         const value = correlationHeaders[key];
@@ -3273,20 +3264,6 @@ export async function processTrialExpiryPage(
   );
 }
 
-function latestOrganizationSeatPurchaseStatusExpression() {
-  return sql<OrganizationSeatsPurchase['subscription_status'] | null>`(
-    select ${organization_seats_purchases.subscription_status}
-    from ${organization_seats_purchases}
-    where ${organization_seats_purchases.organization_id} = ${organizations.id}
-    order by ${organization_seats_purchases.created_at} desc
-    limit 1
-  )`;
-}
-
-function organizationHardExpiryBoundaryExpression() {
-  return sql<string>`coalesce(${organizations.free_trial_end_at}, ${organizations.created_at} + interval '14 days') + interval '3 days'`;
-}
-
 async function loadCurrentOrganizationTrialExpiryRow(
   database: Pick<WorkerDb, 'select'>,
   subscriptionId: string
@@ -3302,11 +3279,11 @@ async function loadCurrentOrganizationTrialExpiryRow(
       plan: kiloclaw_subscriptions.plan,
       organization_id: kiloclaw_instances.organization_id,
       organization_name: organizations.name,
-      organization_created_at: organizations.created_at,
-      organization_free_trial_end_at: organizations.free_trial_end_at,
-      organization_require_seats: organizations.require_seats,
-      organization_settings: organizations.settings,
-      latest_seat_purchase_status: latestOrganizationSeatPurchaseStatusExpression().as(
+      organization_created_at: billingOrganization.created_at,
+      organization_free_trial_end_at: billingOrganization.free_trial_end_at,
+      organization_require_seats: billingOrganization.require_seats,
+      organization_settings: billingOrganization.settings,
+      latest_seat_purchase_status: latestBillingOrganizationSeatPurchaseStatus().as(
         'latest_seat_purchase_status'
       ),
       hard_expiry_boundary: organizationHardExpiryBoundaryExpression().as('hard_expiry_boundary'),
@@ -3316,6 +3293,7 @@ async function loadCurrentOrganizationTrialExpiryRow(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .innerJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
+    .innerJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         eq(kiloclaw_subscriptions.id, subscriptionId),
@@ -3444,11 +3422,11 @@ async function loadCurrentOrganizationDestructionRow(
       instance_destroyed_at: kiloclaw_instances.destroyed_at,
       organization_id: kiloclaw_instances.organization_id,
       organization_name: organizations.name,
-      organization_created_at: organizations.created_at,
-      organization_free_trial_end_at: organizations.free_trial_end_at,
-      organization_require_seats: organizations.require_seats,
-      organization_settings: organizations.settings,
-      latest_seat_purchase_status: latestOrganizationSeatPurchaseStatusExpression().as(
+      organization_created_at: billingOrganization.created_at,
+      organization_free_trial_end_at: billingOrganization.free_trial_end_at,
+      organization_require_seats: billingOrganization.require_seats,
+      organization_settings: billingOrganization.settings,
+      latest_seat_purchase_status: latestBillingOrganizationSeatPurchaseStatus().as(
         'latest_seat_purchase_status'
       ),
       plan: kiloclaw_subscriptions.plan,
@@ -3460,6 +3438,7 @@ async function loadCurrentOrganizationDestructionRow(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .innerJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
+    .innerJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         eq(kiloclaw_subscriptions.id, subscriptionId),
@@ -4146,11 +4125,11 @@ async function runInstanceDestructionSweep(
       instance_destroyed_at: kiloclaw_instances.destroyed_at,
       organization_id: kiloclaw_instances.organization_id,
       organization_name: organizations.name,
-      organization_created_at: organizations.created_at,
-      organization_free_trial_end_at: organizations.free_trial_end_at,
-      organization_require_seats: organizations.require_seats,
-      organization_settings: organizations.settings,
-      latest_seat_purchase_status: latestOrganizationSeatPurchaseStatusExpression().as(
+      organization_created_at: billingOrganization.created_at,
+      organization_free_trial_end_at: billingOrganization.free_trial_end_at,
+      organization_require_seats: billingOrganization.require_seats,
+      organization_settings: billingOrganization.settings,
+      latest_seat_purchase_status: latestBillingOrganizationSeatPurchaseStatus().as(
         'latest_seat_purchase_status'
       ),
       plan: kiloclaw_subscriptions.plan,
@@ -4162,6 +4141,7 @@ async function runInstanceDestructionSweep(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .leftJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .leftJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
+    .leftJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         lt(kiloclaw_subscriptions.destruction_deadline, now),
@@ -4659,11 +4639,11 @@ async function runDestructionWarningSweep(
       instance_destroyed_at: kiloclaw_instances.destroyed_at,
       organization_id: kiloclaw_instances.organization_id,
       organization_name: organizations.name,
-      organization_created_at: organizations.created_at,
-      organization_free_trial_end_at: organizations.free_trial_end_at,
-      organization_require_seats: organizations.require_seats,
-      organization_settings: organizations.settings,
-      latest_seat_purchase_status: latestOrganizationSeatPurchaseStatusExpression().as(
+      organization_created_at: billingOrganization.created_at,
+      organization_free_trial_end_at: billingOrganization.free_trial_end_at,
+      organization_require_seats: billingOrganization.require_seats,
+      organization_settings: billingOrganization.settings,
+      latest_seat_purchase_status: latestBillingOrganizationSeatPurchaseStatus().as(
         'latest_seat_purchase_status'
       ),
       plan: kiloclaw_subscriptions.plan,
@@ -4673,6 +4653,7 @@ async function runDestructionWarningSweep(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .leftJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
+    .leftJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         gte(kiloclaw_subscriptions.destruction_deadline, advisoryNow),

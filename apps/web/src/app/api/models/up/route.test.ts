@@ -39,7 +39,6 @@ describe('GET /api/models/up', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       MODELS_HEALTH_SECRET: 'test-models-monitor-secret',
-      MODELS_HEALTH_RECEIVER_AUTH: 'legacy',
       INTERNAL_AUTH_OBSERVATION_ENABLED: 'true',
       R2_ACCOUNT_ID: 'test-analytics-account',
       CF_ANALYTICS_ENGINE_TOKEN: 'test-analytics-token',
@@ -155,6 +154,7 @@ describe('GET /api/models/up', () => {
     await GET(makeRequest());
 
     const query = String(fetchSpy.mock.calls[0][1].body);
+    expect(query).toContain('FROM o11y_api_metrics');
     expect(query).toContain("blob2 IN ('poolside/laguna-s-2.1', 'minimax/minimax-m3')");
   });
 

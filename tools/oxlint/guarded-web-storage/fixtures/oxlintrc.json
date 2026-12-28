@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "guarded-web-storage", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "guarded-web-storage/require-try-catch": "error"
+  }
+}

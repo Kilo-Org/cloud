@@ -36,7 +36,7 @@ async function fixture(): Promise<string> {
 }
 
 describe('Cloud Agent Sentry build artifacts', () => {
-  it('keeps built image, Vercel, and published runtime bytes identical to injected artifacts', async () => {
+  it('keeps built image, dist, and published runtime bytes identical to injected artifacts', async () => {
     execFileSync('bun', ['run', 'build.ts'], {
       cwd: resolve('wrapper'),
       timeout: 30_000,
@@ -137,6 +137,42 @@ describe('Cloud Agent Sentry build artifacts', () => {
       JSON.stringify({ debug_id: '2f361bcc-1d43-4fa2-b8d4-c6db9a131c85' })
     );
     await expect(readSentryArtifact(directory, 'index.js')).rejects.toThrow('registration');
+  });
+
+  it('injects the release banner after a shebang without shifting source map lines', async () => {
+    const directory = await fixture();
+    const entry = join(directory, 'index.ts');
+    await writeFile(
+      entry,
+      '#!/usr/bin/env bun\nexport function fixtureCrash() { throw new Error("banner-fixture"); }\nfixtureCrash();\n'
+    );
+    execFileSync('bun', [
+      'build',
+      entry,
+      '--target=bun',
+      '--minify',
+      '--sourcemap=external',
+      '--outdir',
+      directory,
+    ]);
+    const original = await readFile(join(directory, 'index.js'), 'utf8');
+    const release = `cloud-agent-wrapper@${sha256(original)}`;
+    await prepareBunSentryArtifact(directory, 'index.js', release);
+    const code = await readFile(join(directory, 'index.js'), 'utf8');
+    const lines = code.split('\n');
+    expect(lines[0]).toBe('#!/usr/bin/env bun');
+    expect(lines[1]).toBe(`globalThis.SENTRY_RELEASE = { id: ${JSON.stringify(release)} };`);
+    const position = code.indexOf('"banner-fixture"');
+    expect(position).toBeGreaterThan(code.indexOf('SENTRY_RELEASE'));
+    const preceding = code.slice(0, position).split('\n');
+    const entryLocation = new SourceMap(
+      JSON.parse(await readFile(join(directory, 'index.js.map'), 'utf8')) as SourceMapPayload
+    ).findEntry(preceding.length - 1, preceding.at(-1)?.length ?? 0);
+    if (!('originalSource' in entryLocation) || !('originalLine' in entryLocation)) {
+      throw new Error('Missing banner fixture source mapping');
+    }
+    expect(entryLocation.originalSource).toMatch(/index\.ts$/);
+    expect(entryLocation.originalLine).toBe(1);
   });
 
   it('injects registration into actual Bun output and rejects later byte changes', async () => {
@@ -411,19 +447,31 @@ console.log(JSON.stringify(events));
       expect(dockerfile).toContain(`ARG BUN_VERSION="${RUNTIME_DISTRIBUTION.bun}"`);
     }
     const workflow = await readFile(resolve('../../.github/workflows/deploy-workers.yml'), 'utf8');
-    // Every deploy path carries the same Cloud Agent wiring: the manual and matrix
-    // STS jobs, plus the STS-only ordered job. Each stages its maps for the isolated
-    // STS uploader and keeps no legacy secret upload.
-    expect(workflow.match(/name: Stage Cloud Agent Sentry source maps/g)).toHaveLength(3);
-    expect(workflow.match(/name: Hand over Cloud Agent Sentry source maps/g)).toHaveLength(3);
+    const cloudAgentWorkflow = await readFile(
+      resolve('../../.github/workflows/deploy-cloud-agent-next.yml'),
+      'utf8'
+    );
+    // Cloud Agent staging lives in its dedicated workflow, which stages its maps
+    // for the isolated STS uploader and keeps no legacy secret upload. The shared
+    // deploy-workers workflow keeps none of that wiring.
+    expect(cloudAgentWorkflow.match(/name: Stage Cloud Agent Sentry source maps/g)).toHaveLength(1);
+    expect(
+      cloudAgentWorkflow.match(/name: Hand over Cloud Agent Sentry source maps/g)
+    ).toHaveLength(1);
+    expect(cloudAgentWorkflow.match(/steps\.runtime\.outputs\.command/g)).toHaveLength(2);
+    expect(
+      cloudAgentWorkflow.match(/dist\/worker\/index\.js --no-bundle --upload-source-maps/g)
+    ).toHaveLength(2);
+    expect(cloudAgentWorkflow).not.toContain('Upload Cloud Agent Sentry source maps');
+    expect(cloudAgentWorkflow).not.toContain('SENTRY_AUTH_TOKEN');
+    expect(cloudAgentWorkflow).not.toContain('CLOUD_AGENT_SENTRY_ORG');
+    expect(cloudAgentWorkflow).not.toContain('CLOUD_AGENT_SENTRY_PROJECT');
+    expect(workflow).not.toContain('name: Stage Cloud Agent Sentry source maps');
+    expect(workflow).not.toContain('name: Hand over Cloud Agent Sentry source maps');
     expect(workflow).not.toContain('Upload Cloud Agent Sentry source maps');
     expect(workflow).not.toContain('SENTRY_AUTH_TOKEN');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_ORG');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_PROJECT');
-    expect(workflow.match(/steps\.runtime\.outputs\.command/g)).toHaveLength(10);
-    expect(
-      workflow.match(/dist\/worker\/index\.js --no-bundle --upload-source-maps/g)
-    ).toHaveLength(6);
     expect(workflow.match(/name: Deploy to Cloudflare Workers \(retry\)/g)).toHaveLength(4);
   });
 });

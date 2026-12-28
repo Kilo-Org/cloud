@@ -7,7 +7,6 @@ import {
   type RecordStartInput,
   type RecordStopInput,
 } from '@kilocode/container-usage';
-import type { BundleBinding } from '@kilocode/secrets-client';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {
@@ -26,12 +25,12 @@ vi.mock('./postgres', () => ({
   applyHeartbeat: vi.fn(),
   applyStop: vi.fn(),
   getContainerUsageDb: vi.fn(),
-  resolveBillingMode: vi.fn(),
+  resolveBillingPolicy: vi.fn(),
 }));
 
-import { applyHeartbeat, applyStart, applyStop, resolveBillingMode } from './postgres';
+import { applyHeartbeat, applyStart, applyStop, resolveBillingPolicy } from './postgres';
 import { ContainerUsageMeter } from './meter';
-import { billingModeFor, type BillingConfigEnv } from './billing-config';
+import { type BillingConfigEnv } from './billing-config';
 
 const context = {
   service: 'cloud-agent-next',
@@ -41,43 +40,14 @@ const context = {
   actor: { type: 'user' as const, id: 'user-1' },
 };
 
-function createMeter(env: BillingConfigEnv = {}) {
+function createMeter(env: BillingConfigEnv = {}, props: unknown = { caller: 'cloud-agent-next' }) {
   return new ContainerUsageMeter(
-    { passThroughOnException() {}, props: {}, waitUntil() {} } as unknown as ExecutionContext,
+    { passThroughOnException() {}, props, waitUntil() {} } as unknown as ExecutionContext,
     {
       WORKER_ENV: 'development',
       ...env,
     } as unknown as Cloudflare.Env
   );
-}
-
-function billingFixture(sts: BundleBinding) {
-  return createMeter({
-    WORKER_ENV: 'production',
-    STS: sts,
-    CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-    CONTAINER_BILLING_USER_IDS: '',
-    CONTAINER_BILLING_ORG_IDS: '',
-    CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'other-user',
-    CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: 'paid-org',
-    CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-  });
-}
-
-function allowlistBundle(
-  value: string | undefined
-): Awaited<ReturnType<BundleBinding['getBundle']>> {
-  return {
-    status: 'ok',
-    workload: 'container-usage-meter',
-    environment: 'production',
-    etag: '"container-meter-fixture"',
-    stale: false,
-    fetchedAt: new Date().toISOString(),
-    secrets:
-      value === undefined ? {} : { CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: { value, version: 1 } },
-    missing: value === undefined ? ['CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'] : [],
-  };
 }
 
 function validStart(): RecordStartInput {
@@ -131,78 +101,112 @@ beforeEach(() => {
   });
 });
 
-describe('ContainerUsageMeter', () => {
-  it.each(['paid', 'shadow'] as const)('reports the admission billing decision: %s', async mode => {
-    vi.mocked(resolveBillingMode).mockResolvedValueOnce(mode);
-    await expect(
-      createMeter().getBillingMode({
-        service: 'cloud-agent-next-sandbox-containers-code-review',
-        subject: { type: 'user', id: 'oauth/provider/user' },
-      })
-    ).resolves.toBe(mode);
-    expect(resolveBillingMode).toHaveBeenCalledExactlyOnceWith(
-      undefined,
-      expect.objectContaining({ enabled: false }),
-      'cloud-agent-next-sandbox-containers-code-review',
-      { type: 'user', id: 'oauth/provider/user' },
-      expect.any(Date)
-    );
-    expect(applyStart).not.toHaveBeenCalled();
-  });
+describe('ContainerUsageMeter callers', () => {
+  const calls = {
+    getBillingMode: (meter: ContainerUsageMeter) =>
+      meter.getBillingMode({ service: context.service, subject: context.subject }),
+    getBillingPolicy: (meter: ContainerUsageMeter) =>
+      meter.getBillingPolicy({ service: context.service, subject: context.subject }),
+    recordStart: (meter: ContainerUsageMeter) => meter.recordStart(validStart()),
+    recordHeartbeat: (meter: ContainerUsageMeter) => meter.recordHeartbeat(validHeartbeat()),
+    recordStop: (meter: ContainerUsageMeter) => meter.recordStop(validStop()),
+  };
 
-  it.each([
-    { subject: { type: 'user', id: 'paid-user' }, expected: 'paid' },
-    { subject: { type: 'org', id: 'paid-org' }, expected: 'paid' },
-    { subject: { type: 'user', id: 'paid-org' }, expected: 'shadow' },
-    { subject: { type: 'org', id: 'paid-user' }, expected: 'shadow' },
-    { subject: { type: 'user', id: 'other-user' }, expected: 'shadow' },
-  ] as const)('reads the current billing policy for $subject', async ({ subject, expected }) => {
-    const meter = billingFixture({ getBundle: async () => allowlistBundle('paid-user') });
-    vi.mocked(resolveBillingMode).mockImplementationOnce(async (_db, config, service, subject) =>
-      billingModeFor(config, service, subject)
-    );
-
-    await expect(
-      meter.getBillingMode({ service: 'cloud-agent-next-sandbox-containers-standard3', subject })
-    ).resolves.toBe(expected);
-    expect(applyStart).not.toHaveBeenCalled();
-    expect(applyHeartbeat).not.toHaveBeenCalled();
-    expect(applyStop).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['missing', async () => allowlistBundle(undefined)],
-    [
-      'unavailable',
-      async () => ({
-        status: 'unavailable',
-        reason: 'manager_unreachable_no_copy',
-        retryAfterSeconds: 30,
-      }),
-    ],
-  ] satisfies readonly [string, BundleBinding['getBundle']][])(
-    'fails all billing RPCs without writing usage if the allowlist is %s',
-    async (reason, getBundle) => {
-      const meter = billingFixture({ getBundle });
-      const results = await Promise.allSettled([
-        meter.getBillingMode({ service: 'cloud-agent-next-sandbox', subject: context.subject }),
-        meter.recordStart(validStart()),
-        meter.recordHeartbeat(validHeartbeat()),
-        meter.recordStop(validStop()),
-      ]);
-      expect(results).toEqual(
-        Array.from({ length: 4 }, () => ({
-          status: 'rejected',
-          reason: expect.objectContaining({ name: 'SecretUnavailableError', reason }),
-        }))
-      );
-      expect(resolveBillingMode).not.toHaveBeenCalled();
-      expect(applyStart).not.toHaveBeenCalled();
-      expect(applyHeartbeat).not.toHaveBeenCalled();
-      expect(applyStop).not.toHaveBeenCalled();
+  it.each(Object.entries(calls))(
+    'refuses %s from any other named Worker before PostgreSQL',
+    async (_name, call) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      for (const caller of ['session-ingest', '', null]) {
+        await expect(call(createMeter({}, { caller }))).rejects.toThrow('caller is not allowed');
+      }
+      for (const query of [applyStart, applyHeartbeat, applyStop, resolveBillingPolicy]) {
+        expect(query).not.toHaveBeenCalled();
+      }
     }
   );
 
+  it.each([{ caller: 'cloud-agent-next' }, {}, undefined])(
+    'admits the metered Worker, named or not yet named: %j',
+    async props => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      await expect(createMeter({}, props).recordStart(validStart())).resolves.toMatchObject({
+        success: true,
+      });
+    }
+  );
+});
+
+describe('ContainerUsageMeter', () => {
+  it.each([
+    ['charged', 'paid'],
+    ['exempt', 'shadow'],
+    ['shadow', 'shadow'],
+  ] as const)('returns %s and preserves the legacy %s mapping', async (policy, mode) => {
+    vi.mocked(resolveBillingPolicy).mockResolvedValue({ policy, admitted: true });
+    const input = { service: context.service, subject: context.subject };
+    const meter = createMeter();
+    await expect(meter.getBillingPolicy(input)).resolves.toEqual({ policy, admitted: true });
+    await expect(meter.getBillingMode(input)).resolves.toBe(mode);
+    expect(applyStart).not.toHaveBeenCalled();
+  });
+
+  it('logs invalid getBillingPolicy input without subjects or raw input and preserves the error', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = await createMeter()
+      .getBillingPolicy({
+        service: 'INVALID SERVICE',
+        subject: { type: 'user', id: 'private-subject-id' },
+      } as never)
+      .catch(error => error);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+      message: 'Container billing policy lookup failed',
+      event: 'container_billing_policy_failure',
+      operation: 'getBillingPolicy',
+      outcome: 'failed',
+      reasonCode: 'invalid_input',
+      errorName: error.name,
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private-subject-id');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('INVALID SERVICE');
+  });
+
+  it('logs getBillingPolicy lookup failures and preserves the error', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const original = new Error('postgres unavailable');
+    vi.mocked(resolveBillingPolicy).mockRejectedValueOnce(original);
+    const error = await createMeter()
+      .getBillingPolicy({
+        service: 'cloud-agent-next-sandbox',
+        subject: { type: 'user', id: 'private-subject-id' },
+      })
+      .catch(error => error);
+
+    expect(error).toBe(original);
+    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+      message: 'Container billing policy lookup failed',
+      event: 'container_billing_policy_failure',
+      operation: 'getBillingPolicy',
+      outcome: 'failed',
+      reasonCode: 'lookup_failed',
+      errorName: 'Error',
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private-subject-id');
+  });
+
+  it('returns terminal policy denial without an acknowledgement', async () => {
+    vi.mocked(applyStart).mockResolvedValueOnce({
+      kind: 'rejected',
+      code: 'shadow_not_admitted',
+      message: 'Unavailable',
+    });
+    await expect(createMeter().recordStart(validStart())).resolves.toMatchObject({
+      success: false,
+      error: { code: 'shadow_not_admitted' },
+    });
+  });
   it('writes an admitted start directly to PostgreSQL', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     await expect(createMeter().recordStart(validStart())).resolves.toEqual({
@@ -304,5 +308,17 @@ describe('ContainerUsageMeter', () => {
         errorName: 'Error',
       })
     );
+  });
+
+  it('does not expose internal start helpers on ContainerUsageMeter.prototype over Workers RPC', () => {
+    expect('applyStart' in ContainerUsageMeter.prototype).toBe(false);
+    expect(Object.getOwnPropertyNames(ContainerUsageMeter.prototype).sort()).toEqual([
+      'constructor',
+      'getBillingMode',
+      'getBillingPolicy',
+      'recordHeartbeat',
+      'recordStart',
+      'recordStop',
+    ]);
   });
 });

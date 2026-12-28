@@ -78,6 +78,7 @@ describe('gmail-push wrangler.jsonc', () => {
     }));
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: productionVar('WORKER_ENV'),
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },
@@ -91,7 +92,7 @@ describe('gmail-push wrangler.jsonc', () => {
     expect(getBundle).toHaveBeenCalledOnce();
   });
 
-  it('keeps local development on the Secrets Store binding', async () => {
+  it('keeps local development configured for STS broker caller proofs', async () => {
     const example = readFileSync(
       fileURLToPath(new URL('../.dev.vars.example', import.meta.url).href),
       'utf8'
@@ -99,11 +100,12 @@ describe('gmail-push wrangler.jsonc', () => {
     // `@override` keeps a WORKER_ENV from .env.local out of this Worker's .dev.vars.
     expect(example).toContain('# @override\nWORKER_ENV=development\n');
     const assignments = example.split('\n').filter(line => line !== '' && !line.startsWith('#'));
-    expect(assignments).toEqual(['WORKER_ENV=development', 'INTERNAL_API_SECRET=']);
+    expect(assignments).toEqual(['WORKER_ENV=development']);
 
     const getBundle = vi.fn();
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: assignments[0].slice('WORKER_ENV='.length),
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },

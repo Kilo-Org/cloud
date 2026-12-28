@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one mock harness pins the quote line's phases and both enable-flow exits; a second file would duplicate the react-native and tRPC mocks */
 import { createElement } from 'react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { toast } from 'sonner-native';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { act, TestRenderer } from '@/test/renderer';
@@ -29,8 +30,10 @@ const COPY: Readonly<Record<string, string>> = {
 const paid = vi.hoisted(() => ({
   mutate: vi.fn(),
   refetch: vi.fn(),
+  fetchQuery: vi.fn(),
   alert: vi.fn(),
   estimate: { value: undefined as unknown },
+  estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
   catalog: { isError: false, refetch: vi.fn() },
   appState: { currentState: 'active' },
@@ -55,6 +58,8 @@ beforeEach(() => {
   paid.read = { offline: false, isError: false, isFetching: false };
   paid.catalog = { isError: false, refetch: vi.fn() };
   paid.appState.currentState = 'active';
+  paid.fetchQuery.mockReset();
+  paid.estimateCalls.length = 0;
   paid.formatting.money.length = 0;
   paid.formatting.numbers.length = 0;
   paid.refetch.mockResolvedValue({
@@ -96,8 +101,19 @@ vi.mock('@tanstack/react-query', () => ({
   // that opted into keeping previous data from one that did not.
   keepPreviousData: Symbol.for('keepPreviousData'),
   useMutation: () => ({ mutate: paid.mutate, isPending: false }),
-  useQuery: (options: { queryKey: readonly unknown[]; placeholderData?: unknown }) => {
+  useQuery: (options: {
+    queryKey: readonly unknown[];
+    placeholderData?: unknown;
+    enabled?: boolean;
+    staleTime?: number;
+  }) => {
     const key = JSON.stringify(options.queryKey);
+    const input = options.queryKey[2];
+    paid.estimateCalls.push({
+      key: typeof input === 'string' ? input : key,
+      enabled: Boolean(options.enabled),
+      staleTime: options.staleTime,
+    });
     // The first key the card reads is the one the fake server answered.
     paid.answerKey ??= key;
     // `paid.estimate.value` is the fake server's answer for the key it settled
@@ -112,7 +128,7 @@ vi.mock('@tanstack/react-query', () => ({
       refetch: paid.refetch,
     };
   },
-  useQueryClient: () => ({}),
+  useQueryClient: () => ({ fetchQuery: paid.fetchQuery }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -613,5 +629,199 @@ it('declines a confirm press after the account changed', async () => {
   expect(paid.mutate).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
+  });
+});
+
+const settledQuote = {
+  canGenerate: true,
+  estimatedCostMicrodollars: 1000,
+  maximumCostMicrodollars: 2_000_000,
+  maxDurationSeconds: 600,
+  estimateToken: 'settled-quote',
+};
+
+it('caches the preview estimate for a short window', () => {
+  paid.estimate.value = settledQuote;
+  const mounted = mount(true);
+
+  expect(paid.estimateCalls.length).toBeGreaterThan(0);
+  expect(paid.estimateCalls.every(call => call.staleTime === 15_000)).toBe(true);
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+function changeDuration(mounted: TestRenderer.ReactTestRenderer, value: string): void {
+  const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
+  if (!durationField) {
+    throw new Error('missing duration field');
+  }
+  act(() => {
+    (durationField.props.onChangeText as (value: string) => void)(value);
+  });
+}
+
+describe('briefing estimate debounce', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('issues one enabled estimate request for a burst of valid keystrokes after the pause', async () => {
+    paid.estimate.value = settledQuote;
+    const mounted = mount(true);
+    const initialCalls = paid.estimateCalls.length;
+    expect(paid.estimateCalls[0]?.enabled).toBe(true);
+
+    changeDuration(mounted, '2');
+    changeDuration(mounted, '3');
+    changeDuration(mounted, '5');
+    expect(paid.estimateCalls.slice(initialCalls).filter(call => call.enabled)).toHaveLength(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    const issued = paid.estimateCalls.slice(initialCalls).filter(call => call.enabled);
+    expect(issued).toHaveLength(1);
+    expect(issued[0]?.key).toContain('"maxDurationSeconds":300');
+    expect(issued[0]?.key).toContain('"maxSpendMicrodollars":2000000');
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
+  it('keeps the limits reference and skips debouncing on a formatting-only edit', async () => {
+    paid.estimate.value = settledQuote;
+    const mounted = mount(true);
+    const initialCalls = paid.estimateCalls.length;
+    const initialKey = paid.estimateCalls[0]?.key;
+
+    changeDuration(mounted, '10.0');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    const issued = paid.estimateCalls.slice(initialCalls);
+    expect(issued.every(call => call.enabled)).toBe(true);
+    expect(issued.every(call => call.key === initialKey)).toBe(true);
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
+  it('does not enable the previous estimate key when an invalid field becomes valid again', async () => {
+    paid.estimate.value = settledQuote;
+    const mounted = mount(true);
+    const initialCalls = paid.estimateCalls.length;
+
+    changeDuration(mounted, 'not a duration');
+    changeDuration(mounted, '5');
+    expect(paid.estimateCalls.slice(initialCalls).some(call => call.enabled)).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    const issued = paid.estimateCalls.slice(initialCalls).filter(call => call.enabled);
+    expect(issued).toHaveLength(1);
+    expect(issued[0]?.key).toContain('"maxDurationSeconds":300');
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
+  it('confirms with the current limits when Enable is pressed inside the debounce window', async () => {
+    paid.estimate.value = settledQuote;
+    paid.fetchQuery.mockResolvedValue({
+      canGenerate: true,
+      estimatedCostMicrodollars: 1000,
+      maximumCostMicrodollars: 2_000_000,
+      maxDurationSeconds: 300,
+      estimateToken: 'current-estimate',
+    });
+    const mounted = mount(false);
+    changeDuration(mounted, '5');
+
+    const [primary] = mounted.root.findAll(node => (node.type as string) === 'Button');
+    if (!primary) {
+      throw new Error('missing primary action');
+    }
+    act(() => {
+      (primary.props.onPress as () => void)();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(paid.refetch).not.toHaveBeenCalled();
+    expect(paid.fetchQuery).toHaveBeenCalledTimes(1);
+    const options = paid.fetchQuery.mock.calls[0]?.[0] as {
+      queryKey: unknown[];
+      staleTime: number;
+    };
+    expect(options.staleTime).toBe(0);
+    const estimateInput = options.queryKey[2] as string;
+    expect(estimateInput).toContain('"model":"model-a"');
+    expect(estimateInput).toContain('"maxDurationSeconds":300');
+    expect(estimateInput).toContain('"maxSpendMicrodollars":2000000');
+    expect(paid.alert).toHaveBeenCalledTimes(1);
+    const buttons = paid.alert.mock.calls[0]?.[2] as { onPress?: () => void }[];
+    act(() => {
+      buttons[1]?.onPress?.();
+    });
+    expect(paid.mutate).toHaveBeenCalledWith({
+      organizationId: undefined,
+      enabled: true,
+      timezone: 'Europe/Berlin',
+      language: 'en',
+      model: 'model-a',
+      maxDurationSeconds: 300,
+      maxSpendMicrodollars: 2_000_000,
+      estimateToken: 'current-estimate',
+    });
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
+  it('releases the pending card when the current-limits fetch is rejected inside the window', async () => {
+    paid.estimate.value = settledQuote;
+    paid.fetchQuery.mockRejectedValue(new Error('estimate unavailable'));
+    const mounted = mount(false);
+    changeDuration(mounted, '5');
+    const [primary] = mounted.root.findAll(node => (node.type as string) === 'Button');
+    if (!primary) {
+      throw new Error('missing primary action');
+    }
+    act(() => {
+      (primary.props.onPress as () => void)();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(paid.alert).not.toHaveBeenCalled();
+    expect(paid.mutate).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
+    const switchNode = mounted.root.find(node => (node.type as string) === 'Switch');
+    const state = switchNode.props as { accessibilityState?: { busy?: boolean } };
+    expect(state.accessibilityState?.busy).toBe(false);
+
+    act(() => {
+      mounted.unmount();
+    });
   });
 });

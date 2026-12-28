@@ -1,10 +1,11 @@
-import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
+import type { Endpoint, PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
 import { isPdfSupportingModel } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   getLocalFakeTranscriptionModelsUrl,
+  isLocalFakeLlmEnabled,
   LOCAL_FAKE_LLM_API_KEY,
 } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
@@ -23,7 +24,10 @@ import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/provider
 import { AUTO_MODELS, type AutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import type {
+  GatewayModelMap,
+  GatewayModelWithEndpoints,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import {
   describeLatestAliasTarget,
   getLatestAliasTargets,
@@ -34,6 +38,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { resolvePreferredProviderOrder } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
+import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   getTerminalBenchSummaries,
@@ -61,6 +67,7 @@ import {
   retirementDate,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import {
+  getMappedVercelModel,
   getProviderDisplayPricing,
   getVercelModelForPricing,
   isVercelEndpointOfProvider,
@@ -77,6 +84,7 @@ import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/
 import {
   getEndpointPricing,
   type PricingMode,
+  vercelCatalogPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 
 const OPENROUTER_MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -152,25 +160,25 @@ function buildAutoModels(): OpenRouterCatalogModel[] {
  * An entry listed in the custom pricing config's `expensive_models` carries `($$$$)` instead of
  * `(new)`, since the price warning matters most.
  */
-export function formatName(
-  model: OpenRouterCatalogModel,
-  preferredIndex: number,
-  isExpensive: boolean
-) {
+export function formatName(model: OpenRouterCatalogModel, isExpensive: boolean) {
   const name =
     model.id.startsWith('openrouter/') && !model.name.includes('OpenRouter')
       ? 'OpenRouter ' + model.name
       : model.name;
   if (isExpensive) return name + ' ($$$$)';
-  const marker = nameMarkerFor(model, preferredIndex);
+  const marker = nameMarkerFor(model);
   return marker === 'new' ? name + ' (new)' : name;
 }
 
-/**
- * The price the model picker shows for a catalog entry: the preferred provider's undiscounted
- * short-context peak route price when the gateway metadata knows one, otherwise the entry's own
- * undiscounted catalog price. In `worstCase` mode, long-context surcharges count too.
- */
+function openRouterEndpoint(endpoints: Endpoint[], provider: string) {
+  const providerId = normalizeInferenceProviderId(provider);
+  return (
+    endpoints.find(e => e.tag === provider) ??
+    endpoints.find(e => normalizeInferenceProviderId(e.tag) === providerId)
+  );
+}
+
+/** Display the first preferred route on the default gateway, or that gateway's catalog price. */
 export async function pickerModelPricing(
   model: OpenRouterCatalogModel,
   endpointsMetadata: GatewayModelMap,
@@ -178,12 +186,84 @@ export async function pickerModelPricing(
   vercel: VercelPricingMetadata,
   mode: PricingMode
 ): Promise<OpenRouterCatalogModel['pricing']> {
-  const preferredProvider = resolvePreferredProviderOrder(
+  const { pricing } = await pickerModelDetails(
+    model,
+    endpointsMetadata,
     preferredProviderOrderConfig,
-    model.id
-  ).at(0);
-  const vercelModel = await getVercelModelForPricing(vercel, model.id);
+    vercel,
+    mode
+  );
+  return pricing;
+}
+
+type PickerModelDetails = {
+  pricing: OpenRouterCatalogModel['pricing'];
+  limits?: Pick<Endpoint, 'context_length' | 'max_completion_tokens'>;
+};
+
+async function pickerModelDetails(
+  model: OpenRouterCatalogModel,
+  endpointsMetadata: GatewayModelMap,
+  preferredProviderOrderConfig: PreferredProviderOrderConfig,
+  vercel: VercelPricingMetadata,
+  mode: PricingMode
+): Promise<PickerModelDetails> {
+  const preferred = resolvePreferredProviderOrder(preferredProviderOrderConfig, model.id);
   const openRouterModel = endpointsMetadata[model.id];
+  const endpoints = openRouterModel?.endpoints ?? [];
+  if (mode === 'shortContext') {
+    // Vercel may only quote token rates. Keep the catalog's prices for omitted fields.
+    const catalogPricing = getEndpointPricing(model.pricing, mode) ?? model.pricing;
+    const vercelModel = getMappedVercelModel(vercel, model.id);
+    const [routing, ignored, free] = await Promise.all([
+      getRuntimeGatewayRoutingConfig(),
+      getByokOnlyProviders(model.id, false),
+      isFreeModel(model.id),
+    ]);
+    const eligibleVercel =
+      vercelModel?.type === 'language' &&
+      (!openRouterModel || !routing.vercelOptOutModels.has(model.id)) &&
+      (!ignored.length ||
+        vercelModel.endpoints.some(e => !ignored.some(id => isVercelEndpointOfProvider(e, id))))
+        ? vercelModel
+        : undefined;
+    // Free IDs can route to a paid Vercel model without inheriting its prices.
+    const limits = pickerModelLimits(
+      endpoints,
+      eligibleVercel,
+      ignored,
+      model.supported_parameters?.includes('tools') ?? false
+    );
+    const defaultVercel = free ? undefined : eligibleVercel;
+    for (const provider of preferred) {
+      if (ignored.includes(normalizeInferenceProviderId(provider))) continue;
+      const vercelEndpoint = defaultVercel?.endpoints.find(e =>
+        isVercelEndpointOfProvider(e, provider)
+      );
+      const endpoint = openRouterEndpoint(endpoints, provider);
+      const servingEndpoint = defaultVercel ? vercelEndpoint : endpoint;
+      if (!servingEndpoint) continue;
+      // Missing prices don't cause routing to skip an available provider.
+      if (!servingEndpoint.pricing) break;
+      const pricing =
+        getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, defaultVercel, mode) ??
+        getEndpointPricing(servingEndpoint.pricing, mode) ??
+        servingEndpoint.pricing;
+      return { pricing: defaultVercel ? { ...catalogPricing, ...pricing } : pricing, limits };
+    }
+    if (defaultVercel?.pricing) {
+      return {
+        pricing: { ...catalogPricing, ...vercelCatalogPricing(defaultVercel.pricing) },
+        limits,
+      };
+    }
+    return { pricing: catalogPricing, limits };
+  }
+
+  // Bounded requests use OpenRouter and need the original route's long-context rates, not
+  // the default gateway's advertised price. Keep their admission and max_price policy separate.
+  const vercelModel = await getVercelModelForPricing(vercel, model.id);
+  const preferredProvider = preferred.at(0);
   if (!openRouterModel && vercelModel) {
     // A model only Vercel serves is priced like its preferred provider's Vercel endpoint.
     const vercelEndpoint =
@@ -191,20 +271,71 @@ export async function pickerModelPricing(
         vercelModel.endpoints.find(e => isVercelEndpointOfProvider(e, preferredProvider))) ||
       vercelModel.endpoints[0];
     const vercelPricing = getEndpointPricing(vercelEndpoint?.pricing, mode);
-    if (vercelPricing) return vercelPricing;
+    if (vercelPricing) return { pricing: vercelPricing };
   }
-  const endpoints = openRouterModel?.endpoints ?? [];
   const endpoint = !preferredProvider
     ? endpoints[0]
-    : (endpoints.find(e => e.tag === preferredProvider) ??
-      endpoints.find(
-        e => normalizeInferenceProviderId(e.tag) === normalizeInferenceProviderId(preferredProvider)
-      ));
-  return (
+    : openRouterEndpoint(endpoints, preferredProvider);
+  const pricing =
     getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, vercelModel, mode) ??
     getEndpointPricing(model.pricing, mode) ??
-    model.pricing
+    model.pricing;
+  return { pricing };
+}
+
+function endpointMaxima(
+  endpoints: readonly Endpoint[],
+  gateway: 'openrouter' | 'vercel',
+  requiresTools: boolean,
+  isIgnored: (endpoint: Endpoint) => boolean
+) {
+  let context = 0;
+  let output = 0;
+  for (const endpoint of endpoints) {
+    // Vercel still routes status 1 endpoints with a scheduled deprecation.
+    if (
+      endpoint.status !== undefined &&
+      endpoint.status !== 0 &&
+      !(gateway === 'vercel' && endpoint.status === 1)
+    )
+      continue;
+    if (
+      gateway === 'openrouter' &&
+      (endpoint.tag?.endsWith('/flex') || endpoint.tag?.endsWith('/priority'))
+    )
+      continue;
+    if ((requiresTools && endpoint.supports_tools === false) || isIgnored(endpoint)) continue;
+    context = Math.max(context, endpoint.context_length ?? 0);
+    output = Math.max(output, endpoint.max_completion_tokens ?? 0);
+  }
+  return { context, output };
+}
+
+// A single small endpoint shouldn't cap its gateway, and one gateway alone shouldn't
+// raise the budget above what the other can serve. Zero means no usable observation.
+function sharedLimit(openRouter: number, vercel = 0) {
+  if (openRouter > 0 && vercel > 0) return Math.min(openRouter, vercel);
+  return Math.max(openRouter, vercel);
+}
+
+function pickerModelLimits(
+  endpoints: readonly Endpoint[],
+  vercel: GatewayModelWithEndpoints | undefined,
+  ignored: readonly string[],
+  requiresTools: boolean
+) {
+  const openRouterMax = endpointMaxima(endpoints, 'openrouter', requiresTools, endpoint =>
+    ignored.includes(normalizeInferenceProviderId(endpoint.tag ?? endpoint.provider_name ?? ''))
   );
+  const vercelMax = endpointMaxima(vercel?.endpoints ?? [], 'vercel', requiresTools, endpoint =>
+    ignored.some(id => isVercelEndpointOfProvider(endpoint, id))
+  );
+  const context = sharedLimit(openRouterMax.context, vercelMax.context || vercel?.context_window);
+  const output = sharedLimit(openRouterMax.output, vercelMax.output || vercel?.max_tokens);
+  return {
+    ...(context > 0 && { context_length: context }),
+    ...(output > 0 && { max_completion_tokens: output }),
+  };
 }
 
 /**
@@ -301,59 +432,62 @@ async function listCatalogModels(
     }),
     getTerminalBenchSummaries({ fromDb }),
   ]);
-  const listedGatewayModels = await Promise.all(
-    listedModels.map(async (model): Promise<OpenRouterCatalogModel> => {
-      const pricing = await pickerModelPricing(
-        model,
-        endpointsMetadata,
-        preferredProviderOrderConfig,
-        vercelPricingMetadata,
-        'shortContext'
-      );
-      const terminalBench = terminalBenchFor(summaries, model.id);
-      const aliasTarget = model.id.startsWith('~')
-        ? endpointsMetadata[model.id]?.alias_target?.slug
-        : undefined;
-      return {
-        ...model,
-        ...(aliasTarget && {
-          description: `${model.description}\n\n${describeLatestAliasTarget({
-            target: aliasTarget,
-            stored: latestAliasTargets.get(model.id),
-            namesById: modelNamesById,
-            nowMs: Date.now(),
-          })}`,
-        }),
-        pricing,
-        ...(terminalBench && { terminalBench }),
-        alias_target: aliasTarget,
-      };
-    })
+  const listedGatewayModels = listedModels.map((model): OpenRouterCatalogModel => {
+    const terminalBench = terminalBenchFor(summaries, model.id);
+    const aliasTarget = model.id.startsWith('~')
+      ? endpointsMetadata[model.id]?.alias_target?.slug
+      : undefined;
+    return {
+      ...model,
+      ...(aliasTarget && {
+        description: `${model.description}\n\n${describeLatestAliasTarget({
+          target: aliasTarget,
+          stored: latestAliasTargets.get(model.id),
+          namesById: modelNamesById,
+          nowMs: Date.now(),
+        })}`,
+      }),
+      ...(terminalBench && { terminalBench }),
+      alias_target: aliasTarget,
+    };
+  });
+  const gatewayModels = listedGatewayModels.concat(
+    vercelOnlyCatalogModels.filter(model => isListableGatewayModelId(model.id))
   );
-  const listedVercelOnlyModels = await Promise.all(
-    vercelOnlyCatalogModels
-      .filter(model => isListableGatewayModelId(model.id))
-      .map(async model => ({
-        ...model,
-        pricing: await pickerModelPricing(
+  const detailsById = new Map(
+    await Promise.all(
+      gatewayModels.map(async model => {
+        const details = await pickerModelDetails(
           model,
           endpointsMetadata,
           preferredProviderOrderConfig,
           vercelPricingMetadata,
           'shortContext'
-        ),
-      }))
-  );
-  const gatewayModels = listedGatewayModels.concat(listedVercelOnlyModels).concat(autoModels);
-  const displayPricingById = new Map(gatewayModels.map(model => [model.id, model.pricing]));
-  // An alias keeps its own name and shows the price its listed target shows; an alias whose target
-  // is not listed shows its own price.
-  const catalogModels = gatewayModels
-    .map((model): OpenRouterCatalogModel =>
-      model.alias_target
-        ? { ...model, pricing: displayPricingById.get(model.alias_target) ?? model.pricing }
-        : model
+        );
+        return [model.id, details] as const;
+      })
     )
+  );
+  // Aliases use their listed target's default route, keeping their own metadata otherwise.
+  const catalogModels = gatewayModels
+    .map((model): OpenRouterCatalogModel => {
+      const target = model.alias_target ? detailsById.get(model.alias_target) : undefined;
+      const details = target ?? detailsById.get(model.id);
+      const limits = details?.limits;
+      const context = limits?.context_length ?? model.context_length;
+      const topProvider = { ...model.top_provider, ...limits };
+      // The two limits can come from different gateways or model-level fallbacks.
+      if (context > 0 && topProvider.max_completion_tokens != null) {
+        topProvider.max_completion_tokens = Math.min(topProvider.max_completion_tokens, context);
+      }
+      return {
+        ...model,
+        pricing: details?.pricing ?? model.pricing,
+        context_length: context,
+        top_provider: topProvider,
+      };
+    })
+    .concat(autoModels)
     // Public custom LLMs are complete as defined; id-based pricing, PDF, and
     // protocol guesses below would describe a model routing does not serve.
     .concat(publicCustomLlmModels);
@@ -385,10 +519,12 @@ async function enrichCatalogModels(
         ...new Set([...providerIds].map(id => normalizeInferenceProviderId(id))),
       ];
       const isPublicCustomLlmModel = publicCustomLlmProviders.has(model.id);
-      // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
       const servedModelId = providerLookupId(model);
-      const isFree = await isFreeModel(servedModelId);
-      const listedFree = model.isFree ?? isFree;
+      const servedFree = await isFreeModel(servedModelId);
+      // A free target cannot grant free access, but a known paid target prevents admission.
+      const listedFree = model.alias_target
+        ? servedFree && (await isFreeModel(model.id))
+        : (model.isFree ?? servedFree);
       const addPdf =
         !isPublicCustomLlmModel &&
         isPdfSupportingModel(model.id) &&
@@ -402,25 +538,20 @@ async function enrichCatalogModels(
         inference_provider_ids: inferenceProviderIds,
         name: formatName(
           model,
-          preferredIndex,
-          // A free model is never marked expensive, whatever the config lists.
-          !listedFree && expensiveModelIds.has(servedModelId.toLowerCase())
+          // Suppress the price warning if either the listed model or its target is free.
+          !listedFree && !servedFree && expensiveModelIds.has(servedModelId.toLowerCase())
         ),
-        retires_on: retirementDate(model, preferredIndex),
+        retires_on: retirementDate(model),
         description,
         preferredIndex: preferredIndex >= 0 ? preferredIndex : undefined,
         isFree: listedFree,
         mayTrainOnYourPrompts:
           model.mayTrainOnYourPrompts ??
-          (isFree || dataCollectionRequiredModelIds.has(servedModelId)),
+          (servedFree || dataCollectionRequiredModelIds.has(servedModelId)),
         // A custom LLM's protocol comes only from its definition, as in routing.
         opencode: isPublicCustomLlmModel
           ? model.opencode
-          : (model.opencode ??
-            (await getGatewayOpenCodeSettings(
-              model.id,
-              model.supported_parameters?.includes('reasoning') ?? false
-            ))),
+          : (model.opencode ?? (await getGatewayOpenCodeSettings(model.id))),
         architecture: addPdf
           ? {
               ...model.architecture,
@@ -449,9 +580,9 @@ function sortByPreferredOrder(models: OpenRouterCatalogModel[]) {
 async function enhancedModelList(
   models: OpenRouterCatalogModel[],
   countryCode: string | null,
-  fromDb?: ModelStatsLoadClient
+  fromDb: ModelStatsLoadClient | undefined,
+  inputs: ModelListInputs
 ) {
-  const inputs = await loadModelListInputs();
   const { catalogModels, publicCustomLlmProviders } = await listCatalogModels(
     models,
     inputs,
@@ -460,6 +591,50 @@ async function enhancedModelList(
   );
   const enhancedModels = await enrichCatalogModels(catalogModels, inputs, publicCustomLlmProviders);
   return sortByPreferredOrder(enhancedModels);
+}
+
+const ENHANCED_CATALOG_TIME_BUCKET_MS = 60_000;
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 1;
+
+function objectIdOf(object: object): number {
+  let id = objectIds.get(object);
+  if (id === undefined) {
+    id = nextObjectId++;
+    objectIds.set(object, id);
+  }
+  return id;
+}
+
+function identityOf(value: unknown): number | string {
+  if (value === null) return 'null';
+  if (typeof value === 'object' || typeof value === 'function') return objectIdOf(value);
+  if (typeof value === 'symbol') return value.toString();
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
+  }
+  return 'undefined';
+}
+
+function countryDenyListBucket(
+  countryCode: string | null,
+  customLlmsById: ModelListInputs['customLlmsById']
+): string {
+  if (countryCode === null) return '*';
+  const denied: string[] = [];
+  for (const [id, customLlm] of customLlmsById) {
+    if (isCustomLlmDeniedInCountry(customLlm.definition, countryCode)) denied.push(id);
+  }
+  return denied.sort().join('\u0000');
+}
+
+let enhancedCatalogTimeBucket = -1;
+const enhancedCatalogCache = new Map<string, Promise<OpenRouterCatalogModel[]>>();
+
+function resetEnhancedCatalogCache() {
+  enhancedCatalogCache.clear();
+  enhancedCatalogTimeBucket = -1;
 }
 
 function removeUpstreamEnkrypt(response: unknown): unknown {
@@ -651,6 +826,7 @@ const openRouterTranscriptionModelsReader = createOpenRouterModelsReader(
 export function resetOpenRouterModelsCaches() {
   openRouterModelsReader.reset();
   openRouterTranscriptionModelsReader.reset();
+  resetEnhancedCatalogCache();
 }
 
 /**
@@ -669,6 +845,7 @@ export async function getRawOpenRouterModels(): Promise<OpenRouterModelsResponse
 export async function getEnhancedOpenRouterModels({
   countryCode,
   fromDb,
+  includeEnkrypt = true,
 }: {
   /** The requester's Vercel IP country; custom LLMs denied there are left out.
    * Null lists every custom LLM, for callers that do not serve a request. */
@@ -677,13 +854,67 @@ export async function getEnhancedOpenRouterModels({
    * pass `readDb`; omitting it loads through the primary, which the web app needs
    * because it invalidates the snapshot right after a write. */
   fromDb?: ModelStatsLoadClient;
+  /** Serialize Enkrypt benchmarks now; callers that fold in Enkrypt at their own
+   * final serialization boundary pass `false` to avoid doing it twice. */
+  includeEnkrypt?: boolean;
 }): Promise<OpenRouterModelsResponse> {
-  const rawResponse = await getRawOpenRouterModels();
+  const [rawResponse, inputs] = await Promise.all([
+    getRawOpenRouterModels(),
+    loadModelListInputs(),
+  ]);
+  const timeBucket = Math.floor(Date.now() / ENHANCED_CATALOG_TIME_BUCKET_MS);
+  if (timeBucket !== enhancedCatalogTimeBucket) {
+    enhancedCatalogCache.clear();
+    enhancedCatalogTimeBucket = timeBucket;
+  }
+  const key = [
+    identityOf(rawResponse),
+    identityOf(rawResponse.data),
+    identityOf(inputs.endpointsMetadata),
+    identityOf(inputs.dataCollectionRequiredModelIds),
+    identityOf(inputs.preferredModels),
+    identityOf(inputs.unavailableModelIds),
+    identityOf(inputs.preferredProviderOrderConfig),
+    identityOf(inputs.customLlmsById),
+    identityOf(inputs.vercelPricingMetadata.models),
+    identityOf(inputs.vercelPricingMetadata.overrides),
+    identityOf(inputs.latestAliasTargets),
+    identityOf(fromDb),
+    countryDenyListBucket(countryCode, inputs.customLlmsById),
+    isLocalFakeLlmEnabled() ? 'local-fake' : 'no-local-fake',
+    timeBucket,
+  ].join('|');
 
-  const models = await enhancedModelList(rawResponse.data, countryCode, fromDb);
+  let modelsPromise = enhancedCatalogCache.get(key);
+  if (!modelsPromise) {
+    const promise = enhancedModelList(rawResponse.data, countryCode, fromDb, inputs);
+    modelsPromise = promise;
+    enhancedCatalogCache.set(key, promise);
+    void promise.catch(() => {
+      if (enhancedCatalogCache.get(key) === promise) enhancedCatalogCache.delete(key);
+    });
+  }
+  const models = await modelsPromise;
+  if (!includeEnkrypt) return reusableModelsResponse(models);
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return { data: publishEnkryptModels(models, snapshot) };
 }
+
+const modelsResponseByCatalog = new WeakMap<
+  OpenRouterModelsResponse['data'],
+  OpenRouterModelsResponse
+>();
+
+/** Keeps the `{ data }` wrapper stable for the cached model array. */
+function reusableModelsResponse(data: OpenRouterModelsResponse['data']): OpenRouterModelsResponse {
+  let response = modelsResponseByCatalog.get(data);
+  if (response === undefined) {
+    response = { data };
+    modelsResponseByCatalog.set(data, response);
+  }
+  return response;
+}
+
 /**
  * OpenRouter speech-to-text models, read like `getRawOpenRouterModels`. The local fake LLM
  * catalogue is always fetched live.

@@ -1,6 +1,7 @@
 import { type ShareIntentProvider } from 'expo-share-intent';
 import { type ComponentProps } from 'react';
 
+import { type BootstrapDecisionInput, isBootstrapShellReady } from '@/lib/bootstrap-decision';
 import { type ShareId } from '@/lib/share-payload';
 
 /** The provider does not re-export its own options type. */
@@ -14,62 +15,90 @@ type ShareIntentOptions = NonNullable<ComponentProps<typeof ShareIntentProvider>
  * for `isShellReadyForShare`, and a signed-out share reaches that state only
  * after a sign-in that leaves the app (OAuth browser, Apple/Google sheet), so
  * the default would drop the payload before the ingest ever runs. The ingest
- * resets the intent itself once it has copied the files.
+ * resets the intent itself once it has copied the files, and sign-out/account
+ * switches reset any intent that was not ingested yet.
  */
 export const SHARE_INTENT_OPTIONS: ShareIntentOptions = { resetOnBackground: false };
+
+/**
+ * How long an uningested share intent stays eligible for ingestion. A share
+ * captured while signed out can survive the OAuth sign-in flow because
+ * `resetOnBackground` is off, but it must not stay armed indefinitely and be
+ * ingested by whichever account signs in later.
+ */
+export const PENDING_SHARE_INTENT_TTL_MS = 10 * 60 * 1000;
 
 /**
  * Guard for the share ingest effect in `_layout.tsx`. Copying the shared files
  * while signed out registers temp files that the sign-in reap in
  * `clearSessionScopedState` deletes before the gate ever reads them, so the
  * copy waits for the same `isShellReadyForShare` result the gate effect uses.
+ *
+ * A resolved `userId` is also required: staging without one would stamp the
+ * share with no owning account, which account-boundary cleanup skips.
  */
 export function shouldIngestShareIntent(input: {
   hasShareIntent: boolean;
   isShellReady: boolean;
+  userId: string | undefined;
 }): boolean {
-  return input.hasShareIntent && input.isShellReady;
+  return (
+    input.hasShareIntent && input.isShellReady && input.userId !== undefined && input.userId !== ''
+  );
 }
 
 /**
- * The guards `isShellReadyForShare` conjoins. The root layout builds this
- * object once and feeds it to both the shell-readiness check and the bootstrap
- * decision, so neither restates the guards.
+ * Whether an account boundary was crossed in a way that must discard any
+ * uningested share intent: a signed-in account changed (including direct
+ * account switch), or the session signed out. Resolving the first account
+ * from a signed-out shell is not an account exit.
  */
-export type ShellReadyForShareInput = {
-  hasToken: boolean;
-  isLoading: boolean;
-  updateRequired: boolean;
-  inAuthGroup: boolean;
-  inForceUpdate: boolean;
-  userIdLoading: boolean;
-  userIdError: boolean;
-  consentCheckError: boolean;
-  consentChecked: boolean;
-  needsConsent: boolean;
-  onConsentRoute: boolean;
-  onConsentReviewRoute: boolean;
+export function shouldResetShareIntentOnAccountChange(input: {
+  previousUserId: string | undefined;
+  previousHasSession: boolean;
+  nextUserId: string | undefined;
+  nextHasSession: boolean;
+}): boolean {
+  const switchedAccount =
+    input.previousUserId !== undefined &&
+    input.previousUserId !== '' &&
+    input.previousUserId !== input.nextUserId;
+  const signedOut = input.previousHasSession && !input.nextHasSession;
+  return switchedAccount || signedOut;
+}
+
+/** Whether an uningested share intent has outlived the pending-share TTL. */
+export function isPendingShareIntentExpired(input: { observedAt: number; now: number }): boolean {
+  return input.now - input.observedAt > PENDING_SHARE_INTENT_TTL_MS;
+}
+
+/**
+ * The shell-ready bootstrap inputs plus the shell-only overlays. The root
+ * layout builds the shared bootstrap gate once and derives App Lock, sign-out,
+ * and blocked-account state separately, so the bootstrap decision never
+ * re-runs on those transitions.
+ */
+export type ShellReadyForShareInput = BootstrapDecisionInput & {
+  /** App Lock: false while the preference is loading or the lock screen shows. */
+  appUnlocked: boolean;
+  /** Sign-out teardown: the session is still published while it runs. */
+  isSigningOut: boolean;
+  /** The full-screen blocked-account overlay owns the screen. */
+  accountBlocked: boolean;
 };
 
 /**
- * Conjunction of the guards the auth effect in `_layout.tsx` passes before its
- * success tail. Consumed by BOTH the pending-share gate effect and the pending
- * deep-link consumer. Keep in lockstep with that effect — do not refactor either
- * in isolation.
+ * Whether the shell is ready for share intake and pending deep-link delivery.
+ * Bootstrap readiness comes from the canonical routing decision; the shell-only
+ * overlays are composed on top. Consumed by BOTH the pending-share gate effect
+ * and the pending deep-link consumer.
  */
 export function isShellReadyForShare(input: ShellReadyForShareInput): boolean {
   return (
-    !input.isLoading &&
-    !input.updateRequired &&
-    !input.inForceUpdate &&
-    input.hasToken &&
-    !input.userIdError &&
-    !input.consentCheckError &&
-    !input.userIdLoading &&
-    input.consentChecked &&
-    !input.needsConsent &&
-    !input.inAuthGroup &&
-    !(input.onConsentRoute && !input.onConsentReviewRoute)
+    isBootstrapShellReady(input) &&
+    input.appUnlocked &&
+    !input.isSigningOut &&
+    !input.accountBlocked
   );
 }
 

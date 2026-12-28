@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { glanceableAgentsSnapshotSchema } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { SECURITY_LIFECYCLE_EVENTS } from './notification-events';
 import { ANSWER_DRAFT_MAX_LENGTH, pushDataSchema } from './push-data';
 
 describe('pushDataSchema agent_briefing', () => {
@@ -34,6 +35,12 @@ const lifecycleEvents = [
   'remediation_no_changes_needed',
   'remediation_cancelled',
 ] as const;
+
+describe('security lifecycle event contract', () => {
+  it('matches the canonical event vocabulary shared with the analysis worker', () => {
+    expect(SECURITY_LIFECYCLE_EVENTS).toEqual(lifecycleEvents);
+  });
+});
 
 describe('pushDataSchema security_lifecycle', () => {
   it('parses a round-trip for every event value', () => {

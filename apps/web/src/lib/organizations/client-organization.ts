@@ -12,6 +12,21 @@ export type ClientOrganization = Omit<
   'anthropic_user_profile_id' | 'organization_numeric_id' | 'sso_domain' | 'directory_adopted_at'
 > & { sso_domains: string[] };
 
+/** Keep advanced policies stored across downgrades, but out of Teams responses. */
+export function toClientOrganizationSettings(
+  plan: Organization['plan'],
+  settings: Organization['settings']
+): Organization['settings'] {
+  if (plan === 'enterprise') return settings;
+  const {
+    disable_openrouter: _disableOpenRouter,
+    data_region: _dataRegion,
+    disable_new_models: _disableNewModels,
+    ...visible
+  } = settings;
+  return visible;
+}
+
 export function toClientOrganization(
   organization: Organization,
   ssoDomains: string[] = []
@@ -23,5 +38,9 @@ export function toClientOrganization(
     directory_adopted_at: _directoryAdoptedAt,
     ...clientOrganization
   } = organization;
-  return { ...clientOrganization, sso_domains: ssoDomains };
+  return {
+    ...clientOrganization,
+    settings: toClientOrganizationSettings(organization.plan, organization.settings),
+    sso_domains: ssoDomains,
+  };
 }

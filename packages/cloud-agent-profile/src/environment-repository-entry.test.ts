@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ENVIRONMENT_LIMITS,
   isSafeRepositoryLeaf,
   repositoryLeaf,
   resolveEnvironmentIdentity,
@@ -228,5 +229,18 @@ describe('environmentRepositoriesSchema', () => {
       environmentRepositoriesSchema.safeParse([github('acme/widgets'), github('acme/gadgets')])
         .success
     ).toBe(true);
+  });
+
+  it('accepts the maximum environment repository count and rejects one more', () => {
+    const repositories = (count: number) =>
+      Array.from({ length: count }, (_, index) => github(`acme/repo-${index}`));
+    expect(
+      environmentRepositoriesSchema.safeParse(repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES))
+        .success
+    ).toBe(true);
+    expect(
+      environmentRepositoriesSchema.safeParse(repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES + 1))
+        .success
+    ).toBe(false);
   });
 });

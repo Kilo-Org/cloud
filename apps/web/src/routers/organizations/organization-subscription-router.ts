@@ -48,6 +48,7 @@ import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gat
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -56,16 +57,20 @@ import {
   billingHistoryResponseSchema,
   mapStripeInvoiceToBillingHistoryEntry,
 } from '@/lib/subscriptions/subscription-center';
+import {
+  MAX_ORGANIZATION_SEATS,
+  MIN_ORGANIZATION_SEATS,
+} from '@kilocode/web-shared/lib/organizations/constants';
 
 const SubscriptionRequestSchema = OrganizationIdInputSchema.extend({
-  seats: z.number().int().min(1).max(100),
+  seats: z.number().int().min(MIN_ORGANIZATION_SEATS).max(MAX_ORGANIZATION_SEATS),
   cancelUrl: z.url(),
   plan: z.enum(['teams', 'enterprise']).optional(),
   billingCycle: BillingCycleSchema,
 });
 
 const UpdateSeatCountInputSchema = OrganizationIdInputSchema.extend({
-  newSeatCount: z.number().int().min(1),
+  newSeatCount: z.number().int().min(MIN_ORGANIZATION_SEATS),
 });
 
 type OrganizationSubscriptionResponse = {
@@ -103,6 +108,12 @@ const SubscriptionActionResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
 });
+
+/** Keeps the page the caller names but never its origin, so checkout only ever returns to the app. */
+function appCancelUrl(cancelUrl: string): string {
+  const { pathname, search } = new URL(cancelUrl);
+  return `${APP_URL}${pathname.startsWith('/') ? pathname : '/'}${search}`;
+}
 
 /** The single answer for a checkout that is not resolvable or not paid. */
 function checkoutSessionNotFound(): TRPCError {
@@ -165,10 +176,32 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
     .query(async ({ input }): Promise<OrganizationSubscriptionResponse> => {
       const { organizationId } = input;
 
-      const usages = await getOrganizationSeatUsage(organizationId);
+      const [usages, { latestPurchase, subscription }] = await Promise.all([
+        getOrganizationSeatUsage(organizationId),
+        (async () => {
+          // Get the most recent subscription from the organization_seats_purchases table
+          const latestPurchase = await getMostRecentSeatPurchase(organizationId);
 
-      // Get the most recent subscription from the organization_seats_purchases table
-      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
+          if (!latestPurchase) {
+            return { latestPurchase: null, subscription: null };
+          }
+
+          // Fetch the subscription information from Stripe — including ended
+          // subscriptions so the overview card can show the resubscribe UI.
+          let subscription: StripeSubscription | null = null;
+          try {
+            subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
+          } catch (error) {
+            console.error(
+              `Failed to retrieve Stripe subscription ${latestPurchase.subscription_stripe_id}:`,
+              error
+            );
+            // Continue without Stripe data - we still have the purchase record
+          }
+
+          return { latestPurchase, subscription };
+        })(),
+      ]);
 
       if (!latestPurchase) {
         return {
@@ -180,19 +213,6 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           paidSeatItemId: null,
           latestSeatPurchaseStatus: null,
         };
-      }
-
-      // Fetch the subscription information from Stripe — including ended
-      // subscriptions so the overview card can show the resubscribe UI.
-      let subscription: StripeSubscription | null = null;
-      try {
-        subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
-      } catch (error) {
-        console.error(
-          `Failed to retrieve Stripe subscription ${latestPurchase.subscription_stripe_id}:`,
-          error
-        );
-        // Continue without Stripe data - we still have the purchase record
       }
 
       const paidSeatItemId =
@@ -233,7 +253,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
 
       const endedPurchase = await getMostRecentEndedSeatPurchase(organizationId);
       if (!endedPurchase) {
-        return { defaultSeatCount: 1, billingCycle: 'annual' as const };
+        return { defaultSeatCount: MIN_ORGANIZATION_SEATS, billingCycle: 'annual' as const };
       }
 
       // The ended row has seat_count=0. Recover the paid quantity from the
@@ -246,6 +266,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         .from(organization_seats_purchases)
         .where(
           and(
+            eq(organization_seats_purchases.organization_id, organizationId),
             eq(
               organization_seats_purchases.subscription_stripe_id,
               endedPurchase.subscription_stripe_id
@@ -259,7 +280,10 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       // Try to derive paid-only seat count from the ended Stripe subscription.
       // seat_count in the DB includes all line items (paid + free); for resubscribe
       // we only want paid seats to avoid overcharging.
-      let defaultSeatCount = Math.max(1, lastActive?.seat_count ?? 1);
+      let defaultSeatCount = Math.max(
+        MIN_ORGANIZATION_SEATS,
+        lastActive?.seat_count ?? MIN_ORGANIZATION_SEATS
+      );
       try {
         const sub = await retrieveSubscription(endedPurchase.subscription_stripe_id);
         const paidOnly = sub.items.data
@@ -322,6 +346,19 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'Organization not found',
         });
       }
+      if (org.parent_organization_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Manage the seat subscription through the parent organization.',
+        });
+      }
+      const { used } = await getOrganizationSeatUsage(organizationId);
+      if (used > seats) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Cannot subscribe with fewer seats: organization is using ${used} seats, but only ${seats} were requested.`,
+        });
+      }
       const customerId = await getOrCreateStripeCustomerIdForOrganization(org.id);
       const subscriptions = await getSubscriptionsForStripeCustomerId(customerId);
 
@@ -345,7 +382,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         stripeCustomerId: customerId,
         quantity: seats,
         organizationId,
-        cancelUrl: input.cancelUrl,
+        cancelUrl: appCancelUrl(input.cancelUrl),
         plan: plan ?? org.plan,
         billingCycle: input.billingCycle,
         attempt: {
@@ -410,7 +447,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, newSeatCount } = input;
 
-      const { used, total } = await getOrganizationSeatUsage(organizationId);
+      const { used } = await getOrganizationSeatUsage(organizationId);
 
       if (used > newSeatCount) {
         // If we're downgrading seats, we need to ensure the organization is not using more seats than they're allowed
@@ -431,7 +468,33 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       }
 
       const purchase = latestPurchase;
-      if (newSeatCount > total) {
+      const subscription = await retrieveSubscription(purchase.subscription_stripe_id);
+      const paidSeatItem = subscription.items.data.find(item =>
+        KNOWN_SEAT_PRICE_IDS.has(item.price.id)
+      );
+      if (!paidSeatItem) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: `No recognized paid seat item found in subscription ${purchase.subscription_stripe_id}`,
+        });
+      }
+      const paidSeatQuantity = paidSeatItem.quantity;
+      if (
+        typeof paidSeatQuantity !== 'number' ||
+        !Number.isInteger(paidSeatQuantity) ||
+        paidSeatQuantity < 0
+      ) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: `Invalid paid seat quantity in subscription ${purchase.subscription_stripe_id}`,
+        });
+      }
+      const freeSeatCount = subscription.items.data
+        .filter(item => isSeatLineItem(item) && !KNOWN_SEAT_PRICE_IDS.has(item.price.id))
+        .reduce((sum, item) => sum + (item.quantity ?? 0), 0);
+      const currentStripeSeatCount = paidSeatQuantity + freeSeatCount;
+
+      if (newSeatCount > currentStripeSeatCount) {
         // An increase invoices a prorated charge; a decrease or an unchanged count does not.
         await assertChargeAllowed({
           userId: ctx.user.id,
@@ -447,7 +510,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         result = await handleUpdateSeatCount(
           purchase.subscription_stripe_id,
           newSeatCount,
-          total,
+          currentStripeSeatCount,
           {},
           {
             userId: ctx.user.id,
@@ -473,8 +536,11 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         }
         throw error;
       }
-      if (result.success && newSeatCount < total) {
-        await scheduleOrganizationPassCapacity({ organizationId, paidSeatCount: newSeatCount });
+      if (result.success && newSeatCount < currentStripeSeatCount) {
+        await scheduleOrganizationPassCapacity({
+          organizationId,
+          paidSeatCount: newSeatCount - freeSeatCount,
+        });
       }
       return result;
     }),
@@ -526,7 +592,11 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         return { entries: [], hasMore: false, cursor: null };
       }
 
-      const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
+      // A read never creates a Stripe customer: an organization without one has no invoices.
+      const customerId = (await getOrganizationById(input.organizationId))?.stripe_customer_id;
+      if (!customerId) {
+        return { entries: [], hasMore: false, cursor: null };
+      }
 
       const invoices = await (
         await getStripeClient()

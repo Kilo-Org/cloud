@@ -81,7 +81,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ signOut: signOutFn, token: 'token-1' }),
+  useAuth: () => ({ signOut: signOutFn, hasSession: true }),
 }));
 
 vi.mock('@/lib/organization-context', () => ({
@@ -92,7 +92,7 @@ vi.mock('@/components/use-delete-account', () => ({
   useDeleteAccount: () => ({
     phase: 'idle',
     isPending: false,
-    devCode: null,
+    code: '',
     canSubmitCode: false,
     beginDelete: vi.fn(),
     submitCode: vi.fn(),
@@ -146,6 +146,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitMerge: 'GitMerge',
   GitPullRequest: 'GitPullRequest',
   Globe: 'Globe',
+  HelpCircle: 'HelpCircle',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
   Lock: 'Lock',

@@ -367,9 +367,10 @@ async function clearAdminInstanceDestructionDeadlineWithChangeLog(params: {
 
 /**
  * Resolve the target instance for admin operations.
- * When instanceId is provided, look it up directly and throw NOT_FOUND if missing.
- * Otherwise fall back to the user's active (personal) instance. Inside an
- * audited admin write, the resolved instance id goes into the audit row.
+ * When instanceId is provided, look it up directly and throw NOT_FOUND if missing
+ * or owned by a different user. Otherwise fall back to the user's active
+ * (personal) instance. Inside an audited admin write, the resolved instance id
+ * goes into the audit row only after ownership is verified.
  */
 async function resolveInstance(userId: string, instanceId?: string) {
   const instance = instanceId ? await getInstanceById(instanceId) : await getActiveInstance(userId);
@@ -377,6 +378,13 @@ async function resolveInstance(userId: string, instanceId?: string) {
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: `Instance ${instanceId} not found`,
+      cause: new UpstreamApiError('instance_not_found'),
+    });
+  }
+  if (instance && instance.userId !== userId) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Instance not found',
       cause: new UpstreamApiError('instance_not_found'),
     });
   }
@@ -860,7 +868,6 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
 
     const inboundEmailAddress = await getInboundEmailAddressForInstance(instance.id);
 
-    // Fetch live worker status for all instances.
     // DB may be marked destroyed while DO is still retrying destroy.
     let workerStatus: PlatformDebugStatusResponse | null = null;
     let workerStatusError: string | null = null;
@@ -1151,7 +1158,6 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
   stats: adminProcedure.input(StatsSchema).query(async ({ input }) => {
     const { days } = input;
 
-    // Overview counts (join subscriptions to derive suspended state)
     const [overview] = await db
       .select({
         total_instances: sql<number>`COUNT(*)::int`,
@@ -1167,7 +1173,6 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
         eq(kiloclaw_instances.id, kiloclaw_subscriptions.instance_id)
       );
 
-    // Time-windowed counts
     const [last24h] = await db
       .select({ count: sql<number>`COUNT(*)::int` })
       .from(kiloclaw_instances)
@@ -1190,7 +1195,6 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
         )
       );
 
-    // Average lifespan of destroyed instances
     const [lifespan] = await db
       .select({
         avg_lifespan_minutes: sql<
@@ -1200,7 +1204,6 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
       .from(kiloclaw_instances)
       .where(isNotNull(kiloclaw_instances.destroyed_at));
 
-    // Daily stats for chart
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
 
@@ -1229,7 +1232,6 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
       .groupBy(sql`DATE(${kiloclaw_instances.destroyed_at})`)
       .orderBy(sql`DATE(${kiloclaw_instances.destroyed_at})`);
 
-    // Merge created and destroyed into a single daily series
     const destroyedByDate = new Map(dailyDestroyed.map(d => [d.date, d.destroyed]));
     const createdByDate = new Map(dailyStats.map(d => [d.date, d.created]));
 
@@ -1986,7 +1988,7 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
               actor_id: ctx.user.id,
               actor_email: ctx.user.google_user_email,
               actor_name: ctx.user.google_user_name,
-              target_user_id: input.userId,
+              target_user_id: instance?.userId ?? input.userId,
               message: `Retained recovery volume deleted: ${result.deletedVolumeId}`,
               metadata: {
                 deletedVolumeId: result.deletedVolumeId,
@@ -3512,7 +3514,7 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
             actor_id: ctx.user.id,
             actor_email: ctx.user.google_user_email,
             actor_name: ctx.user.google_user_name,
-            target_user_id: input.userId,
+            target_user_id: instance?.userId ?? input.userId,
             message: `Fly machine force-destroyed: app=${input.appName} machine=${input.machineId}`,
             metadata: {
               appName: input.appName,
@@ -3562,13 +3564,7 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
         `[admin-kiloclaw] extendVolume triggered by admin ${ctx.user.id} (${ctx.user.google_user_email}) app=${input.appName} volume=${input.volumeId} targetSizeGb=${input.targetSizeGb}`
       );
       const instance = await resolveInstance(input.userId, input.instanceId);
-      // Same ownership-check pattern as resizeMachine /
-      // setAdminMachineSizeOverride / clearAdminMachineSizeOverride.
-      // resolveInstance(userId, instanceId) does NOT filter by user_id when
-      // instanceId is supplied — without this assert, an admin passing
-      // userId=A + instanceId=B (B owned by user C) would extend C's
-      // volume while the audit log records target_user_id=A. Fly volumes
-      // can grow but cannot shrink, so the storage change is permanent.
+      // Require a concrete owned instance row (not a legacy null fallback).
       assertInstanceBelongsToUser(instance, input.userId);
       const client = new KiloClawInternalClient();
       const instanceId = workerInstanceId(instance);
@@ -3856,7 +3852,7 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
             actor_id: ctx.user.id,
             actor_email: ctx.user.google_user_email,
             actor_name: ctx.user.google_user_name,
-            target_user_id: input.userId,
+            target_user_id: instance?.userId ?? input.userId,
             message: `Volume reassociated: ${result.previousVolumeId ?? 'none'} → ${result.newVolumeId} (region: ${result.newRegion}). Reason: ${input.reason}`,
             metadata: {
               previousVolumeId: result.previousVolumeId,
@@ -4094,7 +4090,7 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
             actor_id: ctx.user.id,
             actor_email: ctx.user.google_user_email,
             actor_name: ctx.user.google_user_name,
-            target_user_id: input.userId,
+            target_user_id: instance?.userId ?? input.userId,
             message: `Snapshot restore enqueued: snapshot=${input.snapshotId}, previousVolume=${result.previousVolumeId}. Reason: ${input.reason}`,
             metadata: {
               snapshotId: input.snapshotId,

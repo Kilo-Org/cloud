@@ -4,7 +4,6 @@ import {
   credit_transactions,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organization_memberships,
   organization_user_limits,
@@ -82,9 +81,6 @@ describe('sales demo router', () => {
         .delete(credit_transactions)
         .where(inArray(credit_transactions.organization_id, orgIds));
       await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, orgIds));
-      await db
-        .delete(microdollar_usage_daily)
-        .where(inArray(microdollar_usage_daily.organization_id, orgIds));
       await db
         .delete(organization_user_usage)
         .where(inArray(organization_user_usage.organization_id, orgIds));
@@ -203,20 +199,11 @@ describe('sales demo router', () => {
     }
   });
 
-  it('keeps seeded usage, rollups, and org counters in agreement after create', async () => {
+  it('keeps seeded usage, member usage, and org counters in agreement after create', async () => {
     const [rawSum] = await db
       .select({ total: sql<number>`COALESCE(SUM(${microdollar_usage.cost}), 0)`.mapWith(Number) })
       .from(microdollar_usage)
       .where(eq(microdollar_usage.organization_id, firstOrgId));
-    const [dailySum] = await db
-      .select({
-        total:
-          sql<number>`COALESCE(SUM(${microdollar_usage_daily.total_cost_microdollars}), 0)`.mapWith(
-            Number
-          ),
-      })
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.organization_id, firstOrgId));
     const [userUsageSum] = await db
       .select({
         total: sql<number>`COALESCE(SUM(${organization_user_usage.microdollar_usage}), 0)`.mapWith(
@@ -233,8 +220,7 @@ describe('sales demo router', () => {
       .limit(1);
 
     expect(rawSum.total).toBeGreaterThan(0);
-    expect(rawSum.total).toBe(dailySum.total);
-    expect(dailySum.total).toBe(userUsageSum.total);
+    expect(rawSum.total).toBe(userUsageSum.total);
     expect(userUsageSum.total).toBe(Number(org.microdollars_used));
     expect(Number(org.microdollars_used)).toBe(org.settings.sales_demo_seeded_microdollars);
   });
@@ -460,11 +446,12 @@ describe('sales demo router', () => {
       .orderBy(organization_memberships.id);
     expect(membershipsAfter).toEqual(membershipsBefore);
 
-    const dailyProjections = await db
-      .select({ id: microdollar_usage_daily.id })
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.organization_id, firstOrgId));
-    expect(dailyProjections.length).toBeGreaterThan(0);
+    const [rawSum] = await db
+      .select({ total: sql<number>`COALESCE(SUM(${microdollar_usage.cost}), 0)`.mapWith(Number) })
+      .from(microdollar_usage)
+      .where(eq(microdollar_usage.organization_id, firstOrgId));
+    expect(rawSum.total).toBeGreaterThan(0);
+    expect(rawSum.total).toBe(after.settings.sales_demo_seeded_microdollars);
 
     const orgUsageProjections = await db
       .select({ id: organization_user_usage.id })

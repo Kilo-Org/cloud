@@ -1,21 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
 import {
-  BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
+  PROBE_BODY_MAX_BYTES,
+  PROBE_GATEWAY_ENDPOINTS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
+  CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
   cancelDeciderCase,
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
+  containerRunBody,
+  containerScopeKey,
+  debugRunCli,
+  decodeContainerScopeHeader,
   decodePaidGenerationHeader,
   destroyDeciderCliContainer,
+  encodeContainerScopeHeader,
   encodePaidGenerationHeader,
   fetchProbeThroughRunner,
   isCatalogLoadFailureResult,
   isExactModelUnavailableResult,
   isUnsupportedModelResult,
+  recordedCaseError,
   parseContainerRunResponse,
   runDeciderCaseViaCli,
   trustedCaseStop,
@@ -47,7 +58,7 @@ const FINAL_ANSWER =
   '\n\nIMPORTANT: Your final message must contain ONLY the answer in the exact requested format - no explanations, no preamble, no extra words.';
 
 describe('parseContainerRunResponse token usage', () => {
-  it('exposes separate token categories to CLI consumers', () => {
+  it('stores uncached input beside cached reads for CLI consumers', () => {
     const result = parseContainerRunResponse(
       {
         exitCode: 0,
@@ -56,7 +67,7 @@ describe('parseContainerRunResponse token usage', () => {
         stdoutLines: [
           JSON.stringify({
             type: 'step_finish',
-            part: { tokens: { input: 11, cache: { read: 22 }, output: 33, reasoning: 44 } },
+            part: { tokens: { input: 11, cache: { read: 22 }, output: 44, reasoning: 55 } },
           }),
         ],
       },
@@ -66,8 +77,32 @@ describe('parseContainerRunResponse token usage', () => {
     expect(result).toMatchObject({
       inputTokens: 11,
       cachedInputTokens: 22,
-      outputTokens: 33,
-      reasoningTokens: 44,
+      outputTokens: 44,
+      reasoningTokens: 55,
+    });
+  });
+
+  it('does not resurrect a valid input total after an overflowing step', () => {
+    const step = (tokens: Record<string, unknown>) =>
+      JSON.stringify({ type: 'step_finish', part: { tokens } });
+    const result = parseContainerRunResponse(
+      {
+        exitCode: 0,
+        durationMs: 12,
+        stderrTail: '',
+        stdoutLines: [
+          step({ input: Number.MAX_SAFE_INTEGER, cache: { read: 20 } }),
+          step({ input: 10, cache: { read: 0 }, output: 44, reasoning: 55 }),
+        ],
+      },
+      Date.now(),
+      'candidate/model'
+    );
+    expect(result).toMatchObject({
+      inputTokens: null,
+      cachedInputTokens: 20,
+      outputTokens: 44,
+      reasoningTokens: 55,
     });
   });
 });
@@ -234,6 +269,70 @@ describe('runDeciderCaseViaCli', () => {
     await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
   });
 
+  it('preserves response fields through the shared /run contract', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({
+        exitCode: 0,
+        durationMs: 10,
+        stdoutLines: [],
+        stderrTail: '',
+        inferenceAttempted: true,
+        stop: { reason: 'infra_unavailable', status: 503 },
+      })
+    );
+    const { env } = createEnv(fetch);
+
+    const result = await runDeciderCaseViaCli(env, {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.test',
+    });
+
+    expect(result).toMatchObject({
+      inferenceAttempted: true,
+      stop: { reason: 'infra_unavailable', status: 503 },
+    });
+  });
+
+  it('containerRunBody resolves legacy reasoningEffort when variant is absent', () => {
+    expect(
+      containerRunBody({
+        model: 'vendor/model',
+        benchCase,
+        kiloToken: 'kilo-user-token',
+        kiloApiUrl: 'https://example.test',
+        reasoningEffort: 'high',
+      }).variant
+    ).toBe('high');
+  });
+
+  it('falls back to legacy reasoningEffort when the request variant is explicitly null', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({
+        exitCode: 0,
+        durationMs: 10,
+        stdoutLines: [],
+        stderrTail: '',
+      })
+    );
+    const { env } = createEnv(fetch);
+
+    await runDeciderCaseViaCli(env, {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://example.test',
+      variant: null,
+      reasoningEffort: 'high',
+    });
+
+    const request = fetch.mock.calls[0]?.[0];
+    await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
+  });
+
   it('surfaces structured CLI rate-limit events without changing the measured result', async () => {
     const fetch = vi.fn(async () =>
       Response.json({
@@ -275,6 +374,81 @@ describe('CLI catalog load failures', () => {
         stderrTail: `\u001b[31m${diagnostic}\u001b[0m`,
       })
     ).toBe(true);
+  });
+
+  it.each([
+    'HTTP 500 {"error":{"message":"Failed to load the Kilo model catalog (network)."}}',
+    'provider error: No models are currently available.',
+    'HTTP 500 Failed to load the Kilo model catalog (HTTP 500).',
+  ])('never classifies wrapped upstream error text as a catalog failure: %j', stderrTail => {
+    expect(isCatalogLoadFailureResult({ ...emptyResult, stderrTail })).toBe(false);
+    expect(catalogLoadFailureDetail({ stderrTail })).toBeNull();
+  });
+
+  it('rejects a catalog diagnostic once inference was attempted', () => {
+    expect(
+      isCatalogLoadFailureResult({
+        ...emptyResult,
+        costUsd: 0,
+        stderrTail: diagnostic,
+        inferenceAttempted: true,
+      })
+    ).toBe(false);
+    expect(
+      catalogLoadFailureDetail({ stderrTail: diagnostic, inferenceAttempted: true })
+    ).toBeNull();
+    expect(
+      catalogLoadFailureDetail({
+        stderrTail: 'No models are currently available.',
+        inferenceAttempted: true,
+      })
+    ).toBeNull();
+  });
+
+  it('parses inferenceAttempted from a container response and keeps it trusted', () => {
+    const result = parseContainerRunResponse(
+      {
+        exitCode: 0,
+        durationMs: 12,
+        stdoutLines: [],
+        stderrTail: diagnostic,
+        inferenceAttempted: true,
+      },
+      Date.now(),
+      'candidate/model'
+    );
+    expect(result.inferenceAttempted).toBe(true);
+    expect(isCatalogLoadFailureResult(result)).toBe(false);
+    expect(catalogLoadFailureDetail(result)).toBeNull();
+    expect(result.unavailableModelId).toBeUndefined();
+    expect(isExactModelUnavailableResult(result, 'candidate/model')).toBe(false);
+  });
+
+  it('keeps a structured lookup identity even after inference was attempted', () => {
+    const result = parseContainerRunResponse(
+      {
+        exitCode: 1,
+        durationMs: 12,
+        stdoutLines: [
+          JSON.stringify({
+            type: 'error',
+            error: {
+              name: 'ProviderModelNotFoundError',
+              data: { providerID: 'kilo', modelID: 'candidate/model' },
+            },
+          }),
+        ],
+        stderrTail: 'Model not found: kilo/candidate/model',
+        inferenceAttempted: true,
+      },
+      Date.now(),
+      'candidate/model'
+    );
+    expect(result.unavailableModelId).toBe('kilo/candidate/model');
+    expect(isExactModelUnavailableResult(result, 'candidate/model')).toBe(true);
+    expect(
+      isExactModelUnavailableResult({ ...result, unavailableModelId: undefined }, 'candidate/model')
+    ).toBe(false);
   });
 
   it('treats an empty catalog as a transient catalog failure', () => {
@@ -444,6 +618,7 @@ describe('gateway model resolution failures', () => {
     { text: 'answer', stderrTail: diagnostic },
     { costUsd: 0.01, stderrTail: diagnostic },
     { timedOut: true, stderrTail: diagnostic },
+    { inferenceAttempted: true, stderrTail: diagnostic },
     { stderrTail: 'Error: Unsupported model other/model' },
     { stderrTail: 'Error: Unsupported model mimo-v2.5-extra' },
     { stderrTail: 'Error: Model not found: kilo/xiaomi/mimo-v2.5.' },
@@ -451,6 +626,30 @@ describe('gateway model resolution failures', () => {
     expect(isUnsupportedModelResult({ ...emptyResult, ...overrides }, 'xiaomi/mimo-v2.5')).toBe(
       false
     );
+  });
+});
+
+describe('stored case errors', () => {
+  const failed = { text: '', costUsd: 0, timedOut: false };
+  const model = 'candidate/model';
+  const lookupText = `\u001b[31mError:\u001b[0m\nModel not found: kilo/${model}.`;
+
+  it('never stores post-inference provider text that reads as an unavailable model', () => {
+    const stored = recordedCaseError(
+      { ...failed, stderrTail: lookupText, inferenceAttempted: true },
+      model
+    );
+    expect(stored).toContain(`Model not found: kilo/${model}`);
+    // The unavailable-model repair classifies the stored text without the inference evidence.
+    expect(isExactModelUnavailableResult({ ...failed, stderrTail: stored }, model)).toBe(false);
+  });
+
+  it('keeps every other error verbatim up to the stored length', () => {
+    expect(recordedCaseError({ ...failed, stderrTail: lookupText }, model)).toBe(lookupText);
+    const long = `HTTP 400 ${'x'.repeat(600)}`;
+    expect(
+      recordedCaseError({ ...failed, stderrTail: long, inferenceAttempted: true }, model)
+    ).toBe(long.slice(0, 500));
   });
 });
 
@@ -587,9 +786,101 @@ describe('exact CLI model unavailability', () => {
       expect(isExactModelUnavailableResult(failure, 'candidate/model')).toBe(false);
     }
   });
+
+  it('parses each stdout line once while extracting throttle and model-lookup diagnostics', () => {
+    const lines = [
+      JSON.stringify({ type: 'error', error: { data: { statusCode: 429 } } }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          _tag: 'ProviderModelNotFoundError',
+          data: { providerID: 'kilo', modelID: 'other/model' },
+        },
+      }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          name: 'ProviderModelNotFoundError',
+          providerID: 'kilo',
+          modelID: 'candidate/model',
+        },
+      }),
+    ];
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    let parseCalls = 0;
+    let result: ReturnType<typeof parseContainerRunResponse> | undefined;
+    try {
+      result = parseContainerRunResponse(
+        { exitCode: 0, durationMs: 12, stdoutLines: lines, stderrTail: '' },
+        Date.now(),
+        'candidate/model'
+      );
+      parseCalls = parseSpy.mock.calls.length;
+    } finally {
+      parseSpy.mockRestore();
+    }
+    expect(parseCalls).toBe(lines.length);
+    expect(result?.stderrTail).toBe('\nHTTP 429 provider throttle');
+    expect(result?.unavailableModelId).toBe('kilo/candidate/model');
+  });
+});
+
+describe('debugRunCli', () => {
+  it('sends a distinct per-run isolation scope on every debug request', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const { env } = createEnv(fetch);
+    const params = {
+      model: 'vendor/model',
+      prompt: 'hello',
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+    };
+
+    await debugRunCli(env, params);
+    await debugRunCli(env, params);
+
+    const scopes = fetch.mock.calls.map(call =>
+      decodeContainerScopeHeader(call[0].headers.get(CONTAINER_SCOPE_HEADER))
+    );
+    expect(scopes[0]).not.toBeNull();
+    expect(scopes[1]).not.toBeNull();
+    expect(scopes[0]).not.toBe(scopes[1]);
+  });
 });
 
 describe('warmUpCliContainer', () => {
+  it('passes the run isolation scope to the container warmup request', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 10 })
+    );
+    const { env } = createEnv(fetch);
+
+    await warmUpCliContainer(env, {
+      instanceName: 'benchmark-slot:0',
+      model: 'vendor/model',
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+      orgId: 'org-123',
+      runId: 'run-123',
+      variant: 'high',
+    });
+
+    const request = fetch.mock.calls[0]?.[0];
+    if (!request) throw new Error('no container request');
+    const expected = encodeContainerScopeHeader({
+      runId: 'run-123',
+      model: 'vendor/model',
+      variant: 'high',
+    });
+    expect(expected).not.toBeNull();
+    expect(request.headers.get(CONTAINER_SCOPE_HEADER)).toBe(expected);
+    expect(decodeContainerScopeHeader(request.headers.get(CONTAINER_SCOPE_HEADER))).toBe(
+      containerScopeKey({ runId: 'run-123', model: 'vendor/model', variant: 'high' })
+    );
+  });
+
   it('passes orgId through to the container warmup request when provided', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 10 })
@@ -767,6 +1058,36 @@ const generation = {
   attemptStartedAt: 1_700_000_000_000,
 };
 
+describe('runDeciderCaseViaCli isolation scope', () => {
+  it('sends a distinct per-run scope when there is no result callback', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const { env } = createEnv(fetch);
+    const params = {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+    };
+
+    await runDeciderCaseViaCli(env, params);
+    await runDeciderCaseViaCli(env, params);
+
+    const requests = fetch.mock.calls.map(call => call[0]);
+    const scopes = requests.map(request =>
+      decodeContainerScopeHeader(request.headers.get(CONTAINER_SCOPE_HEADER))
+    );
+    expect(scopes[0]).not.toBeNull();
+    expect(scopes[1]).not.toBeNull();
+    expect(scopes[0]).not.toBe(scopes[1]);
+    for (const request of requests) {
+      expect(request.headers.get(PAID_GENERATION_HEADER)).toBeNull();
+    }
+  });
+});
+
 describe('paid generation header', () => {
   it('round-trips the ledger generation without dropping claim or fence details', () => {
     const execution = { ...generation, token: 'claim-token', canonicalGeneration: 4 };
@@ -791,6 +1112,13 @@ describe('paid generation header', () => {
     }
   );
 
+  it('rejects generations outside the canonical callback identity bounds', () => {
+    expect(encodePaidGenerationHeader({ ...generation, token: 'claim-token', rep: -1 })).toBeNull();
+    expect(
+      encodePaidGenerationHeader({ ...generation, token: 'claim-token', runId: 'r'.repeat(257) })
+    ).toBeNull();
+  });
+
   it('is sent with a decider run that has a ledgered start', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
@@ -806,6 +1134,8 @@ describe('paid generation header', () => {
       resultCallback: {
         url: 'https://bench.test/container/case-result',
         execution: { ...generation, token: 'claim-token' },
+        authorization: 'Bearer case-result-capability',
+        claim: 'case-result-claim',
       },
     });
 
@@ -900,14 +1230,22 @@ const probeParams = {
 
 describe('trusted case stop', () => {
   it('lists exactly the reasons the Worker router emits', () => {
-    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([
+    expect([...RUNNER_CASE_STOP_REASONS]).toEqual([
       'paused',
       'no_payer',
       'cancelled',
       'not_live',
+      'case_limit_exceeded',
       'infra_unavailable',
       'server_misconfigured',
       'model_permanently_failed',
+    ]);
+    expect(RUNNER_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
+    expect([...PROBE_GATEWAY_ENDPOINTS]).toEqual(['chat/completions', 'messages', 'responses']);
+    expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
+      'x-kilo-benchmark-admission',
+      'x-kilo-benchmark-usage-id',
+      'x-kilo-benchmark-model-request-id',
     ]);
   });
 
@@ -916,6 +1254,7 @@ describe('trusted case stop', () => {
     ['no_payer', 402],
     ['cancelled', 499],
     ['not_live', 409],
+    ['case_limit_exceeded', 403],
     ['infra_unavailable', 503],
     ['server_misconfigured', 500],
     ['model_permanently_failed', 409],
@@ -1042,6 +1381,28 @@ describe('fetchProbeThroughRunner', () => {
       expect(failure.reason).toBe(reason);
     }
   );
+
+  it('refuses a multibyte body whose UTF-8 bytes exceed the budget', async () => {
+    const fetch = vi.fn();
+    const { env } = createEnv(fetch);
+    const body = '\u00e9'.repeat(PROBE_BODY_MAX_BYTES / 2 + 1);
+
+    await expect(fetchProbeThroughRunner(env, { ...probeParams, body })).rejects.toThrow(
+      'probe request rejected'
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts a multibyte body whose UTF-8 bytes exactly meet the budget', async () => {
+    const fetch = vi.fn(async (_request: Request) => new Response('event: done\n'));
+    const { env } = createEnv(fetch);
+    const body = '\u00e9'.repeat(PROBE_BODY_MAX_BYTES / 2);
+
+    await expect(fetchProbeThroughRunner(env, { ...probeParams, body })).resolves.toBeInstanceOf(
+      Response
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ['an endpoint outside the case route', { endpoint: 'https://evil.test/x' as 'responses' }],

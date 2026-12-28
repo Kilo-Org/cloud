@@ -5,15 +5,37 @@
  * rules.
  */
 
-import { hasVisibleText } from '@kilocode/app-shared/text';
-import { foldForSearch } from '@/i18n/fold-for-search';
+import {
+  getOrganizationGroupNameError,
+  ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH,
+  ORGANIZATION_GROUP_NAME_MAX_LENGTH,
+  type OrganizationGroupNameError,
+} from '@kilocode/app-shared/organizations';
 import * as z from 'zod';
 
 /** `OrganizationGroupMetadataSchema.name` bound, and the field's `maxLength`. */
-export const ORG_GROUP_NAME_MAX_LENGTH = 80;
+export const ORG_GROUP_NAME_MAX_LENGTH = ORGANIZATION_GROUP_NAME_MAX_LENGTH;
 
 /** `OrganizationGroupMetadataSchema.description` bound, and the field's `maxLength`. */
-export const ORG_GROUP_DESCRIPTION_MAX_LENGTH = 500;
+export const ORG_GROUP_DESCRIPTION_MAX_LENGTH = ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH;
+
+/** The longest member search query the server accepts. */
+export const ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH = 100;
+
+/** How long a typed member search waits before asking the server. */
+export const ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS = 300;
+
+/** The narrow member row the group picker renders. */
+export type OrgGroupMemberOption = Readonly<{
+  id: string;
+  name: string;
+  email: string;
+}>;
+
+/** Trim and clamp a member search query to the server's accepted bound. */
+export function normalizeOrgGroupMemberSearchQuery(query: string): string {
+  return query.trim().slice(0, ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH);
+}
 
 /** A group form's durable draft: its two texts, its member selection and search. */
 export type OrgGroupFormDraft = {
@@ -40,7 +62,7 @@ export function isOrgGroupFormDraft(value: unknown): value is OrgGroupFormDraft 
   return orgGroupFormDraftSchema.safeParse(value).success;
 }
 
-export type OrgGroupNameError = 'required' | 'tooLong' | null;
+export type OrgGroupNameError = OrganizationGroupNameError;
 
 /**
  * The name verdict the form shows, matching `OrganizationGroupNameSchema` on the
@@ -48,11 +70,7 @@ export type OrgGroupNameError = 'required' | 'tooLong' | null;
  * spaces, so it is `required` and the form keeps the existing copy for it.
  */
 export function orgGroupNameError(name: string): OrgGroupNameError {
-  const trimmed = name.trim();
-  if (!hasVisibleText(trimmed)) {
-    return 'required';
-  }
-  return trimmed.length > ORG_GROUP_NAME_MAX_LENGTH ? 'tooLong' : null;
+  return getOrganizationGroupNameError(name);
 }
 
 /**
@@ -81,9 +99,11 @@ export function toggleOrgGroupMembers(
   selected: boolean
 ): readonly string[] {
   if (!selected) {
-    return memberIds.filter(id => !visibleMemberIds.includes(id));
+    const visible = new Set(visibleMemberIds);
+    return memberIds.filter(id => !visible.has(id));
   }
-  const added = visibleMemberIds.filter(id => !memberIds.includes(id));
+  const selectedIds = new Set(memberIds);
+  const added = visibleMemberIds.filter(id => !selectedIds.has(id));
   return added.length === 0 ? memberIds : [...memberIds, ...added];
 }
 
@@ -129,12 +149,15 @@ export function isOrgGroupFormDirty(
       values.memberIds.length > 0
     );
   }
-  return (
+  if (
     values.name !== initial.name ||
     values.description !== initial.description ||
-    values.memberIds.length !== initial.memberIds.length ||
-    values.memberIds.some(id => !initial.memberIds.includes(id))
-  );
+    values.memberIds.length !== initial.memberIds.length
+  ) {
+    return true;
+  }
+  const initialMemberIds = new Set(initial.memberIds);
+  return values.memberIds.some(id => !initialMemberIds.has(id));
 }
 
 /** How a group form leaves to the Groups list. */
@@ -179,9 +202,13 @@ export function orgGroupFormExit({
 }>): OrgGroupFormExit {
   // The nearest list beneath: the pop-to truncates the stack to it, so its key
   // is the scene the leave reveals.
-  const listIndex = routes
-    .slice(0, Math.max(currentIndex, 0))
-    .findLastIndex(route => route.name === listRouteName);
+  let listIndex = -1;
+  for (let index = Math.min(Math.max(currentIndex, 0), routes.length) - 1; index >= 0; index -= 1) {
+    if (routes[index]?.name === listRouteName) {
+      listIndex = index;
+      break;
+    }
+  }
   if (listIndex !== -1) {
     const route = routes[listIndex];
     if (route !== undefined) {
@@ -189,20 +216,4 @@ export function orgGroupFormExit({
     }
   }
   return currentIndex <= 0 ? { kind: 'push-list' } : { kind: 'back' };
-}
-
-/**
- * The members a group form's search keeps, in the server's order. Folds case
- * and diacritics on both sides, so a query for "anais" keeps "Anaís" and a
- * query for the email still matches.
- */
-export function filterOrgGroupMembers<T extends Readonly<{ name: string; email: string }>>(
-  members: readonly T[],
-  query: string
-): readonly T[] {
-  const needle = foldForSearch(query.trim());
-  if (needle.length === 0) {
-    return members;
-  }
-  return members.filter(member => foldForSearch(`${member.name} ${member.email}`).includes(needle));
 }

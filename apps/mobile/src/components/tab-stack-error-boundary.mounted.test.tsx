@@ -147,8 +147,9 @@ describe('TabStackErrorBoundary', () => {
     chatStack.shouldThrow = false;
     await act(async () => {
       pressRetry(tree);
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
 
     expect(refetch.mock.calls.map(call => call[0]?.queryKey)).toEqual([
@@ -175,13 +176,16 @@ describe('TabStackErrorBoundary', () => {
     await act(async () => {
       recovery.resolve(undefined);
       await recovery.promise;
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
 
     expect(refetch.mock.calls.map(call => call[0]?.queryKey)).toEqual([
       [['cliSessionsV2']],
       [['activeSessions']],
     ]);
-    expect(refetch.mock.calls.every(call => call[0]?.type === 'all')).toBe(true);
+    expect(refetch.mock.calls.every(call => call[0]?.type === 'active')).toBe(true);
     expect(tree.root.findAllByType(QueryError as never)).toHaveLength(0);
     expect(tree.root.findAll(node => String(node.type) === 'TabStackContent')).toHaveLength(1);
   });

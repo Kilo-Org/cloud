@@ -405,6 +405,34 @@ describe('orderRepositoriesByUsage', () => {
     expect(result.map(repo => repo.fullName)).toEqual(['Acme/Repo', 'Other/Repo']);
   });
 
+  it('does not query usage for empty or single-repository lists', async () => {
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const empty: { fullName: string }[] = [];
+      await expect(
+        orderRepositoriesByUsage({
+          userId: owner.id,
+          organizationId: null,
+          platform: 'github',
+          repositories: empty,
+        })
+      ).resolves.toBe(empty);
+
+      const single = [{ fullName: 'acme/repo-a' }];
+      await expect(
+        orderRepositoriesByUsage({
+          userId: owner.id,
+          organizationId: null,
+          platform: 'github',
+          repositories: single,
+        })
+      ).resolves.toBe(single);
+      expect(selectSpy).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
   it('returns the original array when the rank read fails', async () => {
     const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
       throw new Error('database unavailable');

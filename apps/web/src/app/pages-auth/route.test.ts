@@ -1,60 +1,107 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  userOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromSessionForCredentialIssuanceOrRedirect: jest.fn(),
+  getUserFromSessionForCredentialIssuance: jest.fn(),
+  userOrRedirect: jest.fn(),
 }));
 
-const mockedGetUser = jest.mocked(getUserFromSessionForCredentialIssuanceOrRedirect);
+const mockedGetUser = jest.mocked(getUserFromSessionForCredentialIssuance);
+const mockedUserOrRedirect = jest.mocked(userOrRedirect);
 
 const PAGES_DEV = 'pages-dev';
 const STATE = 'S'.repeat(43);
+const CHALLENGE = 'C'.repeat(43);
 
 function enter(query: string) {
   return GET(new NextRequest(`http://localhost:3000/pages-auth${query}`));
 }
 const queryOf = (audience: string, state: string) =>
-  `?${new URLSearchParams({ audience, state }).toString()}`;
+  `?${new URLSearchParams({ audience, state, challenge: CHALLENGE }).toString()}`;
+
+function parseFormPost(html: string): {
+  action: string;
+  code: string;
+  state: string;
+  script: string;
+} {
+  const actionMatch = /<form[^>]*method="POST"[^>]*action="([^"]+)"/.exec(html);
+  const codeMatch = /<input[^>]*type="hidden"[^>]*name="code"[^>]*value="([^"]+)"/.exec(html);
+  const stateMatch = /<input[^>]*type="hidden"[^>]*name="state"[^>]*value="([^"]+)"/.exec(html);
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
+  return {
+    action: actionMatch?.[1] ?? '',
+    code: codeMatch?.[1] ?? '',
+    state: stateMatch?.[1] ?? '',
+    script: scriptMatch?.[1] ?? '',
+  };
+}
 
 describe('GET /pages-auth', () => {
   beforeEach(() => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      PAGES_DEV_AUTH_SECRET: 'p'.repeat(40),
-      PAGES_AUTH_ACCEPT: 'legacy-only',
-    });
     jest.clearAllMocks();
-    mockedGetUser.mockResolvedValue({ id: 'user-1' } as never);
+    mockedGetUser.mockResolvedValue({ user: { id: 'user-1' } } as never);
+    mockedUserOrRedirect.mockImplementation(async auth => auth.user as never);
   });
 
   afterEach(() => jest.restoreAllMocks());
 
-  test('sends a signed-in person to the fixed callback with a code for them', async () => {
-    const response = await enter(queryOf(PAGES_DEV, STATE));
+  test.each([
+    ['pages', 'https://pages.kiloapps.io'],
+    [PAGES_DEV, 'https://pages-dev.kiloapps.io'],
+  ])(
+    'sends a signed-in person to the fixed callback via form_post with a code for %s',
+    async (audience, expectedOrigin) => {
+      const response = await enter(queryOf(audience, STATE));
 
-    expect(response.status).toBe(303);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(mockedGetUser).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('referrer-policy')).toBe('strict-origin');
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('server-timing')).toMatch(
+        /^auth;dur=\d+, code;dur=\d+, total;dur=\d+$/
+      );
 
-    const location = new URL(response.headers.get('location') ?? '');
-    expect(location.origin).toBe('https://pages-dev.kiloapps.io');
-    expect(location.pathname).toBe('/api/auth/kilo/callback');
-    expect([...location.searchParams.keys()].sort()).toEqual(['code', 'state']);
-    expect(location.searchParams.get('state')).toBe(STATE);
-    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
-      userId: 'user-1',
-      audience: PAGES_DEV,
-      state: STATE,
-    });
-  });
+      const html = await response.text();
+      const { action, code, state, script } = parseFormPost(html);
+      const actionUrl = new URL(action);
+      expect(actionUrl.origin).toBe(expectedOrigin);
+      expect(actionUrl.pathname).toBe('/api/auth/kilo/callback');
+      expect(actionUrl.search).toBe('');
+      expect(state).toBe(STATE);
+      expect(html).toContain('<noscript><button type="submit">Continue</button></noscript>');
+      expect(html).toContain('<svg class="mark"');
+
+      const expectedHash = createHash('sha256').update(script).digest('base64');
+      const csp = response.headers.get('content-security-policy') ?? '';
+      expect(csp).toContain(`script-src 'sha256-${expectedHash}'`);
+      expect(csp).toContain(`form-action ${expectedOrigin}`);
+      expect(csp).toContain("frame-ancestors 'none'");
+
+      expect(await verifyPagesAuthCode(code)).toEqual({
+        userId: 'user-1',
+        audience,
+        state: STATE,
+        challenge: CHALLENGE,
+      });
+    }
+  );
 
   test('sign-in is asked to come back to the same link', async () => {
     await enter(queryOf(PAGES_DEV, STATE));
 
-    const signInUrl = mockedGetUser.mock.calls[0]?.[0] ?? '';
+    const signInUrl = mockedUserOrRedirect.mock.calls[0]?.[1] ?? '';
     const callbackPath = new URL(signInUrl, 'http://localhost:3000').searchParams.get(
       'callbackPath'
     );
@@ -73,9 +120,9 @@ describe('GET /pages-auth', () => {
     }).toString()}`;
 
     const response = await enter(query);
-    expect(response.status).toBe(303);
+    expect(response.status).toBe(200);
 
-    const signInUrl = mockedGetUser.mock.calls[0]?.[0] ?? '';
+    const signInUrl = mockedUserOrRedirect.mock.calls[0]?.[1] ?? '';
     const callbackPath = new URL(signInUrl, 'http://localhost:3000').searchParams.get(
       'callbackPath'
     );
@@ -83,8 +130,8 @@ describe('GET /pages-auth', () => {
       challenge
     );
 
-    const location = new URL(response.headers.get('location') ?? '');
-    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+    const { code } = parseFormPost(await response.text());
+    expect(await verifyPagesAuthCode(code)).toEqual({
       userId: 'user-1',
       audience: PAGES_DEV,
       state: STATE,
@@ -92,23 +139,24 @@ describe('GET /pages-auth', () => {
     });
   });
 
-  test('a deployment without a secret is admitted when STS acceptance is on', async () => {
-    process.env.PAGES_DEV_AUTH_SECRET = '';
-    process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
+  test('carries the browser session SSO provenance into the code', async () => {
+    mockedGetUser.mockResolvedValue({
+      user: { id: 'user-1' },
+      ssoSourceOrganizationId: 'org-source',
+      browserSessionSsoOrganization: 'workos-org',
+    } as never);
 
     const response = await enter(queryOf(PAGES_DEV, STATE));
-    expect(response.status).toBe(303);
-  });
 
-  test('an unknown acceptance mode answers 503 before judging the link', async () => {
-    process.env.PAGES_AUTH_ACCEPT = 'dual';
-
-    for (const query of ['', queryOf(PAGES_DEV, STATE)]) {
-      const response = await enter(query);
-      expect(response.status).toBe(503);
-      expect(await response.text()).toContain('temporarily unavailable');
-    }
-    expect(mockedGetUser).not.toHaveBeenCalled();
+    const { code } = parseFormPost(await response.text());
+    expect(await verifyPagesAuthCode(code)).toEqual({
+      userId: 'user-1',
+      audience: PAGES_DEV,
+      state: STATE,
+      challenge: CHALLENGE,
+      ssoSourceOrganizationId: 'org-source',
+      browserSessionSsoOrganization: 'workos-org',
+    });
   });
 
   test.each([
@@ -121,6 +169,8 @@ describe('GET /pages-auth', () => {
 
     expect(response.status).toBe(400);
     expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(await response.text()).toContain('This sign-in link is not valid.');
     expect(mockedGetUser).not.toHaveBeenCalled();
   });
 
@@ -140,19 +190,16 @@ describe('GET /pages-auth', () => {
     ['no parameters', ''],
     ['no state', `?audience=${PAGES_DEV}`],
     ['no audience', `?state=${STATE}`],
+    ['no challenge', `?${new URLSearchParams({ audience: PAGES_DEV, state: STATE }).toString()}`],
     ['an audience that is not a deployment', queryOf('kilo-api', STATE)],
     ['an origin instead of an audience', queryOf('https://pages-dev.kiloapps.io', STATE)],
     ['a different case', queryOf('PAGES-DEV', STATE)],
-    ['the retired production deployment', queryOf('pages', STATE)],
-    ['a deployment without a secret', queryOf(PAGES_DEV, STATE)],
+    ['an unknown Pages deployment', queryOf('pages-staging', STATE)],
     ['a short state', queryOf(PAGES_DEV, 'short')],
     ['a state with other characters', queryOf(PAGES_DEV, `${'S'.repeat(42)}/`)],
     ['a repeated state', `${queryOf(PAGES_DEV, STATE)}&state=${STATE}`],
     ['a repeated audience', `${queryOf(PAGES_DEV, STATE)}&audience=${PAGES_DEV}`],
-  ])('refuses %s without asking anyone to sign in', async (name, query) => {
-    if (name === 'a deployment without a secret') {
-      process.env.PAGES_DEV_AUTH_SECRET = '';
-    }
+  ])('refuses %s without asking anyone to sign in', async (_name, query) => {
     const response = await enter(query);
 
     expect(response.status).toBe(400);

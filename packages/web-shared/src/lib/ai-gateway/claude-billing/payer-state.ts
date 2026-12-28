@@ -9,6 +9,14 @@ import {
   type ClaudeBillingOwner,
 } from './store';
 import { claudeBillingOwnerMatches } from './owner';
+import {
+  claudeBillingPayerStateOwnerKey,
+  getOrLoadClaudeBillingPayerState,
+  type ClaudeBillingPayerState,
+} from './payer-state-cache';
+import type { ConnectionConnector } from '../connector';
+
+export type { ClaudeBillingPayerState } from './payer-state-cache';
 
 /**
  * The owner a pending link completes, and the owner the web app's internal
@@ -19,18 +27,9 @@ export const ClaudeBillingOwnerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('organization'), organizationId: KiloOrganizationIdSchema }),
 ]) satisfies z.ZodType<ClaudeBillingOwner>;
 
-/**
- * The connection fields routing reads, and the reply of the web app's internal
- * payer-state route. `kilo_user_id` and `organization_id` name the owner the
- * connection is granted to, and `created_by` who wrote that grant.
- */
-export type ClaudeBillingPayerState = Pick<
-  ClaudeBillingConnectionRow,
-  'status' | 'user_profile_id' | 'kilo_user_id' | 'organization_id' | 'created_by'
-> & { connected_at: string | null };
-
 export function claudeBillingPayerState(
-  row: ClaudeBillingConnectionRow | null
+  row: ClaudeBillingConnectionRow | null,
+  connector?: ConnectionConnector
 ): ClaudeBillingPayerState | null {
   return row
     ? {
@@ -40,6 +39,8 @@ export function claudeBillingPayerState(
         kilo_user_id: row.kilo_user_id,
         organization_id: row.organization_id,
         created_by: row.created_by,
+        has_refusal: row.last_refusal_code !== null || row.last_refusal_at !== null,
+        ...(connector ? { connector } : {}),
       }
     : null;
 }
@@ -49,13 +50,21 @@ export function claudeBillingPayerState(
  * region like the gateway's other route and payer settings. Replica lag can delay
  * a link, unlink or status change by a moment, which is accepted. A failed read
  * rejects, and the router refuses the request retryably instead of treating it
- * as no link. There is no in-process cache: every request reads again.
+ * as no link. Resolved states (including `null` for no link) are cached briefly
+ * with single-flight coalescing; billing mutations invalidate the cache.
  */
 export async function getClaudeBillingPayerState(
   owner: ClaudeBillingOwner
 ): Promise<ClaudeBillingPayerState | null> {
-  const granted = await getGrantedClaudeBillingConnection(owner, readDb);
-  if (!granted) return null;
-  const connection = claudeBillingEffectiveConnection(granted);
-  return claudeBillingOwnerMatches(connection, owner) ? claudeBillingPayerState(connection) : null;
+  return await getOrLoadClaudeBillingPayerState(
+    claudeBillingPayerStateOwnerKey(owner),
+    async () => {
+      const granted = await getGrantedClaudeBillingConnection(owner, readDb);
+      if (!granted) return null;
+      const connection = claudeBillingEffectiveConnection(granted);
+      return claudeBillingOwnerMatches(connection, owner)
+        ? claudeBillingPayerState(connection, granted.connector)
+        : null;
+    }
+  );
 }

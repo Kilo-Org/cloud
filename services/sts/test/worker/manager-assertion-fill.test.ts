@@ -1,13 +1,12 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { decodeJwt } from 'jose';
 import { afterEach, expect, it } from 'vitest';
-import { BundleDO } from '../../src/dos/BundleDO';
-import { RefresherDO } from '../../src/dos/RefresherDO';
+import { BundleDO, RefresherDO } from '../fixtures/worker';
 import type { SignerDO } from '../../src/dos/SignerDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 afterEach(stubOfflineNetwork);
 
@@ -68,7 +67,13 @@ it('does not replay a manager assertion whose reply was lost', async () => {
   // the manager failure and reports unavailable, so the empty object waits the manager interval.
   expect(
     await runInDurableObject(bundle, (_instance, state) =>
-      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle('o11y', 'staging', {})
+      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
+        'o11y',
+        'development',
+        {},
+        null,
+        workerBindingDigest
+      )
     )
   ).toEqual({
     status: 'unavailable',
@@ -88,7 +93,13 @@ it('does not replay a manager assertion whose reply was lost', async () => {
   });
   expect(
     await runInDurableObject(bundle, (_instance, state) =>
-      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle('o11y', 'staging', {})
+      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
+        'o11y',
+        'development',
+        {},
+        null,
+        workerBindingDigest
+      )
     )
   ).toMatchObject({
     status: 'ok',

@@ -74,6 +74,10 @@ const INBOX_CURSOR_TTL_SECONDS = 60 * 60;
  * load can never crawl an unbounded collection.
  */
 const MAX_TASK_COLLECTION_PAGES = 10;
+/** How long folded PR task evidence stays reusable across discussion pages. */
+export const TASK_EVIDENCE_CACHE_TTL_MS = 15_000;
+/** Upper bound on cached PR task-evidence entries so the cache cannot grow without limit. */
+export const MAX_CACHED_TASK_EVIDENCE_ENTRIES = 32;
 
 const BitbucketUserSchema = z.object({
   uuid: z.string().min(1),
@@ -100,15 +104,19 @@ const BitbucketCommitSideSchema = z.object({
     .optional(),
 });
 
-/** The PR detail JSON carries more fields than the mapped subset. */
-const BitbucketPullRequestDetailSchema = z.object({
+/** The pull-request fields shared by the read and write layers. */
+export const BitbucketPullRequestBaseSchema = z.object({
   id: z.number(),
-  title: z.string(),
   state: z.enum(['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED']),
+  source: BitbucketCommitSideSchema.nullable().optional(),
+});
+
+/** The PR detail JSON carries more fields than the mapped subset. */
+const BitbucketPullRequestDetailSchema = BitbucketPullRequestBaseSchema.extend({
+  title: z.string(),
   draft: z.boolean().nullable().optional(),
   summary: z.object({ raw: z.string().nullable().optional() }).nullable().optional(),
   author: BitbucketUserSchema.nullable().optional(),
-  source: BitbucketCommitSideSchema.nullable().optional(),
   destination: BitbucketCommitSideSchema.nullable().optional(),
   task_count: z.number().nullable().optional(),
   merge_state: z.string().nullable().optional(),
@@ -171,7 +179,7 @@ const BitbucketBuildStatusSchema = z.object({
     .optional(),
 });
 
-const BitbucketTaskSchema = z.object({
+export const BitbucketTaskSchema = z.object({
   id: z.number(),
   resolved_on: z.string().nullable().optional(),
   comment: z.object({ id: z.number() }).nullable().optional(),
@@ -240,6 +248,8 @@ export async function requestBitbucketJson<T>(
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     query?: Record<string, string | number | boolean | undefined>;
     body?: unknown;
+    /** Pathname guard applied to every followed 30x GET redirect hop. */
+    redirectPathGuard?: (pathname: string) => boolean;
   } = {}
 ): Promise<T | undefined> {
   if (!path.startsWith('/2.0/')) {
@@ -256,6 +266,7 @@ export async function requestBitbucketJson<T>(
       accessToken: access.accessToken,
       method: request.method ?? 'GET',
       body: request.body,
+      ...(request.redirectPathGuard ? { redirectPathGuard: request.redirectPathGuard } : {}),
     });
     if (text === null || text === '') return undefined;
     return JSON.parse(text) as T;
@@ -274,17 +285,74 @@ export async function requestBitbucketJson<T>(
  * form), so the transport follows redirect responses itself: `fetch` runs
  * with `redirect: 'manual'`, and a redirect is re-issued only when it is a
  * GET whose `location` resolves back onto the Bitbucket API origin under
- * `/2.0/` — the bearer token never leaves that origin. Everything else keeps
- * the pre-existing behavior: the bare status is raised and classified.
+ * `/2.0/` and passes the endpoint's pathname guard — by default the exact
+ * initial pathname, or the collection guard from `fetchPage`. The bearer
+ * token never leaves that origin or endpoint. Everything else keeps the
+ * pre-existing behavior: the bare status is raised and classified.
  */
 const BITBUCKET_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const BITBUCKET_MAX_REDIRECT_HOPS = 3;
 
-function sameApiOriginRedirectTarget(currentUrl: string, location: string): string | null {
+/** How many rounds of percent-decoding a path segment is checked through. */
+const SAFE_PATH_DECODE_DEPTH = 3;
+
+/**
+ * Decode a pathname segment through percent-encoding layers and reject it if
+ * any layer yields a dot segment, a path separator, or a null byte. Legitimate
+ * Bitbucket diffstat specs (`%0D`) and commit ranges (`sha1..sha2`) stay safe.
+ */
+function decodeSafeBitbucketPathSegment(segment: string): string | null {
+  let current = segment;
+  for (let depth = 0; depth <= SAFE_PATH_DECODE_DEPTH; depth += 1) {
+    if (
+      current === '.' ||
+      current === '..' ||
+      current.includes('/') ||
+      current.includes('\\') ||
+      current.includes('\0')
+    ) {
+      return null;
+    }
+    if (!current.includes('%')) return current;
+    try {
+      current = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isSafeBitbucketPathname(pathname: string): boolean {
+  if (!pathname.startsWith('/2.0/')) return false;
+  if (pathname.includes('\\') || pathname.includes('\0')) return false;
+  const segments = pathname.split('/');
+  for (let index = 1; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment === '' || decodeSafeBitbucketPathSegment(segment) === null) return false;
+  }
+  return true;
+}
+
+function sameApiOriginRedirectTarget(
+  currentUrl: string,
+  location: string,
+  redirectPathGuard: (pathname: string) => boolean
+): string | null {
   try {
     const target = new URL(location, currentUrl);
-    if (target.origin !== BITBUCKET_API_ORIGIN) return null;
-    if (!target.pathname.startsWith('/2.0/')) return null;
+    if (
+      target.protocol !== 'https:' ||
+      target.origin !== BITBUCKET_API_ORIGIN ||
+      target.username !== '' ||
+      target.password !== '' ||
+      target.port !== '' ||
+      target.hash !== '' ||
+      !isSafeBitbucketPathname(target.pathname) ||
+      !redirectPathGuard(target.pathname)
+    ) {
+      return null;
+    }
     return target.toString();
   } catch {
     return null;
@@ -300,9 +368,14 @@ async function fetchBoundedText(
     accept?: string;
     /** Response byte limit for this request; the transport ceiling otherwise. */
     maxBytes?: number;
+    /** Pathname guard applied to every followed 30x GET redirect hop. */
+    redirectPathGuard?: (pathname: string) => boolean;
   }
 ): Promise<string | null> {
   const method = request.method ?? 'GET';
+  const initialPathname = new URL(url).pathname;
+  const redirectPathGuard =
+    request.redirectPathGuard ?? ((pathname: string) => pathname === initialPathname);
   let requestUrl = url;
   for (let hop = 0; hop <= BITBUCKET_MAX_REDIRECT_HOPS; hop += 1) {
     const response = await fetch(requestUrl, {
@@ -320,7 +393,7 @@ async function fetchBoundedText(
       const location = response.headers.get('location');
       const target =
         method === 'GET' && location !== null
-          ? sameApiOriginRedirectTarget(requestUrl, location)
+          ? sameApiOriginRedirectTarget(requestUrl, location, redirectPathGuard)
           : null;
       if (target !== null && hop < BITBUCKET_MAX_REDIRECT_HOPS) {
         requestUrl = target;
@@ -422,7 +495,7 @@ function validatedNextUrl(value: string | null | undefined): string | null {
     url.username !== '' ||
     url.password !== '' ||
     url.port !== '' ||
-    !url.pathname.startsWith('/2.0/') ||
+    !isSafeBitbucketPathname(url.pathname) ||
     url.hash !== ''
   ) {
     return null;
@@ -430,66 +503,134 @@ function validatedNextUrl(value: string | null | undefined): string | null {
   return url.toString();
 }
 
-/**
- * A page cursor carries the collection identity it was minted for. A cursor
- * bound to another collection is ignored (page 1), so a cursor can never
- * switch the workspace or repository a request reads.
- */
-function encodePageCursor(identity: string, nextUrl: string): string {
-  return Buffer.from(JSON.stringify({ identity, next: nextUrl })).toString('base64url');
+const PAGE_CURSOR_KIND = 'bitbucket-page-cursor';
+/** How long a server-issued collection page cursor stays usable. */
+const PAGE_CURSOR_TTL_SECONDS = 60 * 60;
+const pageCursorPayloadSchema = z.object({
+  kind: z.literal(PAGE_CURSOR_KIND),
+  scope: z.string().min(1),
+  next: z.string().min(1),
+});
+
+function pageCursorOwnerScope(owner: BitbucketReviewOwner | undefined): string {
+  if (owner === undefined) return '';
+  return owner.type === 'organization' ? `${owner.organizationId}/${owner.userId}` : owner.userId;
 }
 
-function decodePageCursor(
+/**
+ * A page cursor binds the collection identity, the exact collection base path,
+ * and the caller owner into one SHA-256 scope. The token is HMAC-signed and
+ * time-limited, so a forged or foreign cursor is ignored and restarts at page
+ * 1 instead of steering an authenticated provider request.
+ */
+function pageCursorScope(
+  identity: string,
+  basePath: string,
+  owner: BitbucketReviewOwner | undefined
+): string {
+  return createHash('sha256')
+    .update(`${identity}\0${basePath}\0${pageCursorOwnerScope(owner)}`)
+    .digest('base64url');
+}
+
+async function encodePageCursor(
+  identity: string,
+  basePath: string,
+  owner: BitbucketReviewOwner | undefined,
+  nextUrl: string
+): Promise<string> {
+  return await createSignedToken({
+    kind: PAGE_CURSOR_KIND,
+    scope: pageCursorScope(identity, basePath, owner),
+    next: nextUrl,
+  });
+}
+
+async function decodePageCursor(
   cursor: string | undefined,
-  identity: string
-): { followUrl: string | null } {
+  identity: string,
+  basePath: string,
+  owner: BitbucketReviewOwner | undefined
+): Promise<{ followUrl: string | null }> {
   if (!cursor) return { followUrl: null };
-  try {
-    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
-      identity?: unknown;
-      next?: unknown;
-    };
-    if (typeof parsed.identity !== 'string' || parsed.identity !== identity) {
-      return { followUrl: null };
-    }
-    if (typeof parsed.next !== 'string') return { followUrl: null };
-    return { followUrl: validatedNextUrl(parsed.next) };
-  } catch {
-    return { followUrl: null };
-  }
+  const expectedScope = pageCursorScope(identity, basePath, owner);
+  const payload = await verifySignedToken<{ next: string }>(cursor, {
+    ttlSeconds: PAGE_CURSOR_TTL_SECONDS,
+    parse: value => {
+      const parsed = pageCursorPayloadSchema.safeParse(value);
+      if (!parsed.success || parsed.data.scope !== expectedScope) return null;
+      const next = validatedNextUrl(parsed.data.next);
+      if (next === null) return null;
+      return { next };
+    },
+  });
+  return { followUrl: payload?.next ?? null };
 }
 
 function repositoryPathGuard(repository: BitbucketRepositoryAccess): (pathname: string) => boolean {
   const prefix = `/2.0/repositories/${encodeURIComponent(repository.workspace.slug)}/${encodeURIComponent(repository.repository.slug)}/`;
-  return pathname => pathname.startsWith(prefix);
+  return pathname => isSafeBitbucketPathname(pathname) && pathname.startsWith(prefix);
 }
 
 export { repositoryPathGuard };
 
+/** The `/repositories/{ws}/{repo}/diffstat/{spec}` form a PR diffstat redirect uses. */
+function pullRequestDiffstatFallbackPrefix(basePath: string): string | null {
+  const match = /^\/2\.0\/repositories\/([^/]+)\/([^/]+)\/pullrequests\/([^/]+)\/diffstat$/.exec(
+    basePath
+  );
+  if (!match) return null;
+  return `/2.0/repositories/${match[1]}/${match[2]}/diffstat/`;
+}
+
+/**
+ * The endpoint-scoped path guard for one collection: the exact collection
+ * base path, plus Bitbucket's documented pull-request diffstat redirect form
+ * under the same repository.
+ */
+function collectionPathGuard(
+  basePath: string,
+  pathGuard: (pathname: string) => boolean
+): (pathname: string) => boolean {
+  const diffstatPrefix = pullRequestDiffstatFallbackPrefix(basePath);
+  return pathname => {
+    if (!isSafeBitbucketPathname(pathname) || !pathGuard(pathname)) return false;
+    if (pathname === basePath) return true;
+    return (
+      diffstatPrefix !== null &&
+      pathname.startsWith(diffstatPrefix) &&
+      pathname.length > diffstatPrefix.length
+    );
+  };
+}
+
 /**
  * One page of any Bitbucket collection. When a cursor carries a validated
  * next URL the page is fetched there (with the caller's fresh token); the
- * next URL is followed only inside the guarded path space, so a cursor — or
+ * next URL and every 30x redirect are followed only inside the endpoint-scoped
+ * guard (the exact collection basePath within `pathGuard`), so a cursor — or
  * a provider next link — can never change the collection a request reads.
  * Shared with the write layer, which paginates the task collection the same
  * way when it resolves a thread.
  */
 export async function fetchPage(
-  access: { accessToken: string },
+  access: { accessToken: string; owner?: BitbucketReviewOwner },
   basePath: string,
   identity: string,
   cursor: string | undefined,
   pathGuard: (pathname: string) => boolean,
   extraQuery: Record<string, string | number | boolean> = {}
 ): Promise<{ values: unknown[]; nextCursor: string | null }> {
-  const page = decodePageCursor(cursor, identity);
+  const page = await decodePageCursor(cursor, identity, basePath, access.owner);
+  const pagePathGuard = collectionPathGuard(basePath, pathGuard);
   let payload: unknown;
   if (page.followUrl) {
     const followUrl = new URL(page.followUrl);
-    if (!pathGuard(followUrl.pathname)) return { values: [], nextCursor: null };
+    if (!pagePathGuard(followUrl.pathname)) return { values: [], nextCursor: null };
     try {
       const text = await fetchBoundedText(followUrl.toString(), {
         accessToken: access.accessToken,
+        redirectPathGuard: pagePathGuard,
       });
       payload = text ? JSON.parse(text) : {};
     } catch (error) {
@@ -502,6 +643,7 @@ export async function fetchPage(
   } else {
     payload = await requestBitbucketJson(access, basePath, {
       query: { pagelen: BITBUCKET_PAGE_SIZE, ...extraQuery },
+      redirectPathGuard: pagePathGuard,
     });
   }
 
@@ -513,10 +655,12 @@ export async function fetchPage(
   // pagination instead of failing the page, and a next link outside the
   // guarded path space is dropped the same way.
   const nextUrl = validatedNextUrl(parsed.data.next ?? null);
-  const guardedNext = nextUrl && pathGuard(new URL(nextUrl).pathname) ? nextUrl : null;
+  const guardedNext = nextUrl && pagePathGuard(new URL(nextUrl).pathname) ? nextUrl : null;
   return {
     values: parsed.data.values,
-    nextCursor: guardedNext ? encodePageCursor(identity, guardedNext) : null,
+    nextCursor: guardedNext
+      ? await encodePageCursor(identity, basePath, access.owner, guardedNext)
+      : null,
   };
 }
 
@@ -584,17 +728,27 @@ export async function getPullRequest(
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
     const identity = `bitbucket-pr:${access.repository.fullName}#${prId}`;
-    const detail = await fetchPullRequestDetail(access, prId);
     // Counts come from the diffstat; cap the pages so one detail load can
     // never fan out into an unbounded crawl on a huge pull request.
-    const files: z.infer<typeof BitbucketDiffstatEntrySchema>[] = [];
-    let cursor: string | undefined = undefined;
-    for (let page = 0; page < MAX_SUMMARY_DIFFSTAT_PAGES; page++) {
-      const result = await fetchDiffstatPage(access, prId, identity, cursor);
-      files.push(...result.values);
-      if (!result.nextCursor) break;
-      cursor = result.nextCursor;
-    }
+    const diffstatScan = async () => {
+      const files: z.infer<typeof BitbucketDiffstatEntrySchema>[] = [];
+      let cursor: string | undefined = undefined;
+      for (let page = 0; page < MAX_SUMMARY_DIFFSTAT_PAGES; page++) {
+        const result = await fetchDiffstatPage(access, prId, identity, cursor);
+        files.push(...result.values);
+        if (!result.nextCursor) break;
+        cursor = result.nextCursor;
+      }
+      return files;
+    };
+    const [detailResult, diffstatResult] = await Promise.allSettled([
+      fetchPullRequestDetail(access, prId),
+      diffstatScan(),
+    ]);
+    if (detailResult.status === 'rejected') throw detailResult.reason;
+    if (diffstatResult.status === 'rejected') throw diffstatResult.reason;
+    const detail = detailResult.value;
+    const files = diffstatResult.value;
     let additions = 0;
     let deletions = 0;
     for (const file of files) {
@@ -740,6 +894,69 @@ type BitbucketTaskEvidence = {
   taskCounts: ReadonlyMap<number, number>;
 };
 
+type TaskEvidenceCacheEntry = {
+  evidence: BitbucketTaskEvidence;
+  expiresAt: number;
+};
+
+type TaskEvidenceInFlight = {
+  promise: Promise<BitbucketTaskEvidence>;
+};
+
+const taskEvidenceCache = new Map<string, TaskEvidenceCacheEntry>();
+const taskEvidenceInFlight = new Map<string, TaskEvidenceInFlight>();
+let taskEvidenceGeneration = 0;
+
+function taskEvidenceCacheKey(access: BitbucketRepositoryAccess, prId: number): string {
+  const owner = access.owner;
+  const ownerIdentity =
+    owner.type === 'organization' ? `organization:${owner.organizationId}` : `user:${owner.userId}`;
+  return `${ownerIdentity}\u0000${access.workspace.uuid}\u0000${access.repository.uuid}\u0000${prId}`;
+}
+
+function readCachedTaskEvidence(key: string): BitbucketTaskEvidence | undefined {
+  const entry = taskEvidenceCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    taskEvidenceCache.delete(key);
+    return undefined;
+  }
+  return entry.evidence;
+}
+
+function storeCachedTaskEvidence(key: string, evidence: BitbucketTaskEvidence): void {
+  const now = Date.now();
+  for (const [cachedKey, entry] of taskEvidenceCache) {
+    if (entry.expiresAt <= now) taskEvidenceCache.delete(cachedKey);
+  }
+  taskEvidenceCache.delete(key);
+  while (taskEvidenceCache.size >= MAX_CACHED_TASK_EVIDENCE_ENTRIES) {
+    const oldestKey = taskEvidenceCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    taskEvidenceCache.delete(oldestKey);
+  }
+  taskEvidenceCache.set(key, { evidence, expiresAt: now + TASK_EVIDENCE_CACHE_TTL_MS });
+}
+
+/**
+ * Drop cached and in-flight task evidence for one PR. Bumping the generation
+ * makes a walk that started before the invalidation ineligible to populate
+ * the cache when it finishes, so a later read cannot observe stale evidence.
+ */
+export function invalidateTaskEvidenceCache(access: BitbucketRepositoryAccess, prId: number): void {
+  const key = taskEvidenceCacheKey(access, prId);
+  taskEvidenceCache.delete(key);
+  taskEvidenceInFlight.delete(key);
+  taskEvidenceGeneration += 1;
+}
+
+/** Reset the task-evidence cache between tests. */
+export function resetTaskEvidenceCacheForTest(): void {
+  taskEvidenceCache.clear();
+  taskEvidenceInFlight.clear();
+  taskEvidenceGeneration += 1;
+}
+
 /**
  * Map one thread onto the shared DTO. `threadId` is the id consumers key
  * rows and per-thread state on; `rootCommentId` is the root comment's id,
@@ -838,14 +1055,10 @@ function buildThreadsFromComments(
  * the same way: partial evidence must never claim a resolution or a count
  * the unread pages could contradict.
  */
-async function fetchTaskEvidence(
+async function collectTaskEvidence(
   access: BitbucketRepositoryAccess,
   prId: number
-): Promise<{
-  commentIds: ReadonlySet<number>;
-  unresolvedCommentIds: ReadonlySet<number>;
-  taskCounts: ReadonlyMap<number, number>;
-}> {
+): Promise<BitbucketTaskEvidence> {
   const noTaskEvidence = () => ({
     commentIds: new Set<number>(),
     unresolvedCommentIds: new Set<number>(),
@@ -893,6 +1106,41 @@ async function fetchTaskEvidence(
   return { commentIds, unresolvedCommentIds, taskCounts };
 }
 
+/**
+ * Return the PR's folded task evidence, reusing a fresh cached result or the
+ * in-flight walk for the same scoped PR. Transient failures propagate without
+ * being cached; invalidation removes the in-flight slot so a new walk starts
+ * and the old one cannot store its pre-invalidation evidence.
+ */
+async function fetchTaskEvidence(
+  access: BitbucketRepositoryAccess,
+  prId: number
+): Promise<BitbucketTaskEvidence> {
+  const key = taskEvidenceCacheKey(access, prId);
+  const cached = readCachedTaskEvidence(key);
+  if (cached) return cached;
+  const existing = taskEvidenceInFlight.get(key);
+  if (existing) return existing.promise;
+
+  const generation = taskEvidenceGeneration;
+  const inflight: TaskEvidenceInFlight = {
+    promise: collectTaskEvidence(access, prId)
+      .then(evidence => {
+        if (taskEvidenceGeneration === generation && taskEvidenceInFlight.get(key) === inflight) {
+          storeCachedTaskEvidence(key, evidence);
+        }
+        return evidence;
+      })
+      .finally(() => {
+        if (taskEvidenceInFlight.get(key) === inflight) {
+          taskEvidenceInFlight.delete(key);
+        }
+      }),
+  };
+  taskEvidenceInFlight.set(key, inflight);
+  return inflight.promise;
+}
+
 /** One page of discussions (threads and replies) with their diff anchors. */
 export async function listDiscussions(
   owner: BitbucketReviewOwner,
@@ -904,21 +1152,26 @@ export async function listDiscussions(
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
     const identity = `bitbucket-comments:${access.repository.fullName}#${prId}`;
-    const page = await fetchPage(
-      access,
-      `/2.0/repositories/${repositorySegment(access.repository)}/pullrequests/${prId}/comments`,
-      identity,
-      cursor,
-      repositoryPathGuard(access)
-    );
+    const [pageResult, taskEvidenceResult] = await Promise.allSettled([
+      fetchPage(
+        access,
+        `/2.0/repositories/${repositorySegment(access.repository)}/pullrequests/${prId}/comments`,
+        identity,
+        cursor,
+        repositoryPathGuard(access)
+      ),
+      fetchTaskEvidence(access, prId),
+    ]);
+    if (pageResult.status === 'rejected') throw pageResult.reason;
+    if (taskEvidenceResult.status === 'rejected') throw taskEvidenceResult.reason;
+    const page = pageResult.value;
     const comments: z.infer<typeof BitbucketCommentSchema>[] = [];
     for (const value of page.values) {
       const parsed = BitbucketCommentSchema.safeParse(value);
       if (parsed.success) comments.push(parsed.data);
     }
-    const taskEvidence = await fetchTaskEvidence(access, prId);
     return {
-      threads: buildThreadsFromComments(comments, taskEvidence),
+      threads: buildThreadsFromComments(comments, taskEvidenceResult.value),
       nextCursor: page.nextCursor,
     };
   } catch (error) {
@@ -1413,6 +1666,38 @@ function inboxRefFrom(
   };
 }
 
+/** The repository branch restrictions, or none when the token cannot read them. */
+async function fetchBranchRestrictions(
+  access: BitbucketRepositoryAccess
+): Promise<z.infer<typeof BitbucketBranchRestrictionSchema>[]> {
+  const restrictions: z.infer<typeof BitbucketBranchRestrictionSchema>[] = [];
+  try {
+    // Repository merge checks: a workspace access token without the
+    // administration scope may not read branch restrictions — absent
+    // restrictions mean no visible merge gate, not a missing repository.
+    const page = await fetchPage(
+      access,
+      `/2.0/repositories/${repositorySegment(access.repository)}/branch-restrictions`,
+      `bitbucket-restrictions:${access.repository.fullName}`,
+      undefined,
+      repositoryPathGuard(access),
+      { pagelen: 100 }
+    );
+    for (const value of page.values) {
+      const parsed = BitbucketBranchRestrictionSchema.safeParse(value);
+      if (parsed.success) restrictions.push(parsed.data);
+    }
+  } catch (error) {
+    if (
+      !(error instanceof BitbucketReviewError) ||
+      (error.kind !== 'forbidden' && error.kind !== 'not_found')
+    ) {
+      throw error;
+    }
+  }
+  return restrictions;
+}
+
 /**
  * The merge gate: the PR's own state (open, draft, unresolved tasks) plus the
  * repository's merge checks (branch restrictions, where the token can reach
@@ -1427,38 +1712,19 @@ export async function getMergeRestrictions(
 ): Promise<ProviderPrMergeState> {
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
-    const detail = await fetchPullRequestDetail(access, prId);
+    const [detailResult, restrictionsResult] = await Promise.allSettled([
+      fetchPullRequestDetail(access, prId),
+      fetchBranchRestrictions(access),
+    ]);
+    if (detailResult.status === 'rejected') throw detailResult.reason;
+    if (restrictionsResult.status === 'rejected') throw restrictionsResult.reason;
+    const detail = detailResult.value;
+    const restrictions = restrictionsResult.value;
 
     const participants: z.infer<typeof BitbucketParticipantSchema>[] = [];
     for (const value of detail.participants ?? []) {
       const parsed = BitbucketParticipantSchema.safeParse(value);
       if (parsed.success) participants.push(parsed.data);
-    }
-
-    // Repository merge checks: a workspace access token without the
-    // administration scope may not read branch restrictions — absent
-    // restrictions mean no visible merge gate, not a missing repository.
-    const restrictions: z.infer<typeof BitbucketBranchRestrictionSchema>[] = [];
-    try {
-      const page = await fetchPage(
-        access,
-        `/2.0/repositories/${repositorySegment(access.repository)}/branch-restrictions`,
-        `bitbucket-restrictions:${access.repository.fullName}`,
-        undefined,
-        repositoryPathGuard(access),
-        { pagelen: 100 }
-      );
-      for (const value of page.values) {
-        const parsed = BitbucketBranchRestrictionSchema.safeParse(value);
-        if (parsed.success) restrictions.push(parsed.data);
-      }
-    } catch (error) {
-      if (
-        !(error instanceof BitbucketReviewError) ||
-        (error.kind !== 'forbidden' && error.kind !== 'not_found')
-      ) {
-        throw error;
-      }
     }
 
     const approvalsRequired = readRestrictionNumber(restrictions, 'require_approvals_to_merge');
@@ -1467,9 +1733,20 @@ export async function getMergeRestrictions(
     // state means the branches diverged — independent of the restriction list.
     // The pull-request detail usually carries no merge state at all, so the
     // documented file-conflicts endpoint answers whether the branches would
-    // clash on merge.
-    const conflicts =
-      isConflictMergeState(detail.merge_state) || (await fileConflictsExist(access, detail));
+    // clash on merge. Wave 2 overlaps it with the conditional build status
+    // read; the conflict verdict short-circuits the endpoint when merge_state
+    // already says conflict.
+    const mergeStateConflict = isConflictMergeState(detail.merge_state);
+    const [conflictsResult, buildStateResult] = await Promise.allSettled([
+      mergeStateConflict ? Promise.resolve(false) : fileConflictsExist(access, detail),
+      buildsMustPass && detail.state === 'OPEN'
+        ? latestBuildStateFor(access, detail.source?.commit?.hash ?? '')
+        : Promise.resolve(null),
+    ]);
+    if (conflictsResult.status === 'rejected') throw conflictsResult.reason;
+    if (buildStateResult.status === 'rejected') throw buildStateResult.reason;
+    const conflicts = mergeStateConflict || conflictsResult.value;
+    const buildState = buildStateResult.value;
 
     const blockedReasons: ProviderPrMergeBlockedReason[] = [];
     if (detail.state !== 'OPEN') {
@@ -1508,8 +1785,7 @@ export async function getMergeRestrictions(
         });
       }
     }
-    if (buildsMustPass && detail.state === 'OPEN') {
-      const buildState = await latestBuildStateFor(access, detail.source?.commit?.hash ?? '');
+    if (buildState !== null) {
       if (buildState === 'failed') {
         blockedReasons.push({
           code: 'failing_pipeline',
@@ -1631,47 +1907,4 @@ async function latestBuildStateFor(
   }
   if (sawPending) return 'pending';
   return sawSuccess ? 'success' : 'none';
-}
-
-export type BitbucketReviewStatusParticipant = {
-  login: string;
-  avatarUrl: string | null;
-  approved: boolean;
-  reviewer: boolean;
-};
-
-export type BitbucketReviewStatus = {
-  participants: BitbucketReviewStatusParticipant[];
-};
-
-/**
- * The review status of one PR: the provider's participants with their
- * approval state and REVIEWER role, straight from the PR detail.
- */
-export async function getReviewStatus(
-  owner: BitbucketReviewOwner,
-  workspaceSlug: string,
-  repoSlug: string,
-  prId: number
-): Promise<BitbucketReviewStatus> {
-  const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
-  try {
-    const detail = await fetchPullRequestDetail(access, prId);
-    const participants: BitbucketReviewStatusParticipant[] = [];
-    for (const value of detail.participants ?? []) {
-      const parsed = BitbucketParticipantSchema.safeParse(value);
-      if (!parsed.success) continue;
-      const user = mapUser(parsed.data.user ?? null);
-      if (!user) continue;
-      participants.push({
-        login: user.login,
-        avatarUrl: user.avatarUrl,
-        approved: parsed.data.approved === true,
-        reviewer: parsed.data.role === 'REVIEWER',
-      });
-    }
-    return { participants };
-  } catch (error) {
-    throw classifyBitbucketError(error);
-  }
 }

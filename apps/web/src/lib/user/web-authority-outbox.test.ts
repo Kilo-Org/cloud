@@ -1,58 +1,54 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import {
+  internal_read_proxy_revocations,
   kilocode_users,
-  organization_membership_removals,
-  organization_memberships,
-  organization_sso_domains,
-  organizations,
   uts_account_import_outbox,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  insertTestUser as seedUser,
-  insertTestUserAndGoogleAuth,
-} from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   advanceUserAuthorityVersion,
   captureDeletedUserAuthority,
   primaryEmailAuthorityEvent,
-  enqueueSsoAuthority,
   enqueueUserAuthority,
-  lockWebAuthoritySenderFence,
+  readAuthoritySourceVersion,
+  revokeInternalReadProxyForSubjects,
   UnfencedWebAuthorityWriterError,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { ssoAuthorityIntentSchema } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
   createWebAuthoritySender,
   drainWebAuthority,
+  WEB_AUTHORITY_BATCH_SIZE,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
-import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
-import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import { blockUser } from './block';
 
-const lookupSso = async () => null;
-const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
-const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
-const copy = process.env.UTS_WEB_ACCOUNT_COPY;
-const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const browserEnv = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
-const repairTransport = { issuer: 'http://127.0.0.1:8800', mint: async () => 'synthetic' };
-const legacyAuthority = () => (process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on');
-const reconcile = (userId: string, ...orgIds: string[]) =>
-  reconcileWebOrganizationMemberships(userId, orgIds, {
-    transport: repairTransport,
-    signal: AbortSignal.timeout(5_000),
-  });
-const queuedFor = (subject: string) =>
-  db.select().from(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, subject));
+
+function enableBrowserSessions() {
+  delete process.env.VERCEL;
+  process.env.VERCEL_ENV = 'development';
+  process.env.VERCEL_TARGET_ENV = 'development';
+}
+
+function disableBrowserSessions() {
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
+}
 
 async function insertTestUser() {
   const user = await seedUser();
@@ -60,45 +56,24 @@ async function insertTestUser() {
   return user;
 }
 
-describe('sso authority intent shape', () => {
-  const base = { actor, released: false };
-
-  it('normalizes the legacy single-domain intent', () => {
-    expect(ssoAuthorityIntentSchema.parse({ ...base, domain: 'legacy.example' })).toEqual({
-      ...base,
-      domains: ['legacy.example'],
-    });
-    expect(ssoAuthorityIntentSchema.parse({ ...base, domain: null })).toEqual({
-      ...base,
-      domains: [],
-    });
-  });
-
-  it('keeps the domain-set intent', () => {
-    expect(
-      ssoAuthorityIntentSchema.parse({ ...base, domains: ['a.example', 'b.example'] })
-    ).toEqual({ ...base, domains: ['a.example', 'b.example'] });
-  });
-});
-
 beforeEach(() => {
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_ACCOUNT_COPY = 'off';
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+  enableBrowserSessions();
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
 });
 
 afterEach(async () => {
-  if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-  else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
-  if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-  else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
-  if (copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = copy;
-  if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+  if (browserEnv.VERCEL === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = browserEnv.VERCEL;
+  if (browserEnv.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = browserEnv.VERCEL_ENV;
+  if (browserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = browserEnv.VERCEL_TARGET_ENV;
+  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
   await db
     .delete(uts_web_authority_versions)
@@ -106,311 +81,896 @@ afterEach(async () => {
 });
 
 describe('Web lifecycle authority outbox', () => {
-  it('repairs one historical direct membership once, even when discovery overlaps', async () => {
-    legacyAuthority();
+  it('logs a dead-lettered operation with its identity and reason', async () => {
     const user = await insertTestUser();
-    const org = await createTestOrganization('Historical membership', user.id, 0);
-    const unrelated = await createTestOrganization('Unrequested membership', user.id, 0);
-    const operations: unknown[] = [];
-    const projections = Promise.withResolvers<void>();
-    let initialReads = 0;
-    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      const body = JSON.parse(String(init?.body));
-      if (new URL(String(url)).pathname.endsWith('/membership-projection')) {
-        expect(body).toEqual({ subject: user.id, organization_ids: [org.id] });
-        if (operations.length === 0) {
-          if (++initialReads === 2) projections.resolve();
-          await projections.promise;
-          return Response.json({ outcome: 'active', memberships: [] });
-        }
-        return Response.json({
-          outcome: 'active',
-          memberships: [
-            { organization_id: org.id, role: 'owner', status: 'active', source_version: 3 },
-          ],
-        });
-      }
-      operations.push(body);
-      return Response.json({ outcome: 'applied', operation_id: body.operation_id });
-    });
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, user.id, {
+        kind: 'revoke',
+        body: { actor, reason: 'access_block' },
+      })
+    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      await Promise.all([reconcile(user.id, org.id), reconcile(user.id, org.id)]);
-      await expect(reconcile(user.id, org.id)).resolves.toEqual({ pendingOrganizationIds: [] });
-      expect(operations).toEqual([
+      await expect(
+        drainWebAuthority({
+          send: async () => ({ state: 'dead', reason: 'invalid_event' }),
+        })
+      ).resolves.toMatchObject({ dead: 1 });
+      const deadLogs = warn.mock.calls
+        .map(([line]) => line)
+        .filter(
+          (line): line is string =>
+            typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
+        )
+        .map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(deadLogs).toEqual([
         expect.objectContaining({
-          subject: user.id,
-          app_organization_id: org.id,
-          role: 'owner',
-          repair: { kind: 'missing' },
+          event: 'web.uts_bff.authority_outbox_dead',
+          reason: 'invalid_event',
+          kind: 'revoke',
+          attempts: 1,
+          operationId: expect.any(String),
         }),
       ]);
-      expect(operations).not.toContainEqual(
-        expect.objectContaining({ app_organization_id: unrelated.id })
-      );
-      expect(await queuedFor(user.id)).toEqual([]);
     } finally {
-      fetch.mockRestore();
+      warn.mockRestore();
     }
-  });
-
-  it('imports a missing target account before dispatching its versioned membership', async () => {
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-    const user = await insertTestUserAndGoogleAuth({
-      google_user_email: `${randomUUID()}@gmail.com`,
-    });
-    fixtureIds.push(user.id);
-    const org = await createTestOrganization('Mirror-gated repair', user.id, 0);
-    const other = await insertTestUser();
-    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, other.id));
-    const marker = (subject: string) =>
-      db.query.uts_account_import_outbox.findFirst({
-        where: eq(uts_account_import_outbox.user_id, subject),
-      });
-    const sequence: string[] = [];
-    let imported = false;
-    let version = 0;
-    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      const path = new URL(String(url)).pathname;
-      sequence.push(path);
-      const body = JSON.parse(String(init?.body));
-      if (path === '/internal/authority/membership-projection') {
-        if (!imported) return Response.json({ outcome: 'absent' });
-        return Response.json({
-          outcome: 'active',
-          memberships:
-            version === 0
-              ? []
-              : [
-                  {
-                    organization_id: org.id,
-                    role: 'owner',
-                    status: 'active',
-                    source_version: version,
-                  },
-                ],
-        });
-      }
-      if (path === '/internal/accounts/import') {
-        expect(body).toMatchObject({ mode: 'web_mirror', app_user_id: user.id });
-        await expect(marker(user.id)).resolves.toMatchObject({
-          status: 'pending',
-          source_version: body.source_version,
-        });
-        imported = true;
-        return Response.json({
-          outcome: 'imported',
-          account_id: user.id,
-          source_version: body.source_version,
-        });
-      }
-      expect(path).toBe('/internal/authority/membership');
-      version = body.source_version;
-      await expect(marker(user.id)).resolves.toMatchObject({
-        status: 'completed',
-        source_version: version,
-      });
-      return Response.json({ outcome: 'applied', operation_id: body.operation_id });
-    });
-    try {
-      await expect(reconcile(user.id, org.id)).resolves.toEqual({ pendingOrganizationIds: [] });
-      expect(sequence).toEqual([
-        '/internal/authority/membership-projection',
-        '/internal/accounts/import',
-        '/internal/authority/membership',
-        '/internal/authority/membership-projection',
-      ]);
-      await expect(marker(other.id)).resolves.toMatchObject({ status: 'pending', attempts: 0 });
-      expect(await queuedFor(user.id)).toEqual([]);
-    } finally {
-      fetch.mockRestore();
-    }
-  });
-
-  it.each([
-    ['absent', 'off'],
-    ['inactive', 'on'],
-  ])('reports the %s UTS account as pending with account copy %s', async (outcome, copyMode) => {
-    legacyAuthority();
-    process.env.UTS_WEB_ACCOUNT_COPY = copyMode;
-    const user = await insertTestUser();
-    const org = await createTestOrganization('Account not ready', user.id, 0);
-    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ outcome }));
-    try {
-      await expect(reconcile(user.id, org.id)).resolves.toEqual({
-        pendingOrganizationIds: [org.id],
-      });
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(await queuedFor(user.id)).toEqual([]);
-      await expect(
-        db.query.uts_account_import_outbox.findFirst({
-          where: eq(uts_account_import_outbox.user_id, user.id),
-        })
-      ).resolves.toBeUndefined();
-    } finally {
-      fetch.mockRestore();
-    }
-  });
-
-  it('supersedes only the targeted no_subject receipt with a fresh ordered operation for the current role', async () => {
-    legacyAuthority();
-    const user = await insertTestUser();
-    const org = await createTestOrganization('Stale receipt', user.id, 0);
-    const unrelated = await createTestOrganization('Other stale receipt', user.id, 0);
-    await withWebAuthorityWriter(tx =>
-      enqueueUserAuthority(
-        tx,
-        user.id,
-        { kind: 'membership', body: { actor, app_organization_id: org.id, role: 'member' } },
-        { kind: 'membership', body: { actor, app_organization_id: unrelated.id, role: 'member' } }
-      )
-    );
-    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-      const { operation_id } = JSON.parse(String(init?.body));
-      return Response.json({ outcome: 'no_subject', operation_id });
-    });
-    try {
-      const send = createWebAuthoritySender(repairTransport);
-      await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({ dead: 1 });
-      await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({ dead: 1 });
-      const before = await queuedFor(user.id);
-      const old = before.find(row => row.body.app_organization_id === org.id);
-      expect(old).toMatchObject({ dead_reason: 'membership_reconciliation_required' });
-      fetch.mockImplementation(async url =>
-        new URL(String(url)).pathname.endsWith('/membership-projection')
-          ? Response.json({ outcome: 'active', memberships: [] })
-          : new Response(null, { status: 503 })
-      );
-      await expect(reconcile(user.id, org.id)).resolves.toEqual({
-        pendingOrganizationIds: [org.id],
-      });
-      const after = await queuedFor(user.id);
-      expect(after).toContainEqual(
-        before.find(row => row.body.app_organization_id === unrelated.id)
-      );
-      const repair = after.find(row => row.body.app_organization_id === org.id);
-      expect(repair).toMatchObject({
-        dead_reason: null,
-        body: { role: 'owner', repair: { kind: 'missing' } },
-      });
-      expect(repair?.operation_id).not.toBe(old?.operation_id);
-      expect(repair?.source_version).toBeGreaterThan(old?.source_version ?? Infinity);
-      await expect(reconcile(user.id, org.id)).resolves.toEqual({
-        pendingOrganizationIds: [org.id],
-      });
-      expect(await queuedFor(user.id)).toEqual(after);
-    } finally {
-      fetch.mockRestore();
-    }
-  });
-
-  it('does not use stale discovery after authoritative removal or repair a Web tombstone', async () => {
-    legacyAuthority();
-    const user = await insertTestUser();
-    const org = await createTestOrganization('Concurrent removal', user.id, 0);
-    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      await withWebAuthorityWriter(async tx => {
-        await tx
-          .delete(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.kilo_user_id, user.id),
-              eq(organization_memberships.organization_id, org.id)
-            )
-          );
-        await tx.insert(organization_membership_removals).values({
-          organization_id: org.id,
-          kilo_user_id: user.id,
-          previous_role: 'owner',
-        });
-        await enqueueUserAuthority(tx, user.id, {
-          kind: 'membership',
-          body: { actor, app_organization_id: org.id, role: null },
-        });
-      });
-      return Response.json({ outcome: 'active', memberships: [] });
-    });
-    try {
-      await reconcile(user.id, org.id);
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(await queuedFor(user.id)).toEqual([
-        expect.objectContaining({ body: { actor, app_organization_id: org.id, role: null } }),
-      ]);
-      await db.insert(organization_memberships).values({
-        organization_id: org.id,
-        kilo_user_id: user.id,
-        role: 'owner',
-      });
-      await expect(reconcile(user.id, org.id)).resolves.toEqual({ pendingOrganizationIds: [] });
-      expect(fetch).toHaveBeenCalledTimes(1);
-    } finally {
-      fetch.mockRestore();
-    }
-  });
-
-  it('rejects an unmarked writer without waiting for the sender lock', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await insertTestUser();
-    const locked = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const holder = db.transaction(async tx => {
-      await lockWebAuthoritySenderFence(tx);
-      locked.resolve();
-      await release.promise;
-    });
-    let submission: Promise<void> | undefined;
-    try {
-      await locked.promise;
-      submission = db.transaction(tx =>
-        enqueueUserAuthority(tx, user.id, {
-          kind: 'revoke',
-          body: { actor, reason: 'access_block' },
-        })
-      );
-      await expect(Promise.race([submission, sleep(1500, 'lock taken')])).rejects.toBeInstanceOf(
-        UnfencedWebAuthorityWriterError
-      );
-    } finally {
-      release.resolve();
-      await Promise.allSettled([holder, submission]);
-    }
-  });
-
-  it('leaves the legacy mutation in place without creating an event by default', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    const user = await insertTestUser();
-    await expect(blockUser({ kiloUserId: user.id, reason: 'proof' })).resolves.toBe(true);
-    await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
-    await expect(drainWebAuthority({ lookupSso })).resolves.toEqual({ enabled: false });
-  });
-
-  it('does not capture or dispatch personal payloads before sticky scrub is enabled', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    const user = await insertTestUser();
-    await db.transaction(async tx => {
-      await tx
-        .update(kilocode_users)
-        .set({ google_user_email: 'changed@example.invalid' })
-        .where(eq(kilocode_users.id, user.id));
-      await enqueueUserAuthority(
-        tx,
-        user.id,
-        primaryEmailAuthorityEvent('changed@example.invalid', actor)
-      );
-    });
     await expect(
       db
         .select()
         .from(uts_web_authority_outbox)
         .where(eq(uts_web_authority_outbox.subject, user.id))
-    ).resolves.toEqual([]);
+    ).resolves.toEqual([expect.objectContaining({ dead_reason: 'invalid_event', lease_id: null })]);
+  });
+
+  it('redacts an unknown outbox kind in the dead-letter log', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: user.id,
+      source_version: 999_999,
+      kind: 'bogus_kind',
+      body: {},
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        drainWebAuthority({
+          send: async () => ({ state: 'dead', reason: 'invalid_event' }),
+        })
+      ).resolves.toMatchObject({ dead: 1 });
+      const deadLogs = warn.mock.calls
+        .map(([line]) => line)
+        .filter(
+          (line): line is string =>
+            typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
+        )
+        .map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(deadLogs).toEqual([
+        expect.objectContaining({
+          event: 'web.uts_bff.authority_outbox_dead',
+          reason: 'invalid_event',
+          kind: 'unknown',
+          attempts: 1,
+          operationId: expect.any(String),
+        }),
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('discards a retired organization straggler silently', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
+    // A previous release can enqueue these while the new one rolls out. Neither reaches UTS,
+    // and neither is dead-lettered, because nothing about the row is wrong.
+    const stragglers = [
+      {
+        operation_id: randomUUID(),
+        stream: 'organization',
+        subject: randomUUID(),
+        source_version: 1,
+        kind: 'sso-organization',
+        body: { actor, domains: ['straggler.example.invalid'], released: false },
+      },
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: user.id,
+        source_version: 1,
+        kind: 'membership',
+        body: { actor, app_organization_id: randomUUID(), role: null },
+      },
+    ];
+    await db.insert(uts_web_authority_outbox).values(stragglers);
+    const send = jest.fn(async () => ({ state: 'done' as const }));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(drainWebAuthority({ send })).resolves.toMatchObject({
+        enabled: true,
+        claimed: 0,
+        dead: 0,
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(
+        warn.mock.calls.filter(
+          ([line]) => typeof line === 'string' && line.includes('web.uts_bff.authority_outbox_dead')
+        )
+      ).toEqual([]);
+      await expect(
+        db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(
+            inArray(
+              uts_web_authority_outbox.operation_id,
+              stragglers.map(row => row.operation_id)
+            )
+          )
+      ).resolves.toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('claims a later event while a straggler the discard cannot reach is still queued', async () => {
+    const user = await insertTestUser();
+    await db
+      .insert(uts_web_authority_versions)
+      .values({ stream: 'user', subject: user.id, source_version: 10 });
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: user.id,
+        source_version: 11,
+        kind: 'membership',
+        body: { actor, app_organization_id: randomUUID(), role: null },
+      },
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: user.id,
+        source_version: 12,
+        kind: 'email',
+        body: { actor, primary_email: 'claimed@example.invalid' },
+      },
+    ]);
+    // A previous release can commit this row after the discard ran. Leaving it queued is what a
+    // real straggler looks like, and it must never fence a later security effect.
+    await db.execute(sql`
+      CREATE FUNCTION web_uts_authority.keep_fixture_retired() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+      BEGIN
+        IF OLD.kind = 'membership' THEN RETURN NULL; END IF;
+        RETURN OLD;
+      END;
+      $$;
+      CREATE TRIGGER keep_fixture_retired BEFORE DELETE
+        ON web_uts_authority.uts_web_authority_outbox
+        FOR EACH ROW EXECUTE FUNCTION web_uts_authority.keep_fixture_retired();
+    `);
+    try {
+      const sent: string[] = [];
+      await expect(
+        drainWebAuthority({
+          send: async row => {
+            sent.push(row.kind);
+            return { state: 'done' };
+          },
+        })
+      ).resolves.toMatchObject({ claimed: 1, done: 1 });
+      expect(sent).toEqual(['email']);
+      await expect(
+        db
+          .select({ kind: uts_web_authority_outbox.kind })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id))
+      ).resolves.toEqual([{ kind: 'membership' }]);
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER keep_fixture_retired ON web_uts_authority.uts_web_authority_outbox;
+        DROP FUNCTION web_uts_authority.keep_fixture_retired();
+      `);
+    }
+  });
+
+  it('reserves a subject lane while a future-due security effect lease is in flight', async () => {
+    const user = await insertTestUser();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: user.id,
+      source_version: 10,
+    });
+    const olderDueOperationId = randomUUID();
+    const leasedOperationId = randomUUID();
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: olderDueOperationId,
+        stream: 'user',
+        subject: user.id,
+        source_version: 11,
+        kind: 'email',
+        body: {
+          actor,
+          primary_email: 'fixture@example.invalid',
+          move: { kind: 'unconfirmed' },
+        },
+        attempts: 1,
+        due_at: sql`now() - interval '1 minute'`,
+      },
+      {
+        operation_id: leasedOperationId,
+        stream: 'user',
+        subject: user.id,
+        source_version: 12,
+        kind: 'credential-reset',
+        body: { actor, primary_email: 'fixture@example.invalid' },
+        attempts: 1,
+        due_at: sql`now() + interval '1 minute'`,
+        lease_id: randomUUID(),
+      },
+    ]);
+    const send = jest.fn(async () => ({ state: 'done' as const }));
+    await expect(drainWebAuthority({ send })).resolves.toMatchObject({ claimed: 0 });
+    expect(send).not.toHaveBeenCalled();
     await expect(
       db
-        .select()
-        .from(uts_web_authority_versions)
-        .where(eq(uts_web_authority_versions.subject, user.id))
-    ).resolves.toEqual([]);
-    await expect(drainWebAuthority({ lookupSso })).resolves.toEqual({ enabled: false });
+        .select({
+          operation_id: uts_web_authority_outbox.operation_id,
+          lease_id: uts_web_authority_outbox.lease_id,
+        })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+        .orderBy(asc(uts_web_authority_outbox.source_version))
+    ).resolves.toEqual([
+      { operation_id: olderDueOperationId, lease_id: null },
+      { operation_id: leasedOperationId, lease_id: expect.any(String) },
+    ]);
+  });
+
+  it('advances past a full window of blocked subjects to claim a later ready row', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedSubjects = Array.from({ length: windowSize }, () => randomUUID());
+    const readySubject = randomUUID();
+    fixtureIds.push(...blockedSubjects, readySubject);
+    const readyOperationId = randomUUID();
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const blockedRows = blockedSubjects.flatMap(subject => [
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() + interval '1 hour'`,
+      },
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 2,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      },
+    ]);
+    await db.insert(uts_web_authority_versions).values([
+      ...blockedSubjects.map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 2,
+      })),
+      { stream: 'user', subject: readySubject, source_version: 1 },
+    ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedRows,
+      {
+        operation_id: readyOperationId,
+        stream: 'user',
+        subject: readySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '5 minutes'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual([readyOperationId]);
+  });
+
+  it('claims a due urgent revoke beyond the sampled due window ahead of an older backlog', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const backlogSubjects = Array.from({ length: windowSize }, () => randomUUID());
+    const urgentSubject = randomUUID();
+    fixtureIds.push(...backlogSubjects, urgentSubject);
+    const urgentOperationId = randomUUID();
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        ...backlogSubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+        { stream: 'user', subject: urgentSubject, source_version: 1 },
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...backlogSubjects.map(subject => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      })),
+      {
+        operation_id: urgentOperationId,
+        stream: 'user',
+        subject: urgentSubject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: sql`now() - interval '1 minute'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toContain(urgentOperationId);
+  });
+
+  it('keeps an urgent revoke eligible when the first due window is full of blocked rows', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedSubjects = Array.from({ length: windowSize }, () => randomUUID());
+    const urgentSubject = randomUUID();
+    const readySubject = randomUUID();
+    fixtureIds.push(...blockedSubjects, urgentSubject, readySubject);
+    const urgentOperationId = randomUUID();
+    const readyOperationId = randomUUID();
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        ...blockedSubjects.map(subject => ({ stream: 'user', subject, source_version: 2 })),
+        { stream: 'user', subject: urgentSubject, source_version: 1 },
+        { stream: 'user', subject: readySubject, source_version: 1 },
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap(subject => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() + interval '1 hour'`,
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() - interval '10 minutes'`,
+        },
+      ]),
+      {
+        operation_id: urgentOperationId,
+        stream: 'user',
+        subject: urgentSubject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'access_block' },
+        due_at: sql`now() - interval '5 minutes'`,
+      },
+      {
+        operation_id: readyOperationId,
+        stream: 'user',
+        subject: readySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '2 minutes'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 2, done: 2 });
+    expect(sent).toEqual(expect.arrayContaining([urgentOperationId, readyOperationId]));
+  });
+
+  it('fills the batch from later windows when a sampled window yields few claimable rows', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedSubjects = Array.from({ length: windowSize - 1 }, () => randomUUID());
+    const earlyReadySubject = randomUUID();
+    const laterReadySubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE - 1 }, () =>
+      randomUUID()
+    );
+    fixtureIds.push(...blockedSubjects, earlyReadySubject, ...laterReadySubjects);
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const earlyReadyOperationId = randomUUID();
+    const laterReadyOperationIds = laterReadySubjects.map(() => randomUUID());
+    await db.insert(uts_web_authority_versions).values([
+      ...blockedSubjects.map(subject => ({ stream: 'user', subject, source_version: 2 })),
+      { stream: 'user', subject: earlyReadySubject, source_version: 1 },
+      ...laterReadySubjects.map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 1,
+      })),
+    ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap(subject => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() + interval '1 hour'`,
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() - interval '10 minutes'`,
+        },
+      ]),
+      {
+        operation_id: earlyReadyOperationId,
+        stream: 'user',
+        subject: earlyReadySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '20 minutes'`,
+      },
+      ...laterReadySubjects.map((subject, index) => ({
+        operation_id: laterReadyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '5 minutes'`,
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toEqual(
+      expect.arrayContaining([earlyReadyOperationId, ...laterReadyOperationIds])
+    );
+  });
+
+  it('caps a later window claim at the remaining batch capacity', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedSubjects = Array.from({ length: windowSize - 2 }, () => randomUUID());
+    const earlyReadySubjects = [randomUUID(), randomUUID()];
+    const windowReadySubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE - 2 }, () =>
+      randomUUID()
+    );
+    const surplusReadySubjects = [randomUUID(), randomUUID()];
+    fixtureIds.push(
+      ...blockedSubjects,
+      ...earlyReadySubjects,
+      ...windowReadySubjects,
+      ...surplusReadySubjects
+    );
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const earlyReadyOperationIds = earlyReadySubjects.map(() => randomUUID());
+    const windowReadyOperationIds = windowReadySubjects.map(() => randomUUID());
+    const surplusReadyOperationIds = surplusReadySubjects.map(() => randomUUID());
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        ...blockedSubjects.map(subject => ({ stream: 'user', subject, source_version: 2 })),
+        ...earlyReadySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+        ...windowReadySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+        ...surplusReadySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap(subject => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() + interval '1 hour'`,
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() - interval '10 minutes'`,
+        },
+      ]),
+      ...earlyReadySubjects.map((subject, index) => ({
+        operation_id: earlyReadyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '20 minutes'`,
+      })),
+      ...windowReadySubjects.map((subject, index) => ({
+        operation_id: windowReadyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '5 minutes'`,
+      })),
+      ...surplusReadySubjects.map((subject, index) => ({
+        operation_id: surplusReadyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '4 minutes'`,
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE);
+    expect(new Set(sent).size).toBe(sent.length);
+    expect(sent).toEqual(
+      expect.arrayContaining([...earlyReadyOperationIds, ...windowReadyOperationIds])
+    );
+    for (const operationId of surplusReadyOperationIds) {
+      expect(sent).not.toContain(operationId);
+    }
+    const surplusRows = await db
+      .select({
+        operation_id: uts_web_authority_outbox.operation_id,
+        lease_id: uts_web_authority_outbox.lease_id,
+        attempts: uts_web_authority_outbox.attempts,
+      })
+      .from(uts_web_authority_outbox)
+      .where(inArray(uts_web_authority_outbox.operation_id, surplusReadyOperationIds))
+      .orderBy(asc(uts_web_authority_outbox.operation_id));
+    expect(surplusRows).toHaveLength(surplusReadyOperationIds.length);
+    for (const row of surplusRows) {
+      expect(row).toMatchObject({ lease_id: null, attempts: 0 });
+    }
+  });
+
+  it('advances past a full due window occupied by one subject to claim another subject', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const backlogSubject = randomUUID();
+    const otherSubject = randomUUID();
+    fixtureIds.push(backlogSubject, otherSubject);
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const otherOperationId = randomUUID();
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'user', subject: backlogSubject, source_version: windowSize },
+      { stream: 'user', subject: otherSubject, source_version: 1 },
+    ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: windowSize }, (_, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: backlogSubject,
+        source_version: index + 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '20 minutes'`,
+      })),
+      {
+        operation_id: otherOperationId,
+        stream: 'user',
+        subject: otherSubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 2, done: 2 });
+    expect(sent).toContain(otherOperationId);
+  });
+
+  it('advances past a subject that spans all candidate windows to claim another subject', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const backlogSubject = randomUUID();
+    const otherSubject = randomUUID();
+    fixtureIds.push(backlogSubject, otherSubject);
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const otherOperationId = randomUUID();
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'user', subject: backlogSubject, source_version: windowSize * 4 },
+      { stream: 'user', subject: otherSubject, source_version: 1 },
+    ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: windowSize * 4 }, (_, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: backlogSubject,
+        source_version: index + 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '20 minutes'`,
+      })),
+      {
+        operation_id: otherOperationId,
+        stream: 'user',
+        subject: otherSubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 2, done: 2 });
+    expect(sent).toContain(otherOperationId);
+  });
+
+  it('deduplicates a later window subject with multiple due rows to fill the batch', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const backlogSubject = randomUUID();
+    const multiRowSubject = randomUUID();
+    const readySubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE - 2 }, () => randomUUID());
+    fixtureIds.push(backlogSubject, multiRowSubject, ...readySubjects);
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const readyOperationIds = readySubjects.map(() => randomUUID());
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        { stream: 'user', subject: backlogSubject, source_version: windowSize },
+        { stream: 'user', subject: multiRowSubject, source_version: 3 },
+        ...readySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: windowSize }, (_, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: backlogSubject,
+        source_version: index + 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '20 minutes'`,
+      })),
+      ...Array.from({ length: 3 }, (_, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: multiRowSubject,
+        source_version: index + 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      })),
+      ...readySubjects.map((subject, index) => ({
+        operation_id: readyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toEqual(expect.arrayContaining(readyOperationIds));
+    expect(new Set(sent).size).toBe(sent.length);
+  });
+
+  it('stops scanning after four full distinct-timestamp candidate windows with strict cursor progression', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedCount = windowSize * 4 - 1;
+    const blockedSubjects = Array.from({ length: blockedCount }, () => randomUUID());
+    const fourthWindowReadySubject = randomUUID();
+    const fifthWindowReadySubject = randomUUID();
+    fixtureIds.push(...blockedSubjects, fourthWindowReadySubject, fifthWindowReadySubject);
+    const fourthWindowReadyOperationId = randomUUID();
+    const fifthWindowReadyOperationId = randomUUID();
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const baseMs = Date.now() - 60 * 60 * 1000;
+    const dueAt = (index: number) => new Date(baseMs + index).toISOString();
+    const futureBlockedAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        ...blockedSubjects.map(subject => ({ stream: 'user', subject, source_version: 2 })),
+        { stream: 'user', subject: fourthWindowReadySubject, source_version: 1 },
+        { stream: 'user', subject: fifthWindowReadySubject, source_version: 1 },
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap((subject, index) => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: email,
+          due_at: futureBlockedAt,
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: email,
+          due_at: dueAt(index),
+        },
+      ]),
+      {
+        operation_id: fourthWindowReadyOperationId,
+        stream: 'user',
+        subject: fourthWindowReadySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: dueAt(blockedCount),
+      },
+      {
+        operation_id: fifthWindowReadyOperationId,
+        stream: 'user',
+        subject: fifthWindowReadySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: dueAt(blockedCount + 1),
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual([fourthWindowReadyOperationId]);
+  });
+
+  it('deduplicates an urgent revoke already inside the first due sample to fill the batch', async () => {
+    const urgentSubject = randomUUID();
+    const ordinarySubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE - 1 }, () =>
+      randomUUID()
+    );
+    fixtureIds.push(urgentSubject, ...ordinarySubjects);
+    const urgentOperationId = randomUUID();
+    const ordinaryOperationIds = ordinarySubjects.map(() => randomUUID());
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const baseMs = Date.now() - 60 * 60 * 1000;
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        { stream: 'user', subject: urgentSubject, source_version: 1 },
+        ...ordinarySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: urgentOperationId,
+        stream: 'user',
+        subject: urgentSubject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: new Date(baseMs).toISOString(),
+      },
+      ...ordinarySubjects.map((subject, index) => ({
+        operation_id: ordinaryOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: new Date(baseMs + index + 1).toISOString(),
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE);
+    expect(new Set(sent).size).toBe(WEB_AUTHORITY_BATCH_SIZE);
+    expect(sent).toEqual(expect.arrayContaining([urgentOperationId, ...ordinaryOperationIds]));
+  });
+
+  it('leaves the legacy mutation in place without creating an event while copy is off', async () => {
+    disableBrowserSessions();
+    const user = await insertTestUser();
+    await expect(blockUser({ kiloUserId: user.id, reason: 'proof' })).resolves.toBe(true);
+    await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
+    await expect(drainWebAuthority({})).resolves.toEqual({ enabled: false });
   });
 
   it('does not accept an ordinary email success as proof of an unconfirmed move', async () => {
@@ -437,55 +997,7 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
-  it.each(['mismatched', 'generic', 'connection'] as const)(
-    'marks only a matching no-write SSO 409 receipt safe to supersede (%s)',
-    async shape => {
-      const operation_id = randomUUID();
-      const response =
-        shape === 'generic'
-          ? {}
-          : {
-              outcome: 'retry_later',
-              error: shape === 'connection' ? 'connection_conflict' : 'domain_conflict',
-              operation_id: shape === 'mismatched' ? randomUUID() : operation_id,
-            };
-      const fetch = jest
-        .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(Response.json(response, { status: 409 }));
-      try {
-        const send = createWebAuthoritySender({
-          issuer: 'http://127.0.0.1:8800',
-          mint: async () => 'synthetic',
-        });
-        const result = await send({
-          kind: 'sso-organization',
-          operation_id,
-          subject: randomUUID(),
-          source_version: 1,
-          attempts: 1,
-          body: {
-            actor,
-            workos_organization_id: 'org_fixture',
-            workos_connection_ids: ['conn_fixture'],
-            verified_domains: ['fixture.example.invalid'],
-            enforcement: 'required',
-          },
-        });
-        expect(result.state).toBe('retry');
-        // Both conflicts write nothing, and only a matching receipt proves that.
-        if (shape === 'connection')
-          expect(result).toMatchObject({ confirmedSsoConnectionConflict: true });
-        else expect(result).not.toHaveProperty('confirmedSsoConnectionConflict');
-        expect(result).not.toHaveProperty('confirmedSsoDomainConflict');
-        expect(fetch).toHaveBeenCalledTimes(1);
-      } finally {
-        fetch.mockRestore();
-      }
-    }
-  );
-
   it('rolls back the block and stable outbox operation together', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await expect(
       withWebAuthorityWriter(async tx => {
@@ -503,7 +1015,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('keeps a retry at the front of the subject and reuses the exact receipt across claims', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -515,7 +1026,6 @@ describe('Web lifecycle authority outbox', () => {
     );
     const deliveries: { id: string; version: number; kind: string }[] = [];
     const first = await drainWebAuthority({
-      lookupSso,
       send: async row => {
         deliveries.push({ id: row.operation_id, version: row.source_version, kind: row.kind });
         return { state: 'retry', retryAfter: 77 };
@@ -523,7 +1033,7 @@ describe('Web lifecycle authority outbox', () => {
     });
     expect(first).toMatchObject({ retry: 1, claimed: 1 });
     await expect(
-      drainWebAuthority({ lookupSso, send: async () => ({ state: 'done' }) })
+      drainWebAuthority({ send: async () => ({ state: 'done' }) })
     ).resolves.toMatchObject({ claimed: 0 });
     const operation = deliveries[0];
     if (!operation) throw new Error('missing claim');
@@ -535,11 +1045,11 @@ describe('Web lifecycle authority outbox', () => {
       deliveries.push({ id: row.operation_id, version: row.source_version, kind: row.kind });
       return { state: 'done' as const };
     }
-    await expect(drainWebAuthority({ lookupSso, send: deliver })).resolves.toMatchObject({
+    await expect(drainWebAuthority({ send: deliver })).resolves.toMatchObject({
       claimed: 1,
       done: 1,
     });
-    await expect(drainWebAuthority({ lookupSso, send: deliver })).resolves.toMatchObject({
+    await expect(drainWebAuthority({ send: deliver })).resolves.toMatchObject({
       claimed: 1,
       done: 1,
     });
@@ -550,7 +1060,6 @@ describe('Web lifecycle authority outbox', () => {
   it.each(['retry', 'invalid_event'] as const)(
     'sends a block before an older mailbox %s',
     async disposition => {
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
       const user = await insertTestUser();
       await withWebAuthorityWriter(tx =>
         enqueueUserAuthority(
@@ -560,7 +1069,6 @@ describe('Web lifecycle authority outbox', () => {
         )
       );
       await drainWebAuthority({
-        lookupSso,
         send: async () =>
           disposition === 'retry'
             ? { state: 'retry', retryAfter: 120 }
@@ -570,7 +1078,6 @@ describe('Web lifecycle authority outbox', () => {
       const sent: string[] = [];
       await expect(
         drainWebAuthority({
-          lookupSso,
           send: async row => {
             sent.push(row.kind);
             return { state: 'done' };
@@ -581,8 +1088,7 @@ describe('Web lifecycle authority outbox', () => {
     }
   );
 
-  it('scrubs personal payloads while capture is paused and sends the terminal row on resume', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  it('fails closed on deletion for a hold-enrolled subject while copy is paused', async () => {
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -591,11 +1097,86 @@ describe('Web lifecycle authority outbox', () => {
         primaryEmailAuthorityEvent('fixture@example.invalid', actor)
       )
     );
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    await db
+      .update(uts_web_authority_versions)
+      .set({ hold_required: true })
+      .where(eq(uts_web_authority_versions.subject, user.id));
+    disableBrowserSessions();
+    await expect(
+      db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
+    ).rejects.toThrow('Hold-enrolled authority deletion requires active copy transport');
+    await expect(
+      db
+        .select({
+          holdRequired: uts_web_authority_versions.hold_required,
+          deleted: uts_web_authority_versions.deleted,
+        })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id))
+    ).resolves.toEqual([{ holdRequired: true, deleted: false }]);
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([
+      expect.objectContaining({
+        kind: 'email',
+        body: {
+          actor,
+          primary_email: 'fixture@example.invalid',
+          move: { kind: 'unconfirmed' },
+        },
+      }),
+    ]);
+  });
+
+  it('fails closed on paused deletion with an unresolved hold intent', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    await db
+      .update(uts_web_authority_versions)
+      .set({ hold_required: true })
+      .where(eq(uts_web_authority_versions.subject, user.id));
+    await db.insert(uts_web_authority_intents).values({
+      subject: user.id,
+      intent_id: randomUUID(),
+      phase: 'reserved',
+      request: {},
+      lease_id: randomUUID(),
+      due_at: sql`clock_timestamp() + interval '75 seconds'`,
+    });
+    disableBrowserSessions();
+    await expect(
+      db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
+    ).rejects.toThrow('Unresolved Web authority intent blocks deletion');
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.not.toEqual([]);
+  });
+
+  it('scrubs pending lifecycle payloads on deletion while copy is paused', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    disableBrowserSessions();
     await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
     await expect(
       drainWebAuthority({
-        lookupSso,
         send: async () => {
           throw new Error('must not send while paused');
         },
@@ -609,18 +1190,16 @@ describe('Web lifecycle authority outbox', () => {
     ).resolves.toEqual([
       expect.objectContaining({ kind: 'revoke', body: { actor, reason: 'account_deleted' } }),
     ]);
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    enableBrowserSessions();
     await expect(
-      drainWebAuthority({ lookupSso, send: async () => ({ state: 'done' }) })
+      drainWebAuthority({ send: async () => ({ state: 'done' }) })
     ).resolves.toMatchObject({ done: 1 });
   });
 
-  it('rolls back the account write when sticky scrub cannot reach an existing authority table', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  it('rolls back the account write when authority capture cannot reach an existing authority table', async () => {
     const user = await insertTestUser();
     await expect(
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         await tx.execute(
           sql`ALTER TABLE web_uts_authority.uts_web_authority_outbox RENAME TO unavailable_outbox_fixture`
         );
@@ -630,7 +1209,14 @@ describe('Web lifecycle authority outbox', () => {
           .where(eq(kilocode_users.id, user.id));
         await captureDeletedUserAuthority(tx, user.id, actor);
       })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      cause: {
+        code: '42P01',
+        message: expect.stringMatching(
+          /relation "web_uts_authority\.uts_web_authority_outbox" does not exist/
+        ),
+      },
+    });
     await expect(
       db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
     ).resolves.toMatchObject({ google_user_name: user.google_user_name });
@@ -641,7 +1227,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('supersedes pending personal payloads on deletion and cannot queue against the tombstone', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -678,7 +1263,7 @@ describe('Web lifecycle authority outbox', () => {
     ]);
     expect(events[0]?.source_version).toBeGreaterThan(before[0]?.source_version ?? 0);
     await expect(
-      drainWebAuthority({ lookupSso, send: async () => ({ state: 'done' }) })
+      drainWebAuthority({ send: async () => ({ state: 'done' }) })
     ).resolves.toMatchObject({ done: 1 });
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
@@ -689,274 +1274,155 @@ describe('Web lifecycle authority outbox', () => {
     await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
   });
 
-  it('closes parent policy and both membership scopes when the parent is deleted', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  it('revokes read-proxy access for a mailbox move while authority capture is off', async () => {
+    disableBrowserSessions();
     const user = await insertTestUser();
-    const parent = await createTestOrganization('Synthetic parent', user.id, 0);
-    const child = await createTestOrganization('Synthetic child', user.id, 0);
-    fixtureIds.push(parent.id, child.id);
-    const domain = 'parent.example.invalid';
-    await withWebAuthorityWriter(async tx => {
-      await tx.insert(organization_sso_domains).values({ organization_id: parent.id, domain });
-      await tx
-        .update(organizations)
-        .set({ parent_organization_id: parent.id })
-        .where(eq(organizations.id, child.id));
-      await enqueueSsoAuthority(tx, parent.id, { actor, domains: [domain], released: false });
-    });
-    await markOrganizationAsDeleted(parent.id);
-    await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, parent.id, { actor, domains: [domain], released: false })
-    );
-    const rows = await db
-      .select()
-      .from(uts_web_authority_outbox)
-      .orderBy(uts_web_authority_outbox.source_version);
-    expect(rows.filter(row => row.stream === 'organization')).toEqual([
-      expect.objectContaining({
-        subject: parent.id,
-        body: expect.objectContaining({ domains: [], released: true, organizationDeleted: true }),
-      }),
-    ]);
-    expect(rows.filter(row => row.kind === 'membership').map(row => row.body)).toMatchObject([
-      { app_organization_id: parent.id, role: null },
-      { app_organization_id: child.id, role: null },
-    ]);
+    await db
+      .update(kilocode_users)
+      .set({ can_use_internal_read_proxy: true })
+      .where(eq(kilocode_users.id, user.id));
+    try {
+      await withWebAuthorityWriter(tx =>
+        enqueueUserAuthority(tx, user.id, primaryEmailAuthorityEvent('moved@example.test', actor))
+      );
+      const [row] = await db
+        .select({ generation: kilocode_users.internal_read_proxy_generation })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(row?.generation).toBe(user.internal_read_proxy_generation + 1);
+      await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
+    } finally {
+      await db
+        .delete(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, user.id));
+    }
   });
 
-  it.each([null, 'verified-c.example.invalid'])(
-    'delivers %s after a superseded unverified SSO intent',
-    async correction => {
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-      const user = await insertTestUser();
-      const org = await createTestOrganization('Synthetic org', user.id, 0);
-      fixtureIds.push(org.id);
-      const initial = 'verified-a.example.invalid';
-      const updateSso = (ssoDomain: string | null) =>
-        withWebAuthorityWriter(async tx => {
-          await tx
-            .delete(organization_sso_domains)
-            .where(eq(organization_sso_domains.organization_id, org.id));
-          if (ssoDomain) {
-            await tx
-              .insert(organization_sso_domains)
-              .values({ organization_id: org.id, domain: ssoDomain });
-          }
-          await enqueueSsoAuthority(tx, org.id, {
-            actor,
-            domains: ssoDomain ? [ssoDomain] : [],
-            released: false,
-          });
+  it('requires the writer fence for copy-mode writers while holds may prepare', async () => {
+    const user = await insertTestUser();
+    await expect(
+      db.transaction(tx =>
+        enqueueUserAuthority(tx, user.id, {
+          kind: 'revoke',
+          body: { actor, reason: 'access_block' },
+        })
+      )
+    ).rejects.toThrow(UnfencedWebAuthorityWriterError);
+  });
+
+  it('does not skip an unconditional read-proxy revocation after a conditional no-op in the same transaction', async () => {
+    const user = await insertTestUser();
+    try {
+      const outcome = await db.transaction(async tx => {
+        const skipped = await revokeInternalReadProxyForSubjects(
+          tx,
+          [user.id],
+          'permission_revoked'
+        );
+        const forced = await revokeInternalReadProxyForSubjects(tx, [user.id], 'admin_demoted', {
+          unconditional: true,
         });
-      const applied: unknown[] = [];
-      const dispatch = () =>
-        drainWebAuthority({
-          lookupSso: async () => ({
-            id: 'org_fixture',
-            connectionIds: ['conn_fixture'],
-            verifiedDomains: correction ? [initial, correction] : [initial],
-          }),
-          send: async row => {
-            applied.push(row.body);
-            return { state: 'done' };
-          },
-        });
-      await updateSso(initial);
-      await expect(dispatch()).resolves.toMatchObject({ done: 1 });
-      await updateSso('unverified-b.example.invalid');
-      await expect(dispatch()).resolves.toMatchObject({ retry: 1 });
-      await updateSso(correction);
-      await expect(dispatch()).resolves.toMatchObject({ done: 1, retry: 0 });
-      expect(applied).toEqual([
-        expect.objectContaining({ enforcement: 'required', verified_domains: [initial] }),
-        expect.objectContaining({
-          enforcement: correction ? 'required' : 'optional',
-          verified_domains: correction ? [correction] : [],
-        }),
-      ]);
+        const dedupedAfterBump = await revokeInternalReadProxyForSubjects(
+          tx,
+          [user.id],
+          'permission_revoked'
+        );
+        return { skipped, forced, dedupedAfterBump };
+      });
+      expect(outcome.skipped).toEqual([]);
+      expect(outcome.forced).toHaveLength(1);
+      expect(outcome.forced[0]).toMatchObject({
+        userId: user.id,
+        generation: user.internal_read_proxy_generation + 1,
+      });
+      expect(outcome.dedupedAfterBump).toEqual([]);
+    } finally {
+      await db
+        .delete(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, user.id));
+    }
+  });
+
+  it.each(PRODUCT_BOT_TYPES)(
+    'versions and queues only the membership removal of a %s product bot, without a copy marker',
+    async botType => {
+      const orgId = randomUUID();
+      const botId = productBotUserId(orgId, botType);
+      fixtureIds.push(botId);
+      await seedUser({
+        id: botId,
+        google_user_email: `${botId}@service.kilo.ai`,
+        normalized_email: `${botId}@service.kilo.ai`,
+        email_domain: 'service.kilo.ai',
+        is_bot: true,
+      });
+      const version = () => db.transaction(tx => readAuthoritySourceVersion(tx, 'user', botId));
+
+      await withWebAuthorityWriter(tx =>
+        enqueueUserAuthority(tx, botId, { kind: 'revoke', body: { actor, reason: 'access_block' } })
+      );
+      expect(await version()).toBe(0);
+
+      await withWebAuthorityWriter(tx =>
+        enqueueUserAuthority(tx, botId, {
+          kind: 'membership-removed',
+          body: { actor, org_id: orgId, change: 'removed', notify: [] },
+        })
+      );
+      const queued = await db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, botId));
+      expect(queued.map(row => row.kind)).toEqual(['membership-removed']);
+      expect(await version()).toBe(queued[0]?.source_version);
+      expect(
+        await db
+          .select()
+          .from(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, botId))
+      ).toEqual([]);
     }
   );
 
-  it('keeps a released binding until UTS acknowledges, then clears it', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await insertTestUser();
-    const org = await createTestOrganization('Synthetic org', user.id, 0);
-    fixtureIds.push(org.id);
-    const binding = db
-      .select({ workos: uts_web_authority_versions.workos_organization_id })
-      .from(uts_web_authority_versions)
-      .where(eq(uts_web_authority_versions.subject, org.id));
-    await db.insert(uts_web_authority_versions).values({
-      stream: 'organization',
-      subject: org.id,
-      source_version: 1,
-      workos_organization_id: 'org_released',
+  it('admits bot-sa-* revoke, unblock, and membership-removed events without creating copy markers', async () => {
+    const botId = `bot-sa-${randomUUID()}`;
+    const orgId = randomUUID();
+    fixtureIds.push(botId);
+    await seedUser({
+      id: botId,
+      google_user_email: `sa-${botId}@service.kilo.ai`,
+      normalized_email: `sa-${botId}@service.kilo.ai`,
+      email_domain: 'service.kilo.ai',
+      is_bot: true,
     });
     await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, org.id, {
-        actor,
-        domain: null,
-        released: true,
-        workosOrganizationId: 'org_released',
-      })
-    );
-    let during: { workos: string | null }[] = [];
-    await expect(
-      drainWebAuthority({
-        lookupSso,
-        send: async row => {
-          expect(row.body).toMatchObject({
-            enforcement: 'off',
-            workos_organization_id: 'org_released',
-          });
-          // The payload is frozen but UTS has not acknowledged it, so a deletion that supersedes
-          // this release still finds the binding it has to name.
-          during = await binding;
-          return { state: 'done' };
-        },
-      })
-    ).resolves.toMatchObject({ done: 1 });
-    expect(during).toEqual([{ workos: 'org_released' }]);
-    // Only the acknowledgement forgets the binding.
-    expect(await binding).toEqual([{ workos: null }]);
-  });
-
-  it('records a live binding at the freeze and keeps it after settlement', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await insertTestUser();
-    const org = await createTestOrganization('Synthetic org', user.id, 0);
-    fixtureIds.push(org.id);
-    const domain = 'live.example.invalid';
-    await withWebAuthorityWriter(async tx => {
-      await tx
-        .update(organizations)
-        .set({ sso_domain: domain })
-        .where(eq(organizations.id, org.id));
-      await enqueueSsoAuthority(tx, org.id, { actor, domain, released: false });
-    });
-    const binding = db
-      .select({ workos: uts_web_authority_versions.workos_organization_id })
-      .from(uts_web_authority_versions)
-      .where(eq(uts_web_authority_versions.subject, org.id));
-    let during: { workos: string | null }[] = [];
-    await expect(
-      drainWebAuthority({
-        lookupSso: async () => ({
-          id: 'org_live',
-          connectionIds: ['conn_live'],
-          verifiedDomains: [domain],
-        }),
-        send: async row => {
-          expect(row.body).toMatchObject({
-            enforcement: 'required',
-            workos_organization_id: 'org_live',
-          });
-          // The frozen payload records the binding it enforces.
-          during = await binding;
-          return { state: 'done' };
-        },
-      })
-    ).resolves.toMatchObject({ done: 1 });
-    expect(during).toEqual([{ workos: 'org_live' }]);
-    // A live binding stays recorded after its sync settles.
-    expect(await binding).toEqual([{ workos: 'org_live' }]);
-  });
-
-  it('never freezes a superseded SSO intent during organization deletion', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await insertTestUser();
-    const org = await createTestOrganization('Synthetic org', user.id, 0);
-    fixtureIds.push(org.id);
-    const domain = 'scope.example.invalid';
-    await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, org.id, { actor, domains: [domain], released: false })
-    );
-    const observedLookup = Promise.withResolvers<void>();
-    const returnLookup = Promise.withResolvers<void>();
-    const sent: string[] = [];
-    const dispatch = drainWebAuthority({
-      async lookupSso() {
-        observedLookup.resolve();
-        await returnLookup.promise;
-        return { id: 'org_fixture', connectionIds: ['conn_fixture'], verifiedDomains: [domain] };
-      },
-      async send(row) {
-        sent.push(row.kind);
-        return { state: 'done' };
-      },
-    });
-    await observedLookup.promise;
-    await withWebAuthorityWriter(async tx => {
-      const version = await tx.execute(
-        sql`SELECT pg_backend_pid() AS pid FROM web_uts_authority.uts_web_authority_versions WHERE subject = ${org.id} FOR UPDATE`
-      );
-      const pid = version.rows[0]?.pid;
-      if (typeof pid !== 'number') throw new Error('missing version lock owner');
-      returnLookup.resolve();
-      for (let attempt = 0; attempt < 40; attempt++) {
-        await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
-        const { rows } = await tx.execute(
-          sql`SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid)) LIMIT 1`
-        );
-        if (rows.length > 0) {
-          await tx.execute(sql`SET LOCAL lock_timeout = '250ms'`);
-          await markOrganizationAsDeleted(org.id, tx);
-          return;
+      enqueueUserAuthority(
+        tx,
+        botId,
+        { kind: 'revoke', body: { actor, reason: 'access_block' } },
+        {
+          kind: 'membership-removed',
+          body: { actor, org_id: orgId, change: 'removed', notify: [] },
         }
-        await sleep(15);
-      }
-      throw new Error('dispatcher did not reach the organization-version lock');
-    });
-    await expect(dispatch).resolves.toMatchObject({ expired: 1 });
-    expect(sent).toEqual([]);
-    await expect(
-      db.select().from(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, org.id))
-    ).resolves.toEqual([
-      expect.objectContaining({
-        body: expect.objectContaining({ released: true, organizationDeleted: true }),
-      }),
-    ]);
-  });
-
-  it('replaces a frozen connection-conflict SSO operation with a newer event', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await insertTestUser();
-    const org = await createTestOrganization('Synthetic org', user.id, 0);
-    fixtureIds.push(org.id);
-    const domain = 'connection.example.invalid';
-    await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
+      )
     );
-    // The receiver confirms the connection conflict wrote nothing, which freezes the materialized
-    // operation with its proof.
-    const send = jest.fn(async () => ({
-      state: 'retry' as const,
-      confirmedSsoConnectionConflict: true as const,
-    }));
-    await expect(
-      drainWebAuthority({
-        lookupSso: async () => ({
-          id: 'org_fixture',
-          connectionIds: ['conn_fixture'],
-          verifiedDomains: [domain],
-        }),
-        send,
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, botId, {
+        kind: 'unblock',
+        body: { actor, reason: 'access_unblock' },
       })
-    ).resolves.toMatchObject({ retry: 1 });
-    const [frozen] = await db
-      .select()
-      .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, org.id));
-    expect(frozen.body).toMatchObject({ prewrite_connection_conflict: true });
-
-    await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
     );
-    const rows = await db
+    const queued = await db
       .select()
       .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, org.id));
-    expect(rows).toEqual([expect.objectContaining({ subject: org.id, attempts: 0 })]);
-    expect(rows[0].body).not.toHaveProperty('prewrite_connection_conflict');
+      .where(eq(uts_web_authority_outbox.subject, botId))
+      .orderBy(asc(uts_web_authority_outbox.source_version));
+    expect(queued.map(row => row.kind)).toEqual(['revoke', 'membership-removed', 'unblock']);
+    expect(
+      await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, botId))
+    ).toEqual([]);
   });
 });

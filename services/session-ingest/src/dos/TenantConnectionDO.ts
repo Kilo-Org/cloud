@@ -1,28 +1,23 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { storedSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import {
-  claimLiveRoster,
-  liveRosterEnabled,
-  readInterruptFence,
-  releaseLiveRoster,
-} from '../services/live-roster';
+import { claimLiveRoster, readInterruptFence, releaseLiveRoster } from '../services/live-roster';
 import {
   rosterGrantSchema,
-  type InterruptTicket,
+  type InterruptDispatch,
   type RosterSelection,
 } from '../types/tenant-roster';
 import { checkUtsSession } from '../uts-user-gate';
 import { errorClass } from '../util/error-class';
-import { closeWebSocketQuietly } from './websocket-close';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 
 const attachmentSchema = rosterGrantSchema.extend({
   incarnation: z.uuid(),
-  claims: z.array(z.object({ sessionId: sessionIdSchema, fence: z.uuid() })).max(256),
+  claims: z.array(z.object({ sessionId: storedSessionIdSchema, fence: z.uuid() })).max(256),
   instanceId: z.uuid().optional(),
 });
 type Attachment = z.infer<typeof attachmentSchema>;
@@ -31,7 +26,7 @@ const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('heartbeat'),
     instanceId: z.uuid(),
-    sessionIds: z.array(sessionIdSchema).max(256),
+    sessionIds: z.array(storedSessionIdSchema).max(256),
     confirmationId: z.uuid().optional(),
   }),
   z.object({
@@ -102,9 +97,9 @@ export class TenantConnectionDO extends DurableObject<Env> {
     return this.selectedSocket(sub, target)?.instanceId ?? null;
   }
 
-  async dispatchInterrupt(ticket: InterruptTicket): Promise<DispatchResult> {
+  async dispatchInterrupt(ticket: InterruptDispatch): Promise<DispatchResult> {
     const { grant, target } = ticket;
-    if (!liveRosterEnabled(this.env) || grant.organizationId !== target.organizationId) {
+    if (grant.organizationId !== target.organizationId) {
       return 'denied';
     }
     const selected = this.selectedSocket(grant.sub, target);
@@ -112,12 +107,21 @@ export class TenantConnectionDO extends DurableObject<Env> {
     const waitUntil = (promise: Promise<unknown>) => this.ctx.waitUntil(promise);
     const connectionString = this.env.HYPERDRIVE.connectionString;
     const [browser, cli, account] = await Promise.all([
-      checkUtsSession(this.env, grant, waitUntil, 'refresh'),
-      checkUtsSession(this.env, selected.grant, waitUntil, 'refresh'),
+      checkUtsSession(this.env, { ...grant, org: grant.organizationId }, waitUntil, 'refresh'),
+      checkUtsSession(
+        this.env,
+        { ...selected.grant, org: selected.grant.organizationId },
+        waitUntil,
+        'refresh'
+      ),
       findKiloUserPepper(connectionString, grant.sub),
     ]);
     if (!browser.ok) return browser.status === 401 ? 'denied' : 'unavailable';
-    if (!cli.ok) return cli.status === 401 ? 'stale' : 'unavailable';
+    if (!cli.ok) {
+      if (cli.status !== 401) return 'unavailable';
+      closeWebSocketQuietly(selected.ws, 4401, 'Grant check refused');
+      return 'stale';
+    }
     if (!account || account.blocked) return 'denied';
     const id = crypto.randomUUID();
     const reply = Promise.withResolvers<boolean>();
@@ -183,10 +187,6 @@ export class TenantConnectionDO extends DurableObject<Env> {
     if (this.heartbeats.has(ws) || ws.readyState !== WebSocket.OPEN) return;
     const heartbeat = (async () => {
       const grant = attachmentSchema.parse(ws.deserializeAttachment());
-      if (!liveRosterEnabled(this.env)) {
-        ws.close(4401, 'Roster disabled');
-        return;
-      }
       if (grant.expiresAt * 1000 <= Date.now()) {
         ws.close(1012, 'Renew roster credential');
         return;
@@ -196,8 +196,10 @@ export class TenantConnectionDO extends DurableObject<Env> {
         return;
       }
       try {
-        const check = await checkUtsSession(this.env, grant, promise =>
-          this.ctx.waitUntil(promise)
+        const check = await checkUtsSession(
+          this.env,
+          { ...grant, org: grant.organizationId },
+          promise => this.ctx.waitUntil(promise)
         );
         if (!check.ok) {
           ws.close(check.status === 401 ? 4401 : 1013, 'Grant check refused');
@@ -211,15 +213,12 @@ export class TenantConnectionDO extends DurableObject<Env> {
           incarnation: grant.incarnation,
         };
         const advertised = new Set(frame.sessionIds);
-        await releaseLiveRoster(db, {
-          ...target,
-          sessionIds: grant.claims.flatMap(({ sessionId }) =>
-            advertised.has(sessionId) ? [] : [sessionId]
-          ),
-        });
         const result = await claimLiveRoster(db, {
           ...target,
           sessionIds: frame.sessionIds,
+          releaseSessionIds: grant.claims.flatMap(({ sessionId }) =>
+            advertised.has(sessionId) ? [] : [sessionId]
+          ),
           leaseUntil: new Date(grant.expiresAt * 1000),
         });
         grant.claims = [...result.claimed];

@@ -2,7 +2,7 @@ import {
   buildGlanceableSnapshot,
   type GlanceableSessionRow,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { copyTranslate } from '@/lib/glanceable/copy.test-helpers';
 
@@ -76,6 +76,17 @@ describe('ongoing notification content (round 8)', () => {
       compactText: '2',
       offersNewAgent: false,
     });
+  });
+
+  it('omits the footer and skips the clock formatter when updatedAt is unparseable', () => {
+    const working = {
+      ...snapshotFor([{ status: 'busy' }]),
+      updatedAt: 'not-a-timestamp',
+    };
+    const formatClock = vi.fn(() => '4:32 PM');
+    const content = buildOngoingNotificationContent(working, { ...FORMAT, formatClock }, IDLE);
+    expect(content.subText).toBeNull();
+    expect(formatClock).not.toHaveBeenCalled();
   });
 
   it('replaces the text while approving and with the red retry line after a failure', () => {

@@ -10,10 +10,12 @@
   "generation_time": 0,
   "streamed": true,
   "cancelled": null,
+  "wasAborted": false,
   "status_code": 200,
   "inputTokens": 14108,
   "cacheHitTokens": 13696,
   "cacheWriteTokens": 0,
+  "reasoningTokens": 0,
   "outputTokens": 79,
   "cost_mUsd": 8304,
   "is_byok": null

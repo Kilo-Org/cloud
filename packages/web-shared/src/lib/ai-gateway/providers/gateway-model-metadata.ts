@@ -21,16 +21,16 @@ import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/defini
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import {
+  LATEST_ALIAS_PREFIX,
+  isLatestAliasId,
+} from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 
 export type GatewayModelWithEndpoints = GatewayModel & { endpoints: Endpoint[] };
 
 export type GatewayModelMap = Record<string, GatewayModelWithEndpoints>;
 
-export const LATEST_ALIAS_PREFIX = '~';
-
-export function isLatestAliasId(modelId: string): boolean {
-  return modelId.startsWith(LATEST_ALIAS_PREFIX);
-}
+export { LATEST_ALIAS_PREFIX, isLatestAliasId };
 
 /** The model a `~` latest alias resolves to, or `undefined` for a non-alias or unresolvable id. */
 export function getOpenRouterAliasTarget(
@@ -184,6 +184,20 @@ function jsonbArrayOrEmpty(value: SQL) {
   return sql`CASE WHEN jsonb_typeof(${value}) = 'array' THEN ${value} ELSE '[]'::jsonb END`;
 }
 
+// Avoid transferring every endpoint's entire parameter list on a cold cache read.
+function projectEndpoint(endpoint: SQL) {
+  const fields = pickJsonbKeys(
+    endpoint,
+    EndpointSchema.keyof().options.filter(key => key !== 'supports_tools'),
+    { pricing: EndpointPricingSchema.keyof().options },
+    { inference_regions: EndpointInferenceRegionSchema.keyof().options }
+  );
+  const parameters = sql`(${endpoint}->'supported_parameters')`;
+  return sql`CASE WHEN jsonb_typeof(${parameters}) = 'array'
+    THEN ${fields} || jsonb_build_object('supports_tools', ${parameters} ? 'tools')
+    ELSE ${fields} END`;
+}
+
 /** `endpoints` is undefined when the model's endpoints row is missing or unusable. */
 export type ListedGatewayModel = {
   model: GatewayModel;
@@ -246,12 +260,7 @@ export async function readStoredGatewayModels(
           CASE WHEN jsonb_typeof(${endpointsList}) = 'array'
             THEN jsonb_build_object(${STORED_ENDPOINTS_KEY}::text, (
               SELECT coalesce(jsonb_agg(
-                ${pickJsonbKeys(
-                  sql`endpoints.endpoint`,
-                  EndpointSchema.keyof().options,
-                  { pricing: EndpointPricingSchema.keyof().options },
-                  { inference_regions: EndpointInferenceRegionSchema.keyof().options }
-                )}
+                ${projectEndpoint(sql`endpoints.endpoint`)}
                 ORDER BY endpoints.ordinality
               ), '[]'::jsonb)
               FROM jsonb_array_elements(${endpointsList}) WITH ORDINALITY AS endpoints(endpoint, ordinality)
@@ -320,12 +329,9 @@ export function joinGatewayModelEndpoints(
 }
 
 /**
- * The refresh job stores a model list before the endpoints of newly listed models, so a catalog can
- * briefly list models it cannot serve yet. A listed model without usable stored endpoints keeps its
- * previous entry. An alias retargeted to a model that is not usable yet keeps its previous entry
- * while that entry's target is still in the catalog, and is left out otherwise, so the alias never
- * resolves to a model the catalog leaves out. A restored previous entry is checked by the same rule,
- * so an alias whose target disappears in the same refresh is left out too.
+ * The list can refresh before its endpoint rows. Keep a listed model's previous entry while
+ * its endpoints catch up. OpenRouter's advertised target does not determine whether an alias
+ * is available: applyLatestAliasTargets resolves it against the finished catalog and stored pins.
  */
 export function retainPreviousEntries(
   joined: JoinedGatewayModels,
@@ -334,25 +340,6 @@ export function retainPreviousEntries(
   const models: GatewayModelMap = { ...joined.models };
   for (const modelId of joined.withoutStoredEndpoints) {
     if (Object.hasOwn(previous, modelId)) models[modelId] = previous[modelId];
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [modelId, model] of Object.entries(models)) {
-      const target = model.alias_target?.slug;
-      if (target === undefined || Object.hasOwn(models, target)) continue;
-      const previousEntry = Object.hasOwn(previous, modelId) ? previous[modelId] : undefined;
-      const previousTarget = previousEntry?.alias_target?.slug;
-      if (
-        previousEntry !== undefined &&
-        (previousTarget === undefined || Object.hasOwn(models, previousTarget))
-      ) {
-        models[modelId] = previousEntry;
-      } else {
-        delete models[modelId];
-      }
-      changed = true;
-    }
   }
   return models;
 }

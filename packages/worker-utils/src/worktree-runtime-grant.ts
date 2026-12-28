@@ -1,34 +1,37 @@
 import { z } from 'zod';
+import { referencedKiloSessionIdSchema as kiloSession } from '@kilocode/session-ingest-contracts';
+import { UTS_RUNTIME_DELEGATION_ACTOR } from '@kilocode/sts-contracts/service-names';
+import {
+  grantSubjectSchema as subject,
+  grantUuidSchema as uuid,
+  grantWorkspaceSessionIdSchema as workspace,
+  grantWorktreeIdSchema as worktree,
+} from './grant-schemas';
 
 export const WORKTREE_CHAT_SCOPE = 'cloud-agent-next:worktrees.chat.create';
 export const WORKTREE_RUNTIME_SCOPE = 'cloud-agent-next:worktrees.runtime';
-export const WORKTREE_GRANT_ACTOR = 'cloud-agent-next';
+export const WORKTREE_GRANT_ACTOR = UTS_RUNTIME_DELEGATION_ACTOR;
 export const WORKTREE_GRANT_PATH = '/internal/worktree-runtime-grants';
 export const WORKTREE_GRANT_TOKEN_SECONDS = 120;
 export const WORKTREE_GRANT_MAX_SECONDS = 24 * 60 * 60;
 
-const workspace = z.templateLiteral(['workspace_', z.uuid()]);
-const worktree = z.templateLiteral(['worktree_', z.uuid()]);
-const kiloSession = z.string().regex(/^ses_[a-zA-Z0-9_-]{1,127}$/);
-const subject = z.string().min(1).max(255);
-
 export const WorktreeGrantDestinationSchema = z.strictObject({
-  grantId: z.uuid(),
+  grantId: uuid,
   destinationSessionId: workspace,
   destinationKiloSessionId: kiloSession,
   ownerId: subject,
-  organizationId: z.uuid().nullable(),
+  organizationId: uuid.nullable(),
 });
 
 export const WorktreeGrantBindingSchema = WorktreeGrantDestinationSchema.extend({
   sourceSessionId: workspace,
   sourceKiloSessionId: kiloSession,
   worktreeId: worktree,
-  operationKey: z.uuid(),
+  operationKey: uuid,
   allocationId: z.string().min(1).max(256),
   payer: z.discriminatedUnion('type', [
     z.strictObject({ type: z.literal('personal'), userId: subject }),
-    z.strictObject({ type: z.literal('organization'), organizationId: z.uuid() }),
+    z.strictObject({ type: z.literal('organization'), organizationId: uuid }),
   ]),
 }).refine(
   value =>
@@ -56,7 +59,7 @@ export const WorktreeGrantRequestSchema = z.discriminatedUnion('action', [
 
 export const WorktreeGrantLeaseSchema = z.strictObject({
   destination: WorktreeGrantDestinationSchema,
-  browserSessionId: z.uuid(),
+  browserSessionId: uuid,
   issuedAt: z.number().int().positive(),
   deadline: z.number().int().positive(),
   token: z.string().min(1).max(8192),

@@ -2,22 +2,35 @@
 import {
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_REFRESH_TOKEN_PREFIX,
+  decodeBase64Url,
   encodeBase64Url,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   authorizationCode,
   authorize,
   generateDeviceKey,
   mintTokens,
+  readProfile,
   revokeGrant,
   targetResources,
 } from './uts-auth-wire';
+import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_ORG_AGENT_SCOPES, EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { UTS_TARGETS } from './uts-target';
 
 const REQUESTED_SCOPES = EXTENSION_UTS_SCOPE_LIST.slice(0, 8);
+
+function firstRequestedScope(): ExtensionUtsScope {
+  const [scope] = REQUESTED_SCOPES;
+  if (scope === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
+  return scope;
+}
+
 const { dev, production } = UTS_TARGETS;
 const state = 'local-state';
 const code = 'A'.repeat(43);
@@ -41,14 +54,21 @@ function callbackFor(target: UtsTarget, redirect: string) {
   };
 }
 
-async function authorizationUrl(target: UtsTarget, redirect: string, organizationId?: string) {
+// eslint-disable-next-line max-params -- mirrors authorize's optional organization and login hint
+async function authorizationUrl(
+  target: UtsTarget,
+  redirect: string,
+  organizationId?: string,
+  loginHint?: string
+) {
   const launch = vi.fn(callbackFor(target, redirect));
   const result = await authorize(
     target,
     { getRedirectURL: () => redirect, launchWebAuthFlow: launch },
     await generateDeviceKey(),
     new AbortController().signal,
-    organizationId
+    organizationId,
+    loginHint
   );
   const sent = new URL(String(launch.mock.calls[0]?.[0].url));
   return { launch, result, sent };
@@ -59,8 +79,16 @@ const audienceOf = (scope: string): string => scope.slice(0, scope.indexOf(':'))
 function accessToken(
   target: UtsTarget,
   environment = target.environment,
-  override: { aud?: string; env?: string; iss?: string; org?: string; scope?: string } = {},
-  scope = 'kilo-api:profile.read'
+  override: {
+    aud?: string;
+    env?: string;
+    iss?: string;
+    org?: string;
+    scope?: string;
+    sso_org?: string;
+    future_claim?: string;
+  } = {},
+  scope = firstRequestedScope()
 ): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
@@ -105,8 +133,9 @@ function orgTokenBody(target: UtsTarget, organizationId: string) {
 }
 
 function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
-  const issued = REQUESTED_SCOPES.map(scope => {
-    const token = accessToken(target, target.environment, {}, scope);
+  const issued = REQUESTED_SCOPES.map((scope, index) => {
+    const token =
+      index === 0 && jwt !== undefined ? jwt : accessToken(target, target.environment, {}, scope);
     return {
       access_token: token,
       audience: audienceOf(scope),
@@ -120,7 +149,7 @@ function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
     throw new Error('the extension requests at least one scope');
   }
   return {
-    access_token: jwt ?? first.access_token,
+    access_token: first.access_token,
     expires_in: 600,
     issued_tokens: issued,
     scope: first.scope,
@@ -244,6 +273,23 @@ describe('browser authorization', () => {
     ]);
   });
 
+  it('names the signed-in address as the login hint, trimmed', async () => {
+    const { sent } = await authorizationUrl(
+      production,
+      releaseChrome,
+      crypto.randomUUID(),
+      '  user@example.com '
+    );
+
+    expect(sent.searchParams.get('login_hint')).toBe('user@example.com');
+  });
+
+  it.each([undefined, '', '   '])('omits the login hint for %j', async loginHint => {
+    const { sent } = await authorizationUrl(production, releaseChrome, undefined, loginHint);
+
+    expect(sent.searchParams.has('login_hint')).toBe(false);
+  });
+
   it('refuses the other environment’s callback identity before launching a browser', async () => {
     const launches = await Promise.all(
       (
@@ -335,10 +381,23 @@ describe('token exchange per environment', () => {
   it.each([
     ['issuer', { iss: dev.issuer }],
     ['environment', { env: dev.environment }],
-    ['audience', { aud: 'gateway', scope: 'gateway:profile.read' }],
+    ['audience', { aud: 'gateway' }],
   ])('refuses a production grant whose %s claim names another target', async (_claim, override) => {
     const jwt = accessToken(production, production.environment, override);
     vi.stubGlobal('fetch', () => Promise.resolve(Response.json(tokenBody(production, false, jwt))));
+    await expect(
+      mintTokens(production, await generateDeviceKey(), {
+        fields: { grant_type: 'refresh_token', refresh_token: canonical },
+        scopes: REQUESTED_SCOPES,
+      })
+    ).rejects.toMatchObject({ reason: 'issuer' });
+  });
+
+  it('refuses a grant whose access token payload is not JSON', async () => {
+    const malformed = `header.${encodeBase64Url(new TextEncoder().encode('{'))}.signature`;
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json(tokenBody(production, false, malformed)))
+    );
     await expect(
       mintTokens(production, await generateDeviceKey(), {
         fields: { grant_type: 'refresh_token', refresh_token: canonical },
@@ -420,5 +479,460 @@ describe('token exchange per environment', () => {
     expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([
       ...targetResources(production, REQUESTED_SCOPES),
     ]);
+  });
+
+  it('accepts sso_org and unknown future claims on issued UTS access tokens', async () => {
+    const organizationId = crypto.randomUUID();
+    const issued = REQUESTED_SCOPES.map(scope => ({
+      access_token: accessToken(
+        production,
+        production.environment,
+        { future_claim: 'v2', sso_org: organizationId },
+        scope
+      ),
+      audience: audienceOf(scope),
+      expires_in: 600,
+      scope,
+      token_type: 'Bearer' as const,
+    }));
+    const first = issued.at(0);
+    const body = {
+      access_token: first?.access_token,
+      expires_in: 600,
+      issued_tokens: issued,
+      scope: first?.scope,
+      token_type: 'Bearer',
+    };
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(body)));
+    const minted = await mintTokens(production, await generateDeviceKey(), {
+      fields: { grant_type: 'refresh_token', refresh_token: canonical },
+      scopes: REQUESTED_SCOPES,
+    });
+    expect([...minted.tokens.keys()]).toStrictEqual([...REQUESTED_SCOPES]);
+  });
+});
+
+const proofClaimsSchema = z.object({ nonce: z.string().optional() });
+
+/** An issuer of its own, so the nonce one test leaves behind never reaches another. */
+const nonceTarget = (): UtsTarget => {
+  const id = crypto.randomUUID();
+  return {
+    ...production,
+    apiBaseUrl: `https://${id}.api.example.test`,
+    issuer: `https://${id}.uts.example.test`,
+  };
+};
+
+const nonceChallenge = (fresh?: string) =>
+  Response.json(
+    { error: 'use_dpop_nonce' },
+    { headers: fresh === undefined ? {} : { 'DPoP-Nonce': fresh }, status: 400 }
+  );
+
+/**
+ * Answers the first `/token` calls with `firstAnswers` in order and every later call by its
+ * 1-based number; returns the nonce each proof carried.
+ */
+function nonceIssuer(
+  answer: (call: number) => Response,
+  ...firstAnswers: Response[]
+): (string | undefined)[] {
+  const nonces: (string | undefined)[] = [];
+  const fetcher: typeof fetch = (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const [, claims = ''] = (request.headers.get('DPoP') ?? '').split('.');
+    const proof: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(claims)));
+    nonces.push(proofClaimsSchema.parse(proof).nonce);
+    return Promise.resolve(firstAnswers[nonces.length - 1] ?? answer(nonces.length));
+  };
+  vi.stubGlobal('fetch', fetcher);
+  return nonces;
+}
+
+describe('rfc 9449 dpop server nonce', () => {
+  const refresh: Parameters<typeof mintTokens>[2] = {
+    fields: { grant_type: 'refresh_token', refresh_token: canonical },
+    scopes: REQUESTED_SCOPES,
+  };
+
+  it('answers a use_dpop_nonce refusal once with its nonce and proves the next mint with the latest one', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const nonces = nonceIssuer(
+      call => Response.json(tokenBody(target), { headers: { 'DPoP-Nonce': `nonce-${call}` } }),
+      nonceChallenge('nonce-1')
+    );
+
+    const minted = await mintTokens(target, keys, refresh);
+    expect([...minted.tokens.keys()]).toStrictEqual([...REQUESTED_SCOPES]);
+    await mintTokens(target, keys, refresh);
+
+    expect(nonces).toStrictEqual([undefined, 'nonce-1', 'nonce-2']);
+  });
+
+  it('stops after one retry when the issuer refuses the fresh nonce too', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const nonces = nonceIssuer(call => nonceChallenge(`nonce-${call}`));
+
+    await expect(mintTokens(target, keys, refresh)).rejects.toMatchObject({ reason: 'issuer' });
+
+    expect(nonces).toStrictEqual([undefined, 'nonce-1']);
+  });
+
+  it('does not retry a use_dpop_nonce refusal that names no nonce', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const nonces = nonceIssuer(() => nonceChallenge());
+
+    await expect(mintTokens(target, keys, refresh)).rejects.toMatchObject({ reason: 'issuer' });
+
+    expect(nonces).toStrictEqual([undefined]);
+  });
+});
+
+const dpopHeaderSchema = z.object({
+  alg: z.string(),
+  jwk: z.object({
+    crv: z.string(),
+    kty: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.string(),
+  }),
+  typ: z.string(),
+});
+
+describe('dpop p-384 upgrade with legacy p-256 compatibility', () => {
+  const refresh: Parameters<typeof mintTokens>[2] = {
+    fields: { grant_type: 'refresh_token', refresh_token: canonical },
+    scopes: REQUESTED_SCOPES,
+  };
+
+  async function captureAndVerifyProof(keys: CryptoKeyPair) {
+    let capturedProof = '';
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      capturedProof = request.headers.get('DPoP') ?? '';
+      return Promise.resolve(Response.json(tokenBody(dev)));
+    });
+    await mintTokens(dev, keys, refresh);
+    const [encodedHeader = '', encodedClaims = '', encodedSig = ''] = capturedProof.split('.');
+    const header = dpopHeaderSchema.parse(
+      JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)))
+    );
+    const hash = header.jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+    const verified = await crypto.subtle.verify(
+      { hash, name: 'ECDSA' },
+      keys.publicKey,
+      decodeBase64Url(encodedSig),
+      new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`)
+    );
+    return { header, verified };
+  }
+
+  it('generates p-384 keys by default and signs verifiable es384 dpop proofs', async () => {
+    const keys = await generateDeviceKey();
+    const { header, verified } = await captureAndVerifyProof(keys);
+    expect(header.alg).toBe('ES384');
+    expect(header.typ).toBe('dpop+jwt');
+    expect(header.jwk.crv).toBe('P-384');
+    expect(header.jwk.x).toHaveLength(64);
+    expect(header.jwk.y).toHaveLength(64);
+    expect(verified).toBe(true);
+  });
+
+  it('continues signing verifiable es256 dpop proofs for already-enrolled p-256 device keys', async () => {
+    const legacyKeys = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify']
+    );
+    const { header, verified } = await captureAndVerifyProof(legacyKeys);
+    expect(header.alg).toBe('ES256');
+    expect(header.typ).toBe('dpop+jwt');
+    expect(header.jwk.crv).toBe('P-256');
+    expect(header.jwk.x).toHaveLength(43);
+    expect(header.jwk.y).toHaveLength(43);
+    expect(verified).toBe(true);
+  });
+});
+
+const resourceProofClaimsSchema = z.object({
+  ath: z.string(),
+  htm: z.string(),
+  htu: z.string(),
+  iat: z.number(),
+  jti: z.string(),
+  nonce: z.string().optional(),
+});
+
+const profileAccount = { grantId: crypto.randomUUID(), subject };
+
+function profileAnswer() {
+  return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+}
+
+function parseDpopProof(proof: string) {
+  const [encodedHeader = '', encodedClaims = '', encodedSig = ''] = proof.split('.');
+  const header = dpopHeaderSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)))
+  );
+  const claims = resourceProofClaimsSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedClaims)))
+  );
+  return { claims, encodedClaims, encodedHeader, encodedSig, header };
+}
+
+function requestOf(input: RequestInfo | URL, init?: RequestInit): Request {
+  return input instanceof Request ? input : new Request(input, init);
+}
+
+function dpopProofOf(request: Request): string {
+  return request.headers.get('DPoP') ?? '';
+}
+
+function nonceOf(request: Request): string | undefined {
+  return parseDpopProof(dpopProofOf(request)).claims.nonce;
+}
+
+describe('rfc 9449 dpop resource requests', () => {
+  it('preserves each issued token_type in minted access tokens', async () => {
+    const target = nonceTarget();
+    const tokens = REQUESTED_SCOPES.map(scope => ({
+      access_token: accessToken(target, target.environment, {}, scope),
+      audience: audienceOf(scope),
+      expires_in: 600,
+      scope,
+      token_type: 'DPoP' as const,
+    }));
+    const [first] = tokens;
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        Response.json({
+          access_token: first?.access_token,
+          expires_in: 600,
+          issued_tokens: tokens,
+          scope: first?.scope,
+          token_type: 'DPoP',
+        })
+      )
+    );
+    const minted = await mintTokens(target, await generateDeviceKey(), {
+      fields: { grant_type: 'refresh_token', refresh_token: canonical },
+      scopes: REQUESTED_SCOPES,
+    });
+    for (const token of minted.tokens.values()) {
+      expect(token.tokenType).toBe('DPoP');
+    }
+  });
+
+  it('sends the DPoP scheme with a signed ath-bound proof for DPoP tokens', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    const requests: Request[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(requestOf(input, init));
+      return Promise.resolve(profileAnswer());
+    });
+
+    const email = await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+
+    expect(email).toBe('synthetic@example.test');
+    const [request] = requests;
+    expect(request?.method).toBe('GET');
+    expect(request?.url).toBe(`${target.apiBaseUrl}/api/profile`);
+    expect(request?.headers.get('Authorization')).toBe(`DPoP ${token}`);
+    const proof = parseDpopProof(dpopProofOf(request!));
+    expect(proof.header.typ).toBe('dpop+jwt');
+    expect(proof.header.alg).toBe('ES384');
+    expect(proof.header.jwk.crv).toBe('P-384');
+    const expectedAth = encodeBase64Url(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))
+    );
+    expect(proof.claims).toMatchObject({
+      ath: expectedAth,
+      htm: 'GET',
+      htu: `${target.apiBaseUrl}/api/profile`,
+    });
+    expect(proof.claims.iat).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+    expect(proof.claims.jti).not.toBe('');
+    const verified = await crypto.subtle.verify(
+      { hash: 'SHA-384', name: 'ECDSA' },
+      keys.publicKey,
+      decodeBase64Url(proof.encodedSig),
+      new TextEncoder().encode(`${proof.encodedHeader}.${proof.encodedClaims}`)
+    );
+    expect(verified).toBe(true);
+  });
+
+  it.each([['Bearer' as const], [undefined]])(
+    'keeps Bearer authentication without a proof for tokenType %s',
+    async tokenType => {
+      const target = nonceTarget();
+      const keys = await generateDeviceKey();
+      const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+      const requests: Request[] = [];
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(requestOf(input, init));
+        return Promise.resolve(profileAnswer());
+      });
+
+      await readProfile(target, token, profileAccount, { keys, tokenType });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.headers.get('Authorization')).toBe(`Bearer ${token}`);
+      expect(requests[0]?.headers.get('DPoP')).toBeNull();
+    }
+  );
+
+  it('retries once with a nonce from a 401 use_dpop_nonce challenge', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    const proofs: string[] = [];
+    const answers = [
+      () =>
+        Promise.resolve(
+          Response.json(
+            { error: 'use_dpop_nonce' },
+            {
+              headers: {
+                'DPoP-Nonce': 'resource-nonce-1',
+                'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+              },
+              status: 401,
+            }
+          )
+        ),
+      () => Promise.resolve(profileAnswer()),
+    ];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      proofs.push(dpopProofOf(requestOf(input, init)));
+      return answers.shift()!();
+    });
+
+    await expect(
+      readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' })
+    ).resolves.toBe('synthetic@example.test');
+    expect(proofs).toHaveLength(2);
+    expect(parseDpopProof(proofs[0]!).claims.nonce).toBeUndefined();
+    expect(parseDpopProof(proofs[1]!).claims.nonce).toBe('resource-nonce-1');
+  });
+
+  it('does not retry beyond one use_dpop_nonce challenge', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    let calls = 0;
+    vi.stubGlobal('fetch', () => {
+      calls += 1;
+      return Promise.resolve(
+        Response.json(
+          { error: 'use_dpop_nonce' },
+          {
+            headers: {
+              'DPoP-Nonce': `resource-nonce-${calls}`,
+              'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+            },
+            status: 401,
+          }
+        )
+      );
+    });
+
+    await expect(
+      readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' })
+    ).rejects.toMatchObject({ reason: 'profile' });
+    expect(calls).toBe(2);
+  });
+
+  it('reuses the resource server nonce the previous profile response named', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    const nonces: (string | undefined)[] = [];
+    const firstWithNonce = profileAnswer();
+    firstWithNonce.headers.set('DPoP-Nonce', 'resource-nonce-1');
+    const answers = [() => Promise.resolve(firstWithNonce), () => Promise.resolve(profileAnswer())];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      nonces.push(nonceOf(requestOf(input, init)));
+      return answers.shift()!();
+    });
+
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+
+    expect(nonces).toStrictEqual([undefined, 'resource-nonce-1']);
+  });
+
+  it('retries with a fresh nonce when the cached resource nonce is stale', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    const nonces: (string | undefined)[] = [];
+    const firstWithNonce = profileAnswer();
+    firstWithNonce.headers.set('DPoP-Nonce', 'resource-nonce-1');
+    const answers = [
+      () => Promise.resolve(firstWithNonce),
+      () =>
+        Promise.resolve(
+          Response.json(
+            { error: 'use_dpop_nonce' },
+            {
+              headers: {
+                'DPoP-Nonce': 'resource-nonce-2',
+                'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+              },
+              status: 401,
+            }
+          )
+        ),
+      () => Promise.resolve(profileAnswer()),
+    ];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      nonces.push(nonceOf(requestOf(input, init)));
+      return answers.shift()!();
+    });
+
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+
+    expect(nonces).toStrictEqual([undefined, 'resource-nonce-1', 'resource-nonce-2']);
+  });
+
+  it('cancels the challenged response body before retrying', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    let cancelled = false;
+    const answers = [
+      () => {
+        const body = new ReadableStream({
+          cancel: () => {
+            cancelled = true;
+          },
+        });
+        return Promise.resolve(
+          new Response(body, {
+            headers: {
+              'DPoP-Nonce': 'resource-nonce-1',
+              'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+            },
+            status: 401,
+          })
+        );
+      },
+      () => Promise.resolve(profileAnswer()),
+    ];
+    vi.stubGlobal('fetch', () => answers.shift()!());
+
+    await expect(
+      readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' })
+    ).resolves.toBe('synthetic@example.test');
+    expect(cancelled).toBe(true);
   });
 });

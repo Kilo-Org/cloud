@@ -1,7 +1,6 @@
 import 'server-only';
 
 import { decodeJwt } from 'jose';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   KILO_WEB_CLIENT_ID,
@@ -18,8 +17,9 @@ import {
 } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -28,6 +28,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 
 /**
@@ -37,27 +38,91 @@ import { webStsDeployment } from '@/lib/internal-api-auth';
  * The forge's connect flow creates a grant from the user's live UTS browser session and binds it
  * to the connection; every call then mints a 5-minute token from that grant and sends it as the
  * user assertion beside the web app's STS workload token. A refused or unavailable mint is the
- * call's answer; there is no fallback to the legacy credential.
+ * call's answer, never a fallback to the legacy credential.
+ *
+ * The one exception is a connection that never enrolled: a binding key that has never existed on
+ * the connection cannot have been revoked, so the call may keep the pre-enrolment STS + Ed25519
+ * web user assertion until the connection enrols. A binding that exists in any form — malformed,
+ * mismatched or revoked — stays on the strict UTS answer.
  */
 /** The workload that mints from `git-forge` grants: the web app itself. */
 const FORGE_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
 
+/**
+ * Whether a connection with no `git-forge` grant binding at all may fall back to the STS +
+ * Ed25519 web user assertion. `off` is the kill switch; every other value (including unset) keeps
+ * the fallback for unenrolled connections only.
+ */
+export function isUnenrolledGitForgeFallbackEnabled(): boolean {
+  return process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK !== 'off';
+}
+
+/**
+ * Records one fallback the unenrolled rule allowed. The identifiers are the connection's own
+ * internal ids; no account, subject or token value is logged.
+ */
+export function logUnenrolledGitForgeFallback(input: {
+  platform: 'gitlab' | 'github' | 'bitbucket_code_review' | 'bitbucket_workspace';
+  resourceId: string;
+}): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'forge_grant.unenrolled',
+      platform: input.platform,
+      resourceId: input.resourceId,
+    })
+  );
+}
+
+/**
+ * Whether a connection's JSON metadata carries `key` strictly. Anything that is not a JSON object
+ * (null, an array, a scalar) carries no key, so the connection never enrolled.
+ */
+export function hasForgeGrantMetadataKey(metadata: unknown, key: string): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key)
+  );
+}
+
 export type GitForgeGrantCreation =
   | { kind: 'created'; grantId: string }
+  /** The consenting subject is gone: final for the row, never retried for this subject. */
+  | { kind: 'subject_revoked' }
+  /**
+   * `reason: 'subject_not_found'` names the one refusal that is not final: UTS answered 404
+   * because the subject is not imported there yet, so a bounded cooldown (not a retry every
+   * tick) is the caller's answer once the fenced retirement has run.
+   */
+  | { kind: 'denied'; reason?: 'subject_not_found' }
+  | { kind: 'unavailable' };
+
+/**
+ * A verified live UTS browser session of `userId`, able to mint `git-forge` grants from the
+ * request's own consent. The raw session handle stays encapsulated in this closure: callers may
+ * reuse one resolution across several grant requests in the same pass without repeating the
+ * authority, cookie and pepper lookups.
+ */
+export type GitForgeGrantSession =
+  | {
+      kind: 'ok';
+      createGrant: (request: { scopes: string[]; org?: string }) => Promise<GitForgeGrantCreation>;
+    }
   | { kind: 'denied' }
   | { kind: 'unavailable' };
 
 /**
- * The user's consent to `request.scopes`, created from the live UTS browser session of exactly
- * `userId` that `headers` carry. A request with an `Authorization` header, a legacy browser
- * session, another user's session or a retired session binding is `denied`.
+ * Validates the live UTS browser session of exactly `userId` that `headers` carry, once. A request
+ * with an `Authorization` header, a legacy browser session, another user's session or a retired
+ * session binding is `denied`.
  */
-export async function createGitForgeGrant(
+export async function resolveGitForgeGrantSession(
   headers: Headers,
-  userId: string,
-  request: { scopes: string[]; org?: string }
-): Promise<GitForgeGrantCreation> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  userId: string
+): Promise<GitForgeGrantSession> {
+  const setup = existingBrowserSessionSetup();
   if (!setup) return { kind: 'unavailable' };
   if (headers.has('authorization')) return { kind: 'denied' };
   const selected = await readBrowserAuthority(
@@ -79,16 +144,37 @@ export async function createGitForgeGrant(
   if (!credential || !isBrowserSessionBindingCurrent(credential.binding, pepper)) {
     return { kind: 'denied' };
   }
-  const answer = await setup.client.createWorkflowGrant(credential.handle, {
-    purpose: 'git-forge',
-    scopes: request.scopes,
-    ...(request.org === undefined ? {} : { org: request.org }),
-  });
-  if (answer.kind === 'ok') return { kind: 'created', grantId: answer.value };
-  return answer.kind === 'invalid_session' ||
-    (answer.kind === 'failed' && answer.httpStatus !== null && answer.httpStatus < 500)
-    ? { kind: 'denied' }
-    : { kind: 'unavailable' };
+  const handle = credential.handle;
+  return {
+    kind: 'ok',
+    createGrant: async request => {
+      const answer = await setup.client.createWorkflowGrant(handle, {
+        purpose: 'git-forge',
+        scopes: request.scopes,
+        ...(request.org === undefined ? {} : { org: request.org }),
+      });
+      if (answer.kind === 'ok') return { kind: 'created', grantId: answer.value };
+      return answer.kind === 'invalid_session' ||
+        (answer.kind === 'failed' && answer.httpStatus !== null && answer.httpStatus < 500)
+        ? { kind: 'denied' }
+        : { kind: 'unavailable' };
+    },
+  };
+}
+
+/**
+ * The user's consent to `request.scopes`, created from the live UTS browser session of exactly
+ * `userId` that `headers` carry. A request with an `Authorization` header, a legacy browser
+ * session, another user's session or a retired session binding is `denied`.
+ */
+export async function createGitForgeGrant(
+  headers: Headers,
+  userId: string,
+  request: { scopes: string[]; org?: string }
+): Promise<GitForgeGrantCreation> {
+  const session = await resolveGitForgeGrantSession(headers, userId);
+  if (session.kind !== 'ok') return session;
+  return session.createGrant(request);
 }
 
 /** The issuer and STS token source of this deployment's UTS environment, or null. */
@@ -96,12 +182,7 @@ export async function gitForgeUtsConnection() {
   const environment = utsBrowserSessionServingEnvironment();
   if (environment === null) return null;
   const deployment = await webStsDeployment();
-  if (
-    deployment === null ||
-    (environment === 'development'
-      ? deployment.issuer !== LOCAL_STS_ISSUER
-      : deployment.environment !== environment)
-  ) {
+  if (deployment === null || !matchesUtsEnvironment(deployment, environment)) {
     return null;
   }
   return { environment, issuer: UTS_ENDPOINTS[environment].issuer, sts: deployment.issuer };

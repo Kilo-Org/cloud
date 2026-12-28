@@ -3,6 +3,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { buildActiveProfileIndicatorState } from './active-profile-indicator-model';
 import { ActiveProfileIndicator } from './active-profile-indicator';
 
@@ -109,8 +110,25 @@ describe('ActiveProfileIndicator', () => {
 
     const node = pill(renderer);
     expect(node.props.accessibilityLabel).toContain('Config needs attention');
-    expect(node.props.className).toContain('border-warn-tile-border');
-    expect(node.props.className).toContain('bg-warn-tile-bg');
+    const visual = node.findByType('View' as never);
+    expect(visual.props.className).toContain('min-h-8');
+    expect(visual.props.className).toContain('border-warn-tile-border');
+    expect(visual.props.className).toContain('bg-warn-tile-bg');
+  });
+
+  it('carries the 44pt target on the pressable itself instead of clipped hitSlop', () => {
+    const state = buildActiveProfileIndicatorState({
+      selectedProfileName: 'Backend',
+      repoBoundProfileName: null,
+      hasSelectedProfileId: true,
+      hasManualEnvVars: false,
+      hasManualSetupCommands: false,
+    });
+    const { renderer } = mount(state);
+
+    const node = pill(renderer);
+    expect(String(node.props.className)).toContain(TOUCH_TARGET_CLASS);
+    expect(node.props.hitSlop).toBeUndefined();
   });
 
   it('calls onPress when tapped', () => {

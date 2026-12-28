@@ -1,49 +1,61 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import {
   type AutomationRuntimeSource,
   type UtsEnvironment,
   type WorkGrantExchangeRule,
+  orgMemberRoleAllowsScope,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   utsExchangeRules,
   utsScopeEntry,
+  utsWorkGrantActorForScope,
+  webhookBotUserId,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
+import { accounts as accountRows, revocations, workflowGrants, workSources } from '../db/schema';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockAccounts } from '../subjects/authority-locks';
 import {
-  accounts as accountRows,
-  orgMemberships,
-  orgSsoPolicies,
-  revocations,
-  ssoConnections,
-  workflowGrants,
-  workSources,
-} from '../db/schema';
-import { lockAccount } from '../subjects/authority-locks';
-import { organizationAuthorityUnheld } from '../subjects/selected-sso';
-import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  originalConnectionLive,
+  selectedOrgAuthorityIsCurrent,
+  subjectsAuthorityFenced,
+} from '../subjects/selected-sso';
+import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
+import {
+  lockLiveWorkSourceRoot,
+  workSourceRoleAllowed,
+} from '../workflow-grants/work-source-store';
 
-const actors = {
-  'cloud-agent-next:security-analysis.control': 'security-auto-analysis',
-  'cloud-agent-next:review-session.start': 'kilo-code-review-worker',
-  'cloud-agent-next:webhook.personal.execute': 'cloudflare-webhook-agent-ingest',
-  'cloud-agent-next:webhook.creator.execute': 'cloudflare-webhook-agent-ingest',
-  'cloud-agent-next:webhook.org-bot.execute': 'cloudflare-webhook-agent-ingest',
-} satisfies Record<
-  Exclude<AutomationRuntimeSource['scope'], 'cloud-agent-next:review-session.resume'>,
-  string
->;
+/**
+ * The authorities an automation runtime source rests on, read live before its transaction: the
+ * grant owner's membership, the principal's membership, the root owner's membership where the
+ * source names a root grant, and the live authority of the source's original WorkOS connection.
+ */
+export type AutomationAuthorities = {
+  org: OrgAuthorityAnswer | null;
+  principal: OrgAuthorityAnswer | null;
+  root: OrgAuthorityAnswer | null;
+  rootSso: OrgAuthority | null;
+  sessionSso: OrgAuthority | null;
+};
 
 const accounts = alias(accountRows, 'runtime_authorizer');
 const grant = alias(workflowGrants, 'runtime_grant');
 const principal = alias(accountRows, 'runtime_principal');
-const principalMember = alias(orgMemberships, 'runtime_principal_member');
 
 export async function automationRuntimePurpose(
   tx: UtsDb,
   environment: UtsEnvironment,
-  source: AutomationRuntimeSource
+  source: AutomationRuntimeSource,
+  authorities: AutomationAuthorities
 ) {
-  if (source.scope === 'cloud-agent-next:review-session.resume') return null;
-  const actor = actors[source.scope];
+  if (source.scope === UTS_REVIEW_SESSION_RESUME_SCOPE) return null;
+  const actor = utsWorkGrantActorForScope(source.scope);
+  if (actor === null) return null;
   const rule = utsExchangeRules(actor).find(
     (entry): entry is WorkGrantExchangeRule =>
       entry.source !== 'access_token' && entry.targetScope === source.scope
@@ -53,12 +65,14 @@ export async function automationRuntimePurpose(
   if (org === null ? rule.organization === 'required' : rule.organization === 'personal') {
     return null;
   }
-  if (!(await organizationAuthorityUnheld(tx, org))) return null;
-
   const root = 'rootGrantId' in source ? source.rootGrantId : null;
   if (
     root !== null &&
-    !(await lockLiveWorkSourceRoot(tx, { environment, grantId: root, actor, rule }))
+    !(await lockLiveWorkSourceRoot(
+      tx,
+      { environment, grantId: root, actor, rule },
+      { answer: authorities.root, sessionSso: authorities.rootSso }
+    ))
   ) {
     return null;
   }
@@ -74,28 +88,35 @@ export async function automationRuntimePurpose(
     .where(identity)
     .for('share');
   if (candidate === undefined) return null;
-  await lockAccount(tx, candidate.owner, 'share');
-  if (candidate.owner !== source.subject) await lockAccount(tx, source.subject, 'share');
+  await lockAccounts(tx, [candidate.owner, source.subject], 'share');
+  // Fence every prefetched membership this mint rests on — the grant owner's and the automation
+  // principal's (the subject the token acts as) — not only the authorizer: a prepared hold, or a
+  // subject operation newer than either answer, refuses the source. The root answer is fenced
+  // inside `lockLiveWorkSourceRoot` above.
+  const authorityVersions = new Map<string, number>();
+  if (org !== null) {
+    for (const [subject, answer] of [
+      [candidate.owner, authorities.org],
+      [source.subject, authorities.principal],
+    ] as const) {
+      if (answer === null || answer.kind === 'unavailable') continue;
+      const version = answer.authorityVersion;
+      if (version === undefined) continue;
+      const current = authorityVersions.get(subject);
+      authorityVersions.set(subject, current === undefined ? version : Math.min(current, version));
+    }
+  }
+  if (await subjectsAuthorityFenced(tx, [candidate.owner, source.subject], authorityVersions))
+    return null;
   const [authority] = await tx
     .select({
       owner: grant.accountId,
-      authorizerRole: orgMemberships.role,
-      principalRole: principalMember.role,
-      principalStatus: principalMember.status,
+      ...effectiveSsoBinding(grant),
     })
     .from(grant)
     .innerJoin(workSources, eq(workSources.grantId, grant.id))
     .innerJoin(accounts, eq(accounts.id, grant.accountId))
     .innerJoin(principal, eq(principal.id, source.subject))
-    .leftJoin(
-      orgMemberships,
-      and(eq(orgMemberships.orgId, grant.orgId), eq(orgMemberships.accountId, grant.accountId))
-    )
-    .leftJoin(
-      principalMember,
-      and(eq(principalMember.orgId, grant.orgId), eq(principalMember.accountId, principal.id))
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, grant.orgId))
     .where(
       and(
         identity,
@@ -114,48 +135,65 @@ export async function automationRuntimePurpose(
         sql`(${principal.revokedBefore} is null or ${principal.revokedBefore} < ${grant.createdAt})`,
         sql`not exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
         and ${revocations.subjectId} in (${accounts.id}, ${principal.id})
-        and ${revocations.revokedBefore} >= ${grant.createdAt})`,
-        org === null
-          ? undefined
-          : and(
-              eq(orgMemberships.status, 'active'),
-              sql`(${orgSsoPolicies.enforcement} is distinct from 'required' or exists (
-          select 1 from ${ssoConnections} where ${ssoConnections.orgId} = ${grant.orgId}
-            and ${ssoConnections.status} = 'active'
-            and ${ssoConnections.workosConnectionId} = ${workSources.ssoConnectionId}
-            and ${ssoConnections.workosOrganizationId} = ${workSources.ssoOrganizationId}
-        ))`
-            )
+        and ${revocations.revokedBefore} >= ${grant.createdAt})`
       )
     );
   if (authority === undefined) return null;
-  const role = authority.authorizerRole;
-  const requirement = utsScopeEntry(source.scope)?.subjects;
   if (
-    org !== null &&
-    requirement?.kind === 'org_member' &&
-    requirement.roles !== 'any' &&
-    !requirement.roles.some(allowed => allowed === role)
+    !originalConnectionLive(authorities.sessionSso, {
+      connection: authority.ssoConnectionId,
+      organization: authority.ssoOrganizationId,
+    })
   )
     return null;
+  const role = orgAuthorityRole(authorities.org);
+  const entry = utsScopeEntry(source.scope);
+  if (
+    org !== null &&
+    (!orgAuthorityIsMember(authorities.org) ||
+      !selectedOrgAuthorityIsCurrent(authorities.org, {
+        connection: authority.ssoConnectionId,
+        organization: authority.ssoOrganizationId,
+      }))
+  )
+    return null;
+  if (
+    org !== null &&
+    entry !== null &&
+    entry.subjects.kind === 'org_member' &&
+    entry.subjects.roles !== 'any' &&
+    !orgMemberRoleAllowsScope(entry, role)
+  )
+    return null;
+  const principalRole = orgAuthorityRole(authorities.principal);
   const activePrincipal =
-    authority.principalStatus === 'active' &&
-    (authority.principalRole === 'owner' || authority.principalRole === 'member');
+    orgAuthorityIsMember(authorities.principal) &&
+    (principalRole === 'owner' || principalRole === 'member');
+  const roleHasSessionAccess = (candidate: typeof role) =>
+    ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === candidate);
   switch (source.scope) {
+    case 'cloud-agent-next:webhook.creator.execute':
+      if (
+        org === null ||
+        source.subject !== authority.owner ||
+        !orgAuthorityIsMember(authorities.principal) ||
+        !roleHasSessionAccess(role) ||
+        !roleHasSessionAccess(principalRole)
+      )
+        return null;
+      break;
     case 'cloud-agent-next:webhook.org-bot.execute':
       if (
-        source.subject !== `bot-webhook-${org}` ||
-        (role !== 'owner' && role !== 'admin') ||
+        org === null ||
+        source.subject !== webhookBotUserId(org) ||
+        !workSourceRoleAllowed(role, rule.principal, source.scope, false) ||
         !activePrincipal
       )
         return null;
       break;
-    case 'cloud-agent-next:security-analysis.control':
+    case UTS_SECURITY_ANALYSIS_CONTROL_SCOPE:
       if (org !== null) {
-        if (
-          (role !== 'owner' && role !== 'admin' && role !== 'billing_manager') ||
-          !activePrincipal
-        )
+        if (!workSourceRoleAllowed(role, rule.principal, source.scope, false) || !activePrincipal)
           return null;
         break;
       }

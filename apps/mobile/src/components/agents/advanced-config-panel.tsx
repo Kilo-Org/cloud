@@ -3,19 +3,20 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { PROFILE_NAME_TAKEN_MESSAGE } from '@kilocode/app-shared/agent-profile';
+
 import {
   ManualEnvVarsEditor,
   ManualSetupCommandsEditor,
 } from '@/components/agents/advanced-config-editors';
 import {
   lostSaveProfile,
-  PROFILE_NAME_TAKEN_MESSAGE,
   profileIds,
   type SaveContent,
   type UnknownSaveAttempt,
 } from '@/components/agents/lost-save-recovery';
 import { type ProfileListRow, toSelectorProfile } from '@/components/agents/profile-list-row';
-import { profileSaveCreateInput } from '@/components/agents/profile-save-request';
+import { profileSaveRequest } from '@/components/agents/profile-save-request';
 import {
   buildProfileSelectorState,
   type ProfileSelectorProfile,
@@ -94,13 +95,11 @@ export function AdvancedConfigPanel({
 }: Readonly<AdvancedConfigPanelProps>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const list = useAgentProfileList(organizationId);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const list = useAgentProfileList(organizationId, { enabled: isExpanded });
   // The save's refusal is stated by the open sheet, so the create must not also
   // toast it: one failure surface, one sentence.
   const { create } = useAgentProfileMutations(organizationId, { quietCreateErrorToast: true });
-
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [createdProfile, setCreatedProfile] = useState<ProfileSelectorProfile | null>(null);
   const [saveSheetInstance, setSaveSheetInstance] = useState<number | null>(null);
   // Open-instance ownership: a late settlement from a sheet that has since
   // been closed and reopened must not close the one that replaced it.
@@ -126,31 +125,21 @@ export function AdvancedConfigPanel({
   // it, because only the former appears as an id the panel did not know.
   const lostSaveAttemptRef = useRef<UnknownSaveAttempt | null>(null);
 
-  const orgProfiles = useMemo(() => {
-    const base = (list.orgProfiles as readonly ProfileListRow[]).map(profile =>
-      toSelectorProfile(profile, 'organization')
-    );
-    if (
-      createdProfile?.ownerType === 'organization' &&
-      !base.some(profile => profile.id === createdProfile.id)
-    ) {
-      return [...base, createdProfile];
-    }
-    return base;
-  }, [list.orgProfiles, createdProfile]);
+  const orgProfiles = useMemo(
+    () =>
+      (list.orgProfiles as readonly ProfileListRow[]).map(profile =>
+        toSelectorProfile(profile, 'organization')
+      ),
+    [list.orgProfiles]
+  );
 
-  const personalProfiles = useMemo(() => {
-    const base = (list.personalProfiles as readonly ProfileListRow[]).map(profile =>
-      toSelectorProfile(profile, 'user')
-    );
-    if (
-      createdProfile?.ownerType === 'user' &&
-      !base.some(profile => profile.id === createdProfile.id)
-    ) {
-      return [...base, createdProfile];
-    }
-    return base;
-  }, [list.personalProfiles, createdProfile]);
+  const personalProfiles = useMemo(
+    () =>
+      (list.personalProfiles as readonly ProfileListRow[]).map(profile =>
+        toSelectorProfile(profile, 'user')
+      ),
+    [list.personalProfiles]
+  );
 
   const selectorState = useMemo(
     () =>
@@ -178,15 +167,15 @@ export function AdvancedConfigPanel({
   );
 
   /**
-   * Complete a save for `profile`: record it for the selector, pick it, and
-   * clear the manual draft it now carries. The saved profile is the draft's new
-   * home, so the two must not disagree: the profile's setup commands are
-   * appended to the inline ones, and a draft left behind would run them twice.
+   * Complete a save for `profile`: pick it and clear the manual draft it now
+   * carries. The mutation hook writes the summary into the canonical list cache,
+   * so the selector keeps no local copy that could outlive a deletion, refetch,
+   * or organization switch. The saved profile is the draft's new home, so the
+   * two must not disagree: the profile's setup commands are appended to the
+   * inline ones, and a draft left behind would run them twice.
    */
   const finishSave = (profile: ProfileSelectorProfile) => {
     lostSaveAttemptRef.current = null;
-    // Keep resource counts current before the invalidated list refetch lands.
-    setCreatedProfile(profile);
     onSelectProfile(profile.id);
     onManualVarsChange([]);
     onManualCommandsChange([]);
@@ -231,29 +220,20 @@ export function AdvancedConfigPanel({
     const knownIds = profileIds(
       organizationId === undefined ? list.personalProfiles : list.orgProfiles
     );
-    // What this save submits beside its name. A lost attempt records it so a
-    // later collision can compare the row against the configuration this flow
-    // actually sent, not just against the name and an unknown id. The
-    // description enters in the form the create sends: an empty field is
-    // `undefined`, so a description typed between the two attempts never
-    // compares equal to the blank one it replaced.
-    const content: SaveContent = {
-      vars: manualVars.map(variable => ({
-        key: variable.key,
-        value: variable.value,
-        isSecret: variable.isSecret,
-      })),
+    // The recovery content and the create input come from one normalized
+    // request, so a lost attempt records exactly what this flow sent, not just
+    // the name and an unknown id.
+    const { content, createInput } = profileSaveRequest({
+      vars: manualVars,
       commands: setupCommands,
-      setAsDefault: submission.setAsDefault,
-      description: submission.description === '' ? undefined : submission.description,
-    };
+      submission,
+      name,
+    });
     try {
       // One server write: the profile, its vars, its commands and the default
       // flag commit together, so a refusal leaves nothing behind and a retry
       // cannot create a second profile holding only part of the config.
-      const { id: profileId } = await create.mutateAsync(
-        profileSaveCreateInput({ vars: manualVars, commands: setupCommands, submission, name })
-      );
+      const { id: profileId } = await create.mutateAsync(createInput);
       finishSave({
         id: profileId,
         name,

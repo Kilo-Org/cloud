@@ -1,6 +1,10 @@
 import { PublicErrorCodeSchema, type ClientError } from '@kilocode/worker-utils/client-error';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { customerBillingFailureSchema } from '@kilocode/session-ingest-contracts';
+import {
+  CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
+  type CloudAgentTrpcErrorCode,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 const NON_RETRYABLE_CODES = new Set([
   'PARSE_ERROR',
@@ -18,24 +22,8 @@ const NON_RETRYABLE_CODES = new Set([
   'UNPROCESSABLE_CONTENT',
 ]);
 
-const STATUS_TO_TRPC_CODE = {
-  400: 'BAD_REQUEST',
-  401: 'UNAUTHORIZED',
-  402: 'PAYMENT_REQUIRED',
-  403: 'FORBIDDEN',
-  404: 'NOT_FOUND',
-  405: 'METHOD_NOT_SUPPORTED',
-  408: 'TIMEOUT',
-  409: 'CONFLICT',
-  412: 'PRECONDITION_FAILED',
-  413: 'PAYLOAD_TOO_LARGE',
-  415: 'UNSUPPORTED_MEDIA_TYPE',
-  422: 'UNPROCESSABLE_CONTENT',
-  429: 'TOO_MANY_REQUESTS',
-  499: 'CLIENT_CLOSED_REQUEST',
-  501: 'NOT_IMPLEMENTED',
-  503: 'SERVICE_UNAVAILABLE',
-} satisfies Partial<Record<number, keyof typeof TRPC_ERROR_CODES_BY_KEY>>;
+const STATUS_TO_TRPC_CODE: Partial<Record<number, CloudAgentTrpcErrorCode>> =
+  CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE;
 
 type TrpcErrorData = {
   code: string;
@@ -108,8 +96,7 @@ export function buildTrpcErrorResponse(
   path?: string,
   options: BuildTrpcErrorResponseOptions = {}
 ): Response {
-  const code =
-    STATUS_TO_TRPC_CODE[status as keyof typeof STATUS_TO_TRPC_CODE] ?? 'INTERNAL_SERVER_ERROR';
+  const code = STATUS_TO_TRPC_CODE[status] ?? 'INTERNAL_SERVER_ERROR';
   const data = projectTrpcErrorData({ code, httpStatus: status, path }, message);
   const clientError =
     options.retryable === undefined

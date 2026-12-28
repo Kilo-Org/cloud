@@ -1,5 +1,12 @@
 import { BookOpenCheck, Check, Star } from 'lucide-react';
+import { memo } from 'react';
 import type { JSX } from 'react';
+import {
+  BYOK_MODEL_LABEL,
+  FREE_MODEL_DATA_LABEL,
+  FREE_MODEL_FREE_LABEL,
+  modelDataDisclosureBadges,
+} from '@kilocode/app-shared/model-data-disclosure';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { modelRowDisplayId } from '@/src/shared/model-picker-rows';
 
@@ -12,7 +19,7 @@ const starButtonClass =
 const chipClass =
   'rounded-full border border-border bg-surface-overlay px-1.5 py-0.5 type-label text-foreground-muted';
 
-export const ModelPickerModelRow = ({
+const ModelPickerModelRowImpl = ({
   isFavorite,
   isSelected,
   model,
@@ -29,9 +36,11 @@ export const ModelPickerModelRow = ({
   readonly showStar: boolean;
   readonly starDisabled: boolean;
 }): JSX.Element => {
-  const showFree = model.isFree === true && model.hasUserByokAvailable !== true;
-  const showByok = model.hasUserByokAvailable === true;
-  const showDataCollected = model.mayTrainOnYourPrompts === true;
+  const {
+    free: showFree,
+    byok: showByok,
+    collectsData: showDataCollected,
+  } = modelDataDisclosureBadges(model);
 
   return (
     <div className="flex items-start gap-1 px-1 py-0.5" data-model-row={model.id}>
@@ -54,11 +63,11 @@ export const ModelPickerModelRow = ({
           </span>
           {showFree || showByok || showDataCollected ? (
             <span className="mt-1 flex flex-wrap items-center gap-1">
-              {showFree ? <span className={chipClass}>Free</span> : null}
-              {showByok ? <span className={chipClass}>BYOK</span> : null}
+              {showFree ? <span className={chipClass}>{FREE_MODEL_FREE_LABEL}</span> : null}
+              {showByok ? <span className={chipClass}>{BYOK_MODEL_LABEL}</span> : null}
               {showDataCollected ? (
                 <BookOpenCheck
-                  aria-label="Data collected"
+                  aria-label={FREE_MODEL_DATA_LABEL}
                   className="size-3.5 text-status-yellow-500"
                   role="img"
                 />
@@ -77,6 +86,7 @@ export const ModelPickerModelRow = ({
           }
           aria-pressed={isFavorite}
           className={starButtonClass}
+          data-model-star={model.id}
           disabled={starDisabled}
           onClick={() => {
             onToggleFavorite(model);
@@ -96,3 +106,5 @@ export const ModelPickerModelRow = ({
     </div>
   );
 };
+
+export const ModelPickerModelRow = memo(ModelPickerModelRowImpl);

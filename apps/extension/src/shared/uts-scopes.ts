@@ -1,5 +1,6 @@
 import {
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -11,21 +12,22 @@ import {
  * contract; the rest are registered for `kilo-extension` in the UTS scope registry.
  */
 export const EXTENSION_UTS_SCOPES = {
-  cloudAgentHistoryHydrate: 'kilo-api:cloud-agent.session-history.hydrate',
-  cloudAgentRead: 'kilo-api:cloud-agent.sessions.read',
-  cloudAgentWrite: 'kilo-api:cloud-agent.sessions.write',
-  exaSearch: 'kilo-api:exa.search',
+  cloudAgentHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+  cloudAgentOrgHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+  cloudAgentRead: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  cloudAgentWrite: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  exaSearch: KILO_API_UTS_SCOPES.exaSearch,
   gatewayInference: KILO_GATEWAY_INFERENCE_SCOPE,
-  modelPreferencesRead: 'kilo-api:model-preferences.read',
-  modelPreferencesWrite: 'kilo-api:model-preferences.write',
-  organizationsRead: 'kilo-api:organizations.read',
+  modelPreferencesRead: KILO_API_UTS_SCOPES.modelPreferencesRead,
+  modelPreferencesWrite: KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  organizationsRead: KILO_API_UTS_SCOPES.organizationsRead,
   profileRead: KILO_API_PROFILE_READ_SCOPE,
 } as const;
 
 export type ExtensionUtsScope = (typeof EXTENSION_UTS_SCOPES)[keyof typeof EXTENSION_UTS_SCOPES];
 
 /**
- * The exact pair of scopes one selected organization's grant carries. An org-bound authorization
+ * The exact scopes one selected organization's grant carries. An org-bound authorization
  * asks for these and only these, so the token names one organization and cannot act personally.
  */
 export const EXTENSION_ORG_AGENT_SCOPES = KILO_EXTENSION_ORG_AGENT_SCOPES;

@@ -77,6 +77,13 @@ describe('deriveToolDetailView', () => {
     expect(
       view({ status: 'error', data: undefined, error: { data: { httpStatus: 503 } } }).state.status
     ).toBe('error');
+    expect(
+      view({
+        status: 'error',
+        data: undefined,
+        error: { data: {}, shape: { data: { httpStatus: 403 } } },
+      }).state.status
+    ).toBe('unavailable');
   });
 
   it('never reads without a workspace scope', () => {
@@ -118,5 +125,7 @@ describe('tool detail cache', () => {
     expect(shouldRetryToolDetail(1, { data: { httpStatus: 503 } })).toBe(false);
     expect(shouldRetryToolDetail(0, { data: { code: 'NOT_FOUND' } })).toBe(false);
     expect(shouldRetryToolDetail(0, { data: { httpStatus: 400 } })).toBe(false);
+    expect(shouldRetryToolDetail(0, { shape: { data: { httpStatus: 500 } } })).toBe(true);
+    expect(shouldRetryToolDetail(0, { shape: { data: { httpStatus: 403 } } })).toBe(false);
   });
 });

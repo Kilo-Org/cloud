@@ -9,21 +9,45 @@ import {
   readContextAuth,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { logTRPCError } from '@kilocode/web-shared/lib/trpc/error-utils';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  isBrowserSessionCredential,
+  type PrivilegedCredentialKind,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import * as z from 'zod';
-import { INVALID_JSON, readJsonBody } from '@/lib/invalid-json-body';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
-import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
+import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import {
   CodebaseIndexingDeleteRequestSchema,
   deleteCodeIndexFiles,
 } from '@/routers/code-indexing/code-indexing-router';
+
+/** Bounds the file list of one delete. */
+const MAX_DELETE_BODY_BYTES = 1024 * 1024;
+
+function isJsonContentType(headers: Headers): boolean {
+  const contentType = headers.get('content-type');
+  if (contentType === null) return false;
+  const [mediaType] = contentType.split(';', 1);
+  return mediaType.trim().toLowerCase() === 'application/json';
+}
+
+function isBrowserSessionAuth(
+  auth: { credential?: PrivilegedCredentialKind },
+  request: NextRequest
+): boolean {
+  if (isBrowserSessionCredential(auth.credential)) return true;
+  return auth.credential === undefined && !request.headers.has('authorization');
+}
 
 /**
  * POST /api/code-indexing/delete
@@ -42,8 +66,17 @@ export async function POST(request: NextRequest) {
     return codeIndexingGoneResponse();
   }
 
-  const body = await readJsonBody(request);
-  if (body === INVALID_JSON) {
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_DELETE_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json(
+      { error: 'Request body too large', message: 'Request body too large' },
+      { status: 413 }
+    );
+  }
+  if (body === undefined) {
     return NextResponse.json(
       { error: 'Invalid JSON body', message: 'Invalid JSON body' },
       { status: 400 }
@@ -72,10 +105,24 @@ export async function POST(request: NextRequest) {
       ...(uts && { uts }),
     });
     // Keep the selected session's refusal; tRPC error mapping loses its response headers.
-    if ((auth.utsBrowserRefusal === true || auth.utsRefusal) && auth.authFailedResponse) {
+    if (
+      (auth.utsBrowserRefusal === true ||
+        auth.utsRefusal ||
+        auth.sessionCheckUnavailable !== undefined) &&
+      auth.authFailedResponse
+    ) {
       return auth.authFailedResponse;
     }
-    const refusal = contextAuthRefusal(auth, request.headers);
+    const refusal = contextAuthRefusal(
+      {
+        ...auth,
+        discoveryChallenge:
+          uts === undefined
+            ? null
+            : (auth.authFailedResponse?.headers.get('www-authenticate') ?? null),
+      },
+      request.headers
+    );
     if (refusal !== null || auth.authFailedResponse) {
       throw refusal ?? contextAuthRefusal({ user: null }, null);
     }
@@ -88,6 +135,24 @@ export async function POST(request: NextRequest) {
     }
     await assertMinimumAppVersion(request.headers);
 
+    if (isBrowserSessionAuth(auth, request)) {
+      if (!isAppOriginRequest(request.headers)) {
+        return NextResponse.json(
+          { error: 'Cross-origin request refused', message: 'Cross-origin request refused' },
+          { status: 403 }
+        );
+      }
+      if (!isJsonContentType(request.headers)) {
+        return NextResponse.json(
+          {
+            error: 'Content-Type must be application/json',
+            message: 'Content-Type must be application/json',
+          },
+          { status: 415 }
+        );
+      }
+    }
+
     const input = CodebaseIndexingDeleteRequestSchema.safeParse(body);
     if (!input.success) {
       const message = input.error.issues
@@ -96,10 +161,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Validation failed', message }, { status: 400 });
     }
 
-    const ctx = organizationRestAccessContext(auth, {
-      headers: request.headers,
-      method: request.method,
-    });
+    const ctx = codeIndexingSsoContext(
+      organizationRestAccessContext(auth, {
+        headers: request.headers,
+        method: request.method,
+      })
+    );
     return NextResponse.json(await deleteCodeIndexFiles(ctx, input.data));
   } catch (error) {
     if (error instanceof TRPCError) {
@@ -109,9 +176,15 @@ export async function POST(request: NextRequest) {
         return error.cause.response;
       }
       logTRPCError(error, { extra: { url: request.url, method: request.method } });
+      const challenge = error.cause instanceof AuthContextError ? error.cause.challenge : undefined;
       return NextResponse.json(
         { error: error.message, message: error.message },
-        { status: getHTTPStatusCodeFromError(error) }
+        {
+          status: getHTTPStatusCodeFromError(error),
+          ...(challenge !== undefined && {
+            headers: { 'www-authenticate': challenge, 'cache-control': 'no-store' },
+          }),
+        }
       );
     }
     captureException(error, { extra: { url: request.url, method: request.method } });

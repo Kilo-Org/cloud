@@ -1,13 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+
+import { triggerNameProblem } from '@kilocode/app-shared/utils';
 
 import { i18n } from '@/i18n';
 import { CATALOG_LOADERS } from '@/i18n/catalogs';
-
-import { triggerNameProblem } from './trigger-id';
 import {
   buildCreateInput,
   buildUpdateInput,
   type CloudTriggerDetail,
+  type CloudTriggerListRow,
   createTriggerDraft,
   defaultPrompt,
   readBodySchema,
@@ -53,6 +54,17 @@ function detail(overrides: Partial<CloudTriggerDetail> = {}): CloudTriggerDetail
     ...overrides,
   };
 }
+
+describe('CloudTriggerListRow', () => {
+  it('keeps the list row fields the triggers screen renders', () => {
+    expectTypeOf<CloudTriggerListRow['triggerId']>().toEqualTypeOf<string>();
+    expectTypeOf<CloudTriggerListRow['activationMode']>().toEqualTypeOf<string>();
+    expectTypeOf<CloudTriggerListRow['githubRepo']>().toEqualTypeOf<string | null>();
+    expectTypeOf<CloudTriggerListRow['isActive']>().toEqualTypeOf<boolean>();
+    expectTypeOf<CloudTriggerListRow['canEdit']>().toEqualTypeOf<boolean | null>();
+    expectTypeOf<CloudTriggerListRow['inboundUrl']>().toEqualTypeOf<string>();
+  });
+});
 
 describe('withRunAsCreator', () => {
   it('clears a profile picked for the other owner and requires auth for a creator run', () => {
@@ -139,6 +151,14 @@ describe('triggerDraftProblems', () => {
     });
     expect(required.authSecret).toBe('authSecretRequired');
     expect(kept.authSecret).toBeUndefined();
+  });
+
+  it('refuses a short secret whoever the trigger runs as', () => {
+    const problems = triggerDraftProblems(
+      webhookDraft({ authEnabled: true, authHeader: 'x-secret', authSecret: 'short' }),
+      { mode: 'create', authConfigured: false }
+    );
+    expect(problems.authSecret).toBe('authSecretTooShort');
   });
 
   it('checks the body schema only where the field is shown', () => {
@@ -290,17 +310,12 @@ describe('defaultPrompt', () => {
   });
 
   it('reads the prompt in the language the app is showing', async () => {
-    try {
-      await i18n.changeLanguage('pt-BR');
-      // An untranslated key resolves to English, so the expectation follows
-      // i18next's own fallback instead of a value the catalog lacks.
-      expect(defaultPrompt('webhook')).toBe(
-        catalogPrompt(CATALOG_LOADERS['pt-BR'], 'defaultPromptWebhook') ??
-          catalogPrompt(CATALOG_LOADERS.en, 'defaultPromptWebhook')
-      );
-    } finally {
-      await i18n.changeLanguage('en');
-    }
+    await i18n.changeLanguage('pt-BR');
+    const pt = catalogPrompt(CATALOG_LOADERS['pt-BR'], 'defaultPromptWebhook');
+    const en = catalogPrompt(CATALOG_LOADERS.en, 'defaultPromptWebhook');
+    const actual = defaultPrompt('webhook');
+    await i18n.changeLanguage('en');
+    expect(actual).toBe(pt ?? en);
   });
 
   it('keeps both placeholders in every catalog', async () => {

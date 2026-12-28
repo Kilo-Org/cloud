@@ -23,6 +23,7 @@ import {
   OrganizationGroupModelAccessPolicyWriteSchema,
   OrganizationGroupPolicySchema,
   ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
+  isOrganizationGroupsEnabled,
   type OrganizationGroupPolicies,
   type OrganizationGroupPolicy,
   type OrganizationGroupPolicyType,
@@ -36,6 +37,7 @@ import {
 import { isOrganizationPermissionPolicyType } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   applyNamedPolicyChanges,
+  assertNamedPolicyMembersCompatible,
   type NamedGroupPolicyAssignments,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import type { NamedPolicyDraft } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
@@ -76,6 +78,7 @@ type NamedGroupPolicyLink = {
 
 export {
   bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicies,
   lockOrganizationGroupPolicy,
   type CanonicalOrganizationGroupPolicySettings,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
@@ -158,7 +161,7 @@ async function assertEnterpriseOrganization(
   client: typeof db | DrizzleTransaction = db
 ): Promise<Organization> {
   const organization = await readLiveOrganization(client, { organizationId });
-  if (organization.plan !== 'enterprise') {
+  if (!isOrganizationGroupsEnabled(organization.plan)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
@@ -536,6 +539,38 @@ export async function listOrganizationGroupsForManager(
   }));
 }
 
+export async function getOrganizationGroupForManager(
+  organizationId: string,
+  groupId: string
+): Promise<OrganizationGroupWithMembers | null> {
+  await assertEnterpriseOrganization(organizationId);
+  const [group] = await db
+    .select()
+    .from(organization_groups)
+    .where(
+      and(
+        eq(organization_groups.organization_id, organizationId),
+        eq(organization_groups.id, groupId)
+      )
+    )
+    .limit(1);
+  if (!group) return null;
+  const memberships = await db
+    .select({ userId: organization_group_memberships.kilo_user_id })
+    .from(organization_group_memberships)
+    .where(
+      and(
+        eq(organization_group_memberships.organization_id, organizationId),
+        eq(organization_group_memberships.group_id, groupId)
+      )
+    );
+  return {
+    ...group,
+    policies: parseGroupPolicies(group, organizationId),
+    memberIds: memberships.map(membership => membership.userId),
+  };
+}
+
 export async function listOrganizationGroupsForMember(
   organizationId: string,
   userId: string
@@ -770,6 +805,7 @@ export async function updateOrganizationGroupDetails(params: {
         params.namedPolicyAssignments,
         params.namedPolicyDrafts
       );
+      await assertNamedPolicyMembersCompatible(tx, params.organizationId, memberDiff.added);
       const modelPolicyAudit = updatedPolicies
         ? `; ${params.modelPolicy ? 'set' : 'removed'} model access policy at revision ${pendingPolicyRevision}`
         : '';
@@ -909,6 +945,7 @@ export async function setOrganizationGroupMembers(params: {
         memberDiff,
         params.actor.id
       );
+      await assertNamedPolicyMembersCompatible(tx, params.organizationId, memberDiff.added);
       await createAuditLog({
         action: 'organization.group.members.set',
         ...actorAudit(params.actor),
@@ -1022,6 +1059,9 @@ export async function setOrganizationMemberGroups(params: {
           })
         )
       );
+      if (memberGroupDiff.added.length > 0) {
+        await assertNamedPolicyMembersCompatible(tx, params.organizationId, [params.userId]);
+      }
       await createAuditLog({
         action: 'organization.group.member_groups.set',
         ...actorAudit(params.actor),

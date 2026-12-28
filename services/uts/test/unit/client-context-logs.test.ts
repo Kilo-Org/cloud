@@ -87,9 +87,10 @@ function store(startEmail: ProviderSignInStore['startEmail']): ProviderSignInSto
   };
   return {
     startFlow: unexpected,
-    ssoDispatchOf: unexpected,
-    ssoConnectionCard: unexpected,
+    settleEmailStart: unexpected,
     readFlow: unexpected,
+    reserveExchangeAttempt: unexpected,
+    consumeFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,
     completeFlow: unexpected,
@@ -97,9 +98,11 @@ function store(startEmail: ProviderSignInStore['startEmail']): ProviderSignInSto
     completeEmailLink: unexpected,
     beginSignUp: unexpected,
     readSignUp: unexpected,
+    consumeSignUp: unexpected,
     completeSignUp: unexpected,
     startEmail,
     verifyEmailCode: unexpected,
+    readRecoveryDeadline: unexpected,
   };
 }
 

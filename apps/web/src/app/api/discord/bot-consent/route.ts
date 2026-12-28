@@ -1,4 +1,6 @@
+import { BoundedJsonTooLargeError, readBoundedFormData } from '@/lib/auth/bounded-json';
 import { enrollBotGrant } from '@/lib/bot-grants';
+import { isSameOriginBotConsentPost } from '@/lib/bot/same-origin-consent';
 import {
   DISCORD_BOT_CONSENT_PATH,
   readDiscordBotConsent,
@@ -13,6 +15,8 @@ const headers = {
   'Content-Type': 'text/html; charset=utf-8',
 };
 const expired = 'Return to Discord and mention Kilo to request a fresh link.';
+/** The form carries one signed state token. */
+const MAX_CONSENT_BODY_BYTES = 16 * 1024;
 
 export async function GET(request: Request) {
   const token = new URL(request.url).searchParams.get('state');
@@ -41,9 +45,15 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (request.headers.get('origin') !== new URL(APP_URL).origin)
-    return new Response(null, { status: 403, headers });
-  const form = await request.formData().catch(() => null);
+  if (!isSameOriginBotConsentPost(request)) return new Response(null, { status: 403, headers });
+
+  let form: FormData | undefined;
+  try {
+    form = await readBoundedFormData(request, MAX_CONSENT_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return new Response(null, { status: 413, headers });
+  }
   const value = form?.get('state');
   const token = typeof value === 'string' ? value : null;
   const state = await readDiscordBotConsent(token);

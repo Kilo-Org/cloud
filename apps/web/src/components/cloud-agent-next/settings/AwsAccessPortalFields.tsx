@@ -31,27 +31,35 @@ export function AwsAccessPortalFields({
   portal,
   onChange,
   disabled,
+  showRequiredErrors = false,
 }: {
   portal: AwsAccessPortal;
   onChange: (portal: AwsAccessPortal) => void;
   disabled: boolean;
+  /** Portal sign-in cannot continue without both values, so an empty field also shows an error. */
+  showRequiredErrors?: boolean;
 }) {
   const id = useId();
+  const portalValid = awsAccessPortalStartUrl(portal.portalUrl) !== null;
+  const roleValid = awsAccessPortalRoleName(portal.roleName) !== null;
   const portalError =
-    portal.portalUrl.trim() && !awsAccessPortalStartUrl(portal.portalUrl)
-      ? 'Enter the portal URL, such as https://d-1234567890.awsapps.com/start.'
-      : null;
+    portalValid || !(portal.portalUrl.trim() || showRequiredErrors)
+      ? null
+      : 'Enter the portal URL, such as https://d-1234567890.awsapps.com/start.';
   const roleError =
-    portal.roleName.trim() && !awsAccessPortalRoleName(portal.roleName)
-      ? 'Enter the role name as your access portal shows it.'
-      : null;
+    roleValid || !(portal.roleName.trim() || showRequiredErrors)
+      ? null
+      : 'Enter the role name your access portal shows, such as AdministratorAccess.';
   return (
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       <div className="min-w-0 space-y-1.5">
-        <Label htmlFor={`${id}-portal`}>Access portal URL (optional)</Label>
+        <Label htmlFor={`${id}-portal`} className="justify-between">
+          Access portal URL
+          <span className="text-muted-foreground text-xs font-normal">Browser-only</span>
+        </Label>
         <Input
           id={`${id}-portal`}
-          className="min-h-11 sm:min-h-9"
+          className="min-h-11 font-mono sm:min-h-9"
           inputMode="url"
           autoComplete="off"
           spellCheck={false}
@@ -70,10 +78,10 @@ export function AwsAccessPortalFields({
         )}
       </div>
       <div className="min-w-0 space-y-1.5">
-        <Label htmlFor={`${id}-role`}>Role name</Label>
+        <Label htmlFor={`${id}-role`}>Your portal role name</Label>
         <Input
           id={`${id}-role`}
-          className="min-h-11 sm:min-h-9"
+          className="min-h-11 font-mono sm:min-h-9"
           autoComplete="off"
           spellCheck={false}
           maxLength={128}

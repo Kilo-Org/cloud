@@ -1,7 +1,6 @@
 import {
   AUTO_ROUTING_DENIED_MODELS_PATH,
   AutoRoutingDeniedModelsRequestSchema,
-  type AutoRoutingDeniedModelsResponse,
 } from '@kilocode/auto-routing-contracts';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
@@ -14,14 +13,19 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
-import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { autoRoutingPolicyForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
+import {
+  CONTROL_BODY_LIMIT,
+  readRequestJson,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
+import { requestTooLargeResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { productionStsRoute } from './production-sts-route';
 
 const route = productionStsRoute({
   scopeContract: STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   path: AUTO_ROUTING_DENIED_MODELS_PATH,
-  acceptModeVariable: 'AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT',
+  observationLabel: 'auto_routing_denied_models',
 });
 const { scope, metadataUrl } = route;
 
@@ -60,58 +64,55 @@ async function legacyCheck(
 }
 
 async function authorize(request: NextRequest): Promise<Response | null> {
-  const mode = route.credentialAcceptance();
-  if (mode === null) return Response.json({ error: 'server_misconfigured' }, { status: 500 });
-  if (!mode.legacy && !mode.sts) return unauthorized();
-  const authorization = request.headers.get('authorization');
-  if (mode.sts && authorization?.includes(',')) {
-    return Response.json({ error: 'invalid_request' }, { status: 400 });
-  }
-  if (mode.legacy && (!mode.sts || authorization === null || !route.isJwsBearer(authorization))) {
-    return legacyCheck(request, authorization);
-  }
-  const result = await route.verify(authorization);
-  if (result === null) {
-    return Response.json({ error: 'server_misconfigured' }, { status: 500 });
-  }
-  if (!result.ok) {
-    console.warn('Auto Routing policy service token refused', {
-      status: result.status,
-      reason: result.reason,
-    });
-    return failureResponse(result);
-  }
-  if (result.caller.kind !== 'service' || result.caller.workload !== 'auto-routing') {
-    return Response.json(
-      { error: 'insufficient_scope', scope },
-      {
-        status: 403,
-        headers: {
-          'cache-control': 'no-store',
-          'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${metadataUrl}"`,
-        },
+  return await route.authenticate(request, {
+    workload: 'auto-routing',
+    legacy: authorization => legacyCheck(request, authorization),
+    refuse: failure => {
+      switch (failure.reason) {
+        case 'misconfigured':
+        case 'unavailable':
+          return Response.json({ error: 'server_misconfigured' }, { status: 500 });
+        case 'no_credentials':
+          return unauthorized();
+        case 'mixed':
+          return Response.json({ error: 'invalid_request' }, { status: 400 });
+        case 'refused':
+          console.warn('Auto Routing policy service token refused', {
+            status: failure.result.status,
+            reason: failure.result.reason,
+          });
+          return failureResponse(failure.result);
+        case 'workload':
+          return Response.json(
+            { error: 'insufficient_scope', scope },
+            {
+              status: 403,
+              headers: {
+                'cache-control': 'no-store',
+                'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${metadataUrl}"`,
+              },
+            }
+          );
       }
-    );
-  }
-  observeInternalAuth('ai-gateway', 'auto_routing_denied_models', 'sts', result.caller.workload);
-  return null;
+    },
+    accept: () => null,
+  });
 }
 
-// Internal: apply the gateway's organization model policy to a custom router's gateway entries.
+// Internal: the gateway's organization policy for a custom router's gateway entries and classifier.
 export async function handleAutoRoutingDeniedModelsRequest(
   request: NextRequest
 ): Promise<Response> {
   const refusal = await authorize(request);
   if (refusal !== null) return refusal;
-  const parsed = AutoRoutingDeniedModelsRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
-  );
+  const body = await readRequestJson(request, CONTROL_BODY_LIMIT);
+  if (!body.ok && body.reason === 'too_large') return requestTooLargeResponse();
+  const parsed = AutoRoutingDeniedModelsRequestSchema.safeParse(body.ok ? body.value : undefined);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   }
   try {
-    const deniedModelIds = await deniedAutoRoutingModelIdsForMember(parsed.data);
-    return NextResponse.json({ deniedModelIds } satisfies AutoRoutingDeniedModelsResponse);
+    return NextResponse.json(await autoRoutingPolicyForMember(parsed.data));
   } catch (error) {
     if (
       error instanceof TRPCError &&

@@ -11,7 +11,7 @@ const { getItemAsync, setItemAsync, deleteItemAsync, randomUUID } = vi.hoisted((
 vi.mock('expo-secure-store', () => ({ getItemAsync, setItemAsync, deleteItemAsync }));
 vi.mock('expo-crypto', () => ({ randomUUID }));
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 const draft: ChatBackendDraft = {
   name: 'Local model',

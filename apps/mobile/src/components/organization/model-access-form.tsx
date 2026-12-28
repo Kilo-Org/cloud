@@ -1,9 +1,10 @@
 /* eslint-disable max-lines -- one form owns the draft, both list policies and the leave guard; the Providers tab's display names add a prop to that whole, and splitting it would duplicate the shared state. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { ModelDenyList, ProviderAllowList } from '@/components/organization/model-access-lists';
+import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
+import { ModelAllowList, ProviderAllowList } from '@/components/organization/model-access-lists';
 import { GatewaySettingsSection } from '@/components/organization/providers-gateways-section';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -20,28 +21,29 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import {
   type AvailableModel,
-  canonicalDraft,
   type CatalogModel,
-  catalogProviderSlugs,
-  denyListModels,
   draftsEqual,
+  hasCatalogProviders,
   initialDraft,
-  isModelAccessFormDraft,
   type ModelAccessDraft,
   modelAccessSave,
+  modelRows,
+  prepareUsableModels,
   providerRows,
 } from '@/lib/organization/model-access';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
 import {
+  formEdits,
   type FormState,
+  isModelAccessFormDraft,
+  type ModelAccessEdits,
   providerDataNotice,
-  providerListEditedBy,
-  syncedFormState,
+  rebaseForm,
 } from '@/lib/organization/model-access-form-state';
 import { orgModelAccessFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
 
-type Tab = 'models' | 'providers' | 'gateways';
+type Tab = 'models' | 'providers' | 'gateways' | 'auto-routing';
 
 /** The reason a save is refused, by the refusal `modelAccessSave` returned. */
 const BLOCKING_ISSUE_KEYS = {
@@ -52,13 +54,10 @@ const BLOCKING_ISSUE_KEYS = {
 
 /**
  * The two lists the organization's routing policy is: which providers may
- * serve it, and which models it denies. Both save together, because the server
+ * serve it, and which models it enables. Both save together, because the server
  * stores them as one policy.
  *
- * The web page autosaves; the phone saves on request, so the draft can sit
- * unsaved while a person leaves. The keep-editing gate below therefore reads
- * the draft's own dirty derivation, and Back asks Keep editing / Discard while
- * the draft holds edits.
+ * Back asks Keep editing / Discard while the draft holds unsaved edits.
  */
 export function ModelAccessForm({
   organizationId,
@@ -66,11 +65,14 @@ export function ModelAccessForm({
   canManageBilling = false,
   models,
   catalog,
+  catalogIsPending,
   catalogUnavailable,
   catalogIsFetching,
   onRetryCatalog,
   providerAllowList,
+  modelAllowList,
   modelDenyList,
+  disableNewModels,
   providerNames,
   gateway,
   gatewayIsError,
@@ -82,8 +84,13 @@ export function ModelAccessForm({
   /** Whether the reader may change the plan; it picks the refusal's sentence. */
   canManageBilling?: boolean;
   models: readonly AvailableModel[];
-  /** The gateway's whole catalog; empty while it is unavailable. */
+  /** The gateway's whole catalog; empty while it is pending or unavailable. */
   catalog: readonly CatalogModel[];
+  /**
+   * The catalog query has not settled yet, so an empty catalog is a pending
+   * load rather than missing provider data.
+   */
+  catalogIsPending: boolean;
   /**
    * The catalog's own query failed, so the form shows the saved lists and the
    * organization's models and offers a retry instead of a full-screen error.
@@ -92,7 +99,9 @@ export function ModelAccessForm({
   catalogIsFetching: boolean;
   onRetryCatalog: () => void;
   providerAllowList: readonly string[] | undefined;
+  modelAllowList?: readonly string[];
   modelDenyList: readonly string[] | undefined;
+  disableNewModels?: boolean;
   providerNames: Readonly<Record<string, string>>;
   gateway: OrgGatewaySettings | undefined;
   gatewayIsError: boolean;
@@ -117,33 +126,75 @@ export function ModelAccessForm({
   // gateway catalog, because the organization's own model list omits every model
   // of a provider it may not use: a provider turned off would otherwise lose its
   // row and could never be turned back on.
-  const providers = providerRows({ catalog, available: models, savedAllowList: providerAllowList });
-  // The providers the gateway catalog itself names: the phone's only provider
-  // evidence, so a saved slug is a value to keep, never proof the rest arrived.
-  const catalogProviders = catalogProviderSlugs(catalog);
+  const source = useMemo(() => {
+    const providers = providerRows({
+      catalog,
+      available: models,
+      savedAllowList: providerAllowList,
+    });
+    const settings = {
+      provider_allow_list: providerAllowList,
+      model_allow_list: modelAllowList,
+      model_deny_list: modelDenyList,
+      disable_new_models: disableNewModels,
+    };
+    const rows = modelRows({
+      catalog,
+      available: models,
+      configuredIds: modelAllowList ?? modelDenyList ?? [],
+    });
+    const modelIds = rows.filter(row => !row.exempt).map(row => row.id);
+    const exemptModelIds = new Set(rows.filter(row => row.exempt).map(row => row.id));
+    const serverDraft = initialDraft(settings, providers, modelIds);
+    const allModels = [...catalog, ...models];
+    // Normalize the catalog once per catalog/settings change, so every form
+    // render reuses the policy check work instead of rescanning it.
+    const preparedModels = prepareUsableModels(allModels, exemptModelIds);
+    // A partial catalog can hide an edited id. Its classification can change
+    // even when all visible switches stay the same.
+    const syncedKey = JSON.stringify([
+      serverDraft,
+      modelAllowList === undefined,
+      modelDenyList ?? [],
+      disableNewModels ?? false,
+    ]);
+    return {
+      syncedKey,
+      settings,
+      providers,
+      modelIds,
+      exemptModelIds,
+      serverDraft,
+      rows,
+      allModels,
+      preparedModels,
+    };
+  }, [catalog, models, providerAllowList, modelAllowList, modelDenyList, disableNewModels]);
+  const {
+    syncedKey: serverKey,
+    providers,
+    modelIds,
+    exemptModelIds,
+    serverDraft,
+    rows,
+    allModels,
+    preparedModels,
+  } = source;
   // Rows come from the catalog plus the saved list: an empty set is missing data.
   const providersEmpty = providers.length === 0;
-  const serverDraft = initialDraft(
-    { provider_allow_list: providerAllowList, model_deny_list: modelDenyList },
-    providers
-  );
-  const serverKey = `${serverDraft.providerAllowList.join(',')}|${serverDraft.modelDenyList.join(',')}`;
   // The rows stand for the whole provider universe only when the catalog names a
   // provider itself: a saved slug holds one row, not the ones a policy filter
   // dropped. So the draft's provider list stays provisional and rebases on
   // arrival, and no save writes the rows as the organization's whole list.
-  const catalogProvidersEmpty = catalogProviders.length === 0;
-  const providerRowsIncomplete = catalogUnavailable || catalogProvidersEmpty;
+  const catalogProvidersEmpty = useMemo(() => !hasCatalogProviders(catalog), [catalog]);
+  const providerRowsIncomplete = catalogIsPending || catalogUnavailable || catalogProvidersEmpty;
   const [form, setForm] = useState<FormState>(() => ({
     syncedKey: serverKey,
     baseline: serverDraft,
     draft: serverDraft,
-    providerRowsProvisional: providerRowsIncomplete,
-    providerListEdited: false,
   }));
-  const synced = syncedFormState({ state: form, serverKey, serverDraft, providerRowsIncomplete });
-  if (synced !== form) {
-    setForm(synced);
+  if (serverKey !== form.syncedKey) {
+    setForm(rebaseForm(source, formEdits(form)));
   }
   // A role that fails the manage check mid-session — a refetch delivering a
   // demotion — turns the screen read-only without remounting it, and the screen
@@ -163,7 +214,7 @@ export function ModelAccessForm({
   // once and applies a restored draft once, only while the person has moved
   // nothing.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
-  const formDraft = useFormDraft<ModelAccessDraft>({
+  const formDraft = useFormDraft<ModelAccessEdits>({
     userId,
     isIdentityLoading,
     entityKey: orgModelAccessFormDraftKey(organizationId),
@@ -183,31 +234,20 @@ export function ModelAccessForm({
   // person may hold it again, and the durable draft exists to survive exactly
   // that reload. Nothing is lost for the viewer, who reads the saved policy, and
   // the next editor mount restores the draft as before.
-  const restoredDraft = restoredValue === null ? null : canonicalDraft(restoredValue);
   useEffect(() => {
-    if (!canEdit || restoredDraft === null || touchedRef.current || restoredRef.current) {
+    if (!canEdit || restoredValue === null || touchedRef.current || restoredRef.current) {
       return;
     }
     restoredRef.current = true;
-    // Both lists move together, so the restored draft replaces the pair;
-    // `dirty` recomputes against the baseline, which is what enables Save. A
-    // restored provider list is the person's own, so a catalog that arrives
-    // afterwards must not overwrite it with the saved list.
-    setForm(previous => ({
-      ...previous,
-      draft: restoredDraft,
-      providerListEdited: providerListEditedBy(previous, restoredDraft),
-    }));
-    // The role is a dependency too: a draft that lands while the role is still
-    // unknown restores once the role arrives and says this person may edit.
-  }, [canEdit, restoredDraft]);
+    setForm(rebaseForm(source, restoredValue));
+  }, [canEdit, restoredValue, source]);
 
   const dirty = !draftsEqual(draft, baseline);
   const saving = feedback.status === 'pending';
   // Back — the header arrow, Android Back and the back gesture — must not drop
   // the draft silently, so it asks Keep editing / Discard, the way the
   // guardrails, mode and group forms do. The dirty flag is a derivation of this
-  // form's own state, including the two rebases `syncedFormState` applies during
+  // form's own state, including a rebase onto a new policy or catalog during
   // render, so the guard recomputes it on every render instead of taking it from
   // a change event. A save in flight owns the route: the guard drops the removal
   // rather than offering a Discard for a request that still lands.
@@ -222,41 +262,66 @@ export function ModelAccessForm({
     // the next mount would restore exactly what they threw away.
     onDiscard: formDraft.clear,
   });
-  const savePayload = modelAccessSave({
-    savedAllowList: providerAllowList,
-    baseline,
-    draft,
-    // A provider list the rows cannot stand for is not a policy of no providers.
-    providerCatalogLoaded: !providerRowsIncomplete,
-    providerListEdited: form.providerListEdited,
-    models: [...catalog, ...models],
-  });
+  const savePayload = useMemo(
+    () =>
+      modelAccessSave({
+        savedAllowList: providerAllowList,
+        baseline,
+        draft,
+        // A provider list the rows cannot stand for is not a policy of no providers.
+        providerCatalogLoaded: !providerRowsIncomplete,
+        models: allModels,
+        exemptModelIds,
+        preparedModels,
+      }),
+    [
+      providerAllowList,
+      baseline,
+      draft,
+      providerRowsIncomplete,
+      allModels,
+      exemptModelIds,
+      preparedModels,
+    ]
+  );
   const blockingIssue =
     savePayload.kind === 'ready' ? null : t(BLOCKING_ISSUE_KEYS[savePayload.kind]);
   // A viewer who may not manage the organization cannot write, so Save is
   // disabled for the same reason the two lists are; the rest of the reading —
   // a clean draft, a save in flight, a refused payload — holds either way.
   const cannotSave = !canEdit || !dirty || saving || savePayload.kind !== 'ready';
-  const noticeFacts = { catalogUnavailable, catalogProvidersEmpty, providersEmpty };
+  // A failed catalog query holds no cached data, so TanStack Query flips it back
+  // to pending while its retry runs. Remember the failure for this mount so the
+  // notice and its loading Retry stay visible across that wait, while a first
+  // load remains notice-free.
+  const catalogFailedRef = useRef(false);
+  if (catalogUnavailable) {
+    catalogFailedRef.current = true;
+  } else if (!catalogIsPending) {
+    catalogFailedRef.current = false;
+  }
+  const noticeFacts = {
+    catalogUnavailable: catalogUnavailable || (catalogIsPending && catalogFailedRef.current),
+    catalogIsPending,
+    catalogProvidersEmpty,
+    providersEmpty,
+  };
   const noticeKey = providerDataNotice(noticeFacts);
   const notice = noticeKey === null ? null : t(noticeKey);
   const onDraftChange = (next: ModelAccessDraft) => {
+    if (!canEdit || saving) {
+      return;
+    }
     clearWhere(() => true);
     touchedRef.current = true;
-    setForm(previous => ({
-      ...previous,
-      draft: next,
-      providerListEdited: providerListEditedBy(previous, next),
-    }));
-    // The whole draft, on every edit: a reload may follow any of them, and the
-    // hook writes through while it still reports `loading`.
-    formDraft.save(next);
+    setForm(previous => ({ ...previous, draft: next }));
+    formDraft.save(formEdits({ baseline, draft: next }));
   };
 
   const onSave = async () => {
     // The disabled control already refuses a viewer's press; this guard keeps a
     // stale one from reaching the mutation.
-    if (!canEdit || savePayload.kind !== 'ready') {
+    if (cannotSave) {
       return;
     }
     const attempt = begin();
@@ -264,7 +329,7 @@ export function ModelAccessForm({
       return;
     }
     try {
-      await save.mutateAsync({
+      const result = await save.mutateAsync({
         organizationId,
         ...(savePayload.providerAllowList === undefined
           ? {}
@@ -276,17 +341,15 @@ export function ModelAccessForm({
                 enable: [...savePayload.modelChanges.enable],
                 disable: [...savePayload.modelChanges.disable],
               },
-              model_deny_list: [...savePayload.modelDenyList],
             }),
       });
       if (!attempt.owns()) {
         return;
       }
-      setForm(previous => ({
-        ...previous,
-        syncedKey: serverKey,
-        baseline: previous.draft,
-      }));
+      // The server may classify unseen models while applying our changes. If
+      // the membership refetch has already landed, its newer key wins on render.
+      const saved = initialDraft(result.settings, providers, modelIds);
+      setForm({ syncedKey: serverKey, baseline: saved, draft: saved });
       // The draft became the saved policy; nothing is left to restore.
       restoredRef.current = true;
       formDraft.clear();
@@ -308,11 +371,6 @@ export function ModelAccessForm({
     blockingIssue,
   });
 
-  // The organization's own catalog omits the models it denies, so the rows come
-  // from the whole gateway catalog with its entries added: a denied model has
-  // to stay on screen, or the admin can never allow it again.
-  const denyRows = denyListModels({ catalog, available: models, denyList: draft.modelDenyList });
-
   return (
     <View className="flex-1">
       {/* The inset rides on this wrapper: inline padding on the padded block
@@ -321,7 +379,7 @@ export function ModelAccessForm({
         <View className="gap-3 px-4 pt-3">
           {/* The warning tile marks missing data; the message takes the body
             ink, because the muted neutral fails body-text contrast on it. */}
-          {notice === null ? null : (
+          {notice === null || tab === 'auto-routing' ? null : (
             <View className="flex-row items-center gap-3 rounded-xl border border-warn-tile-border bg-warn-tile-bg px-3 py-2">
               <Text className="flex-1 text-foreground">{notice}</Text>
               <Button
@@ -339,9 +397,18 @@ export function ModelAccessForm({
               { value: 'models' as const, label: t('organizationModelAccess.tabModels') },
               { value: 'providers' as const, label: t('organizationModelAccess.tabProviders') },
               { value: 'gateways' as const, label: t('organizationModelAccess.tabGateways') },
+              {
+                value: 'auto-routing' as const,
+                label: t('organizationModelAccess.autoRouting'),
+              },
             ]}
             value={tab}
             onChange={nextTab => {
+              // A save in flight owns the screen so its spinner and any failure
+              // stay visible on the tab that started it.
+              if (saving) {
+                return;
+              }
               // A tab change is the person looking elsewhere: a draft that lands
               // after it must not move the lists under the tab they chose. A
               // viewer has no edits of their own on the form, because the lists
@@ -354,45 +421,55 @@ export function ModelAccessForm({
               }
               setTab(nextTab);
             }}
+            disabled={saving}
             accessibilityLabel={t('organization.settingsOnWeb.providersAndModels')}
           />
-          {canEdit ? null : <Text variant="caption">{t('organizationModelAccess.readOnly')}</Text>}
+          {tab === 'auto-routing' || canEdit ? null : (
+            <Text variant="caption">{t('organizationModelAccess.readOnly')}</Text>
+          )}
           {/* The buttons keep their place while the draft is clean, so a save
             that settles never moves the list below them. */}
-          <View className="flex-row items-center gap-2">
-            <View className="min-h-5 flex-1 justify-center">
-              <AccessibleStatus
-                message={statusMessage}
-                tone={feedback.status === 'failed' ? 'error' : 'status'}
-                className="text-sm"
-              />
+          {tab === 'auto-routing' ? null : (
+            <View className="flex-row items-center gap-2">
+              <View className="min-h-5 flex-1 justify-center">
+                <AccessibleStatus
+                  message={statusMessage}
+                  tone={feedback.status === 'failed' ? 'error' : 'status'}
+                  className="text-sm"
+                />
+              </View>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!dirty || saving}
+                onPress={() => {
+                  clearWhere(() => true);
+                  // Cancel is a deliberate discard: the stored copy goes with the
+                  // screen's, or a language-direction reload would restore exactly
+                  // the edits the person just threw away.
+                  touchedRef.current = true;
+                  formDraft.clear();
+                  setForm(previous => ({ ...previous, draft: previous.baseline }));
+                }}
+              >
+                <Text>{t('common.cancel')}</Text>
+              </Button>
+              <Button
+                size="sm"
+                loading={saving}
+                disabled={cannotSave}
+                onPress={() => void onSave()}
+              >
+                <Text>{t('common.save')}</Text>
+              </Button>
             </View>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!dirty || saving}
-              onPress={() => {
-                clearWhere(() => true);
-                // Cancel is a deliberate discard: the stored copy goes with the
-                // screen's, or a language-direction reload would restore exactly
-                // the edits the person just threw away.
-                touchedRef.current = true;
-                formDraft.clear();
-                setForm(previous => ({ ...previous, draft: previous.baseline }));
-              }}
-            >
-              <Text>{t('common.cancel')}</Text>
-            </Button>
-            <Button size="sm" loading={saving} disabled={cannotSave} onPress={() => void onSave()}>
-              <Text>{t('common.save')}</Text>
-            </Button>
-          </View>
+          )}
         </View>
       </View>
 
       {tab === 'models' ? (
-        <ModelDenyList
-          models={denyRows}
+        <ModelAllowList
+          models={rows}
           draft={draft}
           onChange={onDraftChange}
           disabled={!canEdit || saving}
@@ -406,6 +483,7 @@ export function ModelAccessForm({
               failure owns that line: a failed save shows its own message, so the
               caption stays to keep the read-only explanation on screen. */}
           {providerRowsIncomplete &&
+          !catalogIsPending &&
           !(savePayload.kind === 'provider-catalog-unavailable' && feedback.status !== 'failed') ? (
             // The inset rides on this wrapper: an inline padding on the text
             // would replace the page gutter its class draws.
@@ -433,6 +511,12 @@ export function ModelAccessForm({
           isFetching={gatewayIsFetching}
           canEdit={canEdit}
           onRetry={onRetryGateway}
+        />
+      ) : null}
+      {tab === 'auto-routing' ? (
+        <AutoRoutingHandoffSection
+          organizationId={organizationId}
+          canEditBilling={canManageBilling}
         />
       ) : null}
       {guard.dialog}

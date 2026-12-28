@@ -16,12 +16,34 @@ enum KiloLauncherSurfacesStore {
 
   private static let payloadKey = "kilo_launcher_surfaces_payload"
 
-  static func cachePayload(_ payloadJson: String) {
-    UserDefaults.standard.set(payloadJson, forKey: payloadKey)
+  static func cachePayload(_ payloadJson: String, defaults: UserDefaults = .standard) {
+    defaults.set(payloadJson, forKey: payloadKey)
   }
 
-  static func cachedPayloadJson() -> String? {
-    UserDefaults.standard.string(forKey: payloadKey)
+  static func cachedPayloadJson(defaults: UserDefaults = .standard) -> String? {
+    defaults.string(forKey: payloadKey)
+  }
+
+  /**
+   * Sign-out cleanup for the cached payload: replaces `payloadKey` with only the
+   * neutral New agent action (or removes it when unparseable) so the departing
+   * account's dynamic session links do not remain persisted in UserDefaults.
+   */
+  @discardableResult
+  static func clearDynamicPayload(
+    defaults: UserDefaults = .standard
+  ) -> KiloLauncherSurfacesPayload? {
+    guard let raw = defaults.string(forKey: payloadKey),
+          let cached = KiloLauncherSurfacesPayload(json: raw) else {
+      defaults.removeObject(forKey: payloadKey)
+      return nil
+    }
+    if let neutralJson = cached.neutralOnlyJson {
+      defaults.set(neutralJson, forKey: payloadKey)
+    } else {
+      defaults.removeObject(forKey: payloadKey)
+    }
+    return cached
   }
 
   static func storePendingLaunchUrl(_ url: String) {

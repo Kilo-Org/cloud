@@ -27,6 +27,7 @@ const UNREACHABLE_DATABASE = 'postgresql://synthetic:synthetic@127.0.0.1:1/none'
 
 function env(overrides: Partial<AuthEnv> = {}): AuthEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString: UNREACHABLE_DATABASE } as Hyperdrive,
     ENVIRONMENT: 'development',
@@ -62,12 +63,17 @@ function dataRequest(token?: string): Request {
   });
 }
 
-function exchangeRequest(token: string | undefined, body: unknown = { version: 1 }): Request {
+function exchangeRequest(
+  token: string | undefined,
+  body: unknown = { version: 1 },
+  headers: Record<string, string> = {}
+): Request {
   return new Request('https://session-sync.test/v1/auth/exchange', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+      ...headers,
     },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
@@ -172,7 +178,10 @@ describe('authorize', () => {
       await errorCode(
         await authorize(
           dataRequest(token),
-          env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
+          env({
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }),
+          })
         )
       )
     ).toEqual({ status: 503, code: 'auth_unavailable' });
@@ -185,6 +194,51 @@ describe('exchange', () => {
       status: 401,
       code: 'unauthenticated',
     });
+  });
+
+  it('rate-limits service-binding exchanges per origin proof without CF-Connecting-IP', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    for (const proof of ['synthetic-proof-a', 'synthetic-proof-b']) {
+      await exchange(
+        exchangeRequest(undefined, { version: 1 }, { 'x-kilo-runtime-proxy-origin': proof }),
+        env({ EXCHANGE_IP_LIMITER: { limit } })
+      );
+    }
+    expect(limit.mock.calls).toEqual([
+      [{ key: 'cloud-agent:synthetic-proof-a' }],
+      [{ key: 'cloud-agent:synthetic-proof-b' }],
+    ]);
+  });
+
+  it('keys service-binding exchanges by CF-Connecting-IP when both headers are present', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    await exchange(
+      exchangeRequest(
+        undefined,
+        { version: 1 },
+        {
+          'CF-Connecting-IP': '192.0.2.10',
+          'x-kilo-runtime-proxy-origin': 'synthetic-proof-a',
+        }
+      ),
+      env({ EXCHANGE_IP_LIMITER: { limit } })
+    );
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: '192.0.2.10' });
+  });
+
+  it('falls back to the shared local key for an overlong origin proof', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    await exchange(
+      exchangeRequest(
+        undefined,
+        { version: 1 },
+        {
+          'x-kilo-runtime-proxy-origin': 'p'.repeat(129),
+        }
+      ),
+      env({ EXCHANGE_IP_LIMITER: { limit } })
+    );
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'local' });
   });
 
   it.each<[string, unknown, number, string]>([
@@ -291,6 +345,44 @@ describe('exchange', () => {
       'unsupported_credential',
     ],
     [
+      'a non-exchangeable human-api credential',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: 3600,
+            audience: 'kilo-api',
+            tokenPurpose: 'human-api',
+            credentialExchange: false,
+          })
+        ).token,
+      403,
+      'unsupported_credential',
+    ],
+    [
+      'a human-api credential bound to a device session',
+      () =>
+        new SignJWT({
+          version: 3,
+          kiloUserId: USER,
+          apiTokenPepper: PEPPER,
+          env: 'development',
+          aud: 'kilo-api',
+          tokenPurpose: 'human-api',
+          credentialExchange: true,
+          deviceSessionId: '00000000-0000-4000-8000-000000000002',
+          iat: nowSeconds(),
+          exp: nowSeconds() + THIRTY_DAYS,
+        })
+          .setProtectedHeader({ alg: 'HS256' })
+          .sign(new TextEncoder().encode(NEXTAUTH_SECRET)),
+      403,
+      'unsupported_credential',
+    ],
+    [
       'a service credential without a pepper',
       async () =>
         (
@@ -369,6 +461,39 @@ describe('exchange', () => {
         ).token,
     ],
     [
+      'an exchangeable modern human API credential with a singleton audience array',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: THIRTY_DAYS,
+            audience: ['kilo-api'],
+            tokenPurpose: 'human-api',
+            credentialExchange: true,
+          })
+        ).token,
+    ],
+    [
+      'an exchangeable modern human API credential with a device authorization request code',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: THIRTY_DAYS,
+            audience: 'kilo-api',
+            tokenPurpose: 'human-api',
+            credentialExchange: true,
+            extra: { deviceAuthRequestCode: 'SYNTH-0001' },
+          })
+        ).token,
+    ],
+    [
       'a five-year device credential',
       () => legacyApiToken({ extra: { deviceSessionId: '00000000-0000-4000-8000-000000000002' } }),
     ],
@@ -417,7 +542,10 @@ describe('exchange', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const response = await exchange(
       exchangeRequest(await legacyApiToken()),
-      env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
+      env({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }),
+      })
     );
     expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
@@ -729,7 +857,11 @@ describe('exchange with a UTS access token', () => {
       const startedAt = performance.now();
       const response = await exchange(
         exchangeRequest('kilo_pat_' + 'A'.repeat(49), { version: 1, organizationID: ORGANIZATION }),
-        env({ ENVIRONMENT: 'production', STS: stalled }),
+        env({
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          STS: stalled,
+        }),
         { waitUntil: (work: Promise<unknown>) => void pending.push(work) },
         refusingGate()
       );
@@ -811,6 +943,7 @@ describe('exchange with a UTS access token', () => {
       const response = await exchange(
         request,
         env({
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS: secret as unknown as AuthEnv['STS'],
           EXCHANGE_IP_LIMITER: { limit },
           ...overrides,

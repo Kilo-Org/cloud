@@ -2,6 +2,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { orgnaization_modes, ORGANIZATION_MODES_ORG_SLUG_CONSTRAINT } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import type { OrganizationModeConfig } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 
 export type OrganizationMode = typeof orgnaization_modes.$inferSelect;
 
@@ -59,6 +60,21 @@ export async function getAllOrganizationModes(
     .where(eq(orgnaization_modes.organization_id, organizationId));
 
   return modes.map(mode => ({ ...mode, config: mergeToSatisfy(mode.config) }));
+}
+
+export async function getOrganizationModeBySlug(
+  organizationId: string,
+  slug: string,
+  txn?: DrizzleTransaction
+): Promise<OrganizationMode | null> {
+  const [mode] = await (txn ?? db)
+    .select()
+    .from(orgnaization_modes)
+    .where(
+      and(eq(orgnaization_modes.organization_id, organizationId), eq(orgnaization_modes.slug, slug))
+    );
+
+  return mode ? { ...mode, config: mergeToSatisfy(mode.config) } : null;
 }
 
 export async function getOrganizationModeById(
@@ -120,7 +136,7 @@ export async function updateOrganizationMode(
 
     return mode ? { ...mode, config: mergeToSatisfy(mode.config) } : null;
   } catch (error) {
-    if (error instanceof Error && error.message.includes(ORGANIZATION_MODES_ORG_SLUG_CONSTRAINT)) {
+    if (getUniqueViolationConstraint(error) === ORGANIZATION_MODES_ORG_SLUG_CONSTRAINT) {
       return null;
     }
     throw error;

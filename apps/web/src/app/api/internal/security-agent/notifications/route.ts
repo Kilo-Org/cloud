@@ -7,11 +7,14 @@ import {
 } from '@/lib/internal-api-auth';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { activeOrganizationOwnerSql, unblockedAccountSql } from '@kilocode/db';
+import { isBlockedAccount } from '@kilocode/app-shared/auth';
 import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
   security_findings,
   security_finding_notifications,
 } from '@kilocode/db/schema';
@@ -24,12 +27,21 @@ import {
   dispatchSecurityLifecyclePush,
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
-import { securityLifecycleEventSchema } from '@kilocode/notifications/schemas';
+import { securityLifecyclePayloadShape } from '@kilocode/notifications/schemas';
+import { hasSupersededFindingIgnoredReason } from '@kilocode/worker-utils/security-finding-audit';
 import {
   SecurityNotificationPolicySchema,
   getEligibleSlaNotificationKind,
+  getSecurityNotificationDispatchStatus,
   meetsSecurityNotificationSeverityMinimum,
+  type SecurityNotificationDispatchResponse,
 } from '@kilocode/worker-utils/security-notification-policy';
+
+function dispatchResponse(response: SecurityNotificationDispatchResponse) {
+  return NextResponse.json(response, {
+    status: getSecurityNotificationDispatchStatus(response.outcome),
+  });
+}
 
 // The sweep posts the strict `{ notificationId }` shape with no discriminator,
 // so a discriminated union on `kind` would break it. A plain union keeps the
@@ -40,14 +52,15 @@ const NotificationBodySchema = z
   })
   .strict();
 
+const MAX_LIFECYCLE_RECIPIENTS = 1000;
+
 const SecurityLifecycleBodySchema = z
   .object({
-    event: securityLifecycleEventSchema,
+    ...securityLifecyclePayloadShape,
     findingId: z.string().uuid(),
-    scope: z.string().min(1),
     remediationId: z.string().uuid().optional(),
-    prUrl: z.string().url().optional(),
-    recipientUserIds: z.array(z.string().min(1)).min(1),
+    prUrl: z.url({ protocol: /^https$/ }).optional(),
+    recipientUserIds: z.array(z.string().min(1)).min(1).max(MAX_LIFECYCLE_RECIPIENTS),
   })
   .strict();
 
@@ -93,7 +106,7 @@ function actionUrl(finding: {
 }
 
 function manageNotificationsUrl(finding: {
-  kind: 'new_finding' | 'sla_warning' | 'sla_breach';
+  kind: SecurityFindingNotificationKind;
   ownedByOrganizationId: string | null;
   ownedByUserId: string | null;
 }): string {
@@ -103,20 +116,31 @@ function manageNotificationsUrl(finding: {
 
 async function recipientStillAuthorized(row: {
   recipientUserId: string;
+  recipientBlockedAt: string | null;
+  recipientBlockedReason: string | null;
   ownedByOrganizationId: string | null;
   ownedByUserId: string | null;
 }): Promise<boolean> {
+  if (
+    isBlockedAccount({
+      blockedAt: row.recipientBlockedAt,
+      blockedReason: row.recipientBlockedReason,
+    })
+  ) {
+    return false;
+  }
   if (row.ownedByUserId) return row.recipientUserId === row.ownedByUserId;
   if (!row.ownedByOrganizationId) return false;
 
   const [membership] = await db
     .select({ id: organization_memberships.id })
     .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
     .where(
       and(
         eq(organization_memberships.organization_id, row.ownedByOrganizationId),
         eq(organization_memberships.kilo_user_id, row.recipientUserId),
-        eq(organization_memberships.role, 'owner')
+        activeOrganizationOwnerSql()
       )
     )
     .limit(1);
@@ -124,38 +148,71 @@ async function recipientStillAuthorized(row: {
   return Boolean(membership);
 }
 
-async function loadCurrentConfig(row: {
-  ownedByOrganizationId: string | null;
-  ownedByUserId: string | null;
-}) {
-  const ownerFilter = row.ownedByOrganizationId
-    ? eq(agent_configs.owned_by_organization_id, row.ownedByOrganizationId)
-    : row.ownedByUserId
-      ? eq(agent_configs.owned_by_user_id, row.ownedByUserId)
-      : undefined;
-  if (!ownerFilter) return { kind: 'missing' as const };
-
-  const [config] = await db
-    .select({ isEnabled: agent_configs.is_enabled, config: agent_configs.config })
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter
-      )
-    )
+/**
+ * The requested recipients who may see this finding now: the unblocked owner of a personal finding,
+ * or the unblocked owners of a live organization. The scope comes from the finding too, so the
+ * caller's body decides neither who is told nor whose finding the push opens.
+ */
+async function authorizedLifecycleAudience(
+  findingId: string,
+  requestedUserIds: string[]
+): Promise<{ scope: string; recipientUserIds: string[] }> {
+  const [finding] = await db
+    .select({
+      ownedByOrganizationId: security_findings.owned_by_organization_id,
+      ownedByUserId: security_findings.owned_by_user_id,
+    })
+    .from(security_findings)
+    .where(eq(security_findings.id, findingId))
     .limit(1);
+  const organizationId = finding?.ownedByOrganizationId ?? null;
+  const ownerUserId = finding?.ownedByUserId ?? null;
 
-  if (!config || !config.isEnabled) return { kind: 'disabled' as const };
-  const parsed = SecurityNotificationPolicySchema.safeParse(config.config ?? {});
+  const requestedAndUnblocked = and(
+    inArray(kilocode_users.id, requestedUserIds),
+    unblockedAccountSql()
+  );
+  if (organizationId !== null) {
+    const rows = await db
+      .selectDistinct({ id: kilocode_users.id })
+      .from(organization_memberships)
+      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          activeOrganizationOwnerSql(),
+          requestedAndUnblocked
+        )
+      );
+    return { scope: organizationId, recipientUserIds: rows.map(row => row.id) };
+  }
+  if (ownerUserId === null) return { scope: 'personal', recipientUserIds: [] };
+  const rows = await db
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(and(eq(kilocode_users.id, ownerUserId), requestedAndUnblocked));
+  return { scope: 'personal', recipientUserIds: rows.map(row => row.id) };
+}
+
+// The dispatch query LEFT JOINs the GitHub security-scan config onto the
+// notification row. The UQ_agent_configs_org_agent_platform and
+// UQ_agent_configs_user_agent_platform unique constraints allow at most one
+// config per owner/agent_type/platform, so the join cannot multiply rows.
+// A null isEnabled means no config matched (absent or ownerless finding).
+function currentConfig(row: {
+  configIsEnabled: boolean | null;
+  configConfig: (typeof agent_configs.$inferSelect)['config'] | null;
+}) {
+  if (!row.configIsEnabled) return { kind: 'disabled' as const };
+  const parsed = SecurityNotificationPolicySchema.safeParse(row.configConfig ?? {});
   if (!parsed.success) return { kind: 'malformed' as const };
   return { kind: 'enabled' as const, policy: parsed.data };
 }
 
 function isNotificationStillEligible(
   row: {
-    kind: 'new_finding' | 'sla_warning' | 'sla_breach';
+    kind: SecurityFindingNotificationKind;
     findingStatus: string;
     severity: string;
     slaDueAt: string | null;
@@ -164,7 +221,7 @@ function isNotificationStillEligible(
   policy: z.infer<typeof SecurityNotificationPolicySchema>
 ): boolean {
   if (row.findingStatus !== 'open') return false;
-  if ((row.ignoredReason ?? '').startsWith('superseded:')) return false;
+  if (hasSupersededFindingIgnoredReason(row.ignoredReason)) return false;
   if (row.kind === 'new_finding') {
     return (
       policy.new_finding_notifications_enabled &&
@@ -240,23 +297,24 @@ export async function POST(req: NextRequest) {
   // entirely and dispatch push only.
   if (!('notificationId' in parsedBody.data)) {
     const body = parsedBody.data;
+    const audience = await authorizedLifecycleAudience(body.findingId, body.recipientUserIds);
+    if (audience.recipientUserIds.length === 0) {
+      return dispatchResponse({ outcome: 'cancelled', reason: 'recipient_not_authorized' });
+    }
     // Push must not extend route latency: the security-auto-analysis producer
     // aborts at 10s and would drop the push if the route held the response.
     after(async () => {
       try {
         await dispatchSecurityLifecyclePush({
-          event: body.event,
-          findingId: body.findingId,
-          scope: body.scope,
-          remediationId: body.remediationId,
-          prUrl: body.prUrl,
-          recipientUserIds: body.recipientUserIds,
+          ...body,
+          scope: audience.scope,
+          recipientUserIds: audience.recipientUserIds,
         });
       } catch {
         // Push is best-effort: the lifecycle persist already committed.
       }
     });
-    return NextResponse.json({ outcome: 'sent' }, { status: 200 });
+    return dispatchResponse({ outcome: 'sent' });
   }
 
   const [row] = await db
@@ -266,6 +324,8 @@ export async function POST(req: NextRequest) {
       notificationStatus: security_finding_notifications.status,
       recipientUserId: security_finding_notifications.recipient_user_id,
       recipientEmail: kilocode_users.google_user_email,
+      recipientBlockedAt: kilocode_users.blocked_at,
+      recipientBlockedReason: kilocode_users.blocked_reason,
       findingId: security_findings.id,
       ownedByOrganizationId: security_findings.owned_by_organization_id,
       ownedByUserId: security_findings.owned_by_user_id,
@@ -279,6 +339,8 @@ export async function POST(req: NextRequest) {
       cvssScore: security_findings.cvss_score,
       slaDueAt: security_findings.sla_due_at,
       ignoredReason: security_findings.ignored_reason,
+      configIsEnabled: agent_configs.is_enabled,
+      configConfig: agent_configs.config,
     })
     .from(security_finding_notifications)
     .innerJoin(
@@ -289,46 +351,50 @@ export async function POST(req: NextRequest) {
       kilocode_users,
       eq(kilocode_users.id, security_finding_notifications.recipient_user_id)
     )
+    // Organization ownership takes precedence, mirroring the former serial
+    // lookup; a user-owned finding matches on the user column only.
+    .leftJoin(
+      agent_configs,
+      and(
+        eq(agent_configs.agent_type, 'security_scan'),
+        eq(agent_configs.platform, 'github'),
+        or(
+          and(
+            isNotNull(security_findings.owned_by_organization_id),
+            eq(agent_configs.owned_by_organization_id, security_findings.owned_by_organization_id)
+          ),
+          and(
+            isNull(security_findings.owned_by_organization_id),
+            eq(agent_configs.owned_by_user_id, security_findings.owned_by_user_id)
+          )
+        )
+      )
+    )
     .where(eq(security_finding_notifications.id, parsedBody.data.notificationId))
     .limit(1);
 
   if (!row || row.notificationStatus !== 'sending') {
-    return NextResponse.json({ outcome: 'cancelled', reason: 'not_sending' }, { status: 200 });
+    return dispatchResponse({ outcome: 'cancelled', reason: 'not_sending' });
   }
 
-  const config = await loadCurrentConfig(row);
+  const config = currentConfig(row);
   if (config.kind === 'malformed') {
-    return NextResponse.json(
-      { outcome: 'deferred', reason: 'invalid_notification_config' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'deferred', reason: 'invalid_notification_config' });
   }
   if (config.kind !== 'enabled') {
-    return NextResponse.json(
-      { outcome: 'cancelled', reason: 'security_agent_disabled' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'cancelled', reason: 'security_agent_disabled' });
   }
 
   if (!(await recipientStillAuthorized(row))) {
-    return NextResponse.json(
-      { outcome: 'cancelled', reason: 'recipient_not_authorized' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'cancelled', reason: 'recipient_not_authorized' });
   }
 
   if (!isNotificationStillEligible(row, config.policy)) {
-    return NextResponse.json(
-      { outcome: 'cancelled', reason: 'finding_ineligible' },
-      { status: 200 }
-    );
+    return dispatchResponse({ outcome: 'cancelled', reason: 'finding_ineligible' });
   }
 
   if (!row.recipientEmail) {
-    return NextResponse.json(
-      { outcome: 'permanent_failure', reason: 'no_usable_email' },
-      { status: 422 }
-    );
+    return dispatchResponse({ outcome: 'permanent_failure', reason: 'no_usable_email' });
   }
 
   const templateName = notificationKindToTemplate[row.kind];
@@ -350,10 +416,7 @@ export async function POST(req: NextRequest) {
   }).catch(() => null);
 
   if (!result) {
-    return NextResponse.json(
-      { outcome: 'retryable_failure', reason: 'provider_unavailable' },
-      { status: 503 }
-    );
+    return dispatchResponse({ outcome: 'retryable_failure', reason: 'provider_unavailable' });
   }
   if (result.sent) {
     // Push must not extend route latency: the security-sync sweep aborts at 10s
@@ -375,10 +438,7 @@ export async function POST(req: NextRequest) {
         // Push is best-effort: the email was sent; the response stays `sent`.
       }
     });
-    return NextResponse.json({ outcome: 'sent' }, { status: 200 });
+    return dispatchResponse({ outcome: 'sent' });
   }
-  return NextResponse.json(
-    { outcome: 'retryable_failure', reason: 'provider_unavailable' },
-    { status: 503 }
-  );
+  return dispatchResponse({ outcome: 'retryable_failure', reason: 'provider_unavailable' });
 }

@@ -1,32 +1,46 @@
 /* eslint-disable max-lines -- one suite per Home family and state, sharing the swift-ui recording harness and the vertical layout model */
+import {
+  children,
+  collect,
+  mockComponent,
+  mockModifier,
+  type Rendered,
+  texts,
+} from './swift-ui-test-utils';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { buildHomeWidgetData, type HomeWidgetSessionRow } from '@kilocode/app-shared/home-widget';
 
+import { i18n } from '@/i18n';
 import { type GlanceableActionFeedback, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 
 import { type WidgetFamily } from 'expo-widgets';
 
-import { activeAgentsWidgetLayout } from './active-agents-widget';
+import {
+  activeAgentsWidgetLayout,
+  refreshActiveAgentsWidgetCopy,
+  WIDGET_NAME,
+} from './active-agents-widget';
+
 import {
   buildGlanceableViewProps,
+  buildWidgetPlaceholderProps,
   type GlanceableViewProps,
   type GlanceableWidgetProps,
   toWidgetProps,
 } from './view-props';
 
-/** A swift-ui primitive stand-in: the kind tag rides on the function itself. */
-function mockComponent(kind: string) {
-  return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });
-}
+const createWidgetCalls = vi.hoisted((): [string, unknown, unknown][] => []);
+vi.mock('expo-widgets', () => ({
+  createWidget: (name: string, layout: unknown, initialProps: unknown) => {
+    createWidgetCalls.push([name, layout, initialProps]);
+    return { updateSnapshot: vi.fn() };
+  },
+  widgetsDirectory: '',
+}));
 
-/** A recording swift-ui modifier stub. */
-function mockModifier(name: string) {
-  return (args?: unknown) => ({ $type: name, args });
-}
-
-vi.mock('expo-widgets', () => ({ createWidget: () => ({}), widgetsDirectory: '' }));
 vi.mock('@expo/ui/swift-ui', () => ({
   AccessoryWidgetBackground: mockComponent('AccessoryWidgetBackground'),
   Button: mockComponent('Button'),
@@ -85,6 +99,8 @@ const ENGLISH: Record<string, string> = {
   'common.working': 'Working',
   'common.scheduled': 'Scheduled',
   'common.idle': 'Idle',
+  'glanceable.privacy': 'Open Kilo to see agents',
+  'glanceable.signedOut': 'Sign in to see agents',
 };
 const translate = (key: string) => ENGLISH[key] ?? key;
 
@@ -114,7 +130,15 @@ function propsFor(sessions: HomeWidgetSessionRow[], options: Options = {}): Glan
   );
 }
 
-type Rendered = { kind: string; props: Record<string, unknown> };
+/** The props `HomeWidgetRefreshStore.swift` writes on a rejected widget credential. */
+const NATIVE_401_BLANK = {
+  statusLine: 'Open Kilo to see agents',
+  countLines: [],
+  primaryCount: 0,
+  actions: { approve: false, newAgent: false },
+  accessibilityLabel: 'Open Kilo to see agents',
+} satisfies GlanceableWidgetProps;
+
 type Modifier = { $type: string; args: Record<string, unknown> | undefined };
 
 function render(
@@ -137,46 +161,6 @@ function render(
     widgetRenderingMode: renderingMode,
     configuration: undefined,
   }) as unknown as Rendered;
-}
-
-function element(node: unknown): Rendered | null {
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (node === null || typeof node !== 'object' || !('type' in node) || !('props' in node)) {
-    return null;
-  }
-  const { type, props } = node;
-  if (
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-    typeof type !== 'function' ||
-    !('kind' in type) ||
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-    typeof type.kind !== 'string' ||
-    props === null ||
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-    typeof props !== 'object'
-  ) {
-    return null;
-  }
-  // A JSX element's props object; every reader below narrows the field it uses.
-  const record = props as Record<string, unknown>;
-  return { kind: type.kind, props: record };
-}
-
-function children(node: Rendered | undefined): Rendered[] {
-  const raw = node?.props.children;
-  return (Array.isArray(raw) ? raw.flat(Infinity) : [raw])
-    .map(child => element(child))
-    .filter((child): child is Rendered => child !== null);
-}
-
-function collect(node: Rendered): Rendered[] {
-  return [node, ...children(node).flatMap(child => collect(child))];
-}
-
-function texts(tree: Rendered): string[] {
-  return collect(tree)
-    .filter(node => node.kind === 'Text' && typeof node.props.children === 'string')
-    .map(node => node.props.children as string);
 }
 
 function modifiers(node: Rendered | undefined): Modifier[] {
@@ -624,6 +608,43 @@ describe('working, idle, mixed', () => {
   });
 });
 
+describe('timestamp parsing', () => {
+  const withHome = (
+    patch: Partial<NonNullable<GlanceableViewProps['home']>>
+  ): GlanceableWidgetProps => {
+    const props = propsFor([scheduled('Usage report', NOW + 60 * MINUTE)]);
+    const home = props.home;
+    if (home === undefined) {
+      throw new Error('expected home presentation');
+    }
+    return { ...props, home: { ...home, ...patch } };
+  };
+
+  it('parses PostgreSQL and date-only timestamps and omits invalid date-only values', () => {
+    const postgres = render(
+      withHome({
+        checkedAt: '2026-10-12 10:00:00.000+00',
+        scheduledAt: '2026-10-12 10:00:00.000+00',
+      }),
+      'systemSmall'
+    );
+    expect(texts(postgres)).toContain('Checked');
+    expect(texts(postgres)).toContain('Next run');
+    const dateOnly = render(
+      withHome({ checkedAt: '2026-10-12', scheduledAt: '2026-10-12' }),
+      'systemSmall'
+    );
+    expect(texts(dateOnly)).toContain('Checked');
+    expect(texts(dateOnly)).toContain('Next run');
+    const invalid = render(
+      withHome({ checkedAt: '2026-02-30', scheduledAt: '2026-02-30' }),
+      'systemSmall'
+    );
+    expect(texts(invalid)).not.toContain('Checked');
+    expect(texts(invalid)).not.toContain('Next run');
+  });
+});
+
 describe('scheduled', () => {
   const later = (days: number) => NOW + days * 24 * 60 * MINUTE;
 
@@ -801,6 +822,58 @@ describe('locked', () => {
       expect(collect(tree).some(node => node.props.systemName === 'lock.fill')).toBe(true);
     }
   });
+
+  it.each(HOME_FAMILIES)(
+    'draws the neutral locked copy, never a sign-out, without a Home presentation in %s',
+    family => {
+      // The widget process sees no presentation in WidgetKit's placeholder, an
+      // empty or cleared timeline, and the native 401 blank. None of them is
+      // evidence that the user signed out.
+      const tree = render({}, family);
+      expect(texts(tree).join(' ')).toBe('Open Kilo to see agents');
+      expect(buttons(tree)).toEqual([]);
+      expect(collect(tree).some(node => node.props.systemName === 'lock.fill')).toBe(true);
+    }
+  );
+
+  it.each(HOME_FAMILIES)(
+    'draws props with no Home presentation exactly like the privacy card in %s',
+    family => {
+      const noData = render({}, family);
+      const privacy = render(propsFor([], { status: 'privacy' }), family);
+      expect(texts(noData)).toEqual(texts(privacy));
+      // Centred like every other count-less state (design rule 7).
+      expect(baselines(noData, family)).toEqual(baselines(privacy, family));
+    }
+  );
+
+  it.each(HOME_FAMILIES)('keeps the native 401 blank neutral, not signed out, in %s', family => {
+    expect(texts(render(NATIVE_401_BLANK, family)).join(' ')).toBe('Open Kilo to see agents');
+  });
+
+  it.each(HOME_FAMILIES)('keeps the signed-out card when the app says so in %s', family => {
+    const tree = render(toWidgetProps(propsFor([], { status: 'signed_out' })), family);
+    expect(texts(tree).join(' ')).toBe('Sign in to see agents');
+  });
+
+  it.each(HOME_FAMILIES)('draws the placeholder props as the neutral locked card in %s', family => {
+    const tree = render(buildWidgetPlaceholderProps(translate), family);
+    expect(texts(tree).join(' ')).toBe('Open Kilo to see agents');
+    expect(buttons(tree)).toEqual([]);
+  });
+
+  it('registers the neutral placeholder props initially and on copy refresh', () => {
+    const expected = buildWidgetPlaceholderProps(key => i18n.t(key));
+    const initialCalls = createWidgetCalls.filter(call => call[0] === WIDGET_NAME);
+    expect(initialCalls.length).toBeGreaterThanOrEqual(1);
+    expect(initialCalls[0]?.[2]).toEqual(expected);
+
+    const beforeRefresh = initialCalls.length;
+    refreshActiveAgentsWidgetCopy();
+    const afterCalls = createWidgetCalls.filter(call => call[0] === WIDGET_NAME);
+    expect(afterCalls).toHaveLength(beforeRefresh + 1);
+    expect(afterCalls.at(-1)?.[2]).toEqual(expected);
+  });
 });
 
 describe('stress', () => {
@@ -973,4 +1046,57 @@ describe('Lock Screen accessories', () => {
     expect(marks.map(node => node.props.uiImage)).toEqual(['__KILO_WIDGET_GLYPH_URI__']);
     expect(texts(tree)).not.toContain('Kilo');
   });
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'prints the neutral copy, never a sign-out, without a Home presentation in %s',
+    family => {
+      const tree = render({}, family);
+      expect(texts(tree)).toEqual(['Open Kilo to see agents']);
+    }
+  );
+
+  it('draws the lock state glyph for an entry with no data', () => {
+    const tree = render({}, 'accessoryCircular');
+    const images = collect(tree).filter(node => node.kind === 'Image');
+    expect(images.map(node => node.props.uiImage ?? node.props.systemName)).toEqual([
+      '__KILO_WIDGET_GLYPH_URI__',
+      'lock.fill',
+    ]);
+    expect(texts(tree)).toEqual([]);
+  });
+
+  it('keeps the signed-out accessory copy when the app states it', () => {
+    expect(texts(render(propsFor([], { status: 'signed_out' }), 'accessoryRectangular'))).toEqual([
+      'Sign in to see agents',
+    ]);
+  });
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'keeps the native 401 blank’s privacy line in %s',
+    family => {
+      expect(texts(render(NATIVE_401_BLANK, family))).toEqual(['Open Kilo to see agents']);
+    }
+  );
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'prints the placeholder props as the neutral line in %s',
+    family => {
+      expect(texts(render(buildWidgetPlaceholderProps(translate), family))).toEqual([
+        'Open Kilo to see agents',
+      ]);
+    }
+  );
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'keeps a healthy count frame free of status copy in %s',
+    family => {
+      // A happy frame carries no status line at all; its counts are the whole
+      // message, so the neutral fallback must never replace them.
+      const props = propsFor([PERMISSION]);
+      expect(props.statusLine).toBeNull();
+      const shown = texts(render(props, family)).join(' ');
+      expect(shown).toContain('1 Needs input');
+      expect(shown).not.toContain('Open Kilo');
+    }
+  );
 });

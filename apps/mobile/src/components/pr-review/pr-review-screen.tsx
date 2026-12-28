@@ -23,7 +23,7 @@ import {
   getMergeabilityStatus,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
 import { consumeMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
-import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
+import { resolvePrReviewQueryFailure } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import {
@@ -105,11 +105,9 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   const [partialMergeReason, setPartialMergeReason] = useState<string | null>(null);
   useFocusEffect(
     useCallback(() => {
-      const value = consumeMergePartialSuccess({ owner, repo, number });
-      if (value) {
-        setPartialMergeReason(value.reason);
-      }
-    }, [owner, repo, number])
+      const value = consumeMergePartialSuccess(queries.ref);
+      setPartialMergeReason(value?.reason ?? null);
+    }, [queries.ref])
   );
 
   // The screen owns the PR query so it can drive the recents backfill
@@ -243,12 +241,8 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   // controls in step: a share, review or merge affordance that acts on the
   // request is inert — disabled, and dimmed by `Button`'s disabled cue — while
   // the body offers no request to act on, and before the first read answers.
-  const errorState = pr.isError ? classifyPrReviewQueryState(pr.error) : null;
-  const keepsCachedData =
-    errorState?.kind === 'retryable' ||
-    errorState?.kind === 'service-unavailable' ||
-    errorState?.kind === 'offline';
-  const loadFailed = errorState !== null && (pr.data === undefined || !keepsCachedData);
+  const failure = pr.isError ? resolvePrReviewQueryFailure(pr.error, pr.data !== undefined) : null;
+  const loadFailed = failure?.loadFailed ?? false;
   const requestLoaded = !loadFailed && pr.data !== undefined;
   // Files and Discussion read from the request, so a failed load leaves them
   // with nothing to show. Overview owns that failure: it renders the

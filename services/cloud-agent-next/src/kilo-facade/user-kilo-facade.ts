@@ -4,7 +4,9 @@ import { logger } from '../logger.js';
 import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
+  sessionIdSchema,
   validateKiloSdkMessagesCursor,
+  type CloudAgentRootSessionsPage,
 } from '@kilocode/session-ingest-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { TRPCError } from '@trpc/server';
@@ -20,7 +22,9 @@ import type {
   SessionMessageAdmissionResult,
 } from '../execution/types.js';
 import { getPgDb } from '../db/pg.js';
+import { listHostedRootSessions } from '../session-sync-root-sessions.js';
 import type { Env } from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -94,6 +98,8 @@ const HEARTBEAT_INTERVAL_MS = 10_000;
 export const GLOBAL_NATIVE_REFRESH_INTERVAL_MS = 30_000;
 const MAX_PUBLIC_GLOBAL_EVENT_QUEUE_SIZE = 64;
 const SLOW_SUBSCRIBER_ERROR = 'Global event subscriber fell behind';
+/** Open SSE responses one user's facade holds at a time, across every client. */
+export const MAX_PUBLIC_SUBSCRIBERS = 64;
 const SUPPORTED_SESSION_LIST_QUERY_PARAMS = new Set(['limit', 'start']);
 const SUPPORTED_SESSION_MESSAGES_QUERY_PARAMS = new Set(['directory', 'limit', 'before']);
 const KNOWN_UNSUPPORTED_ROUTES = new Set([
@@ -194,6 +200,8 @@ export type KiloFacadeRequestDeps = {
    */
   systemFeed?: typeof openSystemFeedStream;
   globalEvents?: KiloFacadeGlobalEvents;
+  /** Takes one of the user's event stream slots; returns its release, or null at the limit. */
+  reserveEventStream?: () => (() => void) | null;
 };
 
 const encoder = new TextEncoder();
@@ -205,6 +213,14 @@ function facadeError(
   details?: Record<string, number>
 ): Response {
   return Response.json({ error: code, message, ...details }, { status });
+}
+
+function eventStreamLimitError(): Response {
+  return facadeError(
+    429,
+    'KILO_EVENT_STREAM_LIMIT',
+    'Too many open event streams. Close one and try again.'
+  );
 }
 
 function kiloRelativePath(pathname: string): string {
@@ -236,7 +252,7 @@ function parseRootSessionRoute(kiloPath: string): {
 }
 
 function isSessionIngestKiloSessionId(kiloSessionId: string): boolean {
-  return kiloSessionId.startsWith('ses_') && kiloSessionId.length === 30;
+  return sessionIdSchema.safeParse(kiloSessionId).success;
 }
 
 function missingRootKiloSessionResponse(): Response {
@@ -688,7 +704,12 @@ async function admitBasicPrompt(params: {
   try {
     return await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.prompt_async',
       () =>
         admitPrompt({
@@ -779,7 +800,7 @@ async function persistedSessionDetailResponse(params: {
   userId: string;
   kiloSessionId: string;
 }): Promise<Response> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
+  const snapshot = await sessionIngest(params.env).getCloudAgentRootSessionSnapshot({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
   });
@@ -818,7 +839,7 @@ async function groupedPendingSessionDetailResponse(params: {
   kiloSessionId: string;
   cloudAgentSessionId: string;
 }): Promise<Response | null> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
+  const snapshot = await sessionIngest(params.env).getCloudAgentRootSessionSnapshot({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
   });
@@ -955,7 +976,7 @@ async function persistedSessionMessagesResponse(params: {
   }
   if (params.query.before !== undefined && !validateKiloSdkMessagesCursor(params.query.before))
     return facadeError(400, 'KILO_QUERY_INVALID', 'Session messages before is not a valid cursor');
-  const result = await params.env.SESSION_INGEST.getCloudAgentRootSessionMessages({
+  const result = await sessionIngest(params.env).getCloudAgentRootSessionMessages({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
     ...params.query,
@@ -1033,12 +1054,10 @@ export async function defaultResolveRootSessionForKiloSession(params: {
   tenant?: HostedTenant;
 }): Promise<{ cloudAgentSessionId: string } | null> {
   const lookup = { kiloUserId: params.userId, kiloSessionId: params.kiloSessionId };
+  const ingest = sessionIngest(params.env);
   return params.tenant
-    ? params.env.SESSION_INGEST.resolveTenantCloudAgentRootSession(
-        params.tenant.organizationId,
-        lookup
-      )
-    : params.env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession(lookup);
+    ? ingest.resolveTenantCloudAgentRootSession(params.tenant.organizationId, lookup)
+    : ingest.resolveCloudAgentRootSessionForKiloSession(lookup);
 }
 
 /**
@@ -1121,6 +1140,13 @@ async function eventStreamResponse(params: {
         'Global event selectors are not supported'
       );
     }
+    if (tenant !== undefined) {
+      return facadeError(
+        403,
+        'KILO_TENANT_GLOBAL_UNSUPPORTED',
+        'Global event stream is not available to a tenant-bound credential'
+      );
+    }
     const globalEvents = deps?.globalEvents;
     if (!globalEvents) {
       return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Kilo facade stream is unavailable');
@@ -1136,13 +1162,23 @@ async function eventStreamResponse(params: {
     if (target instanceof Response) {
       return target;
     }
-    return (deps?.systemFeed ?? openSystemFeedStream)({
-      env,
-      ctx: params.ctx,
-      userId,
-      cloudAgentSessionId: target.cloudAgentSessionId,
-      kiloSessionId: target.kiloSessionId,
-    });
+    const release = deps?.reserveEventStream?.();
+    if (release === null) return eventStreamLimitError();
+    let opened = false;
+    try {
+      const response = await (deps?.systemFeed ?? openSystemFeedStream)({
+        env,
+        ctx: params.ctx,
+        userId,
+        cloudAgentSessionId: target.cloudAgentSessionId,
+        kiloSessionId: target.kiloSessionId,
+        onClose: release,
+      });
+      opened = response.ok;
+      return response;
+    } finally {
+      if (!opened) release?.();
+    }
   }
 
   if (kiloPath !== '/event') {
@@ -1181,12 +1217,17 @@ async function openHostedNativeAttachment(params: {
   const globalEvents = deps?.globalEvents;
   if (!globalEvents)
     return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Kilo facade stream is unavailable');
+  // Holds a slot while the tail opens; the subscriber below takes it over with no await between.
+  const release = deps?.reserveEventStream?.();
+  if (release === null) return eventStreamLimitError();
   const open = resolveNativeTailOpener(deps);
   let opened: NativeTailOpenResult;
   try {
     opened = await open({ env, userId, cloudAgentSessionId, kiloSessionId });
   } catch {
     return facadeError(503, 'KILO_SESSION_READ_RETRYABLE', 'Native event stream is unavailable');
+  } finally {
+    release?.();
   }
   if (opened.kind === 'stopped')
     return facadeError(
@@ -1259,10 +1300,14 @@ export async function handleKiloFacadeRequest(params: {
     if (query instanceof Response) {
       return query;
     }
-    const listParams = { ...query, kiloUserId: userId };
-    const sessions = tenant
-      ? await env.SESSION_INGEST.listTenantCloudAgentRootSessions(tenant.organizationId, listParams)
-      : await env.SESSION_INGEST.listCloudAgentRootSessions(listParams);
+    const sessions = await listHostedRootSessions(env, ctx, {
+      userId,
+      organizationId: tenant?.organizationId ?? null,
+      ...query,
+    });
+    if (sessions === null) {
+      return Response.json({ error: 'Session Sync summaries are unavailable' }, { status: 503 });
+    }
     return Response.json(sessions.items.map(projectPublicListedSession));
   }
 
@@ -1439,7 +1484,9 @@ function nativeReadErrorResponse(outcome: NativeReadOutcome): Response {
           : 500;
     return facadeError(status, outcome.code, outcome.message);
   }
-  return Response.json(outcome.body);
+  return new Response(outcome.encodedBody, {
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 /**
@@ -1643,6 +1690,9 @@ async function answerHostedNativeInteraction(params: {
       message: outcome.message,
     });
   }
+  if (outcome.outcome === 'not_found') {
+    return missingRootKiloSessionResponse();
+  }
   if (outcome.outcome === 'unavailable') {
     return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Durable prompt admission is unavailable');
   }
@@ -1725,7 +1775,12 @@ async function admitHostedCommand(params: {
   try {
     admission = await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.command',
       () =>
         admitPrompt({
@@ -1745,13 +1800,51 @@ async function admitHostedCommand(params: {
 
 export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlobalEvents {
   private subscribers = new Map<string, PublicSubscriber>();
+  /** Slots of system feeds and of native tails that are still opening. */
+  private readonly reservedStreams = new Set<symbol>();
   /** SSE backpressure waiters keyed by subscriber for the hosted session tail. */
   private readonly nativeWaiters = new Map<string, () => void>();
   /** Close handles for the hosted session tails keyed by subscriber. */
   private readonly nativeTails = new Map<string, () => void>();
-  /** Per subscriber, one live-only tail for every owned control root. */
-  private readonly globalNativeTails = new Map<string, Map<string, { close(): void }>>();
+  /** One live-only tail for every owned control root, shared by this user's global subscribers. */
+  private readonly globalNativeTails = new Map<string, { close(): void }>();
+  private readonly globalTailOpenings = new Map<string, Promise<void>>();
   private readonly globalRefreshes = new Map<string, Promise<void>>();
+  /**
+   * One successful global root page for this facade's user, reused for one refresh window.
+   * Subscribers refresh every `GLOBAL_NATIVE_REFRESH_INTERVAL_MS`, and the page spans the personal
+   * index plus every accessible organization, so the fans-out read is shared instead of repeated
+   * per subscriber. A failed read is not cached, so the next refresh retries it.
+   */
+  private globalRootPage: {
+    userId: string;
+    readAt: number;
+    page: CloudAgentRootSessionsPage;
+  } | null = null;
+
+  private async readGlobalRootPage(
+    userId: string
+  ): Promise<{ page: CloudAgentRootSessionsPage; readAt: number } | null> {
+    const now = Date.now();
+    const cached = this.globalRootPage;
+    if (
+      cached !== null &&
+      cached.userId === userId &&
+      now - cached.readAt < GLOBAL_NATIVE_REFRESH_INTERVAL_MS
+    ) {
+      return { page: cached.page, readAt: cached.readAt };
+    }
+    const page = await listHostedRootSessions(this.env, undefined, {
+      userId,
+      // An unbound subscriber tails every root it can reach, as the retired reader did. Each
+      // bound request stays scoped to its tenant.
+      organizationId: undefined,
+      limit: 100,
+    });
+    if (page === null) return null;
+    this.globalRootPage = { userId, readAt: now, page };
+    return { page, readAt: now };
+  }
 
   async fetch(request: Request): Promise<Response> {
     const userId = request.headers.get(KILO_FACADE_USER_ID_HEADER);
@@ -1770,8 +1863,20 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
         ? {}
         : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
       authToken,
-      deps: { globalEvents: this },
+      deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
     });
+  }
+
+  /** Counts a stream that is not a subscriber against the same per-user limit. */
+  reserveEventStream(): (() => void) | null {
+    if (this.atStreamLimit()) return null;
+    const slot = Symbol('event stream');
+    this.reservedStreams.add(slot);
+    return () => void this.reservedStreams.delete(slot);
+  }
+
+  private atStreamLimit(): boolean {
+    return this.subscribers.size + this.reservedStreams.size >= MAX_PUBLIC_SUBSCRIBERS;
   }
 
   openPublicGlobalEventStream(
@@ -1801,9 +1906,11 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     event: PublicCloudAgentExtensionEvent;
   }): Promise<void> {
     if (input.organizationId) {
-      const sessionIngest = this.env.SESSION_INGEST;
-      if (!sessionIngest) return;
-      const resolved = await sessionIngest.resolveCloudAgentRootSessionForKiloSession({
+      if (!this.env.SESSION_INGEST) return;
+      const resolved = await sessionIngest(
+        this.env,
+        this.ctx
+      ).resolveCloudAgentRootSessionForKiloSession({
         kiloUserId: input.kiloUserId,
         kiloSessionId: input.kiloSessionId,
       });
@@ -1821,6 +1928,10 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     globalUserId?: string,
     openNativeTail?: KiloFacadeNativeTailOpener
   ): Response {
+    if (this.atStreamLimit()) {
+      native?.tail.close();
+      return eventStreamLimitError();
+    }
     const subscriberId = crypto.randomUUID();
     const publicConnectionEvent = () =>
       scope.kind === 'global'
@@ -1990,6 +2101,20 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     this.sendFrameToSubscriber(subscriberId, encodeSseData(event));
   }
 
+  private sendToGlobalSubscribers(event: unknown): void {
+    const frame = encodeSseData(event);
+    for (const [subscriberId, subscriber] of this.subscribers) {
+      if (subscriber.scope.kind === 'global') this.sendFrameToSubscriber(subscriberId, frame);
+    }
+  }
+
+  private hasGlobalSubscriber(): boolean {
+    for (const subscriber of this.subscribers.values()) {
+      if (subscriber.scope.kind === 'global') return true;
+    }
+    return false;
+  }
+
   private sendCommentToSubscriber(subscriberId: string, comment: string): void {
     this.sendFrameToSubscriber(subscriberId, encodeSseComment(comment));
   }
@@ -2015,9 +2140,10 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     this.nativeWaiters.delete(subscriberId);
     this.nativeTails.get(subscriberId)?.();
     this.nativeTails.delete(subscriberId);
-    for (const tail of this.globalNativeTails.get(subscriberId)?.values() ?? []) tail.close();
-    this.globalNativeTails.delete(subscriberId);
     this.globalRefreshes.delete(subscriberId);
+    if (subscriber.scope.kind !== 'global' || this.hasGlobalSubscriber()) return;
+    for (const tail of this.globalNativeTails.values()) tail.close();
+    this.globalNativeTails.clear();
   }
 
   private refreshGlobalNativeTails(
@@ -2049,72 +2175,85 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     openNativeTail: KiloFacadeNativeTailOpener
   ): Promise<void> {
     if (!this.subscribers.has(subscriberId)) return;
-    const sessionIngest = this.env.SESSION_INGEST;
-    if (!sessionIngest) return;
-    const { items: roots } = await sessionIngest.listCloudAgentRootSessions({
-      kiloUserId: userId,
-      limit: 100,
-    });
+    const read = await this.readGlobalRootPage(userId);
+    // An unavailable list must not close a live tail: keep what the subscriber already has.
+    if (read === null) return;
+    // Schedule the next refresh from when this page was read, so a page served from the cache
+    // does not stretch one refresh window into two for a newly connected subscriber.
+    const subscriber = this.subscribers.get(subscriberId);
+    if (subscriber !== undefined) subscriber.globalRefreshedAt = read.readAt;
+    const roots = read.page.items;
     if (!this.subscribers.has(subscriberId)) return;
-    let tails = this.globalNativeTails.get(subscriberId);
-    if (tails === undefined) {
-      tails = new Map();
-      this.globalNativeTails.set(subscriberId, tails);
-    }
     const authorized = new Set(roots.map(root => root.kiloSessionId));
-    for (const [kiloSessionId, tail] of tails) {
+    for (const [kiloSessionId, tail] of this.globalNativeTails) {
       if (authorized.has(kiloSessionId)) continue;
       tail.close();
-      tails.delete(kiloSessionId);
+      this.globalNativeTails.delete(kiloSessionId);
     }
-    const pending = roots.filter(
-      root => isControlSession(root.cloudAgentSessionId) && !tails.has(root.kiloSessionId)
-    );
     // Open every new root concurrently so one hung root cannot delay the rest.
     await Promise.all(
-      pending.map(async root => {
-        if (!this.subscribers.has(subscriberId)) return;
-        let opened: NativeTailOpenResult;
-        try {
-          opened = await openNativeTail({
-            env: this.env,
-            userId,
-            cloudAgentSessionId: root.cloudAgentSessionId,
-            kiloSessionId: root.kiloSessionId,
-            history: false,
-          });
-        } catch (error) {
-          logger.withFields({ error: String(error) }).warn('Failed to open global native tail');
-          return;
-        }
-        if (opened.kind !== 'open') return;
-        if (!this.subscribers.has(subscriberId) || tails.has(root.kiloSessionId)) {
-          opened.tail.close();
-          return;
-        }
-        tails.set(root.kiloSessionId, { close: () => opened.tail.close() });
-        this.runGlobalNativeTail(subscriberId, root.kiloSessionId, opened.tail);
-      })
+      roots
+        .filter(root => isControlSession(root.cloudAgentSessionId))
+        .map(root => this.ensureGlobalNativeTail(root, userId, openNativeTail))
     );
   }
 
-  private runGlobalNativeTail(
-    subscriberId: string,
-    kiloSessionId: string,
-    tail: NativeEventTail
-  ): void {
+  /** Resolves once the root's shared tail is open or its open failed; one open runs at a time. */
+  private ensureGlobalNativeTail(
+    root: CloudAgentRootSessionsPage['items'][number],
+    userId: string,
+    openNativeTail: KiloFacadeNativeTailOpener
+  ): Promise<void> {
+    const { kiloSessionId, cloudAgentSessionId } = root;
+    if (this.globalNativeTails.has(kiloSessionId)) return Promise.resolve();
+    const pending = this.globalTailOpenings.get(kiloSessionId);
+    if (pending !== undefined) return pending;
+    const opening = (async () => {
+      let opened: NativeTailOpenResult;
+      try {
+        opened = await openNativeTail({
+          env: this.env,
+          userId,
+          cloudAgentSessionId,
+          kiloSessionId,
+          history: false,
+        });
+      } catch (error) {
+        logger.withFields({ error: String(error) }).warn('Failed to open global native tail');
+        return;
+      }
+      if (opened.kind !== 'open') return;
+      if (!this.hasGlobalSubscriber()) {
+        opened.tail.close();
+        return;
+      }
+      this.runGlobalNativeTail(kiloSessionId, opened.tail);
+    })().finally(() => this.globalTailOpenings.delete(kiloSessionId));
+    this.globalTailOpenings.set(kiloSessionId, opening);
+    return opening;
+  }
+
+  private runGlobalNativeTail(kiloSessionId: string, tail: NativeEventTail): void {
+    const handle = { close: () => tail.close() };
+    this.globalNativeTails.set(kiloSessionId, handle);
+    const drop = () => {
+      // A closed tail can finish after a new one took its place.
+      if (this.globalNativeTails.get(kiloSessionId) !== handle) return;
+      this.globalNativeTails.delete(kiloSessionId);
+      tail.close();
+    };
     const sink: NativeTailSink = {
       send: async event => {
-        if (!this.subscribers.has(subscriberId)) return;
-        this.sendToSubscriber(subscriberId, {
+        if (this.globalNativeTails.get(kiloSessionId) !== handle) return;
+        this.sendToGlobalSubscribers({
           directory: publicCloudAgentDirectory(kiloSessionId),
           payload: event,
         });
       },
       finish: reason => {
-        this.dropGlobalNativeTail(subscriberId, kiloSessionId);
+        drop();
         if (reason === undefined) return;
-        this.sendToSubscriber(subscriberId, {
+        this.sendToGlobalSubscribers({
           directory: publicCloudAgentDirectory(kiloSessionId),
           payload: {
             type: NATIVE_FACADE_RESNAPSHOT_EVENT,
@@ -2123,16 +2262,6 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
         });
       },
     };
-    this.ctx.waitUntil(
-      tail.run(sink).catch(() => this.dropGlobalNativeTail(subscriberId, kiloSessionId))
-    );
-  }
-
-  private dropGlobalNativeTail(subscriberId: string, kiloSessionId: string): void {
-    const tails = this.globalNativeTails.get(subscriberId);
-    const tail = tails?.get(kiloSessionId);
-    if (tail === undefined) return;
-    tails?.delete(kiloSessionId);
-    tail.close();
+    this.ctx.waitUntil(tail.run(sink).catch(drop));
   }
 }

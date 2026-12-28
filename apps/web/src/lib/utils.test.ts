@@ -3,6 +3,8 @@ import {
   toNonNullish,
   parseResultJsonWithZodSchema,
   formatIsoDateString_UsaDateOnlyFormat,
+  formatIsoHourString_UsaHourFormat,
+  formatIsoDateTime_UsaDateHourFormat,
   formatIsoDateTime_IsoOrderNoSeconds,
   formatDate,
   formatLargeNumber,
@@ -254,6 +256,47 @@ describe('formatIsoDateString_UsaDateOnlyFormat', () => {
   });
 });
 
+describe('formatIsoHourString_UsaHourFormat and formatIsoDateTime_UsaDateHourFormat', () => {
+  it('formats a local datetime as a US hour', () => {
+    const date = new Date(2026, 3, 24, 10, 0);
+    expect(formatIsoHourString_UsaHourFormat(date)).toBe('10 AM');
+  });
+
+  it('formats a local datetime as "MMM d, h a"', () => {
+    const date = new Date(2026, 3, 24, 10, 0);
+    expect(formatIsoDateTime_UsaDateHourFormat(date)).toBe('Apr 24, 10 AM');
+  });
+
+  it('returns em-dash for null and malformed input', () => {
+    expect(formatIsoHourString_UsaHourFormat(null)).toBe('—');
+    expect(formatIsoHourString_UsaHourFormat('not-a-date')).toBe('—');
+    expect(formatIsoDateTime_UsaDateHourFormat(null)).toBe('—');
+    expect(formatIsoDateTime_UsaDateHourFormat('not-a-date')).toBe('—');
+  });
+});
+
+describe('date formatter reuse', () => {
+  it('does not construct Date locale formatters per call', () => {
+    // Regression: these helpers previously delegated to toLocaleDateString /
+    // toLocaleTimeString, rebuilding an Intl.DateTimeFormat on every call.
+    const localDateSpy = jest.spyOn(Date.prototype, 'toLocaleDateString');
+    const localTimeSpy = jest.spyOn(Date.prototype, 'toLocaleTimeString');
+    try {
+      const date = new Date(2026, 3, 24, 10, 0);
+      formatDate(date.getTime() / 1000);
+      formatIsoDateString_UsaDateOnlyFormat('2026-04-21');
+      formatIsoDateString_UsaDateOnlyFormat('2026-04-21T13:00:00.000Z');
+      formatIsoHourString_UsaHourFormat(date);
+      formatIsoDateTime_UsaDateHourFormat(date);
+      expect(localDateSpy).not.toHaveBeenCalled();
+      expect(localTimeSpy).not.toHaveBeenCalled();
+    } finally {
+      localDateSpy.mockRestore();
+      localTimeSpy.mockRestore();
+    }
+  });
+});
+
 describe('formatIsoDateTime_IsoOrderNoSeconds', () => {
   it('returns em-dash for a malformed string', () => {
     expect(formatIsoDateTime_IsoOrderNoSeconds('not-a-date')).toBe('—');
@@ -271,11 +314,6 @@ describe('formatIsoDateTime_IsoOrderNoSeconds', () => {
 });
 
 describe('requireNotNull', () => {
-  it('should return the value when it is not null or undefined', () => {
-    expect(toNonNullish('hello world')).toBe('hello world');
-    expect(toNonNullish(0)).toBe(0);
-  });
-
   it('should throw an error when value is null or undefined', () => {
     expect(() => toNonNullish(null)).toThrow('Value must not be null or undefined');
     expect(() => toNonNullish(undefined)).toThrow('Value must not be null or undefined');

@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { eq } from 'drizzle-orm';
+import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud-agent';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
+import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 
 const { getPgDbMock, loggerMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -124,6 +126,23 @@ function setupRow(input: {
 }
 
 const usageDb = () => getWorkerDb('postgres://unused:unused@localhost:0/unused');
+
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super('private database detail');
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
+class DrizzleQueryError extends Error {
+  constructor(cause: unknown) {
+    super('private query detail');
+    this.cause = cause;
+  }
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -954,12 +973,93 @@ describe('runCloudAgentOutcomeCollection emission', () => {
       collector: AGENT_EXECUTION_METRIC,
       observedAt: '2026-02-01T00:10:00.000Z',
       status: 'failed',
+      errorName: 'Error',
     });
+  });
+
+  it('logs bounded SQLSTATE diagnostics for a wrapped PostgreSQL collection failure', async () => {
+    getPgDbMock.mockReturnValue(makeDb([[], new DrizzleQueryError(new DatabaseError('57014'))]).db);
+
+    await expect(
+      runCloudAgentOutcomeCollection({} as never, new Date('2026-02-01T00:10:00.000Z'))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_EXECUTION_METRIC,
+      observedAt: '2026-02-01T00:10:00.000Z',
+      status: 'failed',
+      errorName: 'DrizzleQueryError',
+      sqlState: '57014',
+    });
+    expect(JSON.stringify(loggerMock.withFields.mock.calls)).not.toContain('private');
+  });
+
+  it('omits sqlState for a non-PostgreSQL socket collection failure', async () => {
+    const cause = Object.assign(new Error('socket secret'), { code: 'EPIPE' });
+    getPgDbMock.mockReturnValue(makeDb([[], new DrizzleQueryError(cause)]).db);
+
+    await expect(
+      runCloudAgentOutcomeCollection({} as never, new Date('2026-02-01T00:10:00.000Z'))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_EXECUTION_METRIC,
+      observedAt: '2026-02-01T00:10:00.000Z',
+      status: 'failed',
+      errorName: 'DrizzleQueryError',
+    });
+    expect(JSON.stringify(loggerMock.withFields.mock.calls)).not.toContain('secret');
   });
 });
 
 describe('product origin vocabulary', () => {
   it('uses stored labels in the documented order', () => {
     expect([...PRODUCT_ORIGINS]).toEqual(['code-review', 'other', 'unknown']);
+  });
+});
+
+describe('shared enum derivation', () => {
+  it('derives runtime harness buckets from the canonical harness list', () => {
+    expect([...RUNTIME_HARNESS_BUCKETS]).toEqual([...RUNTIME_HARNESSES, 'unknown']);
+  });
+
+  it('derives SQL predicates from the canonical enum arrays', async () => {
+    const fake = makeDb([[], []]);
+    await readOutcomeAggregate(fake.db as never, { window, retentionCutoff: retentionCutoffIso });
+
+    const [runSelect] = fake.selects;
+    const render = (expression: SQL) =>
+      usageDb()
+        .select({ expression })
+        .from(cloud_agent_session_runs)
+        .innerJoin(
+          cloud_agent_sessions,
+          eq(
+            cloud_agent_sessions.cloud_agent_session_id,
+            cloud_agent_session_runs.cloud_agent_session_id
+          )
+        )
+        .toSQL();
+
+    const quoted = (values: readonly string[]) => values.map(value => `'${value}'`).join(', ');
+    const knownResponsibilities = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
+      responsibility => responsibility !== 'unknown'
+    );
+
+    const responsibility = render(runSelect.responsibility as SQL);
+    expect(responsibility.sql).toContain(
+      `"failure_responsibility" not in (${quoted(knownResponsibilities)})`
+    );
+
+    const runtimeHarness = render(runSelect.runtimeHarness as SQL);
+    expect(runtimeHarness.sql).toContain(
+      `"cloud_agent_session_runs"."container"->>'runtimeHarness' in (${quoted(RUNTIME_HARNESSES)})`
+    );
   });
 });

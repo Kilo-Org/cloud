@@ -2,8 +2,10 @@ import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   type GlanceableAgentsSnapshot,
   type GlanceableAgentsSnapshotStatus,
+  isTerminalGlanceableStatus,
   NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 /**
  * Pure snapshot transforms shared by the publisher and the side effects that
@@ -18,10 +20,11 @@ export function withStatus(
   now: number
 ): GlanceableAgentsSnapshot {
   if (status === 'stale') {
-    if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
+    if (isTerminalGlanceableStatus(snapshot.status)) {
       return snapshot;
     }
-    const expired = snapshot.status === 'expired' || now >= Date.parse(snapshot.expiresAt);
+    const expired =
+      snapshot.status === 'expired' || now >= parseTimestamp(snapshot.expiresAt).getTime();
     return {
       ...snapshot,
       revision: snapshot.revision + 1,
@@ -59,6 +62,8 @@ export function hasSameGlanceableContent(
     a.snapshot.scheduled === b.snapshot.scheduled &&
     a.snapshot.needsInputSince === b.snapshot.needsInputSince &&
     a.snapshot.scheduledAt === b.snapshot.scheduledAt &&
+    a.snapshot.newestResultKind === b.snapshot.newestResultKind &&
+    a.snapshot.newestResultAt === b.snapshot.newestResultAt &&
     a.newestSessionTitle === b.newestSessionTitle
   );
 }

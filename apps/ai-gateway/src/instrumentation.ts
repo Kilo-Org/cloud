@@ -5,6 +5,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
 export async function register() {
+  if (process.env.VERCEL_TARGET_ENV === 'staging') {
+    throw new Error('The staging Vercel target is retired and cannot start.');
+  }
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { registerNodeInstrumentation } =
       await import('@kilocode/web-shared/lib/observability/node-instrumentation');

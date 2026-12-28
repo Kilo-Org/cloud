@@ -15,8 +15,7 @@ const execFileAsync = promisify(execFile);
 // STS_ENVIRONMENT, which picks the STS (audience and host).
 const SCRIPT = path.join(import.meta.dirname, 'ci', 'sts-deploy-token.sh');
 const CATALOG_AI_SCRIPT = path.join(import.meta.dirname, 'ci', 'check-catalog-workers-ai.sh');
-const AUDIENCE = 'https://sts.kiloapps.io';
-const STAGING_AUDIENCE = 'https://sts-staging.kiloapps.io';
+const AUDIENCE = 'https://sts.kilo-sts.dev';
 const MINT_PATH = '/v1/ci/cloudflare-deploy-token';
 const REVOKE_PATH = '/v1/ci/cloudflare-deploy-token/revoke';
 const ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
@@ -47,7 +46,7 @@ const CURL_SHIM = `#!/bin/sh
 printf '%s\\n' "$@" '@@end@@' >>"$CURL_SHIM_LOG"
 if [ "$CURL_SHIM_FAKE" != 1 ]; then exec "$CURL_SHIM_REAL" "$@"; fi
 cat >/dev/null
-case "$*" in *audience=*) printf '{"value":"%s"}' "$CURL_SHIM_OIDC"; exit 0 ;; esac
+case "$*" in *audience=*) printf '{"value":"%s"}\n200' "$CURL_SHIM_OIDC"; exit 0 ;; esac
 exit 7
 `;
 
@@ -127,7 +126,16 @@ async function runAgainst(
   const outputPath = path.join(dir, 'output');
   const curlLog = path.join(dir, 'curl.log');
   const bashEnv = fastClock ? path.join(dir, 'fast-clock.sh') : undefined;
-  if (bashEnv) writeFileSync(bashEnv, 'sleep() { SECONDS=$((SECONDS + $1)); }\n');
+  const clock = path.join(dir, 'clock');
+  if (bashEnv) {
+    // Unsetting Bash's special SECONDS makes only simulated sleeps advance the clock.
+    const freeze = fastClock === 'manual' ? 'unset SECONDS; SECONDS=0\n' : '';
+    writeFileSync(clock, '0');
+    writeFileSync(
+      bashEnv,
+      `${freeze}sleep() { SECONDS=$((SECONDS + $1)); echo "$SECONDS" > "$CLOCK_FILE"; }\n`
+    );
+  }
   if (output === 'file') {
     writeFileSync(outputPath, '');
   }
@@ -141,6 +149,7 @@ async function runAgainst(
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: REQUEST_TOKEN,
       ACTIONS_ID_TOKEN_REQUEST_URL: `${url}/oidc?api-version=2.0`,
       BASH_ENV: bashEnv,
+      CLOCK_FILE: clock,
       CLOUDFLARE_API_URL: url,
       CURL_SHIM_FAKE: shim === 'fake' ? '1' : undefined,
       CURL_SHIM_LOG: curlLog,
@@ -160,7 +169,8 @@ async function runAgainst(
           .filter(Boolean)
           .map(call => call.split('\n').filter(Boolean))
       : [];
-    return { ...result, curlArgs, requests, written };
+    const elapsed = bashEnv ? Number(readFileSync(clock, 'utf8')) : undefined;
+    return { ...result, curlArgs, elapsed, requests, written };
   } finally {
     server.close();
     rmSync(dir, { force: true, recursive: true });
@@ -222,6 +232,42 @@ test('mint masks the token first, then writes the id and the token', async () =>
   assert.equal(result.requests.length, 3);
 });
 
+test('mint names the Worker in the body when STS_DEPLOY_SCRIPT is set', async () => {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
+    env: { STS_DEPLOY_SCRIPT: 'bouncer-watch' },
+  });
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.written, `token_id=${TOKEN_ID}\ntoken=${TOKEN}\n`);
+  assert.deepEqual(
+    result.requests.map(request => request.body),
+    ['', '{"script":"bouncer-watch"}', '']
+  );
+  assertNoLeak(result);
+});
+
+test('mint names a Worker whose name carries an underscore', async () => {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
+    env: { STS_DEPLOY_SCRIPT: 'worker_v2' },
+  });
+  assert.equal(result.code, 0, result.stdout);
+  assert.deepEqual(
+    result.requests.map(request => request.body),
+    ['', '{"script":"worker_v2"}', '']
+  );
+  assertNoLeak(result);
+});
+
+test('mint refuses an invalid STS_DEPLOY_SCRIPT before any request', async () => {
+  for (const script of ['Bouncer', 'bouncer watch', '-bouncer', 'a'.repeat(64), 'bouncer/']) {
+    const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
+      env: { STS_DEPLOY_SCRIPT: script },
+    });
+    assert.equal(result.code, 1, script);
+    assert.match(errorLine(result.stdout), /STS_DEPLOY_SCRIPT must be a Worker name/, script);
+    assert.deepEqual(result.requests, [], script);
+  }
+});
+
 test('mint retries verification without minting another token', async () => {
   const answers = stsAnswers(MINT_PATH, 200, ISSUED);
   let polls = 0;
@@ -236,6 +282,67 @@ test('mint retries verification without minting another token', async () => {
     result.requests.map(request => request.path),
     ['/oidc', MINT_PATH, VERIFY_PATH, VERIFY_PATH]
   );
+  assertNoLeak(result);
+});
+
+test('verification succeeds after more than 30 seconds without a second mint', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  let polls = 0;
+  answers[VERIFY_PATH] = () =>
+    ++polls <= 31 ? { body: { success: false }, status: 401 } : { body: ACTIVE, status: 200 };
+  const result = await runAgainst(answers, ['mint'], { fastClock: 'manual' });
+  assert.equal(result.code, 0);
+  assert.equal(result.elapsed, 32);
+  assert.equal(result.requests.filter(request => request.path === MINT_PATH).length, 1);
+  assert.equal(result.written, `token_id=${TOKEN_ID}\ntoken=${TOKEN}\n`);
+  assertNoLeak(result);
+});
+
+test('persistent verification 401 stops at the deadline and leaves one ID to revoke', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  answers[VERIFY_PATH] = { body: { message: TOKEN }, status: 401 };
+  const result = await runAgainst(answers, ['mint'], { fastClock: 'manual', shim: 'real' });
+  assert.equal(result.code, 1);
+  assert.equal(result.elapsed, 90);
+  assert.equal(
+    errorLine(result.stdout),
+    `::error::Cloudflare did not verify deploy token ${TOKEN_ID} as active within 90s (last HTTP status: 401)`
+  );
+  const last = result.curlArgs.at(-1);
+  assert.equal(last[last.indexOf('--max-time') + 1], '4');
+  assert.equal(result.written, `token_id=${TOKEN_ID}\n`);
+  assertNoLeak(result);
+
+  // The workflow runs revoke separately, even when mint exits nonzero.
+  const id = result.written.trim().split('=')[1];
+  const revoke = await runAgainst(
+    stsAnswers(REVOKE_PATH, 200, { status: 'revoked', tokenId: id }),
+    ['revoke', id]
+  );
+  assert.equal(revoke.code, 0);
+  assert.deepEqual(
+    [...result.requests, ...revoke.requests]
+      .map(request => request.path)
+      .filter(route => route !== VERIFY_PATH),
+    ['/oidc', MINT_PATH, '/oidc', REVOKE_PATH]
+  );
+  assert.equal(revoke.requests.at(-1).body, JSON.stringify({ tokenId: TOKEN_ID }));
+  assertNoLeak(revoke);
+});
+
+test('verification rejects an active bearer with the wrong ID', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  answers[VERIFY_PATH] = {
+    body: { success: true, result: { id: 'f'.repeat(32), status: 'active' } },
+    status: 200,
+  };
+  const result = await runAgainst(answers, ['mint'], {
+    env: { STS_DEPLOY_TOKEN_TEST_VERIFY_TIMEOUT: '2' },
+    fastClock: 'manual',
+  });
+  assert.equal(result.code, 1);
+  assert.equal(result.elapsed, 2);
+  assert.equal(result.written, `token_id=${TOKEN_ID}\n`);
   assertNoLeak(result);
 });
 
@@ -377,27 +484,13 @@ test('test mode is refused inside GitHub Actions and calls nothing', async () =>
   assert.deepEqual(result.requests, []);
 });
 
-test('STS_ENVIRONMENT staging asks for the staging audience and sends to staging STS', async () => {
-  const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
-    env: { STS_DEPLOY_TOKEN_TEST: undefined, STS_ENVIRONMENT: 'staging' },
-    shim: 'fake',
-  });
-  assert.equal(result.code, 1);
-  const [oidc, mint] = result.curlArgs;
-  assert.ok(oidc.includes(`audience=${STAGING_AUDIENCE}`), oidc.join(' '));
-  assert.equal(mint.at(-1), `${STAGING_AUDIENCE}${MINT_PATH}`);
-});
-
-for (const value of [undefined, '', 'Production', 'development']) {
+for (const value of [undefined, '', 'Production', 'staging', 'development']) {
   test(`STS_ENVIRONMENT ${JSON.stringify(value)} is refused before any call`, async () => {
     const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
       env: { STS_ENVIRONMENT: value },
     });
     assert.equal(result.code, 1);
-    assert.equal(
-      errorLine(result.stdout),
-      '::error::STS_ENVIRONMENT must be production or staging'
-    );
+    assert.equal(errorLine(result.stdout), '::error::STS_ENVIRONMENT must be production');
     assert.deepEqual(result.requests, []);
   });
 }
@@ -488,6 +581,42 @@ test('mint fails when the single retry is rate limited again', async () => {
   assertNoLeak(result);
 });
 
+test('mint honors an explicit bounded rate-limit retry ceiling and refuses out-of-range values', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  let attempts = 0;
+  answers[MINT_PATH] = () =>
+    ++attempts === 1 ? { body: rateLimited(420), status: 429 } : { body: ISSUED, status: 200 };
+  const ok = await runAgainst(answers, ['mint'], {
+    env: { STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS: '420' },
+    fastClock: true,
+  });
+  assert.equal(ok.code, 0, ok.stdout);
+  assert.equal(attempts, 2);
+  assert.match(ok.stdout, /rate is limited; waiting 425 s, then retrying once/);
+
+  const over = await runAgainst(stsAnswers(MINT_PATH, 429, rateLimited(421)), ['mint'], {
+    env: { STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS: '420' },
+    fastClock: true,
+  });
+  assert.equal(over.code, 1);
+  assert.deepEqual(
+    over.requests.map(request => request.path),
+    ['/oidc', MINT_PATH]
+  );
+
+  for (const bad of ['', '-1', '421', '18446744073709551616', 'abc']) {
+    const invalid = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
+      env: { STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS: bad },
+    });
+    assert.equal(invalid.code, 1, bad);
+    assert.equal(
+      errorLine(invalid.stdout),
+      '::error::STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS must be an integer in 0..420'
+    );
+    assert.deepEqual(invalid.requests, []);
+  }
+});
+
 test('mint retries only a rate-limited answer', async () => {
   for (const { body, detail } of [
     {
@@ -512,6 +641,55 @@ test('mint retries only a rate-limited answer', async () => {
     );
     assert.equal(result.written, '');
     assertNoLeak(result);
+  }
+});
+
+function unavailable(retryAfterSeconds) {
+  return { retryAfterSeconds, status: 'unavailable' };
+}
+
+test('mint never retries an ambiguous 503 unavailable refusal or a rate-limit answer carrying credentials', async () => {
+  for (const { status, body, detail } of [
+    {
+      status: 503,
+      body: unavailable(30),
+      detail: 'HTTP 503: unavailable, retry after 30 s',
+    },
+    {
+      status: 503,
+      body: { ...unavailable(30), token: TOKEN, tokenId: TOKEN_ID },
+      detail: 'HTTP 503: unavailable, retry after 30 s',
+    },
+    {
+      status: 429,
+      body: { ...rateLimited(30), token: TOKEN },
+      detail: 'HTTP 429: limited, rate_limited, retry after 30 s',
+    },
+    {
+      status: 429,
+      body: { ...rateLimited(30), tokenId: TOKEN_ID },
+      detail: 'HTTP 429: limited, rate_limited, retry after 30 s',
+    },
+  ]) {
+    const result = await runAgainst(stsAnswers(MINT_PATH, status, body), ['mint'], {
+      fastClock: true,
+    });
+    assert.equal(result.code, 1, detail);
+    assert.equal(errorLine(result.stdout), `::error::STS issued no deploy token (${detail})`);
+    assert.doesNotMatch(result.stdout, /retrying once/);
+    assert.deepEqual(
+      result.requests.map(request => request.path),
+      ['/oidc', MINT_PATH]
+    );
+    assert.equal(result.written, '');
+    if (body.token) {
+      assert.ok(
+        result.stdout.includes(`::add-mask::${TOKEN}\n`),
+        'token on refusal must be masked'
+      );
+    } else {
+      assertNoLeak(result);
+    }
   }
 });
 
@@ -701,6 +879,40 @@ test('mint fails when GitHub refuses the OIDC token', async () => {
   );
 });
 
+test('mint retries transient 503 GitHub OIDC failure and succeeds on second attempt', async () => {
+  let oidcCalls = 0;
+  const answers = {
+    ...stsAnswers(MINT_PATH, 200, ISSUED),
+    '/oidc': () => {
+      oidcCalls++;
+      return oidcCalls === 1
+        ? { body: { message: 'temporarily unavailable' }, status: 503 }
+        : { body: { value: OIDC_TOKEN }, status: 200 };
+    },
+  };
+  const result = await runAgainst(answers, ['mint'], {
+    env: { STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY: '0' },
+  });
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', '/oidc', MINT_PATH, VERIFY_PATH]
+  );
+});
+
+test('mint stops after 3 attempts on persistent 503 GitHub OIDC failures', async () => {
+  const answers = { '/oidc': { body: { message: 'unavailable' }, status: 503 } };
+  const result = await runAgainst(answers, ['mint'], {
+    env: { STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY: '0' },
+  });
+  assert.equal(result.code, 1);
+  assert.equal(errorLine(result.stdout), '::error::GitHub did not issue an OIDC token');
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', '/oidc', '/oidc']
+  );
+});
+
 const BAD_OIDC = [
   { body: {}, name: 'no value' },
   { body: { value: 42 }, name: 'a value that is not a string' },
@@ -815,8 +1027,8 @@ const REVOKE_FAILURES = [
     status: 401,
   },
   {
-    body: { retryAfterSeconds: 45, status: 'unavailable' },
-    detail: 'HTTP 503: unavailable, retry after 45 s',
+    body: { retryAfterSeconds: 61, status: 'unavailable' },
+    detail: 'HTTP 503: unavailable, retry after 61 s',
     status: 503,
   },
   {
@@ -836,6 +1048,73 @@ for (const { body, detail, status } of REVOKE_FAILURES) {
     );
   });
 }
+
+test('revoke retries transient 503 unavailable up to twice with fresh OIDC and succeeds', async () => {
+  const answers = stsAnswers(REVOKE_PATH, 200, { status: 'revoked', tokenId: TOKEN_ID });
+  let attempts = 0;
+  answers[REVOKE_PATH] = () =>
+    ++attempts < 3
+      ? { body: unavailable(30), status: 503 }
+      : { body: { status: 'revoked', tokenId: TOKEN_ID }, status: 200 };
+  const result = await runAgainst(answers, ['revoke', TOKEN_ID], { fastClock: true });
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(attempts, 3);
+  assert.match(result.stdout, /revoke is unavailable; waiting 32 s, then retrying \(1\/2\)/);
+  assert.match(result.stdout, /revoke is unavailable; waiting 32 s, then retrying \(2\/2\)/);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH]
+  );
+  assertNoLeak(result);
+});
+
+test('revoke fails after exhausting 503 unavailable retries', async () => {
+  const result = await runAgainst(
+    stsAnswers(REVOKE_PATH, 503, unavailable(30)),
+    ['revoke', TOKEN_ID],
+    { fastClock: true }
+  );
+  assert.equal(result.code, 1);
+  assert.equal(
+    errorLine(result.stdout),
+    `::error::STS did not revoke deploy token ${TOKEN_ID} (HTTP 503: unavailable, retry after 30 s)`
+  );
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH, '/oidc', REVOKE_PATH]
+  );
+  assertNoLeak(result);
+});
+
+test('revoke fails at once on 503 unavailable outside the retry window or carrying credentials', async () => {
+  for (const { body, detail } of [
+    { body: unavailable(61), detail: 'HTTP 503: unavailable, retry after 61 s' },
+    { body: unavailable(0), detail: 'HTTP 503: unavailable, retry after 0 s' },
+    { body: { status: 'unavailable' }, detail: 'HTTP 503: unavailable' },
+    {
+      body: { ...unavailable(30), tokenId: TOKEN_ID },
+      detail: 'HTTP 503: unavailable, retry after 30 s',
+    },
+    {
+      body: { ...unavailable(30), token: TOKEN },
+      detail: 'HTTP 503: unavailable, retry after 30 s',
+    },
+  ]) {
+    const result = await runAgainst(stsAnswers(REVOKE_PATH, 503, body), ['revoke', TOKEN_ID], {
+      fastClock: true,
+    });
+    assert.equal(result.code, 1, detail);
+    assert.equal(
+      errorLine(result.stdout),
+      `::error::STS did not revoke deploy token ${TOKEN_ID} (${detail})`
+    );
+    assert.deepEqual(
+      result.requests.map(request => request.path),
+      ['/oidc', REVOKE_PATH]
+    );
+    assertNoLeak(result);
+  }
+});
 
 const INVALID_IDS = [
   '',

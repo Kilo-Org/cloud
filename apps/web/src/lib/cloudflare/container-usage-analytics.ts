@@ -4,16 +4,23 @@ import * as z from 'zod';
 
 import { CLOUDFLARE_ACCOUNT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 
-const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
+import {
+  CloudflareGraphqlErrorsSchema,
+  DEFAULT_CLOUDFLARE_ANALYTICS_TIMEOUT_MS,
+  cloudflareSettingsQuery,
+  cloudflareSettingsResponseSchema,
+  postCloudflareAnalyticsGraphql,
+  type CloudflareDatasetSettings,
+} from './analytics-graphql';
+
 const DATASET = 'containersUsageAdaptiveGroups' as const;
-const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_RAW_RESPONSE_BYTES = 1024 * 1024;
 const MAX_RETAINED_RAW_BYTES = 4 * 1024 * 1024;
 const MAX_PROVIDER_QUERY_PLANS = 100;
 // Cloudflare applies maxNumberOfFields per aliased dataset selection, not across aliases.
 const MAX_RUN_WINDOWS_PER_REQUEST = 15;
+const MAX_USAGE_BATCH_CONCURRENCY = 4;
 
 export type ContainerUsageAnalyticsInput = {
   runs: Array<{
@@ -32,14 +39,7 @@ export type ContainerUsageAnalyticsOptions = {
   now?: () => Date;
 };
 
-export type ContainerDatasetSettings = {
-  enabled: boolean;
-  availableFields: string[];
-  maxPageSize: number;
-  maxNumberOfFields: number;
-  notOlderThan: number;
-  maxDuration: number;
-};
+export type ContainerDatasetSettings = CloudflareDatasetSettings;
 
 export type ContainerUsageAnalyticsRawResponse = {
   dataset: typeof DATASET | 'settings';
@@ -85,46 +85,7 @@ export class ContainerUsageAnalyticsError extends Error {
   }
 }
 
-const DatasetSettingsSchema = z.object({
-  enabled: z.boolean(),
-  availableFields: z.array(z.string()),
-  maxPageSize: z.number().int().positive(),
-  maxNumberOfFields: z.number().int().positive(),
-  notOlderThan: z.number().int().nonnegative(),
-  maxDuration: z.number().int().positive(),
-});
-
-const GraphqlErrorsSchema = z
-  .array(
-    z
-      .object({
-        message: z.string().optional(),
-        path: z.array(z.union([z.string(), z.number()])).optional(),
-      })
-      .passthrough()
-  )
-  .nullish();
-
-const SettingsResponseSchema = z.object({
-  data: z
-    .object({
-      viewer: z
-        .object({
-          accounts: z
-            .array(
-              z.object({
-                settings: z
-                  .object({ containersUsageAdaptiveGroups: DatasetSettingsSchema.optional() })
-                  .optional(),
-              })
-            )
-            .optional(),
-        })
-        .optional(),
-    })
-    .nullish(),
-  errors: GraphqlErrorsSchema,
-});
+const SettingsResponseSchema = cloudflareSettingsResponseSchema(DATASET);
 
 const UsageGroupSchema = z.object({
   dimensions: z.object({ applicationId: z.string(), instanceId: z.string() }),
@@ -148,26 +109,12 @@ const UsageResponseSchema = z.object({
         .optional(),
     })
     .nullish(),
-  errors: GraphqlErrorsSchema,
+  errors: CloudflareGraphqlErrorsSchema,
 });
 
-const SETTINGS_QUERY = `
-query ContainerUsageAnalyticsSettings($accountTag: String!) {
-  viewer {
-    accounts(filter: { accountTag: $accountTag }) {
-      settings {
-        containersUsageAdaptiveGroups {
-          enabled
-          availableFields
-          maxPageSize
-          maxNumberOfFields
-          notOlderThan
-          maxDuration
-        }
-      }
-    }
-  }
-}`;
+const SETTINGS_QUERY = cloudflareSettingsQuery(DATASET, 'ContainerUsageAnalyticsSettings');
+
+type UsageGroup = z.infer<typeof UsageGroupSchema>;
 
 type QueryPlan = {
   run: { key: string; instanceId: string };
@@ -248,77 +195,17 @@ function batches<T>(items: T[], size: number): T[][] {
   return result;
 }
 
-async function postGraphql(args: {
-  fetchImpl: typeof fetch;
-  token: string;
-  timeoutMs: number;
-  query: string;
-  variables: Record<string, unknown>;
-  retainedBytes: { value: number };
-}): Promise<unknown> {
-  // Error messages must never include the bearer token, response body, or request headers.
-  let response: Response;
-  try {
-    response = await args.fetchImpl(GRAPHQL_URL, {
-      method: 'POST',
-      headers: {
-        authorization: providerApiKeyHeaderValue(args.token, 'bearer'),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ query: args.query, variables: args.variables }),
-      signal: AbortSignal.timeout(args.timeoutMs),
-    });
-  } catch (error) {
-    const timedOut =
-      error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
-    throw new ContainerUsageAnalyticsError(
-      timedOut ? 'timeout' : 'network_error',
-      timedOut
-        ? `Cloudflare Analytics request timed out after ${args.timeoutMs}ms.`
-        : 'Cloudflare Analytics request failed before receiving a response.'
-    );
-  }
+const RESPONSE_SIZE_LIMIT = {
+  maxBytes: MAX_RAW_RESPONSE_BYTES,
+  code: 'raw_response_too_large',
+  message: `Cloudflare Analytics response exceeded the ${MAX_RAW_RESPONSE_BYTES}-byte safety limit.`,
+};
 
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    throw new ContainerUsageAnalyticsError(
-      'http_error',
-      `Cloudflare Analytics returned HTTP ${response.status}. Verify the token scope and retry.`
-    );
-  }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new ContainerUsageAnalyticsError(
-      'network_error',
-      'Cloudflare Analytics response could not be read.'
-    );
-  }
-  const bytes = new TextEncoder().encode(text).byteLength;
-  if (bytes > MAX_RAW_RESPONSE_BYTES) {
-    throw new ContainerUsageAnalyticsError(
-      'raw_response_too_large',
-      `Cloudflare Analytics response exceeded the ${MAX_RAW_RESPONSE_BYTES}-byte safety limit.`
-    );
-  }
-  args.retainedBytes.value += bytes;
-  if (args.retainedBytes.value > MAX_RETAINED_RAW_BYTES) {
-    throw new ContainerUsageAnalyticsError(
-      'raw_response_too_large',
-      `Cloudflare Analytics responses exceeded the ${MAX_RETAINED_RAW_BYTES}-byte retained-data limit.`
-    );
-  }
-
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new ContainerUsageAnalyticsError(
-      'invalid_json',
-      'Cloudflare Analytics returned a non-JSON response.'
-    );
-  }
-}
+const RETAINED_RESPONSE_SIZE_LIMIT = {
+  maxBytes: MAX_RETAINED_RAW_BYTES,
+  code: 'raw_response_too_large',
+  message: `Cloudflare Analytics responses exceeded the ${MAX_RETAINED_RAW_BYTES}-byte retained-data limit.`,
+};
 
 function validateSettings(settings: ContainerDatasetSettings | undefined) {
   if (!settings) {
@@ -397,20 +284,22 @@ export async function queryContainerUsageAnalytics(
     return { ...run, startMs, endMs };
   });
   const fetchImpl = options.fetch ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CLOUDFLARE_ANALYTICS_TIMEOUT_MS;
   const retainedBytes = { value: 0 };
   const rawResponses: ContainerUsageAnalyticsRawResponse[] = [];
   const issues: string[] = [];
   const partialIds = new Set<string>();
   const unavailableRuns: ContainerUsageAnalyticsResult['usageUnavailableRuns'] = [];
 
-  const settingsBody = await postGraphql({
+  const settingsBody = await postCloudflareAnalyticsGraphql({
     fetchImpl,
     token,
     timeoutMs,
     query: SETTINGS_QUERY,
     variables: { accountTag: accountId },
-    retainedBytes,
+    ErrorClass: ContainerUsageAnalyticsError,
+    responseSizeLimit: RESPONSE_SIZE_LIMIT,
+    retainedSizeLimit: { retainedBytes, ...RETAINED_RESPONSE_SIZE_LIMIT },
   });
   const settingsResponse = SettingsResponseSchema.safeParse(settingsBody);
   if (!settingsResponse.success) {
@@ -484,8 +373,25 @@ export async function queryContainerUsageAnalytics(
 
   const rows = new Map<string, ContainerUsageAnalyticsRow>();
   const queryBatches = batches(queryPlans, MAX_RUN_WINDOWS_PER_REQUEST);
-  let responseIndex = 1;
-  const queryBatch = async (batch: QueryPlan[]): Promise<void> => {
+  type PreparedUsageOutcome =
+    | {
+        plan: QueryPlan;
+        groups: null;
+        partial: true;
+        issue: string;
+      }
+    | {
+        plan: QueryPlan;
+        groups: UsageGroup[];
+        partial: boolean;
+        issue: string | undefined;
+      };
+  type PreparedBatch = {
+    body: unknown;
+    queries: ContainerUsageAnalyticsRawResponse['queries'];
+    outcomes: PreparedUsageOutcome[];
+  };
+  const prepareUsageBatch = async (batch: QueryPlan[]): Promise<PreparedBatch> => {
     const variables: Record<string, unknown> = { accountTag: accountId };
     for (let index = 0; index < batch.length; index += 1) {
       const plan = batch[index];
@@ -494,26 +400,15 @@ export async function queryContainerUsageAnalytics(
       variables[`datetimeEnd${index}`] = plan.window.end;
       variables[`instanceIds${index}`] = [plan.run.instanceId];
     }
-    const body = await postGraphql({
+    const body = await postCloudflareAnalyticsGraphql({
       fetchImpl,
       token,
       timeoutMs,
       query: usageQuery(settings.maxPageSize, batch),
       variables,
-      retainedBytes,
-    });
-    const batchIndex = responseIndex;
-    responseIndex += 1;
-    rawResponses.push({
-      dataset: DATASET,
-      batchIndex,
-      queries: batch.map((plan, index) => ({
-        alias: `u${index}`,
-        runKey: plan.run.key,
-        windowIndex: plan.windowIndex,
-        window: plan.window,
-      })),
-      body,
+      ErrorClass: ContainerUsageAnalyticsError,
+      responseSizeLimit: RESPONSE_SIZE_LIMIT,
+      retainedSizeLimit: { retainedBytes, ...RETAINED_RESPONSE_SIZE_LIMIT },
     });
     const response = UsageResponseSchema.safeParse(body);
     if (!response.success) {
@@ -541,6 +436,7 @@ export async function queryContainerUsageAnalytics(
           : 'Cloudflare Analytics usage query returned no account data.'
       );
     }
+    const outcomes: PreparedUsageOutcome[] = [];
     for (let index = 0; index < batch.length; index += 1) {
       const plan = batch[index];
       if (!plan) continue;
@@ -560,21 +456,78 @@ export async function queryContainerUsageAnalytics(
             `Cloudflare Analytics usage response omitted ${alias}.`
           );
         }
-        partialIds.add(plan.run.key);
-        issues.push(
-          `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned no usable data.`
-        );
+        outcomes.push({
+          plan,
+          groups: null,
+          partial: true,
+          issue: `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned no usable data.`,
+        });
         continue;
       }
-      if (aliasPartial || groups.length >= settings.maxPageSize) {
-        partialIds.add(plan.run.key);
-        issues.push(
-          aliasPartial
+      const partial = aliasPartial || groups.length >= settings.maxPageSize;
+      outcomes.push({
+        plan,
+        groups,
+        partial,
+        issue: partial
+          ? aliasPartial
             ? `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned partial data.`
             : `${DATASET} run ${plan.run.key} window ${plan.windowIndex} reached the page limit.`
-        );
+          : undefined,
+      });
+    }
+    return {
+      body,
+      queries: batch.map((plan, index) => ({
+        alias: `u${index}`,
+        runKey: plan.run.key,
+        windowIndex: plan.windowIndex,
+        window: plan.window,
+      })),
+      outcomes,
+    };
+  };
+  const batchResults: Array<PreparedBatch | undefined> = new Array(queryBatches.length);
+  let nextBatchIndex = 0;
+  let abortError: unknown;
+  let aborted = false;
+  const worker = async (): Promise<void> => {
+    while (!aborted) {
+      const batchIndex = nextBatchIndex;
+      if (batchIndex >= queryBatches.length) return;
+      nextBatchIndex += 1;
+      const batch = queryBatches[batchIndex];
+      if (!batch) return;
+      try {
+        batchResults[batchIndex] = await prepareUsageBatch(batch);
+      } catch (error) {
+        if (!aborted) {
+          aborted = true;
+          abortError = error;
+        }
+        return;
       }
-      for (const group of groups) {
+    }
+  };
+  const workerCount = Math.min(MAX_USAGE_BATCH_CONCURRENCY, queryBatches.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (aborted) throw abortError;
+
+  for (let batchIndex = 0; batchIndex < batchResults.length; batchIndex += 1) {
+    const prepared = batchResults[batchIndex];
+    if (!prepared) continue;
+    rawResponses.push({
+      dataset: DATASET,
+      batchIndex: batchIndex + 1,
+      queries: prepared.queries,
+      body: prepared.body,
+    });
+    for (const outcome of prepared.outcomes) {
+      const plan = outcome.plan;
+      if (outcome.partial) partialIds.add(plan.run.key);
+      if (outcome.issue !== undefined) issues.push(outcome.issue);
+      if (!outcome.groups) continue;
+      for (const group of outcome.groups) {
         const key = `${plan.run.key}\0${group.dimensions.applicationId}\0${group.dimensions.instanceId}`;
         const existing = rows.get(key);
         if (existing) {
@@ -592,8 +545,7 @@ export async function queryContainerUsageAnalytics(
         }
       }
     }
-  };
-  for (const batch of queryBatches) await queryBatch(batch);
+  }
 
   return {
     rows: [...rows.values()].sort(

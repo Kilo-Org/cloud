@@ -2,7 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { inArray, sql } from 'drizzle-orm';
 
-type PersonalLineage = { id: string; parent: string | null; root: string };
+export type PersonalLineage = { id: string; parent: string | null; root: string };
 
 const emptyLineage: ReadonlyMap<string, PersonalLineage> = new Map();
 

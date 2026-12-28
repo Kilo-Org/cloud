@@ -1,21 +1,44 @@
-import type { CustomerBillingFailure, SessionConfig } from '@kilocode/cloud-agent-sdk';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
+import { customerBillingFailureSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
+import * as z from 'zod';
 import type { StoredMessage, StoredSession } from '../types';
 import { getChatDisplayTitle } from '../utils/session-title';
 import type { LocalSessionAttempt, LocalSessionRequest } from './local-session-request';
 
 export type { LocalSessionAttempt } from './local-session-request';
 
-export type LocalSessionSync =
-  | { state: 'syncing' }
-  | { state: 'synced' }
-  | {
-      state: 'failed';
-      message: string;
-      /** The outcome is unknown, so a retry must repeat the same attempt. */
-      retrySameAttempt: boolean;
-      canReleaseUploads?: boolean;
-      billingFailure: CustomerBillingFailure | null;
-    };
+export const localSessionSyncSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('syncing') }),
+  z.object({ state: z.literal('synced') }),
+  z.object({
+    state: z.literal('failed'),
+    message: z.string(),
+    /** The server's own reason, when it is one the user can act on and safe to show. */
+    reason: z.string().optional(),
+    /** The outcome is unknown, so a retry must repeat the same attempt. */
+    retrySameAttempt: z.boolean().default(false),
+    canReleaseUploads: z.boolean().optional(),
+    billingFailure: customerBillingFailureSchema.nullable().default(null),
+  }),
+]);
+
+export type LocalSessionSync = z.infer<typeof localSessionSyncSchema>;
+
+/**
+ * The server's own reason for a refused create, when the refusal is one the
+ * user can act on. A stored-network-secret refusal answers a valid request with
+ * where to use the secrets; `formatSessionError` keeps its generic copy, so the
+ * failure banner shows this sentence instead. Every other refusal, including a
+ * validation payload, stays on the generic copy.
+ */
+export function localSessionFailureReason(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { code, httpStatus } = readCloudAgentErrorFields(error);
+  if (code !== 'BAD_REQUEST' && httpStatus !== 400) return undefined;
+  return isNetworkSecretStoreRejectionMessage(error.message) ? error.message : undefined;
+}
 
 /** The composer settings a new chat copies from the chat it was created from. */
 export type LocalComposerSettings = Pick<SessionConfig, 'mode' | 'model' | 'runtimeAgents'> & {
@@ -40,6 +63,38 @@ export type LocalSession = LocalSessionAttempt & {
   createdAt: string;
   sync: LocalSessionSync;
 };
+
+/**
+ * A retry that starts a new session attempt must use a new initial message id:
+ * the server keeps a failed attempt's id in its session report row, and the
+ * unique initial-message claim blocks a second session with the same id. The
+ * optimistic transcript row carries the same id as the create request.
+ */
+export function renewLocalSessionInitialMessage(
+  session: LocalSession,
+  initialMessageId: string
+): LocalSession {
+  const { request } = session;
+  if (request.kind === 'worktree-chat' || session.firstMessage === null) return session;
+  const firstMessage = { ...session.firstMessage, id: initialMessageId };
+  switch (request.kind) {
+    case 'new-session':
+      return {
+        ...session,
+        request: { kind: 'new-session', input: { ...request.input, initialMessageId } },
+        firstMessage,
+      };
+    case 'new-organization-session':
+      return {
+        ...session,
+        request: {
+          kind: 'new-organization-session',
+          input: { ...request.input, initialMessageId },
+        },
+        firstMessage,
+      };
+  }
+}
 
 /** The chat the server copies a new chat's setup from; null for a new session. */
 export function localSessionSourceId(session: LocalSession): string | null {

@@ -1,3 +1,4 @@
+import { type SaveContent } from '@/components/agents/lost-save-recovery';
 import { type SaveProfileSubmission } from '@/components/agents/save-profile-sheet';
 import { type VariableEdit } from '@/components/profiles/profile-variables-model';
 
@@ -6,36 +7,30 @@ export type SaveProfileDraft = Readonly<{
   vars: readonly VariableEdit[];
   commands: readonly string[];
   submission: SaveProfileSubmission;
-  /** The trimmed name, the form the server stores and compares. */
   name: string;
 }>;
 
-/**
- * The one `agentProfiles.create` input the `Save as profile` sheet sends. The
- * profile, its variables, its setup commands and the default flag travel in this
- * single call, so the server commits them together and a refused attempt cannot
- * leave a profile holding only part of the configuration.
- *
- * Optional collections are omitted instead of sent empty: the router reads an
- * absent field as "nothing to store", and an empty array would be a payload the
- * create does not need. The name is the caller's trimmed one, so its own reading
- * and this request cannot disagree.
- */
-export function profileSaveCreateInput(draft: SaveProfileDraft) {
+/** One `Save as profile` request, with its create input and recovery content normalized once. */
+export function profileSaveRequest(draft: SaveProfileDraft) {
   const { vars, commands, submission, name } = draft;
+  const normalizedVars = vars.map(({ key, value, isSecret }) => ({ key, value, isSecret }));
+  const normalizedCommands = [...commands];
+  const description = submission.description === '' ? undefined : submission.description;
+  const setAsDefault = submission.setAsDefault;
+  const content: SaveContent = {
+    vars: normalizedVars,
+    commands: normalizedCommands,
+    setAsDefault,
+    description,
+  };
   return {
-    name,
-    description: submission.description === '' ? undefined : submission.description,
-    ...(vars.length > 0
-      ? {
-          vars: vars.map(variable => ({
-            key: variable.key,
-            value: variable.value,
-            isSecret: variable.isSecret,
-          })),
-        }
-      : {}),
-    ...(commands.length > 0 ? { commands: [...commands] } : {}),
-    ...(submission.setAsDefault ? { setAsDefault: true } : {}),
+    content,
+    createInput: {
+      name,
+      description,
+      ...(normalizedVars.length > 0 ? { vars: normalizedVars } : {}),
+      ...(normalizedCommands.length > 0 ? { commands: normalizedCommands } : {}),
+      ...(setAsDefault ? { setAsDefault: true } : {}),
+    },
   };
 }

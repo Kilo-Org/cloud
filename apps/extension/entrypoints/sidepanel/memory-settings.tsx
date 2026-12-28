@@ -1,11 +1,19 @@
 import { storage } from '#imports';
 import { Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteAgentMemory } from '@/src/shared/agent-memories-storage';
-import { loadMemorySettings, saveMemorySettings } from '@/src/shared/agent-memory-settings';
+import {
+  captureMemorySettingsWriteScope,
+  loadMemorySettings,
+  saveMemorySettings,
+} from '@/src/shared/agent-memory-settings';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
-import { deriveMemoriesSettingsView, MEMORY_FILTER_MIN_COUNT } from './memory-settings-state';
+import {
+  deriveMemoriesSettingsViewFromPrepared,
+  MEMORY_FILTER_MIN_COUNT,
+  prepareMemorySettingsEntries,
+} from './memory-settings-state';
 import { useAgentMemories } from './use-agent-memories';
 import { SettingsToggle } from './workflow-settings';
 
@@ -23,7 +31,17 @@ const secondaryButtonClass =
 export const MemorySettings = (): JSX.Element => {
   const { isLoaded, loadError, memories, reload } = useAgentMemories();
   const [query, setQuery] = useState('');
-  const view = deriveMemoriesSettingsView({ isLoaded, loadError, memories, query });
+  const preparedEntries = useMemo(() => prepareMemorySettingsEntries(memories), [memories]);
+  const view = useMemo(
+    () =>
+      deriveMemoriesSettingsViewFromPrepared({
+        entries: preparedEntries,
+        isLoaded,
+        loadError,
+        query,
+      }),
+    [isLoaded, loadError, preparedEntries, query]
+  );
   const showFilter =
     memories.length >= MEMORY_FILTER_MIN_COUNT ||
     (query !== '' && (view.kind === 'list' || view.kind === 'noMatches'));
@@ -53,11 +71,12 @@ export const MemorySettings = (): JSX.Element => {
       return;
     }
     const next = !autoApprove;
+    const scope = captureMemorySettingsWriteScope();
     setSaveError(false);
     setAutoApprove(next);
     void saveChainRef.current.enqueue(async () => {
       try {
-        await saveMemorySettings(storage, { autoApproveMemorySaves: next });
+        await saveMemorySettings(storage, { autoApproveMemorySaves: next }, scope);
       } catch {
         /* Keep the stored value visible; toggling again retries the save. */
         setAutoApprove(!next);
@@ -146,6 +165,14 @@ export const MemorySettings = (): JSX.Element => {
                 <p className="type-body truncate font-medium text-foreground" title={item.preview}>
                   {item.preview}
                 </p>
+                {item.pageTitle === '' ? null : (
+                  <p
+                    className="type-label mt-0.5 break-words text-foreground-muted"
+                    title={item.pageTitle}
+                  >
+                    {item.pageTitle}
+                  </p>
+                )}
                 <p className="type-label mt-0.5 text-foreground-muted">
                   {item.domain === undefined
                     ? item.dateLabel

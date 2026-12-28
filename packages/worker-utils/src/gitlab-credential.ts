@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { parseGitLabBaseUrl } from './gitlab-url';
 import { ProviderCredentialTimestampSchema } from './provider-credential-timestamp';
 
 export const GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME = 'gitlab-oauth-credential-rsa-aes-256-gcm';
@@ -12,6 +13,47 @@ export const GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME =
 export const GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_VERSION = 1;
 
 const GitLabPositiveDecimalIdSchema = z.string().regex(/^[1-9][0-9]*$/);
+
+export const GitLabCredentialBrokerRequestSchema = z.discriminatedUnion('credential', [
+  z
+    .object({
+      credential: z.literal('integration'),
+      integrationId: z.uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      credential: z.literal('project-exact'),
+      integrationId: z.uuid(),
+      projectId: GitLabPositiveDecimalIdSchema,
+    })
+    .strict(),
+]);
+
+export type GitLabCredentialBrokerRequest = z.infer<typeof GitLabCredentialBrokerRequestSchema>;
+
+export const GitLabCredentialSelectorSchema = GitLabCredentialBrokerRequestSchema;
+export type GitLabCredentialSelector = GitLabCredentialBrokerRequest;
+
+export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      token: z.string().min(1).max(10_000),
+      instanceUrl: z.url().max(2048),
+      glabIsOAuth2: z.boolean(),
+      // The exact credential the broker released, for a project-exact read.
+      credentialId: z.uuid().optional(),
+      credentialVersion: z.number().int().positive().optional(),
+    })
+    .strict(),
+  z.object({ status: z.literal('invalid_request') }).strict(),
+  z.object({ status: z.literal('not_connected') }).strict(),
+  z.object({ status: z.literal('reconnect_required') }).strict(),
+  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
+]);
+
+export type GitLabCredentialBrokerResult = z.infer<typeof GitLabCredentialBrokerResultSchema>;
 
 export const GitLabPersonalAccessTokenMetadataSchema = z
   .object({
@@ -37,35 +79,12 @@ export type GitLabProjectAccessTokenMetadata = z.infer<
   typeof GitLabProjectAccessTokenMetadataSchema
 >;
 
-function isCanonicalGitLabProviderBaseUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    const rawPath = /^https:\/\/[^/]*(\/[^?#]*)?/.exec(value)?.[1] ?? '';
-    if (
-      parsed.protocol !== 'https:' ||
-      !parsed.hostname ||
-      parsed.username !== '' ||
-      parsed.password !== '' ||
-      parsed.search !== '' ||
-      parsed.hash !== '' ||
-      rawPath.includes('\\') ||
-      /%2f|%5c/i.test(rawPath) ||
-      /\/\//.test(rawPath) ||
-      /\/(?:(?:\.|%2e){1,2})(?:\/|$)/i.test(rawPath)
-    ) {
-      return false;
-    }
-
-    const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '');
-    return value === `${parsed.origin}${basePath}`;
-  } catch {
-    return false;
-  }
-}
-
 const GitLabProviderBaseUrlSchema = z
   .string()
-  .refine(isCanonicalGitLabProviderBaseUrl, 'Invalid canonical GitLab provider base URL');
+  .refine(
+    value => parseGitLabBaseUrl(value)?.instanceUrl === value,
+    'Invalid canonical GitLab provider base URL'
+  );
 
 export const GitLabOAuthCredentialRowSchema = z
   .object({
@@ -242,9 +261,6 @@ export function buildGitLabProjectAccessTokenAad(input: GitLabProjectAccessToken
   });
 }
 
-/** The UTS scope of one GitLab project-exact credential read through a durable workflow grant. */
-export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
-
 /** The integration metadata key that holds the integration's durable `git-forge` grant. */
 export const GITLAB_FORGE_GRANT_METADATA_KEY = 'uts_forge_grant';
 
@@ -279,4 +295,18 @@ const GitLabForgeGrantMetadataSchema = z
 export function readGitLabForgeGrantBinding(metadata: unknown): GitLabForgeGrantBinding | null {
   const parsed = GitLabForgeGrantMetadataSchema.safeParse(metadata);
   return parsed.success ? parsed.data[GITLAB_FORGE_GRANT_METADATA_KEY] : null;
+}
+
+/**
+ * Whether the metadata carries the binding key in any form: a live binding, the null tombstone
+ * written when a credential is replaced, or a malformed value. A present key means the integration
+ * once enrolled, so it never returns to the unenrolled fallback.
+ */
+export function hasGitLabForgeGrantKey(metadata: unknown): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, GITLAB_FORGE_GRANT_METADATA_KEY)
+  );
 }

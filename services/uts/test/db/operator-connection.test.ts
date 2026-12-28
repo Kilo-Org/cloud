@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConnectionPolicyError, operatorClientConfig } from '../../scripts/connection';
 import { NonLocalDatabaseError, adminUrl } from './connection';
 
-const readCa = (path: string) => `ca from ${path}`;
+const TEST_CA = '-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n';
+const readCa = (_path: string) => TEST_CA;
 
 /** `url` with a synthetic login, built from parts so the source holds no credential URL. */
 function withLogin(url: string, user = 'admin', password = 'secret'): string {
@@ -38,7 +39,7 @@ describe('operator connections', () => {
       database: 'postgres',
       user: 'admin',
       password: 'p@ss',
-      ssl: { ca: 'ca from /etc/ca.pem', rejectUnauthorized: true },
+      ssl: { ca: TEST_CA, rejectUnauthorized: true },
     });
   });
 
@@ -60,6 +61,29 @@ describe('operator connections', () => {
     ['another protocol', withLogin('mysql://127.0.0.1/uts')],
   ])('refuse %s', (_name, url) => {
     expect(() => operatorClientConfig(url, readCa)).toThrow(ConnectionPolicyError);
+  });
+
+  it.each([
+    ['empty CA material', () => ''],
+    ['whitespace-only CA material', () => '  \n\t '],
+    ['non-certificate CA material', () => 'not a certificate'],
+    ['a truncated certificate', () => '-----BEGIN CERTIFICATE-----\nZm9v\n'],
+  ])('refuse %s before creating the privileged client', (_name, ca) => {
+    const url = withLogin(
+      'postgres://db.example.com/postgres?sslmode=verify-full&sslrootcert=/etc/ca.pem'
+    );
+    expect(() => operatorClientConfig(url, ca)).toThrow(ConnectionPolicyError);
+  });
+
+  it('refuses an unreadable CA file', () => {
+    const url = withLogin(
+      'postgres://db.example.com/postgres?sslmode=verify-full&sslrootcert=/etc/ca.pem'
+    );
+    expect(() =>
+      operatorClientConfig(url, () => {
+        throw new Error('no such file');
+      })
+    ).toThrow(ConnectionPolicyError);
   });
 
   it('connect to the local database', async () => {

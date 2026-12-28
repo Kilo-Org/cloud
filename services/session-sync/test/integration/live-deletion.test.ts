@@ -337,7 +337,10 @@ describe('session deletion purges the live relay', () => {
         expect(drizzle(state.storage).select().from(relayState).get()?.purged).toBe(true);
       });
       await runInDurableObject(getTenantStub(testEnv, principal.tenant), (_instance, state) => {
-        expect(drizzle(state.storage).select().from(createdSessions).all()).toEqual([]);
+        // The creator index keeps the title-free tombstone; only account erasure removes it.
+        expect(drizzle(state.storage).select().from(createdSessions).all()).toEqual([
+          expect.objectContaining({ deleted_at: expect.any(Number), title: null }),
+        ]);
       });
       expect(
         (await relay.command({ ticket, command: { ...command, commandID: crypto.randomUUID() } }))

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+
 const logoutMock = vi.hoisted(() => ({
   attemptLogoutReconciliation: vi.fn(),
   awaitLogoutReconciliationSettled: vi.fn(),
@@ -38,6 +40,10 @@ const platformMock = vi.hoisted(() => ({ OS: 'ios' as string }));
 
 const sessionCardsMock = vi.hoisted(() => ({
   instances: [] as { getPushToken: () => Promise<string | null> }[],
+}));
+
+const authToken = vi.hoisted(() => ({
+  current: null as { value: string; epoch: number } | null,
 }));
 
 /* eslint-disable import/first */
@@ -86,19 +92,24 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: vi.fn(),
 }));
 // A delete mints its authorization from the grant, which a Node test has none of. The suite drives
-// the signed-in token through `setActiveToken`, so the mock mints exactly that token and refuses
-// once the epoch has moved.
-vi.mock('@/lib/auth/uts-api', () => ({
-  kiloApiAccessToken: () => {
-    const active = getActiveToken();
-    return active === null
-      ? Promise.reject(new Error('not authenticated'))
-      : Promise.resolve(active.token);
-  },
-}));
+// the signed-in token through `holdAuthToken`, so the mock mints exactly that token and refuses
+// once no token is held or the epoch has moved.
+vi.mock('@/lib/auth/uts-api', async () => {
+  const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+  return {
+    kiloApiAccessToken: () => {
+      const held = authToken.current;
+      return held === null || held.epoch !== currentAuthEpoch()
+        ? Promise.reject(new Error('not authenticated'))
+        : Promise.resolve(held.value);
+    },
+  };
+});
 
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getActiveToken, setActiveToken, setSignOutTeardownActive } from '@/lib/auth/token-owner';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { chainSave } from '@/lib/hooks/save-chain';
+import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 import {
   getTerminalBlankEpoch,
@@ -119,11 +130,24 @@ import {
 } from './delivery-registration';
 import {
   _setSessionTokenIdentityStoreForTests,
+  readScopeTokenIdentitiesForAccount,
   readSessionTokenIdentities,
+  rememberSessionTokenIdentity,
 } from './session-token-identity';
 import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 import { registerSessionActivityToken } from './session-activity-tokens';
+import {
+  _setDevicePushTokenReaderForTests,
+  isAndroidSessionTokenPending,
+  registerAndroidSessionToken,
+  retryAndroidSessionTokens,
+  setAndroidSessionScope,
+} from './session-activity-tokens-android';
 /* eslint-enable import/first */
+
+function holdAuthToken(value: string): void {
+  authToken.current = { value, epoch: currentAuthEpoch() };
+}
 
 const NOW = 1_750_000_000_000;
 
@@ -171,6 +195,37 @@ function emitActivityToken(pushToken: string): void {
   }
 }
 
+/** A lock-readable identity store that survives a simulated process restart. */
+function memoryIdentityStore(initial: Record<string, string> = {}) {
+  const values = new Map<string, string>([
+    [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+    ...Object.entries(initial),
+  ]);
+  return {
+    values,
+    store: {
+      getItemAsync: (key: string) => Promise.resolve(values.get(key) ?? null),
+      setItemAsync: (key: string, value: string) => {
+        values.set(key, value);
+        return Promise.resolve();
+      },
+    },
+  };
+}
+
+async function setActiveUserId(userId: string): Promise<void> {
+  const secureStore = await import('expo-secure-store');
+  vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
+    Promise.resolve(key === 'active-user-id' ? userId : null)
+  );
+}
+
+/** Re-register a store after `_resetDeliveryRegistrationForTests` clears the module. */
+function restartDelivery(store: ReturnType<typeof memoryIdentityStore>['store']): void {
+  _resetDeliveryRegistrationForTests();
+  _setSessionTokenIdentityStoreForTests(store);
+}
+
 describe('delivery registerTokens', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -213,14 +268,35 @@ describe('delivery registerTokens', () => {
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     _resetLiveActivitySwitchForTests();
-    setSignOutTeardownActive(false);
-    setActiveToken('access-1', null);
+    setSignOutActive(false);
+    holdAuthToken('access-1');
     setNotificationPermissionGrantedValue(true);
   });
 
   afterEach(() => {
     _resetLiveActivitySwitchForTests();
     vi.useRealTimers();
+  });
+
+  it('does not register activity tokens once sign-out has started', async () => {
+    const rows = trackRemoteTokens();
+    activityMock.getPushToken.mockResolvedValue('leaving-activity');
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await vi.waitFor(() => {
+      expect(rows.has('leaving-activity')).toBe(true);
+    });
+    setSignOutActive(true);
+    try {
+      expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'late-start' });
+      emitActivityToken('late-activity');
+      getGlanceableDelivery().registerTokens(snapshot(), 'org-2', 'u2');
+      await flushRegistration();
+
+      expect(rows).toEqual(new Map([['leaving-activity', 'org-1']]));
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+    } finally {
+      setSignOutActive(false);
+    }
   });
 
   it('does not register the activity token while logout reconciliation for this sign-in is still running', async () => {
@@ -332,11 +408,16 @@ describe('delivery registerTokens', () => {
 
     /* The other account's token cannot be deleted with this account's
        credentials, so it is not sent and its identity stays able to name it. */
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[mine]:', updatedAt: '1' }],
+      registrations: expect.arrayContaining([
+        { id: 'reg:ExponentPushToken[mine]:', updatedAt: '1' },
+      ]),
     });
     expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[theirs]:', updatedAt: '1' }],
+      registrations: expect.arrayContaining([
+        { id: 'reg:ExponentPushToken[theirs]:', updatedAt: '1' },
+      ]),
     });
     expect(await readSessionTokenIdentities('session-mine', null)).toEqual([]);
     expect(await readSessionTokenIdentities('session-theirs', null)).toEqual([
@@ -344,7 +425,7 @@ describe('delivery registerTokens', () => {
     ]);
   });
 
-  it('deletes the rows a previous process recorded, and keeps an identity whose delete failed', async () => {
+  it('retains every identity in a previous-process batch whose delete failed', async () => {
     platformMock.OS = 'android';
     /* A previous process's identities: the token sets this process holds name
        neither of these rows, so only the record can. */
@@ -401,19 +482,471 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens('scope');
 
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[kept-row]:', updatedAt: '1' }],
-    });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[failed-row]:', updatedAt: '1' }],
+      registrations: expect.arrayContaining([
+        { id: 'reg:ExponentPushToken[kept-row]:', updatedAt: '1' },
+        { id: 'reg:ExponentPushToken[failed-row]:', updatedAt: '1' },
+      ]),
     });
     expect(result.ok).toBe(false);
-    /* The deleted row's identity is retired; the one whose delete failed still
-       names a row the next cleanup has to remove. */
-    expect(await readSessionTokenIdentities('session-a', null)).toEqual([]);
+    /* A failed batch retains every identity it covered for the next cleanup. */
+    expect(await readSessionTokenIdentities('session-a', null)).toEqual([
+      'ExponentPushToken[kept-row]',
+    ]);
     expect(await readSessionTokenIdentities('session-b', null)).toEqual([
       'ExponentPushToken[failed-row]',
     ]);
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'u1' })).toEqual([
+      'android-token-now',
+    ]);
+  });
+
+  it('retires only identities whose rows the server no longer reports pending', async () => {
+    platformMock.OS = 'android';
+    const recordStore = new Map<string, string>([
+      ['widget-store-accessibility', 'after-first-unlock'],
+      [
+        SESSION_TOKEN_IDENTITY_KEY,
+        JSON.stringify({
+          version: 1,
+          sessions: {
+            'session-a': {
+              userId: 'u1',
+              organizationId: null,
+              version: 1,
+              tokens: ['ExponentPushToken[retired-row]'],
+            },
+            'session-b': {
+              userId: 'u1',
+              organizationId: null,
+              version: 2,
+              tokens: ['ExponentPushToken[pending-row]'],
+            },
+          },
+        }),
+      ],
+    ]);
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(recordStore.get(key) ?? null),
+      setItemAsync: (key: string, value: string) => {
+        recordStore.set(key, value);
+        return Promise.resolve();
+      },
+    });
+    const secureStore = await import('expo-secure-store');
+    vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
+      Promise.resolve(key === 'active-user-id' ? 'u1' : null)
+    );
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-now'));
+    getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+    await vi.waitFor(() => {
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalled();
+    });
+    trpcMock.unregisterActivityToken.mutate.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await Promise.resolve();
+        if (unregisteredTokens(input).includes('ExponentPushToken[pending-row]')) {
+          return {
+            success: false,
+            pendingRegistrationIds: ['reg:ExponentPushToken[pending-row]:'],
+          };
+        }
+        return { success: true };
+      }
+    );
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(result).toEqual({
+      ok: false,
+      tokens: ['ExponentPushToken[pending-row]'],
+    });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(await readSessionTokenIdentities('session-a', null)).toEqual([]);
+    expect(await readSessionTokenIdentities('session-b', null)).toEqual([
+      'ExponentPushToken[pending-row]',
+    ]);
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'u1' })).toEqual([]);
+  });
+
+  it.each(['ios', 'android'])(
+    'deletes and retires a persisted %s scope token after a process restart',
+    async platform => {
+      platformMock.OS = platform;
+      const rows = trackRemoteTokens();
+      const { values, store } = memoryIdentityStore();
+      const token = 'scope-restart-token';
+      _setSessionTokenIdentityStoreForTests(store);
+      await setActiveUserId('u1');
+      _setGetDevicePushTokenForTests(async () => {
+        await Promise.resolve();
+        return token;
+      });
+      expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: token });
+      getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+      await vi.waitFor(() => {
+        expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledWith({
+          token,
+          kind: platform === 'ios' ? 'ios_push_to_start' : 'android_ongoing',
+          platform,
+          organizationId: 'org-1',
+        });
+      });
+      await vi.waitFor(() => {
+        expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+      });
+
+      restartDelivery(store);
+      await setActiveUserId('u1');
+
+      const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+      expect(result.ok).toBe(true);
+      expect(rows.has(token)).toBe(false);
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+        registrations: expect.arrayContaining([{ id: `reg:${token}:`, updatedAt: '1' }]),
+      });
+      expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(token);
+    }
+  );
+
+  it('serializes delayed identity writes so combined scope teardown does not restore retired tokens', async () => {
+    platformMock.OS = 'android';
+    trackRemoteTokens();
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {
+          'session-mine': {
+            userId: 'u1',
+            organizationId: null,
+            version: 1,
+            tokens: ['session-retire-token'],
+          },
+        },
+        scopes: {
+          u1: { tokens: ['scope-retire-token'] },
+          u2: { tokens: ['scope-keep-token'] },
+        },
+      }),
+    });
+    const firstWriteStarted = Promise.withResolvers<undefined>();
+    const releaseFirstWrite = Promise.withResolvers<undefined>();
+    const firstWriteFinished = Promise.withResolvers<undefined>();
+    let writeCount = 0;
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: store.getItemAsync,
+      setItemAsync: async (key: string, value: string) => {
+        writeCount += 1;
+        const isFirstWrite = writeCount === 1;
+        if (isFirstWrite) {
+          firstWriteStarted.resolve(undefined);
+          await releaseFirstWrite.promise;
+        }
+        await store.setItemAsync(key, value);
+        if (isFirstWrite) {
+          firstWriteFinished.resolve(undefined);
+        }
+      },
+    });
+    await setActiveUserId('u1');
+
+    /* A write from before the teardown is still in flight when the teardown
+       starts; hold it so its snapshot predates both retirements. */
+    rememberSessionTokenIdentity(
+      'session-other',
+      { userId: 'u2', organizationId: null },
+      'late-token'
+    );
+    await firstWriteStarted.promise;
+
+    const teardown = getGlanceableDelivery().unregisterTokens('scope');
+    await vi.waitFor(() => {
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalled();
+    });
+    // Let the teardown queue its own writes while the earlier one is still held.
+    await flushRegistration();
+    releaseFirstWrite.resolve(undefined);
+    await Promise.all([firstWriteFinished.promise, teardown]);
+
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('session-retire-token');
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('scope-retire-token');
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('scope-keep-token');
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('late-token');
+
+    restartDelivery(store);
+    expect(await readSessionTokenIdentities('session-mine', null)).toEqual([]);
+    expect(await readSessionTokenIdentities('session-other', null)).toEqual(['late-token']);
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'u1' })).toEqual([]);
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'u2' })).toEqual([
+      'scope-keep-token',
+    ]);
+  });
+
+  it('keeps a persisted scope token for tombstoning while unauthenticated and deletes it after sign-in', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const token = 'scope-kept-token';
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [token] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    await setActiveUserId('u1');
+    setSignOutActive(true);
+    bumpAuthEpoch();
+
+    const unauth = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(unauth).toEqual({ ok: false, tokens: [token] });
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+
+    setSignOutActive(false);
+    holdAuthToken('access-2');
+    const authed = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(authed).toEqual({ ok: true, tokens: [token] });
+    expect(rows.has(token)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(token);
+  });
+
+  it('retains a persisted scope token whose deletion fails and retires it after a retry', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const token = 'scope-retry-token';
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [token] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    await setActiveUserId('u1');
+    trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('network'));
+
+    const failed = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(failed).toEqual({ ok: false, tokens: [token] });
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+
+    const retried = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(retried).toEqual({ ok: true, tokens: [token] });
+    expect(rows.has(token)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(token);
+  });
+
+  it('does not include or retire persisted scope tokens on an activity teardown', async () => {
+    platformMock.OS = 'ios';
+    const rows = trackRemoteTokens();
+    const token = 'scope-activity-boundary';
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [token] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    await setActiveUserId('u1');
+
+    const result = await getGlanceableDelivery().unregisterTokens('activity');
+
+    expect(result).toEqual({ ok: true, tokens: [] });
+    expect(rows.has(token)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+  });
+
+  it('tears down only the retiring account persisted scope tokens', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const mine = 'scope-mine';
+    const theirs = 'scope-theirs';
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: {
+          u1: { tokens: [mine] },
+          u2: { tokens: [theirs] },
+        },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    await setActiveUserId('u1');
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(result).toEqual({ ok: true, tokens: [mine] });
+    expect(rows.has(mine)).toBe(false);
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalledWith({
+      registrations: [{ id: `reg:${theirs}:`, updatedAt: '1' }],
+    });
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(mine);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(theirs);
+  });
+
+  it('retires the active scope account tokens when the active user id is cleared during teardown', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const mine = 'scope-mine-cleared';
+    rows.set(mine, null);
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [mine] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    _setGetDevicePushTokenForTests(() => Promise.resolve(null));
+    await setActiveUserId('u1');
+    getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+
+    const secureStore = await import('expo-secure-store');
+    vi.mocked(secureStore.getItemAsync).mockResolvedValue(null);
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(result).toEqual({ ok: true, tokens: [mine] });
+    expect(rows.has(mine)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(mine);
+  });
+
+  it('retires the active scope account tokens when the active user id is overwritten during teardown', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const mine = 'scope-mine-switched';
+    const theirs = 'scope-theirs-switched';
+    rows.set(mine, null);
+    rows.set(theirs, null);
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: {
+          u1: { tokens: [mine] },
+          u2: { tokens: [theirs] },
+        },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    _setGetDevicePushTokenForTests(() => Promise.resolve(null));
+    await setActiveUserId('u1');
+    getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+
+    await setActiveUserId('u2');
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(result).toEqual({ ok: true, tokens: [mine] });
+    expect(rows.has(mine)).toBe(false);
+    expect(rows.has(theirs)).toBe(true);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(mine);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain(theirs);
+  });
+
+  it('falls back to the caller-supplied account when the registered scope has no user id', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const mine = 'scope-mine-unidentified-scope';
+    rows.set(mine, null);
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [mine] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    _setGetDevicePushTokenForTests(() => Promise.resolve(null));
+    getGlanceableDelivery().registerTokens(snapshot(), null, null);
+
+    const secureStore = await import('expo-secure-store');
+    vi.mocked(secureStore.getItemAsync).mockResolvedValue(null);
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope', undefined, 'u1');
+
+    expect(result).toEqual({ ok: true, tokens: [mine] });
+    expect(rows.has(mine)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(mine);
+  });
+
+  it('uses a caller-supplied retiring account when no scope is registered in memory', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const mine = 'scope-mine-caller';
+    rows.set(mine, null);
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [mine] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    const secureStore = await import('expo-secure-store');
+    vi.mocked(secureStore.getItemAsync).mockResolvedValue(null);
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope', undefined, 'u1');
+
+    expect(result).toEqual({ ok: true, tokens: [mine] });
+    expect(rows.has(mine)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(mine);
+  });
+
+  it('serializes the cold-start retiring account read with later active user id writes', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const mine = 'scope-mine-cold-start';
+    rows.set(mine, null);
+    const { values, store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [mine] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    const secureStore = await import('expo-secure-store');
+    const readStarted = Promise.withResolvers<undefined>();
+    const releaseRead = Promise.withResolvers<undefined>();
+    let activeUserId = 'u1';
+    const order: string[] = [];
+    vi.mocked(secureStore.getItemAsync).mockImplementation(async (key: string) => {
+      if (key === ACTIVE_USER_ID_KEY) {
+        readStarted.resolve(undefined);
+        await releaseRead.promise;
+        order.push('read');
+        return activeUserId;
+      }
+      return null;
+    });
+
+    const teardown = getGlanceableDelivery().unregisterTokens('scope');
+    // Sign-out queues its boundary write in the same turn, without waiting for the read to start.
+    const boundaryWrite = chainSave(ACTIVE_USER_ID_KEY, () => {
+      order.push('write');
+      activeUserId = 'u2';
+      return Promise.resolve();
+    });
+    await readStarted.promise;
+    releaseRead.resolve(undefined);
+    const [result] = await Promise.all([teardown, boundaryWrite]);
+
+    expect(order).toEqual(['read', 'write']);
+    expect(result).toEqual({ ok: true, tokens: [mine] });
+    expect(rows.has(mine)).toBe(false);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(mine);
   });
 
   it('unregisters the recorded android_ongoing token and clears it on success', async () => {
@@ -466,7 +999,7 @@ describe('delivery registerTokens', () => {
     });
 
     // Sign-in teardown: the epoch moved and no token can authorize a delete.
-    setSignOutTeardownActive(true);
+    setSignOutActive(true);
     bumpAuthEpoch();
     writeSignedOutSnapshotAndEnd();
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({
@@ -477,8 +1010,8 @@ describe('delivery registerTokens', () => {
     expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
 
     // The next session publishes its token: the kept token unregisters once.
-    setSignOutTeardownActive(false);
-    setActiveToken('access-2', null);
+    setSignOutActive(false);
+    holdAuthToken('access-2');
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
@@ -508,7 +1041,7 @@ describe('delivery registerTokens', () => {
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
 
     // A refresh publishes a new access token: the kept token unregisters with it.
-    setActiveToken('access-2', null);
+    holdAuthToken('access-2');
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
     expect(rows.size).toBe(0);
@@ -1124,7 +1657,7 @@ describe('delivery registerTokens', () => {
     expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
   });
 
-  it('retains only failed retired activity tokens for cleanup without deleting the scope', async () => {
+  it('retains every retired activity token in a failed batch without deleting the scope', async () => {
     const rows = trackRemoteTokens();
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'scope-token' });
     getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
@@ -1135,11 +1668,12 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens('activity');
 
-    expect(result).toEqual({ ok: false, tokens: ['token-1'] });
+    expect(result).toEqual({ ok: false, tokens: ['token-1', 'rotated-activity'] });
     expect(rows).toEqual(
       new Map([
         ['scope-token', 'org-1'],
         ['token-1', 'org-1'],
+        ['rotated-activity', 'org-1'],
       ])
     );
     await getGlanceableDelivery().unregisterTokens();
@@ -1171,20 +1705,24 @@ describe('delivery registerTokens', () => {
     expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
   });
 
-  it('returns only the failed iOS tokens on a partial unregister failure', async () => {
+  it('retains every iOS token in a failed unregister batch', async () => {
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'ptt-token' });
     activityMock.getPushToken.mockResolvedValue('activity-token-1');
-
-    // Tokens are unregistered in gather order (push-to-start first): the first
-    // unregister fails while the activity unregister succeeds.
-    trpcMock.unregisterActivityToken.mutate
-      .mockRejectedValueOnce(new Error('network'))
-      .mockResolvedValueOnce({ success: true });
+    trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('network'));
 
     const result = await getGlanceableDelivery().unregisterTokens();
 
-    expect(result).toEqual({ ok: false, tokens: ['ptt-token'] });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({
+      ok: false,
+      tokens: ['ptt-token', 'activity-token-1'],
+    });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [
+        { id: 'reg:ptt-token:', updatedAt: '1' },
+        { id: 'reg:activity-token-1:', updatedAt: '1' },
+      ],
+    });
   });
 });
 
@@ -1197,6 +1735,9 @@ async function settle(): Promise<void> {
 }
 
 describe('delivery session card tokens', () => {
+  afterEach(() => {
+    _setDevicePushTokenReaderForTests(null);
+  });
   const SCOPE = { sessionId: 'session-1', organizationId: 'org-1', userId: 'user-1' };
 
   /** A session card whose token events the test fires by hand. */
@@ -1250,8 +1791,8 @@ describe('delivery session card tokens', () => {
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
-    setSignOutTeardownActive(false);
-    setActiveToken('access-1', null);
+    setSignOutActive(false);
+    holdAuthToken('access-1');
   });
 
   it('deletes the previous token once the rotated one is registered', async () => {
@@ -1298,6 +1839,48 @@ describe('delivery session card tokens', () => {
     expect(deleted).toEqual(
       expect.arrayContaining(['session-token-observed', 'session-token-native'])
     );
+  });
+
+  it('scope cleanup clears pending Android session follows so retry does not re-register them', async () => {
+    platformMock.OS = 'android';
+    _setDevicePushTokenReaderForTests(() => Promise.resolve('android-session-token'));
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+    trpcMock.registerActivityToken.mutate.mockRejectedValueOnce(new Error('offline'));
+    await registerAndroidSessionToken(SCOPE);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+    const attempts = trpcMock.registerActivityToken.mutate.mock.calls.length;
+
+    await getGlanceableDelivery().unregisterTokens('scope');
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+
+    await retryAndroidSessionTokens();
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(attempts);
+  });
+
+  it('scope cleanup lets a later Android session follow upsert again with the same device token', async () => {
+    platformMock.OS = 'android';
+    _setDevicePushTokenReaderForTests(() => Promise.resolve('android-session-token'));
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+    await registerAndroidSessionToken(SCOPE);
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+    await getGlanceableDelivery().unregisterTokens('scope');
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+    await registerAndroidSessionToken(SCOPE);
+
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('scope cleanup retires the Android scope so a stale follow does not register', async () => {
+    platformMock.OS = 'android';
+    _setDevicePushTokenReaderForTests(() => Promise.resolve('android-session-token'));
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+
+    await getGlanceableDelivery().unregisterTokens('scope');
+    await registerAndroidSessionToken(SCOPE);
+
+    expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
   });
 
   it('a session cleanup deletes only its own token', async () => {

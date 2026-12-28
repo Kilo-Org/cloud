@@ -5,9 +5,11 @@ import fcntl
 import hashlib
 import io
 import json
+import keyword
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import sqlite3
@@ -23,8 +25,94 @@ import text_tariffs
 os.environ["MSWEA_SILENT_STARTUP"] = "1"
 
 HERE = Path(__file__).resolve().parent
-ISOLATION = ["--rm", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=6g", "--cpus=2"]
-PUBLIC_FIELDS = ("instance_id", "repo", "base_commit", "problem_statement", "image")
+RUNTIME_MODULES = ("study.py", "text_tariffs.py", "modern_panel.py", "modern_eval.py", "census_panel.py", "census.py")
+FORBIDDEN_IMAGE_FILENAMES = frozenset({"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"})
+CONTAINER_MEMORY_BYTES = 6 * 1024 ** 3
+CONTAINER_CPUS = 2
+CONTAINER_ISOLATION = {
+    "user": "root",
+    "network_mode": "none",
+    "mounts": [],
+    "cap_drop": ["ALL"],
+    "cap_add": [],
+    "security_opt": ["no-new-privileges"],
+    "pids_limit": 256,
+    "memory": f"{CONTAINER_MEMORY_BYTES // 1024 ** 3}g",
+    "memory_bytes": CONTAINER_MEMORY_BYTES,
+    "cpus": CONTAINER_CPUS,
+    "nano_cpus": CONTAINER_CPUS * 10 ** 9,
+}
+ISOLATION = [
+    "--rm",
+    f"--network={CONTAINER_ISOLATION['network_mode']}",
+    *[f"--cap-drop={cap}" for cap in CONTAINER_ISOLATION["cap_drop"]],
+    *[f"--security-opt={opt}" for opt in CONTAINER_ISOLATION["security_opt"]],
+    f"--pids-limit={CONTAINER_ISOLATION['pids_limit']}",
+    f"--memory={CONTAINER_ISOLATION['memory']}",
+    f"--cpus={CONTAINER_ISOLATION['cpus']}",
+]
+
+
+def container_create_kwargs():
+    return {
+        "user": CONTAINER_ISOLATION["user"],
+        "network_mode": CONTAINER_ISOLATION["network_mode"],
+        "cap_drop": list(CONTAINER_ISOLATION["cap_drop"]),
+        "cap_add": list(CONTAINER_ISOLATION["cap_add"]),
+        "security_opt": list(CONTAINER_ISOLATION["security_opt"]),
+        "pids_limit": CONTAINER_ISOLATION["pids_limit"],
+        "mem_limit": CONTAINER_ISOLATION["memory"],
+        "nano_cpus": CONTAINER_ISOLATION["nano_cpus"],
+    }
+PUBLIC_FIELDS = ("instance_id", "repo", "base_commit", "problem_statement", "created_at", "image")
+
+
+def public_task_fields(row):
+    return {key: row[key] for key in PUBLIC_FIELDS}
+
+
+def evaluation_case(evaluation, instance_id):
+    if not isinstance(evaluation, (list, tuple)) or len(evaluation) != 2 or not isinstance(evaluation[1], dict):
+        return {}
+    case = evaluation[1].get(instance_id)
+    return case if isinstance(case, dict) else {}
+
+
+def grade_valid(case):
+    return isinstance(case, dict) and type(case.get("resolved")) is bool
+
+
+def grade_error(case, task, *, expected_resolved=None, require_pass_to_pass=False, require_all_fail_to_pass_fail=False):
+    if not grade_valid(case):
+        return "missing_resolved_flag"
+    if case.get("patch_successfully_applied") is not True:
+        return "patch_not_successfully_applied"
+    if not isinstance(task, dict):
+        return "missing_task_test_expectations"
+    statuses = case.get("tests_status")
+    if not isinstance(statuses, dict):
+        return "missing_test_status"
+    failures = []
+    for kind in ("FAIL_TO_PASS", "PASS_TO_PASS"):
+        expected = task.get(kind)
+        observed = statuses.get(kind)
+        if not isinstance(expected, list) or not all(isinstance(test, str) for test in expected) or not isinstance(observed, dict):
+            return "missing_task_test_expectations_or_status"
+        success, failure = observed.get("success"), observed.get("failure")
+        if not isinstance(success, list) or not isinstance(failure, list) or not all(isinstance(test, str) for test in success + failure):
+            return "invalid_test_status"
+        if sorted(success + failure) != sorted(expected):
+            return "test_coverage_differs_from_task"
+        if kind == "PASS_TO_PASS" and require_pass_to_pass and failure:
+            return "pass_to_pass_failed"
+        if kind == "FAIL_TO_PASS" and require_all_fail_to_pass_fail and (not failure or success):
+            return "fail_to_pass_did_not_fail"
+        failures.extend(failure)
+    if case["resolved"] != (not failures):
+        return "resolved_flag_disagrees_with_tests"
+    if expected_resolved is not None and case["resolved"] is not expected_resolved:
+        return "resolved_flag_disagrees_with_fixture"
+    return None
 
 
 class BudgetLimited(RuntimeError):
@@ -42,6 +130,11 @@ GATEWAY_CHAT_COMPLETIONS_URL = GATEWAY_BASE_URL + "/chat/completions"
 KILO_CATALOG_URL = "https://app.kilo.ai/api/openrouter/models"
 GATEWAY_TOKEN_ENV = "KILO_API_TOKEN"
 ORGANIZATION_HEADER = "X-KiloCode-OrganizationId"
+
+
+def credential_environment_variables(environment):
+    """Return names of credential-like environment variables with non-empty values."""
+    return [value.split("=", 1)[0] for value in environment if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
 
 
 def gateway_token():
@@ -86,6 +179,10 @@ def config():
     return load(HERE / "study.json")
 
 
+def implementation_hashes():
+    return {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in RUNTIME_MODULES}
+
+
 def verify_pins():
     import minisweagent
     import swebench
@@ -117,7 +214,7 @@ def prepare(out):
             raise RuntimeError(f"Insufficient public tasks for {family}")
         for row in candidates[:cfg["tasks_per_family"]]:
             private.append(row)
-            selected.append({**{key: row[key] for key in PUBLIC_FIELDS}, "split": split, "fixture_sha256": digest(row), "created_at": row["created_at"]})
+            selected.append({**public_task_fields(row), "split": split, "fixture_sha256": digest(row)})
     panel = {"config_sha256": digest(cfg), "dataset_revision": cfg["dataset_revision"], "seed": cfg["seed"], "tasks": selected, "selection": "sha256(seed,family), sha256(seed,instance_id), before inference; no outcome-based replacements"}
     save(out / "panel.json", panel)
     save(out / "evaluator" / "tasks.json", private)
@@ -431,7 +528,7 @@ def effective_prices(pricing):
     """
     parsed, _ = text_tariffs.parse_pricing(pricing)
     maxima = text_tariffs.component_maxima(parsed)
-    prompt = max(maxima.get(key, Decimal(0)) for key in ("prompt", "input_cache_read", "input_cache_write", "input_cache_write_1h"))
+    prompt = max(maxima.get(key, Decimal(0)) for key in text_tariffs.INPUT_COMPONENTS)
     completion = maxima.get("completion", Decimal(0))
     if prompt <= 0 or completion <= 0:
         raise RuntimeError("Require explicit positive token pricing")
@@ -463,6 +560,23 @@ def financial_prices(candidate):
 OPENROUTER_ENDPOINTS_URL = "https://openrouter.ai/api/v1/models/{model}/endpoints"
 
 
+def endpoint_price_evidence(out, model, mismatch_message, *, fetched_at=None):
+    """Fetch, validate, hash, and persist public endpoint price evidence for one model."""
+    import requests
+
+    endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=model)
+    response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
+    response.raise_for_status()
+    body = response.json()
+    if not isinstance(body, dict) or not isinstance(body.get("data"), dict) or body["data"].get("id") != model or not isinstance(body["data"].get("endpoints"), list):
+        raise RuntimeError(mismatch_message)
+    if fetched_at is None:
+        fetched_at = time.time()
+    endpoint_hash = digest(body)
+    save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": body})
+    return endpoint_url, body, endpoint_hash, fetched_at
+
+
 def catalog(out, *, cfg=None):
     """Quote frozen candidates at the dearest public price. No credential is sent anywhere."""
     import requests
@@ -491,14 +605,7 @@ def catalog(out, *, cfg=None):
         model = entries[candidate["model"]]
         if model is None:
             raise RuntimeError(text_tariffs.MODEL_UNAVAILABLE)
-        endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=candidate["model"])
-        endpoint_response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
-        endpoint_response.raise_for_status()
-        endpoint_body = endpoint_response.json()
-        if not isinstance(endpoint_body, dict) or not isinstance(endpoint_body.get("data"), dict) or endpoint_body["data"].get("id") != candidate["model"] or not isinstance(endpoint_body["data"].get("endpoints"), list):
-            raise RuntimeError("Public endpoint price evidence is missing or mismatched; the quote fails")
-        endpoint_hash = digest(endpoint_body)
-        save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": endpoint_body})
+        _, endpoint_body, endpoint_hash, _ = endpoint_price_evidence(out, candidate["model"], "Public endpoint price evidence is missing or mismatched; the quote fails", fetched_at=fetched_at)
         quote = {**catalog_quote(model, {**cfg, "candidate": candidate}, endpoints=endpoint_body["data"]["endpoints"]), "catalog_snapshot_sha256": snapshot_hash, "endpoint_snapshot_sha256": endpoint_hash, "source": KILO_CATALOG_URL}
         chosen.append({**candidate, "pricing": model["pricing"], "context_length": model["context_length"], "supported_parameters": model["supported_parameters"], "model_architecture": model.get("architecture"), "financial_quote": quote, "quote_fetched_at": fetched_at})
     new_pricing = {"fetched_at": fetched_at, "source": KILO_CATALOG_URL, "models": chosen, "financial_quote_policy": FINANCIAL_QUOTE_POLICY}
@@ -511,17 +618,7 @@ def catalog(out, *, cfg=None):
 
 def classifier_quote(out, model):
     """Quote the frozen classifier from its public endpoint prices. No credential is sent."""
-    import requests
-
-    endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=model)
-    response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
-    response.raise_for_status()
-    body = response.json()
-    if not isinstance(body, dict) or not isinstance(body.get("data"), dict) or body["data"].get("id") != model or not isinstance(body["data"].get("endpoints"), list):
-        raise RuntimeError("Classifier endpoint price evidence is missing or mismatched; the router arm is not admissible")
-    fetched_at = time.time()
-    endpoint_hash = digest(body)
-    save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": body})
+    endpoint_url, body, endpoint_hash, fetched_at = endpoint_price_evidence(out, model, "Classifier endpoint price evidence is missing or mismatched; the router arm is not admissible")
     quote = {**text_tariffs.classifier_endpoint_quote(model, body["data"]["endpoints"]), "endpoint_snapshot_sha256": endpoint_hash, "source": endpoint_url}
     return {"model": model, "financial_quote": quote, "quote_fetched_at": fetched_at}
 
@@ -552,11 +649,11 @@ def blackhole_network(container):
 
 
 def isolated_create_container(test_spec, client, run_id, logger):
-    container = client.containers.create(image=test_spec.image, name=f"repo-eval-{uuid.uuid4().hex}", user="root", detach=True, command="sleep 1800", network_mode="none", cap_drop=["ALL"], security_opt=["no-new-privileges"], pids_limit=256, mem_limit="6g", nano_cpus=2000000000)
+    container = client.containers.create(image=test_spec.image, name=f"repo-eval-{uuid.uuid4().hex}", detach=True, command="sleep 1800", **container_create_kwargs())
     inspect = container.attrs
-    proof = {"container_id": container.id, "image": inspect["Image"], "requested_image": test_spec.image, "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "security_opt": inspect["HostConfig"]["SecurityOpt"]}
+    proof = {"container_id": container.id, "image": inspect["Image"], "requested_image": test_spec.image, "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"]}
     save(Path(logger.log_file).parent / "isolation.json", proof)
-    if proof["network"] != "none" or proof["mounts"] or proof["cap_drop"] != ["ALL"] or proof["image"] != test_spec.image:
+    if proof["network"] != CONTAINER_ISOLATION["network_mode"] or proof["mounts"] or proof["cap_drop"] != CONTAINER_ISOLATION["cap_drop"] or proof["cap_add"] not in (None, CONTAINER_ISOLATION["cap_add"]) or proof["image"] != test_spec.image:
         container.remove(force=True)
         raise RuntimeError("Actual evaluator isolation differs from pinned contract")
     original_start = container.start
@@ -616,12 +713,11 @@ def audit_images(out):
     client = docker.from_env(timeout=1800)
     for task in private:
         record = load(out / "images" / f"{task['instance_id']}.json")
-        container = client.containers.create(image=record["id"], command="sleep 1800", network_mode="none", cap_drop=["ALL"], security_opt=["no-new-privileges"], mem_limit="6g", nano_cpus=2000000000, pids_limit=256)
-        needles = [task["patch"], task["test_patch"], task["FAIL_TO_PASS"]]
+        container = client.containers.create(image=record["id"], command="sleep 1800", **container_create_kwargs())
+        needles = {"needles": [task["patch"], task["test_patch"], task["FAIL_TO_PASS"]], "forbidden": sorted(FORBIDDEN_IMAGE_FILENAMES)}
         script = """import json,os,pathlib
-needles = [s.encode() for s in json.loads(NEEDLES) if isinstance(s,str) and len(s)>16]
-hits=[]
-scanned=0
+config=json.loads(NEEDLES);needles=[s.encode() for s in config['needles'] if isinstance(s,str) and len(s)>16];forbidden=set(config['forbidden'])
+hits=[];scanned=0
 for root,dirs,files in os.walk('/'):
     if root=='/':
         dirs[:]=[d for d in dirs if d not in {'proc','sys','dev','testbed'}]
@@ -632,7 +728,7 @@ for root,dirs,files in os.walk('/'):
                 continue
             data=path.read_bytes()
             scanned+=1
-            if any(needle in data for needle in needles) or name in {'test.patch','gold.patch','eval.sh','.git-credentials','.netrc','id_rsa','id_ed25519'}:
+            if any(needle in data for needle in needles) or name in forbidden:
                 hits.append(str(path))
         except (PermissionError,OSError):
             continue
@@ -716,13 +812,20 @@ def validate(out, ids):
         print(json.dumps({"task": task["instance_id"], "baseline_resolved": baseline_case.get("resolved"), "gold_resolved": gold_case.get("resolved"), "eligible": passed}))
 
 
+def action_timeout(cfg):
+    value = cfg.get("action_timeout_seconds", 60)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError("action_timeout_seconds must be positive and finite")
+    return value
+
+
 def solver_environment(task, out, *, cfg=None):
     from minisweagent.environments.docker import DockerEnvironment
     import docker
 
     image_record = load(out / "images" / f"{task['instance_id']}.json")
     cfg = config() if cfg is None else cfg
-    env = DockerEnvironment(image=image_record["id"], cwd="/testbed", run_args=ISOLATION, timeout=cfg.get("action_timeout_seconds", 60))
+    env = DockerEnvironment(image=image_record["id"], cwd="/testbed", run_args=ISOLATION, timeout=action_timeout(cfg))
     network_proof = blackhole_network(docker.from_env().containers.get(env.container_id))
     setup = env.execute({"command": f"rm -f /root/.gitconfig && git config --global --add safe.directory /testbed && git checkout --detach {shlex.quote(task['base_commit'])} && git reset --hard {shlex.quote(task['base_commit'])} && tracked=$(mktemp) && git ls-files -z > \"$tracked\" && rm -rf .git && git init -q && git add -f --pathspec-from-file=\"$tracked\" --pathspec-file-nul && rm \"$tracked\" && git write-tree && rm -f /root/.gitconfig"})
     if setup["returncode"] != 0:
@@ -734,10 +837,10 @@ def solver_environment(task, out, *, cfg=None):
         raise RuntimeError("Could not establish commit-free base tree")
 
     inspect = docker.from_env().containers.get(env.container_id).attrs
-    if inspect["HostConfig"]["NetworkMode"] != "none" or inspect["Mounts"] or any("KEY=" in value or "TOKEN=" in value or "SECRET=" in value for value in inspect["Config"]["Env"]):
+    if inspect["HostConfig"]["NetworkMode"] != CONTAINER_ISOLATION["network_mode"] or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, CONTAINER_ISOLATION["cap_add"]) or credential_environment_variables(inspect["Config"]["Env"]):
         env.cleanup()
         raise RuntimeError("Solver isolation audit failed")
-    save(out / "isolation" / f"{env.container_id}.json", {"container_id": env.container_id, "image": inspect["Image"], "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "security_opt": inspect["HostConfig"]["SecurityOpt"], "base_commit": task["base_commit"], "git_history_replaced": True, **network_proof})
+    save(out / "isolation" / f"{env.container_id}.json", {"container_id": env.container_id, "image": inspect["Image"], "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"], "base_commit": task["base_commit"], "git_history_replaced": True, **network_proof})
     return env
 
 
@@ -950,7 +1053,7 @@ def paid_model(out, run, candidate, deadline=None, *, cfg=None, ledger_out=None,
                 raise BudgetLimited("BudgetLimited: conservative input token cap", diagnostics)
             quote = text_tariffs.validate_quote(candidate)
             contract_cfg = {**cfg, "variant_catalog": _variant_catalog(cfg)}
-            contract = text_tariffs.request_contract(candidate, contract_cfg, quote_fetched_at=candidate.get("quote_fetched_at"), quote_max_age_seconds=cfg.get("quote_max_age_seconds", 7200))
+            contract = text_tariffs.request_contract(candidate, contract_cfg, quote_fetched_at=candidate.get("quote_fetched_at"), quote_max_age_seconds=cfg.get("quote_max_age_seconds", text_tariffs.QUOTE_MAX_AGE_SECONDS))
             payload = build_payload(candidate, prepared, contract, cfg)
             request_raw = text_tariffs.validate_final_payload(payload, contract)
             amounts = text_tariffs.attempt_reservation(quote, estimated_input_tokens=input_bound, request_bytes=len(request_raw))
@@ -1062,71 +1165,43 @@ def evidence_manifest(out):
     return {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
 
 
-def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger_out=None, metadata_extra=None):
-    from minisweagent.agents.default import DefaultAgent
+STATUS_COMPLETED = "completed"
+STATUS_BUDGET_LIMITED = "budget_limited"
+STATUS_TRANSPORT_UNKNOWN = "transport_unknown"
+STATUS_PROVIDER_UNAVAILABLE = "provider_unavailable"
+STATUS_PROVIDER_REFUSED = "provider_refused"
+STATUS_INFRA_INVALID = "infra_invalid"
 
-    cfg = config() if cfg is None else cfg
-    ledger_out = Path(out if ledger_out is None else ledger_out)
-    task_id, candidate_label = task["instance_id"], candidate["label"]
-    run_dir = out / "rollouts" / run
-    run_dir.mkdir(parents=True, exist_ok=False)
-    save(run_dir / "approval.json", approval)
-    started = time.time()
-    metadata = {"run": run, "instance_id": task_id, "candidate": candidate_label, "repetition": repetition, "split": task["split"], "approval_sha256": digest(approval), "code_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), **(metadata_extra or {})}
-    try:
-        env = solver_environment(task, out, cfg=cfg)
-    except Exception as error:
-        save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": "infra_invalid", "result": {"exit_status": type(error).__name__, "message": str(error)}})
-        save(run_dir / "evaluation.json", {"grade_valid": False, "reason": "infra_invalid"})
-        raise
-    deadline = time.monotonic() + cfg["wall_seconds"]
-    original_execute = env.execute
-    def execute_before_deadline(action, cwd="", *, timeout=None):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("WallTimeLimited before action execution")
-        output = original_execute(action, cwd, timeout=min(timeout or env.config.timeout, cfg.get("action_timeout_seconds", 60), remaining))
-        if output.get("extra", {}).get("exception_type") == "TimeoutExpired":
-            raise TimeoutError("ActionTimeLimited: container command may still be running")
-        return output
-    env.execute = execute_before_deadline
-    result = {}
-    try:
-        agent = DefaultAgent(paid_model(out, run, candidate, deadline, cfg=cfg, ledger_out=ledger_out), env, **agent_settings(cfg)["agent"], output_path=run_dir / "trajectory.json")
-        try:
-            result = agent.run(task=task["problem_statement"])
-        except Exception as error:
-            result = {"exit_status": type(error).__name__, "message": str(error), "resource_limit": getattr(error, "diagnostics", None)}
-        with sqlite3.connect(ledger_out / "budget.sqlite") as db:
-            stopped = db.execute("SELECT COUNT(*) FROM requests WHERE state NOT IN ('settled','accounted_unknown') OR (run=? AND state='accounted_unknown')", (run,)).fetchone()[0] > 0
-        timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
-        limited = timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}
-        refused = result.get("exit_status") == "ProviderRefused"
-        status = "transport_unknown" if stopped else "provider_refused" if refused else "budget_limited" if limited else "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
-        patch = None
-        if not timed_out and not stopped and not refused:
-            patch_result = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})
-            if patch_result["returncode"] != 0:
-                status = "infra_invalid"
-                result = {"exit_status": "PatchCaptureError", "message": patch_result["exception_info"]}
-            else:
-                patch = patch_result["output"]
-                (run_dir / "prediction.patch").write_text(patch)
-                save(run_dir / "prediction.json", {"instance_id": task_id, "model_name_or_path": candidate_label, "model_patch": patch})
-        save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": status, "result": result, "resources": resource_summary(out, ledger_out, run, cfg, result, wall_exhausted=time.monotonic() >= deadline)})
-    finally:
-        import docker
-        try:
-            docker.from_env().containers.get(env.container_id).remove(force=True)
-        except docker.errors.NotFound:
-            pass
-    evaluation = evaluate(out, task_id, patch=patch, label=run) if patch is not None else {"grade_valid": False, "reason": status}
-    save(run_dir / "evaluation.json", evaluation)
-    print(json.dumps({"run": run, "result": result, "evaluation": evaluation}))
-    if stopped:
-        raise RuntimeError("STOP: globally unresolved/breached request; preserve receipts and ledger")
-    if refused:
-        raise ProviderRefused("STOP: provider refusal; preserve the settled receipt and do not retry")
+OPERATIONAL_STATUSES = frozenset({STATUS_PROVIDER_UNAVAILABLE, STATUS_PROVIDER_REFUSED})
+CONTINUING_STATUSES = frozenset({STATUS_COMPLETED, STATUS_BUDGET_LIMITED})
+NON_RESOLVING_STATUSES = frozenset({STATUS_BUDGET_LIMITED, STATUS_TRANSPORT_UNKNOWN})
+ACCEPTED_RESULT_STATUSES = frozenset({STATUS_COMPLETED, STATUS_TRANSPORT_UNKNOWN, "candidate_test_timeout"})
+
+
+def is_excluded_outcome_status(status):
+    """Provider-operational and infrastructure-invalid outcomes are not cognitive attempts."""
+    return status in OPERATIONAL_STATUSES or status == STATUS_INFRA_INVALID
+
+
+def continues_after_rollout(status):
+    """Only completed and budget-limited rollouts may capture patches and continue."""
+    return status in CONTINUING_STATUSES
+
+
+def classify_rollout(ledger_out, run, result, timed_out, route_unavailable=lambda receipt: False):
+    """Single rollout outcome classifier over the durable request ledger."""
+    with sqlite3.connect(Path(ledger_out) / "budget.sqlite") as db:
+        rows = request_rows(db)
+    if any(row["state"] not in {"settled", "accounted_unknown"} for row in rows):
+        return STATUS_TRANSPORT_UNKNOWN
+    unknown = [row for row in rows if row["run"] == run and row["state"] == "accounted_unknown"]
+    if unknown:
+        return STATUS_PROVIDER_UNAVAILABLE if all(route_unavailable(load(row["receipt"])) for row in unknown) else STATUS_TRANSPORT_UNKNOWN
+    if result.get("exit_status") == "ProviderRefused":
+        return STATUS_PROVIDER_REFUSED
+    if timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}:
+        return STATUS_BUDGET_LIMITED
+    return STATUS_COMPLETED if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else STATUS_INFRA_INVALID
 
 
 def resource_summary(out, ledger_out, run, cfg, result, *, wall_exhausted=False):
@@ -1148,7 +1223,7 @@ def resource_summary(out, ledger_out, run, cfg, result, *, wall_exhausted=False)
         caps.append("provider_money_or_token_bound_breach")
     return {
         "configured": {key: cfg[key] for key in ("step_limit", "max_input_tokens", "max_output_tokens", "run_token_limit", "wall_seconds", "run_cost_limit_usd")},
-        "action_timeout_seconds": cfg.get("action_timeout_seconds", 60),
+        "action_timeout_seconds": action_timeout(cfg),
         "http_request_timeout_seconds": http_request_timeout(cfg),
         "caps_fired": sorted(set(caps)),
         "request_ids": [row["id"] for row in rows],
@@ -1187,18 +1262,30 @@ def smoke(out, task_id):
         env.cleanup()
 
 
+def repo_import_module(repo):
+    if not isinstance(repo, str):
+        raise ValueError(f"Invalid repository identity: {repo!r}")
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise ValueError(f"Invalid repository identity: {repo!r}")
+    module = parts[1].replace("-", "_")
+    if not module.isidentifier() or keyword.iskeyword(module):
+        raise ValueError(f"Invalid repository identity: {repo!r}")
+    return module
+
+
 def runtime_preflight(out):
     from minisweagent.agents.default import DefaultAgent
     from minisweagent.models.test_models import DeterministicModel
     import docker
 
     panel, _ = check_panel(out)
-    modules = {"psf/requests": "requests", "pytest-dev/pytest": "pytest", "pylint-dev/pylint": "pylint", "pydata/xarray": "xarray", "sphinx-doc/sphinx": "sphinx", "matplotlib/matplotlib": "matplotlib"}
     summary = []
     for task in panel["tasks"]:
+        module = repo_import_module(task["repo"])
         env = solver_environment(task, out)
         try:
-            imported = env.execute({"command": f"python -c 'import {modules[task['repo']]}; print(\"public-import-ok\")'"}, timeout=180)
+            imported = env.execute({"command": f"python -c 'import {module}; print(\"public-import-ok\")'"}, timeout=180)
             fixture = load(out / "fixtures" / f"{task['instance_id']}.json")
             baseline = fixture["baseline"]["result"][1][task["instance_id"]]
             public_tests = baseline.get("tests_status", {}).get("PASS_TO_PASS", {}).get("success", [])

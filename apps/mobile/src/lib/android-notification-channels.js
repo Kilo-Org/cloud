@@ -1,4 +1,7 @@
 // @ts-check
+/** @type {import('@kilocode/notifications').AndroidNotificationChannelId} */
+export const ANDROID_DEFAULT_NOTIFICATION_CHANNEL = 'needs-input';
+
 /** One entry per Android notification channel this app creates, in creation
  *  order, recording whether the channel is silent: no sound and no vibration.
  *  Both exported lists below derive from this table, so the silent set is a
@@ -9,7 +12,7 @@
  *  tsconfig include — keep the entry.
  *  @type {ReadonlyArray<{ id: import('@kilocode/notifications').AndroidNotificationChannelId, silent: boolean }>} */
 const ANDROID_NOTIFICATION_CHANNELS_CREATED = Object.freeze([
-  { id: 'needs-input', silent: false },
+  { id: ANDROID_DEFAULT_NOTIFICATION_CHANNEL, silent: false },
   { id: 'agent-progress', silent: true },
   { id: 'agent-briefing', silent: false },
   { id: 'balance', silent: false },

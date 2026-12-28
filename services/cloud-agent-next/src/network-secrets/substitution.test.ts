@@ -151,6 +151,36 @@ describe('network secret substitution', () => {
     expect(result.type).toBe('denied');
     expect(resolve).not.toHaveBeenCalled();
   });
+  it.each([
+    { label: 'sandbox', credentialTarget: 'sandbox' as const },
+    { label: 'environment-build', credentialTarget: 'environment-build' as const },
+    { label: 'legacy', credentialTarget: undefined },
+  ])(
+    'forwards the $label credential routing target to the resolver',
+    async ({ credentialTarget }) => {
+      const sandboxInput =
+        credentialTarget === undefined
+          ? { containerId: 'synthetic-container' }
+          : { containerId: 'synthetic-container', credentialTarget };
+      const resolve = vi.fn(async () => secret);
+      const result = await substituteNetworkSecrets(
+        new Request('https://api.example.com/path', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${alias}` },
+        }),
+        sandboxInput,
+        resolve
+      );
+      expect(result.type).toBe('rewritten');
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({
+        credential: alias,
+        outboundContainerId: sandboxInput.containerId,
+        url: 'https://api.example.com/path',
+        method: 'POST',
+        ...(credentialTarget === undefined ? {} : { credentialTarget }),
+      });
+    }
+  );
   it('substitutes two distinct aliases for one host atomically', async () => {
     const other = createControlPlaneCredential('ses-network-test', 'secret');
     const result = await substituteNetworkSecrets(

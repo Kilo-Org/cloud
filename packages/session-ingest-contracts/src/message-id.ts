@@ -13,8 +13,9 @@ export const MESSAGE_ID_PREFIX = `${MESSAGE_ID_STEM}_`;
 export const MESSAGE_ID_TIME_LENGTH = 12;
 export const MESSAGE_ID_RANDOM_LENGTH = 14;
 
-export const MESSAGE_ID_LENGTH =
-  MESSAGE_ID_PREFIX.length + MESSAGE_ID_TIME_LENGTH + MESSAGE_ID_RANDOM_LENGTH;
+export const MESSAGE_ID_BODY_LENGTH = MESSAGE_ID_TIME_LENGTH + MESSAGE_ID_RANDOM_LENGTH;
+
+export const MESSAGE_ID_LENGTH = MESSAGE_ID_PREFIX.length + MESSAGE_ID_BODY_LENGTH;
 
 export const MESSAGE_ID_PATTERN = new RegExp(
   `^${MESSAGE_ID_PREFIX}[0-9a-f]{${MESSAGE_ID_TIME_LENGTH}}[0-9A-Za-z]{${MESSAGE_ID_RANDOM_LENGTH}}$`
@@ -26,6 +27,21 @@ export const MESSAGE_ID_FORMAT_DESCRIPTION =
 
 export function isCanonicalMessageId(value: string): boolean {
   return MESSAGE_ID_PATTERN.test(value);
+}
+
+const LOWERCASE_HEX_PATTERN = /^[0-9a-f]+$/;
+
+export function buildDeterministicMessageId(hexDigest: string): string {
+  if (hexDigest.length < MESSAGE_ID_BODY_LENGTH || !LOWERCASE_HEX_PATTERN.test(hexDigest)) {
+    throw new Error(
+      `buildDeterministicMessageId needs at least ${MESSAGE_ID_BODY_LENGTH} lowercase hex characters`
+    );
+  }
+  const messageId = `${MESSAGE_ID_PREFIX}${hexDigest.slice(0, MESSAGE_ID_BODY_LENGTH)}`;
+  if (!isCanonicalMessageId(messageId)) {
+    throw new Error(`buildDeterministicMessageId produced an invalid message ID: ${messageId}`);
+  }
+  return messageId;
 }
 
 /**
@@ -48,7 +64,9 @@ export const storedMessageIdSchema = z
   });
 
 // Shifting the ms timestamp left by 12 bits hex-encodes it as a fixed-width
-// prefix that preserves chronological sort order.
+// 48-bit prefix. Because only the low 36 bits of the millisecond timestamp fit
+// in that prefix (the 12 shifted-in low bits are zero padding), sort order
+// matches timestamp order within each period but wraps every 2^36 ms (~795 days).
 function createTimePrefix(now: number): string {
   const timeBytes = new Uint8Array(MESSAGE_ID_TIME_LENGTH / 2);
   const timestamp = BigInt(now) * BigInt(0x1000);
@@ -68,4 +86,36 @@ export function buildMessageId(now: number, randomBytes: Uint8Array): string {
   }
   const randomSuffix = encodeBase62(randomBytes);
   return `${MESSAGE_ID_PREFIX}${createTimePrefix(now)}${randomSuffix}`;
+}
+
+/**
+ * Item-id root and prefix for message rows. Message rows key under `message/<id>`
+ * in the session store and event table; both services share these declarations.
+ */
+export const MESSAGE_ITEM_ID_ROOT = 'message';
+export const MESSAGE_ITEM_ID_PREFIX = `${MESSAGE_ITEM_ID_ROOT}/`;
+
+/**
+ * Half-open range covering every `message/<id>` row. Under SQLite's default
+ * BINARY collation, '/' sorts immediately before '0', so every message row
+ * satisfies `>= start` and `< end` and no non-message row does.
+ */
+export const MESSAGE_ITEM_ID_RANGE = {
+  start: MESSAGE_ITEM_ID_PREFIX,
+  end: `${MESSAGE_ITEM_ID_ROOT}0`,
+} as const;
+
+export function getMessageItemIdentity(messageId: string): string {
+  return `${MESSAGE_ITEM_ID_PREFIX}${messageId}`;
+}
+
+export function parseMessageItemIdentity(itemId: string): string | null {
+  if (!itemId.startsWith(MESSAGE_ITEM_ID_PREFIX)) return null;
+  const messageId = itemId.slice(MESSAGE_ITEM_ID_PREFIX.length);
+  return messageId.length > 0 && !messageId.includes('/') ? messageId : null;
+}
+
+/** Range covering every message row (`message/<id>`). */
+export function getMessageItemIdentityRange(): { start: string; end: string } {
+  return { ...MESSAGE_ITEM_ID_RANGE };
 }

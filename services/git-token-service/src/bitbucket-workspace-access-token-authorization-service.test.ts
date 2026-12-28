@@ -1,5 +1,4 @@
-import { testSts } from './sts-test-fixture';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { getWorkerDb } from '@kilocode/db/client';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
@@ -10,7 +9,15 @@ import {
   buildBitbucketWorkspaceAccessTokenAad,
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  fakeKmsBinding,
+  forbiddenSts,
+  relabelKmsEnvelopeKey,
+  tamperKmsEnvelope,
+  type FakeKmsFailure,
+} from './kms-test-fixture';
+import { clearGitTokenKmsDekCache } from './kms-envelope.js';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   buildBitbucketWorkspaceAccessTokenAuthorizationQuery,
@@ -35,8 +42,12 @@ const mismatchedPublicKeyPem = generateKeyPairSync('rsa', { modulusLength: 2048 
   .publicKey.export({ type: 'spki', format: 'pem' })
   .toString();
 
-function fence(candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate) {
+function fence(
+  candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate,
+  userId = candidate.workflowGrantSubjectId ?? 'member-1'
+) {
   return {
+    userId,
     organizationId: candidate.organizationId,
     integrationId: candidate.integrationId,
     credentialId: candidate.credentialId,
@@ -72,9 +83,11 @@ function candidate(
     accountId: workspaceUuid,
     accountLogin: 'acme',
     authInvalidAt: null,
+    suspendedAt: null,
     createdByUserId: 'member-1',
     workflowGrantId: null,
     workflowGrantSubjectId: null,
+    hasWorkflowGrantMetadata: false,
     tokenEncrypted,
     providerCredentialType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
     providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
@@ -103,7 +116,8 @@ class StatefulAuthorizationStore implements BitbucketWorkspaceAccessTokenAuthori
 
   async markUsed(
     authorizationFence: BitbucketWorkspaceAccessTokenAuthorizationFence,
-    at: string
+    at: string,
+    _requireCurrent?: boolean
   ): Promise<boolean> {
     if (
       !this.current ||
@@ -133,13 +147,15 @@ class StatefulAuthorizationStore implements BitbucketWorkspaceAccessTokenAuthori
 
 type TestAuthorizationEnv = ConstructorParameters<
   typeof BitbucketWorkspaceAccessTokenAuthorizationService
->[0];
+>[0] &
+  Partial<Pick<CloudflareEnv, 'STS' | 'STS_BROKER_CALLER_HMAC_KEY'>>;
 
 function service(
   store: StatefulAuthorizationStore,
   envOverrides: Partial<TestAuthorizationEnv> = {}
 ) {
   const env: TestAuthorizationEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: {
       connectionString: 'postgres://unused',
       host: 'unused',
@@ -154,9 +170,7 @@ function service(
     },
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
-    STS: testSts({
-      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
-    }),
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
     ...envOverrides,
   };
   return new BitbucketWorkspaceAccessTokenAuthorizationService(env, { store, now: () => now });
@@ -173,6 +187,8 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(query.sql).toContain(
       '"platform_access_token_credentials"."platform_integration_id" = "platform_integrations"."id"'
     );
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
     expect(query.sql).toContain('"platform_access_token_credentials"."expires_at"');
     expect(query.sql).toContain('inner join "kilocode_users"');
     expect(query.sql).toContain('exists (select');
@@ -209,6 +225,15 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).toSQL();
     expect(generationQuery.sql).toContain('from "platform_access_token_credentials"');
     expect(generationQuery.sql).toContain('inner join "platform_integrations"');
+    expect(generationQuery.sql).toContain('inner join "organizations"');
+    expect(generationQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(generationQuery.sql).toContain('inner join "organization_memberships"');
+    expect(generationQuery.sql).toContain('inner join "kilocode_users"');
+    expect(generationQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(generationQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(generationQuery.sql).toContain('"platform_integrations"."integration_status" =');
+    expect(generationQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(generationQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(generationQuery.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
     expect(generationQuery.sql).not.toContain(
       '"platform_access_token_credentials"."owned_by_organization_id"'
@@ -220,7 +245,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(generationQuery.sql).toContain('"platform_integration_id" =');
     expect(generationQuery.sql).toContain('"credential_version" =');
     expect(generationQuery.params).toEqual(
-      expect.arrayContaining([organizationId, integrationId, credentialId, 3])
+      expect.arrayContaining(['member-1', organizationId, integrationId, credentialId, 3])
     );
 
     const invalidationQuery = buildBitbucketWorkspaceAccessTokenInvalidationQuery(
@@ -273,15 +298,61 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).toSQL();
 
     expect(query.sql).toContain('update "platform_access_token_credentials"');
-    expect(query.sql).not.toContain('"owned_by_organization_id"');
+    expect(query.sql).not.toContain(
+      '"platform_access_token_credentials"."owned_by_organization_id"'
+    );
+    expect(query.sql).toContain('exists (select');
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.sql).toContain('inner join "organization_memberships"');
+    expect(query.sql).toContain('inner join "kilocode_users"');
+    expect(query.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(query.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
+    expect(query.sql).toContain('"platform_integrations"."integration_status" =');
+    expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(query.sql).toContain('"platform_integration_id" =');
     expect(query.sql).toContain('"credential_version" =');
     expect(query.sql).toContain('"last_used_at" is null');
     expect(query.sql).toContain('"last_used_at" <');
     expect(query.params).toEqual(
-      expect.arrayContaining([integrationId, credentialId, 3, now.toISOString()])
+      expect.arrayContaining([
+        'member-1',
+        organizationId,
+        integrationId,
+        credentialId,
+        3,
+        now.toISOString(),
+      ])
     );
-    expect(query.params).not.toContain(organizationId);
+  });
+
+  it('refuses soft-deleted organizations across authorization, generation fence, and markUsed', async () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const authorizationFence = fence(candidate());
+
+    for (const query of [
+      buildBitbucketWorkspaceAccessTokenAuthorizationQuery(db, {
+        userId: 'member-1',
+        organizationId,
+      }).toSQL(),
+      buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(db, authorizationFence).toSQL(),
+      buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
+        db,
+        authorizationFence,
+        now.toISOString()
+      ).toSQL(),
+    ]) {
+      expect(query.sql).toContain('inner join "organizations"');
+      expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    }
+
+    const store = new StatefulAuthorizationStore(null);
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toEqual({ status: 'not_connected' });
+    expect(store.used).toEqual([]);
   });
 
   it.each([undefined, '', 'not-an-organization-id'])(
@@ -307,6 +378,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).resolves.toEqual({
       status: 'available',
       token: 'ATCT-runtime-token',
+      userId: 'member-1',
       organizationId,
       integrationId,
       credentialId,
@@ -346,12 +418,49 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     }
   });
 
+  it('refuses the HTTP release fallback for a row that carries grant metadata', async () => {
+    for (const stored of [
+      candidate({ hasWorkflowGrantMetadata: true, workflowGrantId: randomUUID() }),
+      candidate({ hasWorkflowGrantMetadata: true }),
+    ]) {
+      const store = new StatefulAuthorizationStore(stored);
+      await expect(
+        service(store).getAuthorization({
+          userId: 'member-1',
+          orgId: organizationId,
+          requireUnenrolled: true,
+        })
+      ).resolves.toEqual({ status: 'reconnect_required' });
+      expect(store.used).toEqual([]);
+    }
+  });
+
+  it('keeps releasing a grant-bearing workspace for internal callers', async () => {
+    const store = new StatefulAuthorizationStore(
+      candidate({ hasWorkflowGrantMetadata: true, workflowGrantId: randomUUID() })
+    );
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+  });
+
+  it('releases a never-enrolled row to the HTTP fallback caller', async () => {
+    const store = new StatefulAuthorizationStore(candidate({ hasWorkflowGrantMetadata: false }));
+    await expect(
+      service(store).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        requireUnenrolled: true,
+      })
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+  });
+
   it('treats missing and failed key resolution as temporary without invalidation', async () => {
     const storedCandidate = candidate();
     const missingKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(missingKeyStore, {
-        STS: testSts({}),
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: undefined,
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
 
@@ -365,9 +474,10 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const failedKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(failedKeyStore, {
-        STS: {
-          getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
-          mintTokens: async () => ({ status: 'identity_rejected' }),
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: {
+          get: async () => {
+            throw new Error('Development key binding unavailable');
+          },
         },
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
@@ -452,6 +562,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     { providerScopes: ['repository:write', 'account'] },
     { providerVerifiedAt: 'not-a-timestamp' },
     { authInvalidAt: '2026-06-24T09:30:00.000Z' },
+    { suspendedAt: '2026-06-24T09:30:00.000Z' },
     { integrationStatus: 'suspended' },
     { ownedByUserId: 'user-1' },
   ])('fails closed for an unverified or inactive candidate %#', async overrides => {
@@ -464,26 +575,20 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(store.invalidations).toEqual([]);
   });
 
-  it('allows an in-flight resolution to finish when a fenced last-use update loses rotation', async () => {
+  it('fails closed when a fenced last-use update loses rotation or concurrent invalidation', async () => {
     const original = candidate();
     const store = new StatefulAuthorizationStore(original);
-    store.markUsed = async authorizationFence => {
+    let sawRequireCurrent: boolean | undefined;
+    store.markUsed = async (authorizationFence, _at, requireCurrent) => {
+      sawRequireCurrent = requireCurrent;
       store.current = candidate({ credentialVersion: original.credentialVersion + 1 });
       return JSON.stringify(authorizationFence) === JSON.stringify(fence(store.current));
     };
 
     await expect(
       service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
-    ).resolves.toEqual({
-      status: 'available',
-      token: 'ATCT-runtime-token',
-      organizationId,
-      integrationId,
-      credentialId,
-      credentialVersion: original.credentialVersion,
-      providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
-      workspace: { uuid: workspaceUuid, slug: 'acme' },
-    });
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(sawRequireCurrent).toBe(true);
   });
 
   it('releases a replaced connection only for the manager whose consent the row records', async () => {
@@ -543,5 +648,156 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     await service(store).invalidateAuthorization(authorization, 'provider_rejected');
 
     expect(store.invalidations).toEqual([]);
+  });
+});
+
+describe('BitbucketWorkspaceAccessTokenAuthorizationService KMS credentials', () => {
+  const request = { userId: 'member-1', orgId: organizationId };
+  const workspaceAad = (credentialVersion: number) =>
+    buildBitbucketWorkspaceAccessTokenAad({
+      organizationId,
+      integrationId,
+      credentialId,
+      credentialVersion,
+    });
+
+  beforeEach(() => {
+    clearGitTokenKmsDekCache();
+  });
+
+  it('releases a KMS row without loading the RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const kmsCandidate = candidate({
+      tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(3)),
+    });
+    const store = new StatefulAuthorizationStore(kmsCandidate);
+
+    await expect(
+      service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+    ).resolves.toMatchObject({
+      status: 'available',
+      token: 'ATCT-kms-token',
+      credentialVersion: 3,
+    });
+    expect(store.used).toEqual([{ fence: fence(kmsCandidate), at: now.toISOString() }]);
+    expect(reads).toEqual([]);
+  });
+
+  it('reuses an unwrapped KMS DEK across authorization reads and clears it on invalidation', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const kmsCandidate = candidate({
+      tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(3)),
+    });
+    const store = new StatefulAuthorizationStore(kmsCandidate);
+    const authorizationService = service(store, { KMS_GCP: kms.binding, STS: sts });
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
+    const first = await authorizationService.getAuthorization(request);
+    expect(first).toMatchObject({ status: 'available', token: 'ATCT-kms-token' });
+    await expect(authorizationService.getAuthorization(request)).resolves.toMatchObject({
+      status: 'available',
+      token: 'ATCT-kms-token',
+    });
+    expect(decrypts()).toBe(1);
+
+    if (first.status !== 'available') throw new Error('Expected authorization');
+    await authorizationService.invalidateAuthorization(first, 'provider_rejected');
+    await expect(authorizationService.getAuthorization(request)).resolves.toMatchObject({
+      status: 'available',
+      token: 'ATCT-kms-token',
+    });
+    expect(decrypts()).toBe(2);
+    expect(reads).toEqual([]);
+  });
+
+  it.each<[string, (seal: (token: string) => Promise<string>) => Promise<string>]>([
+    [
+      'a malformed stored envelope',
+      async () => JSON.stringify({ scheme: 'gcp-kms-aes-256-gcm', version: 1 }),
+    ],
+    ['a tampered payload', async seal => tamperKmsEnvelope(await seal('ATCT-kms-token'))],
+    ['a token outside the Bitbucket family', seal => seal('ghp_not-bitbucket')],
+  ])(
+    'generation-fences encryption_unreadable for a KMS row with %s, never trying RSA',
+    async (_case, storedValue) => {
+      const kms = fakeKmsBinding();
+      const { sts, reads } = forbiddenSts();
+      const unreadableCandidate = candidate({
+        tokenEncrypted: await storedValue(token => kms.seal(token, workspaceAad(3))),
+      });
+      const store = new StatefulAuthorizationStore(unreadableCandidate);
+
+      await expect(
+        service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+      ).resolves.toEqual({ status: 'reconnect_required' });
+      expect(store.used).toEqual([]);
+      expect(store.invalidations).toEqual([
+        {
+          fence: fence(unreadableCandidate),
+          reason: 'encryption_unreadable',
+          at: now.toISOString(),
+        },
+      ]);
+      expect(reads).toEqual([]);
+    }
+  );
+
+  it('asks for a reconnect without invalidating when Cloud KMS rejects the AAD (400)', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const store = new StatefulAuthorizationStore(
+      candidate({ tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(2)) })
+    );
+
+    await expect(
+      service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(store.used).toEqual([]);
+    expect(store.invalidations).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+
+  it.each<[string, FakeKmsFailure | 'unbound' | 'other_key']>([
+    ['a missing binding', 'unbound'],
+    ['an envelope wrapped by another CryptoKey', 'other_key'],
+    ['a refused identity', 403],
+    ['a missing CryptoKey (404)', 404],
+    ['a redirect (302)', 302],
+    ['an outage', 503],
+    ['a malformed 200 answer', 'malformed'],
+    ['a response CRC32C mismatch', 'bad_crc'],
+  ])('never invalidates a KMS row for %s', async (_case, failure) => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const sealed = await kms.seal('ATCT-kms-token', workspaceAad(3));
+    const tokenEncrypted = failure === 'other_key' ? relabelKmsEnvelopeKey(sealed) : sealed;
+    const store = new StatefulAuthorizationStore(candidate({ tokenEncrypted }));
+    if (failure !== 'unbound' && failure !== 'other_key') kms.failWith(failure);
+
+    await expect(
+      service(store, {
+        ...(failure === 'unbound' ? {} : { KMS_GCP: kms.binding }),
+        STS: sts,
+      }).getAuthorization(request)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(store.used).toEqual([]);
+    expect(store.invalidations).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+
+  it('refuses a legacy RSA workspace token without invalidating the row or reading STS', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const store = new StatefulAuthorizationStore(candidate());
+
+    await expect(
+      service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(store.used).toEqual([]);
+    expect(store.invalidations).toEqual([]);
+    expect(reads).toEqual([]);
+    expect(kms.calls).toEqual([]);
   });
 });

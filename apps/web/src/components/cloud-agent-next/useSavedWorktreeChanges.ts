@@ -4,13 +4,11 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TRPCClientErrorLike } from '@trpc/client';
 import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
-import {
-  getWorktreeChangesQueryKey,
-  isControlPlaneSessionId,
-  preserveNewerWorktreeChanges,
-} from './worktree-changes';
+import { getWorktreeChangesQueryKey, preserveNewerWorktreeChanges } from './worktree-changes';
 
 export function useSavedWorktreeChanges({
   userId,
@@ -29,9 +27,16 @@ export function useSavedWorktreeChanges({
 }) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
+  const sessionScopedId = worktreeId === undefined ? cloudAgentSessionId : '';
   const queryKey = useMemo(
-    () => getWorktreeChangesQueryKey({ userId, organizationId, worktreeId, cloudAgentSessionId }),
-    [userId, organizationId, worktreeId, cloudAgentSessionId]
+    () =>
+      getWorktreeChangesQueryKey({
+        userId,
+        organizationId,
+        worktreeId,
+        cloudAgentSessionId: sessionScopedId,
+      }),
+    [userId, organizationId, worktreeId, sessionScopedId]
   );
   const previousRefresh = useRef({ queryKey, refreshToken });
   useEffect(() => {
@@ -59,7 +64,7 @@ export function useSavedWorktreeChanges({
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     retry: (failureCount, error) => {
-      const status = error.data?.httpStatus;
+      const status = readCloudAgentErrorFields(error).httpStatus;
       return (
         failureCount < 2 &&
         (status === undefined || status === 408 || status === 429 || status >= 500)

@@ -1,5 +1,6 @@
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 
+import { parseCloudAgentSessionId } from '@/lib/cloud-agent-scope';
 import { trpcClient } from '@/lib/trpc';
 
 /**
@@ -29,8 +30,8 @@ export async function resolveCloudAgentSessionId(kiloSessionId: string): Promise
   const session = await trpcClient.cliSessionsV2.get.query({
     session_id: kiloSessionId as KiloSessionId,
   });
-  const cloudAgentSessionId = session.cloud_agent_session_id;
-  if (!cloudAgentSessionId) {
+  const cloudAgentSessionId = parseCloudAgentSessionId(session.cloud_agent_session_id);
+  if (cloudAgentSessionId === null) {
     throw new NotApprovableError();
   }
   return cloudAgentSessionId;

@@ -11,26 +11,39 @@ const COVERAGE_CACHE_MS = 5 * 60 * 1000;
 /** The half-open window `[startDate, endDate)` of built usage history, as ISO strings. */
 export type UsageCoverage = { startDate: string; endDate: string };
 
-const ISO_HOUR_FORMAT = 'YYYY-MM-DD"T"HH24:MI:SS.000"Z"';
+export const ISO_HOUR_FORMAT = 'YYYY-MM-DD"T"HH24:MI:SS.000"Z"';
+
+// Internal allowlist: callers select a key, never a SQL identifier.
+const COVERAGE_SOURCES = {
+  usage: sql`usage_hourly_hours`,
+  autoRouting: sql`auto_routing_usage_hourly_hours`,
+} as const;
+
+type CoverageSource = keyof typeof COVERAGE_SOURCES;
 
 /**
  * The unbroken run of built hours that ends at the latest recorded hour: it
  * starts at the earliest hour from which every hour up to the latest one is
- * recorded in `usage_hourly_hours`, and ends after the latest one. A missing
- * hour cuts coverage there, so history never has holes; hours that are not
- * built yet after the latest one only delay the end. Hours before
+ * recorded in the selected source table, and ends after the latest one. A
+ * missing hour cuts coverage there, so history never has holes; hours that are
+ * not built yet after the latest one only delay the end. Hours before
  * `USAGE_HOURLY_START`, where the builder starts, are ignored. Null when
  * nothing is built.
  */
-async function loadUsageCoverage(): Promise<UsageCoverage | null> {
+async function loadCoverage(
+  source: CoverageSource,
+  queryLabel: 'coverage' | 'routing_usage_coverage',
+  { ignoreReadScopeDeadline = false }: { ignoreReadScopeDeadline?: boolean } = {}
+): Promise<UsageCoverage | null> {
   const [row] = await timedUsageQuery(
     {
       db: readDb,
       route: 'usageAnalytics.coverage',
-      queryLabel: 'coverage',
+      queryLabel,
       scope: 'user',
       period: null,
       omitErrorMessage: true,
+      ignoreReadScopeDeadline,
     },
     async tx => {
       // A run starts at an hour whose previous hour is not recorded; the last
@@ -38,7 +51,7 @@ async function loadUsageCoverage(): Promise<UsageCoverage | null> {
       const result = await tx.execute<{ start_hour: string | null; end_hour: string | null }>(sql`
         WITH recorded AS (
           SELECT hour, lag(hour) OVER (ORDER BY hour) AS previous_hour
-          FROM usage_hourly_hours
+          FROM ${COVERAGE_SOURCES[source]}
           WHERE hour >= ${USAGE_HOURLY_START}::timestamptz
         )
         SELECT
@@ -72,13 +85,25 @@ export async function getUsageCoverage({
   if (cached && now - cached.loadedAt < Math.min(maxAgeMs, COVERAGE_CACHE_MS)) {
     return cached.coverage;
   }
-  const coverage = loadUsageCoverage();
+  // The cached promise is shared across requests, so it must not inherit the
+  // first caller's read-scope deadline.
+  const coverage = loadCoverage('usage', 'coverage', { ignoreReadScopeDeadline: true });
   const entry = { loadedAt: now, coverage };
   cached = entry;
   coverage.catch(() => {
     if (cached === entry) cached = null;
   });
   return coverage;
+}
+
+/**
+ * The unbroken run of hours recorded in `auto_routing_usage_hourly_hours`,
+ * under the same rules as general usage coverage. Read fresh, without the
+ * general coverage cache. Label/identity availability for an org is a
+ * separate measure.
+ */
+export async function getAutoRoutingUsageCoverage(): Promise<UsageCoverage | null> {
+  return loadCoverage('autoRouting', 'routing_usage_coverage');
 }
 
 export function clearUsageCoverageCacheForTest(): void {

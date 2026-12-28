@@ -20,6 +20,40 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
     throw new Error('Set POSTGRES_URL to a migrated local database');
   }
   const { db, pool } = createDrizzleClient({ connectionString, ssl: false });
+  let claimPauseStarted = false;
+  let notifyClaimSelected!: () => void;
+  const claimSelected = new Promise<void>(resolve => {
+    notifyClaimSelected = resolve;
+  });
+  let releaseClaim!: () => void;
+  const claimRelease = new Promise<void>(resolve => {
+    releaseClaim = resolve;
+  });
+  pool.on('connect', client => {
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+    client.query = (async (config: unknown, ...rest: unknown[]) => {
+      const result = await query(config, ...rest);
+      const text =
+        typeof config === 'string'
+          ? config
+          : typeof (config as { text?: unknown } | null)?.text === 'string'
+            ? (config as { text: string }).text
+            : '';
+      if (
+        !claimPauseStarted &&
+        /^\s*select\b/i.test(text) &&
+        text.includes('"operation_ledgers"') &&
+        text.includes('"cli_session_retirements"') &&
+        /\bfor\s+update\b/i.test(text) &&
+        /\bskip\s+locked\b/i.test(text)
+      ) {
+        claimPauseStarted = true;
+        notifyClaimSelected();
+        await claimRelease;
+      }
+      return result;
+    }) as typeof client.query;
+  });
   const ownerId = `fixture-${crypto.randomUUID()}`;
   const workspaceId = `worktree_${crypto.randomUUID()}`;
   const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
@@ -41,6 +75,7 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
     },
   } as unknown as Env;
   vi.mocked(getPgDb).mockReturnValue(db);
+  let firstRun: Promise<void> | undefined;
   try {
     const intent = {
       domain: 'session',
@@ -66,21 +101,26 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
         },
       };
     });
-    await db.insert(operation_ledgers).values([
-      {
-        ...intent,
-        operation_key: operationKey,
-        status: 'reconcile_pending',
-        canonical_result: { cloudAgentSessionId, kiloSessionId, generation },
-      },
-      {
-        ...intent,
-        operation_key: crypto.randomUUID(),
-        canonical_result: { cloudAgentSessionId, kiloSessionId: uncommittedKiloId, generation },
-      },
-      { ...intent, operation_key: ordinaryKey, intent: 'create_workspace_session' },
-      ...failing,
-    ]);
+    const inserted = await db
+      .insert(operation_ledgers)
+      .values([
+        {
+          ...intent,
+          operation_key: operationKey,
+          status: 'reconcile_pending',
+          canonical_result: { cloudAgentSessionId, kiloSessionId, generation },
+        },
+        {
+          ...intent,
+          operation_key: crypto.randomUUID(),
+          canonical_result: { cloudAgentSessionId, kiloSessionId: uncommittedKiloId, generation },
+        },
+        { ...intent, operation_key: ordinaryKey, intent: 'create_workspace_session' },
+        ...failing,
+      ])
+      .returning({ id: operation_ledgers.id, operation_key: operation_ledgers.operation_key });
+    const probeId = inserted.find(row => row.operation_key === failing[0].operation_key)?.id;
+    expect(probeId).toBeDefined();
     await db.insert(cli_session_retirements).values(
       [kiloSessionId, ...failing.map(row => row.canonical_result.kiloSessionId)].map(id => ({
         kilo_user_id: ownerId,
@@ -89,8 +129,28 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
       }))
     );
     await purgeExpired(db);
-    await reconcilePersonalSessionDeletes(env);
+    const claimRun = reconcilePersonalSessionDeletes(env);
+    firstRun = claimRun;
+    const paused = await Promise.race([claimSelected.then(() => true), claimRun.then(() => false)]);
+    // The claim must lock its selected rows before updating them. A nested LIMIT
+    // subquery inside the UPDATE can be evaluated more than once and claim past the
+    // batch bound, and leaves no row locks between selection and update.
+    expect(paused).toBe(true);
+    let lockError: unknown;
+    try {
+      await pool.query('SELECT 1 FROM operation_ledgers WHERE id = $1 FOR UPDATE NOWAIT', [
+        probeId,
+      ]);
+    } catch (error) {
+      lockError = error;
+    }
+    expect(lockError).toMatchObject({ code: '55P03' });
+    releaseClaim();
+    await claimRun;
     expect(deleteHostedWorkspaceSession).toHaveBeenCalledTimes(8);
+    expect(
+      new Set(deleteHostedWorkspaceSession.mock.calls.map(([input]) => input.sessionId)).size
+    ).toBe(8);
     expect(deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
     await reconcilePersonalSessionDeletes(env);
     expect(deleteHostedWorkspaceSession).toHaveBeenLastCalledWith({
@@ -116,6 +176,8 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
     expect(rows.filter(row => row.status === 'reconcile_pending')).toHaveLength(8);
     expect(rows.filter(row => row.status === 'admitted')).toHaveLength(1);
   } finally {
+    releaseClaim();
+    await firstRun?.catch(() => undefined);
     await db.delete(operation_ledgers).where(eq(operation_ledgers.kilo_user_id, ownerId));
     await db
       .delete(cli_session_retirements)

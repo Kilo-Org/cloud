@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { CanonicalBitbucketUuidSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 
 const EncodedSigningKeySchema = z.string().min(1).max(128);
 const SigningKeyringSchema = z
@@ -9,14 +10,10 @@ const SigningKeyringSchema = z
   })
   .strict();
 
-const CanonicalUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => value === value.toLowerCase());
 const DerivationInputSchema = z
   .object({
-    integrationId: CanonicalUuidSchema,
-    workspaceUuid: CanonicalUuidSchema,
+    integrationId: CanonicalBitbucketUuidSchema,
+    workspaceUuid: CanonicalBitbucketUuidSchema,
   })
   .strict();
 

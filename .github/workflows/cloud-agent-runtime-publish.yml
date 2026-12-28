@@ -76,7 +76,10 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')
     environment: cloud-agent-runtime-publication
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
+    # linux/amd64`) without QEMU emulation, so this job must run on an x86_64 runner even when
+    # org-level RUNNER_LARGE_LABEL points to an ARM64 Blacksmith pool.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 45
     permissions:
       contents: read

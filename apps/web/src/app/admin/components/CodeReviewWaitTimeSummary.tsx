@@ -1,6 +1,7 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatCodeReviewSeconds } from './code-review-format';
 
 type WaitTimeSummaryData = {
   waitStartedCount: number;
@@ -10,18 +11,6 @@ type WaitTimeSummaryData = {
   maxWaitSeconds: number;
   waitWithinFiveMinuteRate: number;
 };
-
-function formatWaitSeconds(seconds: number | undefined): string {
-  if (seconds == null) return '-';
-  if (seconds < 1) return '0s';
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) {
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = Math.round(seconds - minutes * 60);
-    return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
-  }
-  return `${(seconds / 3600).toFixed(1)}h`;
-}
 
 export function CodeReviewWaitTimeSummary({ data }: { data: WaitTimeSummaryData }) {
   const hasStartedReviews = data.waitStartedCount > 0;
@@ -38,7 +27,9 @@ export function CodeReviewWaitTimeSummary({ data }: { data: WaitTimeSummaryData 
         </CardHeader>
         <CardContent>
           <div className="text-3xl font-bold">
-            {hasStartedReviews ? formatWaitSeconds(data.avgWaitSeconds) : '-'}
+            {hasStartedReviews
+              ? formatCodeReviewSeconds(data.avgWaitSeconds, { clampSubSecondToZero: true })
+              : '-'}
           </div>
           <p className="text-muted-foreground mt-2 text-xs">Created to started</p>
         </CardContent>
@@ -53,12 +44,18 @@ export function CodeReviewWaitTimeSummary({ data }: { data: WaitTimeSummaryData 
         </CardHeader>
         <CardContent>
           <div className="text-3xl font-bold">
-            {hasStartedReviews ? formatWaitSeconds(data.p95WaitSeconds) : '-'}
+            {hasStartedReviews
+              ? formatCodeReviewSeconds(data.p95WaitSeconds, { clampSubSecondToZero: true })
+              : '-'}
           </div>
           {hasStartedReviews && (
             <div className="text-muted-foreground mt-2 space-y-0.5 text-xs">
-              <div>P99: {formatWaitSeconds(data.p99WaitSeconds)}</div>
-              <div>Max: {formatWaitSeconds(data.maxWaitSeconds)}</div>
+              <div>
+                P99: {formatCodeReviewSeconds(data.p99WaitSeconds, { clampSubSecondToZero: true })}
+              </div>
+              <div>
+                Max: {formatCodeReviewSeconds(data.maxWaitSeconds, { clampSubSecondToZero: true })}
+              </div>
             </div>
           )}
         </CardContent>

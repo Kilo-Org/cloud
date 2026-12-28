@@ -1,4 +1,12 @@
-import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  GLANCEABLE_STALE_MS,
+  GLANCEABLE_STATUS_KIND_RANK,
+  type GlanceableAgentsSnapshot,
+  type GlanceableStatusKind,
+  NO_GLANCEABLE_WORK,
+  primaryGlanceableStatusKind,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type TOptions } from 'i18next';
 
 /**
@@ -8,6 +16,36 @@ import { type TOptions } from 'i18next';
  */
 
 export type GlanceableStatus = GlanceableAgentsSnapshot['status'];
+
+/**
+ * Age a snapshot for a later widget frame. Happy and stale snapshots expire
+ * once `expiresAt` is reached or unusable: their counts and timestamps are
+ * cleared so no surface keeps claiming work that can no longer be confirmed.
+ * Other statuses are already locked statements and pass through unchanged.
+ */
+export function ageGlanceableSnapshot(
+  snapshot: GlanceableAgentsSnapshot,
+  now = Date.now()
+): GlanceableAgentsSnapshot {
+  if (snapshot.status !== 'happy' && snapshot.status !== 'stale') {
+    return snapshot;
+  }
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+    return {
+      ...snapshot,
+      ...NO_GLANCEABLE_WORK,
+      status: 'expired',
+    };
+  }
+  if (
+    snapshot.status === 'happy' &&
+    parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS <= now
+  ) {
+    return { ...snapshot, status: 'stale' };
+  }
+  return snapshot;
+}
 
 /** Locked copy key per non-happy status. Happy shows counts, not a status line. */
 export const GLANCEABLE_STATUS_COPY_KEY = {
@@ -25,12 +63,42 @@ type GlanceableCountKey =
   | 'common.idle'
   | 'common.scheduled';
 
-/** The state a count line stands for. Surfaces map it to a glyph and a color. */
-export type GlanceableCountKind = 'needsInput' | 'running' | 'idle' | 'scheduled';
+/**
+ * The one mobile status-copy source: the aggregate copy key, the count noun,
+ * and the whole count-line message for each shared status kind. Each field is
+ * keyed by `GlanceableStatusKind` and `satisfies Record<…>`, so a new shared
+ * kind must be given copy before typecheck passes, and in-app, widget, layout,
+ * and notification builders all read these keys through the helpers below.
+ */
+const GLANCEABLE_STATUS_LABEL_KEY = {
+  needsInput: 'glanceable.needsInput',
+  running: 'common.working',
+  scheduled: 'common.scheduled',
+  idle: 'common.idle',
+} as const satisfies Record<GlanceableStatusKind, GlanceableCountKey>;
+
+const GLANCEABLE_COUNT_NOUN_KEY = {
+  needsInput: 'glanceable.countNoun.needsInput',
+  running: 'glanceable.countNoun.running',
+  scheduled: 'glanceable.countNoun.scheduled',
+  idle: 'glanceable.countNoun.idle',
+} as const satisfies Record<GlanceableStatusKind, string>;
+
+const GLANCEABLE_COUNT_MESSAGE_KEY = {
+  needsInput: 'glanceable.count.needsInput',
+  running: 'glanceable.count.running',
+  scheduled: 'glanceable.count.scheduled',
+  idle: 'glanceable.count.idle',
+} as const satisfies Record<GlanceableStatusKind, string>;
+
+/** The aggregate copy key for one status kind. */
+export function glanceableStatusLabelKey(kind: GlanceableStatusKind): GlanceableCountKey {
+  return GLANCEABLE_STATUS_LABEL_KEY[kind];
+}
 
 export type GlanceableCountLine = {
   key: GlanceableCountKey;
-  kind: GlanceableCountKind;
+  kind: GlanceableStatusKind;
   count: number;
 };
 
@@ -43,6 +111,28 @@ export type GlanceableTranslate = (key: string, options?: TOptions) => string;
 
 /** The language's formatting of a count, injected so no formatter is imported here. */
 export type GlanceableCountFormat = (value: number) => string;
+
+/** A clock time, with the date added when `at` is not today. */
+export type GlanceableClockFormat = (at: string) => string;
+
+/**
+ * The checked-time footer shared by the widget and ongoing notification: null
+ * when no usable timestamp exists, otherwise the checked or last-known line.
+ */
+// eslint-disable-next-line max-params -- checked state, stale flag, translator and injected clock formatter
+export function glanceableFooterLine(
+  checkedAt: string | null,
+  stale: boolean,
+  translate: GlanceableTranslate,
+  formatClock: GlanceableClockFormat
+): string | null {
+  if (checkedAt === null || !Number.isFinite(parseTimestamp(checkedAt).getTime())) {
+    return null;
+  }
+  return translate(stale ? 'glanceable.footer.lastKnown' : 'glanceable.footer.checked', {
+    time: formatClock(checkedAt),
+  });
+}
 
 /**
  * The count's noun, in the form its own number selects. No placeholder: the
@@ -58,31 +148,8 @@ export type GlanceableCountFormat = (value: number) => string;
  * cross-platform props therefore keep `translate(key)` for the count labels
  * until that native map carries a form per number.
  */
-const GLANCEABLE_COUNT_NOUN_KEY = {
-  needsInput: 'glanceable.countNoun.needsInput',
-  running: 'glanceable.countNoun.running',
-  scheduled: 'glanceable.countNoun.scheduled',
-  idle: 'glanceable.countNoun.idle',
-} as const satisfies Record<GlanceableCountKind, string>;
-
-/**
- * The whole count line, number included. The Android Home widget and its
- * ongoing notification read this instead of pasting a formatted number onto a
- * verb, so the catalog owns both the word order and the agreement.
- *
- * The shared spoken label still joins a bare number to the count's noun, and
- * the iOS layouts read their own copy, so neither reads this family today.
- */
-const GLANCEABLE_COUNT_MESSAGE_KEY = {
-  needsInput: 'glanceable.count.needsInput',
-  running: 'glanceable.count.running',
-  scheduled: 'glanceable.count.scheduled',
-  idle: 'glanceable.count.idle',
-} as const satisfies Record<GlanceableCountKind, string>;
-
-/** The count's noun for `kind`, translated in `count`'s plural form. */
 export function glanceableCountNoun(
-  kind: GlanceableCountKind,
+  kind: GlanceableStatusKind,
   count: number,
   t: GlanceableTranslate
 ): string {
@@ -95,7 +162,7 @@ export function glanceableCountNoun(
  */
 // eslint-disable-next-line max-params -- kind, count, the injected number formatter and the translator are the four facts a count line is made of
 export function glanceableCountMessage(
-  kind: GlanceableCountKind,
+  kind: GlanceableStatusKind,
   count: number,
   formatCount: GlanceableCountFormat,
   t: GlanceableTranslate
@@ -107,18 +174,6 @@ export function glanceableCountMessage(
 }
 
 /**
- * Rank order: what the user must act on, then what is making progress, then
- * what will wake later, then what is only connected. Compact surfaces show the
- * first line only, so this ranking decides what a glance says.
- */
-const COUNT_ORDER: readonly { key: GlanceableCountKey; kind: GlanceableCountKind }[] = [
-  { key: 'glanceable.needsInput', kind: 'needsInput' },
-  { key: 'common.working', kind: 'running' },
-  { key: 'common.scheduled', kind: 'scheduled' },
-  { key: 'common.idle', kind: 'idle' },
-];
-
-/**
  * All four counts in rank order, zeros included.
  *
  * A zero row still draws: dropping it would move every remaining row as work
@@ -127,7 +182,11 @@ const COUNT_ORDER: readonly { key: GlanceableCountKey; kind: GlanceableCountKind
  * zeros carries the `empty` status and draws its status line instead.
  */
 export function glanceableCountLines(snapshot: GlanceableAgentsSnapshot): GlanceableCountLine[] {
-  return COUNT_ORDER.map(({ key, kind }) => ({ key, kind, count: snapshot[kind] }));
+  return GLANCEABLE_STATUS_KIND_RANK.map(kind => ({
+    key: glanceableStatusLabelKey(kind),
+    kind,
+    count: snapshot[kind],
+  }));
 }
 
 /**
@@ -138,7 +197,10 @@ export function glanceableCountLines(snapshot: GlanceableAgentsSnapshot): Glance
 export function primaryGlanceableCount(
   snapshot: GlanceableAgentsSnapshot
 ): GlanceableCountLine | null {
-  return glanceableCountLines(snapshot).find(line => line.count > 0) ?? null;
+  const kind = primaryGlanceableStatusKind(snapshot);
+  return kind === null
+    ? null
+    : { key: glanceableStatusLabelKey(kind), kind, count: snapshot[kind] };
 }
 
 /**
@@ -178,30 +240,6 @@ export function glanceableStatusCopyKey(
 ): string | null {
   const status = resolveGlanceableStatus(snapshot, flags);
   return status === 'happy' ? null : GLANCEABLE_STATUS_COPY_KEY[status];
-}
-
-/**
- * Ordered spoken-label parts: status words, counts, then Open agents. Never a
- * title, organization name, or id. Each part is a copy key the surface
- * resolves to its translated string.
- */
-export function glanceableSpokenLabelKeys(
-  snapshot: GlanceableAgentsSnapshot,
-  flags: GlanceableSurfaceFlags = {}
-): string[] {
-  const status = resolveGlanceableStatus(snapshot, flags);
-  const parts: string[] = [];
-  if (status === 'happy' || status === 'stale') {
-    // Zeros draw on the surfaces to hold the layout still, but "0 Working" is
-    // only noise to a screen reader, so the spoken label keeps the real counts.
-    for (const { key } of glanceableCountLines(snapshot).filter(line => line.count > 0)) {
-      parts.push(key);
-    }
-  } else {
-    parts.push(GLANCEABLE_STATUS_COPY_KEY[status]);
-  }
-  parts.push('glanceable.openAgents');
-  return parts;
 }
 
 /**

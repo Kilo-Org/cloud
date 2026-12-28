@@ -89,25 +89,35 @@ describe('useSavedWorktreeChanges', () => {
   function Probe({
     cloudAgentSessionId,
     enabled,
+    worktreeId,
+    refreshToken,
   }: {
     cloudAgentSessionId: string;
     enabled: boolean;
+    worktreeId?: string;
+    refreshToken?: number;
   }) {
     latest = useSavedWorktreeChanges({
       userId: 'user-1',
       cloudAgentSessionId,
+      worktreeId,
       enabled,
+      refreshToken,
     });
     return null;
   }
 
-  function render(cloudAgentSessionId: string, enabled = true) {
+  function render(
+    cloudAgentSessionId: string,
+    enabled = true,
+    options: { worktreeId?: string; refreshToken?: number } = {}
+  ) {
     act(() =>
       root.render(
         createElement(
           QueryClientProvider,
           { client: queryClient },
-          createElement(Probe, { cloudAgentSessionId, enabled })
+          createElement(Probe, { cloudAgentSessionId, enabled, ...options })
         )
       )
     );
@@ -162,5 +172,27 @@ describe('useSavedWorktreeChanges', () => {
     await settle();
 
     expect(readChanges).not.toHaveBeenCalled();
+  });
+
+  it('shares one canonical worktree entry across sibling chats and invalidates it on refreshToken', async () => {
+    const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc';
+    render('workspace_12345678-1234-4234-9234-123456789aaa', true, {
+      worktreeId,
+      refreshToken: 0,
+    });
+    await settle();
+    expect(readChanges).toHaveBeenCalledTimes(1);
+    const canonicalKey = latest?.queryKey;
+    expect(canonicalKey).toEqual(['worktree-changes', 'user-1', null, ['worktree', worktreeId]]);
+
+    render('workspace_12345678-1234-4234-9234-123456789bbb', true, {
+      worktreeId,
+      refreshToken: 1,
+    });
+    await settle();
+
+    expect(latest?.queryKey).toBe(canonicalKey);
+    expect(readChanges).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(1);
   });
 });

@@ -1,17 +1,25 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
+  PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+  collectPublicShareWorkspaceDirectories,
+  createPublicShareTextProjector,
+  decodeKiloSdkMessagesCursor,
   getSessionShareExpiresAt,
+  hasPotentialPrivateWorkspaceMarker,
+  projectPrivateWorkspaceObject,
   sessionIdSchema,
   sessionShareDurationSchema,
   sessionLiveSummarySchema,
   type SessionShareDuration,
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
+import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   desc,
   eq,
+  getTableName,
   ne,
   gt,
   gte,
@@ -29,18 +37,37 @@ import {
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
-import { readCommittedSessionRetirement } from '../services/session-creation-fence';
+import {
+  isSessionRetired,
+  readCommittedSessionRetirement,
+} from '../services/session-creation-fence';
+import {
+  dbFailureFields,
+  isRetryableTransportFailure,
+  reportDbFailureOnce,
+} from '../util/db-failure';
+import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
+import {
+  afterIngestOrderCursor,
+  exportMessagePageWhere,
+  ingestOrderCursor,
+  type IngestOrderCursor,
+} from './export-cursor';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
 import type { IngestBatch } from '../types/session-sync';
 import { lockScopedUploadAccess } from '../ingest/scoped-upload';
 import type { SessionDataItem } from '../types/session-sync';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
+  getAgentNotificationItemIdentity,
   getItemIdentity,
+  getMessageItemIdentity,
   getPreviousPartItemIdentity,
+  parseMessageItemIdentity,
   streamMessagePartRows,
 } from '../util/compaction';
 import { isItemWithinMessageCut } from '../util/message-cut';
@@ -57,6 +84,9 @@ import {
   extractStatusFromItem,
   extractStatusOccurredAtFromItem,
   extractStatusTransitionIdFromItem,
+  assignExtractedPrLink,
+  emptyPrLinkIncoming,
+  type PrLinkChangeKey,
 } from './session-ingest-extractors';
 import {
   assistantExcerptIsComplete,
@@ -75,17 +105,27 @@ import {
   COST_DIVERGENCE_TOLERANCE_USD,
   COST_PERSIST_THROTTLE_MS,
   decideLivePersist,
+  missingActivityReason,
   INACTIVITY_TIMEOUT_MS,
   POST_CLOSE_DRAIN_MS,
   RUNNING_ASSISTANT_COST_META_KEY,
   runningAssistantCostMicrodollars,
   storedAssistantMessageCostUsd,
   storedMessageCostUsd,
+  terminationReasonForClose,
   type TerminationReason,
 } from './session-metrics';
-import { readSessionMetricsWindow } from './session-metrics-window';
-import { readStoredRunningAssistantCostUsd } from './running-cost-seed';
+import {
+  readSessionMetricsWindow,
+  SESSION_METRICS_WINDOW_MAX_BYTES,
+  SESSION_METRICS_WINDOW_MAX_ROWS,
+} from './session-metrics-window';
+import {
+  readStoredRunningAssistantCostUsd,
+  seedStoredRunningAssistantCostUsd,
+} from './running-cost-seed';
 import migrations from '../../drizzle/migrations';
+import { hasStoredTable, migrationsCurrent } from './migrations';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import {
   applySessionLiveSummaryStatus,
@@ -96,6 +136,8 @@ import {
   type SessionLiveSummaryState,
 } from './session-live-summary';
 import {
+  MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES,
+  createPreviousPartLayoutChecker,
   personalDiffVersion,
   readKiloSdkMessages,
   readKiloSdkSessionSnapshot,
@@ -103,9 +145,9 @@ import {
   readProvenPersonalDiff,
   readSessionDiff,
   type KiloSdkSessionSnapshotRead,
+  type StoredSessionDiffRead,
 } from './kilo-sdk-materialization';
 import { mayReleaseStagedObject } from './staged-object-release';
-import type { SessionDiffRead } from '@kilocode/session-ingest-contracts';
 import { precedesStatusTransition, resetAttentionStatusOnCliDisconnect } from '../ingest/metadata';
 import {
   BRIEFING_MAX_INLINE_BYTES,
@@ -117,6 +159,7 @@ import {
   type BriefingExcerpt,
 } from '../ingest/briefing-excerpt';
 import { laterLastActivityAt } from '../ingest/last-activity';
+import { enqueueProjectedR2Stream } from './public-share-stream';
 import { higherTotalCostMicrodollars } from '../ingest/total-cost';
 import {
   SHARE_INFO_KEY_PREFIX,
@@ -170,11 +213,7 @@ type ExtractableMetaKey =
   | 'status'
   | 'statusOccurredAt'
   | 'statusTransitionId'
-  | 'prPlatform'
-  | 'prUrl'
-  | 'prNumber'
-  | 'prHeadRef'
-  | 'prHeadSha';
+  | PrLinkChangeKey;
 
 function writeIngestMetaIfChanged(
   db: DrizzleSqliteDODatabase,
@@ -428,7 +467,8 @@ export async function persistLiveSessionColumns(
     liveSummary?: { summary: SessionLiveSummary; atIso: string };
     briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
   },
-  expectedOrganizationId?: string | null
+  expectedOrganizationId?: string | null,
+  onPersistedSession?: (session: { organizationId: string | null }) => void
 ): Promise<boolean> {
   const set: {
     total_cost_microdollars?: SQL;
@@ -472,17 +512,52 @@ export async function persistLiveSessionColumns(
       .where(
         and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
       );
-  if (expectedOrganizationId === undefined) {
-    await update(db);
-    return true;
-  }
-  return db.transaction(async tx => {
-    if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
-      return false;
+  let updatedSession:
+    | { worktreeId: string | null; organizationId: string | null; parentSessionId: string | null }
+    | undefined;
+  const runUpdate = async (writer: Pick<typeof db, 'update'>) => {
+    if (!columns.lastActivityAtIso && !onPersistedSession) {
+      await update(writer);
+      return;
     }
-    await update(tx);
-    return true;
-  });
+    const [row] = await update(writer).returning({
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      organizationId: cli_sessions_v2.organization_id,
+      parentSessionId: cli_sessions_v2.parent_session_id,
+    });
+    updatedSession = row;
+    if (row && onPersistedSession) {
+      onPersistedSession({ organizationId: row.organizationId });
+    }
+  };
+  if (expectedOrganizationId === undefined) {
+    await runUpdate(db);
+  } else {
+    const updated = await db.transaction(async tx => {
+      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+        return false;
+      }
+      await runUpdate(tx);
+      return true;
+    });
+    if (!updated) return false;
+  }
+  if (
+    columns.lastActivityAtIso &&
+    updatedSession?.worktreeId &&
+    updatedSession.parentSessionId === null
+  ) {
+    await persistWorkspaceActivityForWorktree(
+      db,
+      kiloUserId,
+      {
+        worktreeId: updatedSession.worktreeId,
+        organizationId: updatedSession.organizationId,
+      },
+      columns.lastActivityAtIso
+    );
+  }
+  return true;
 }
 
 const INGEST_META_EXTRACTORS: Array<{
@@ -536,33 +611,9 @@ type PartExportRow = {
 
 type IngestLifecycleEvent =
   | { type: 'session_open' }
-  | {
-      type: 'session_close';
-      reason: Extract<SessionDataItem, { type: 'session_close' }>['data']['reason'];
-    };
+  | { type: 'session_close'; reason: TerminationReason };
 
-export type IngestOrderCursor = { ingestedAt: number | null; id: number };
-
-export function afterIngestOrderCursor(cursor: IngestOrderCursor) {
-  if (cursor.ingestedAt === null) {
-    return or(
-      and(isNull(ingestItems.ingested_at), gt(ingestItems.id, cursor.id)),
-      isNotNull(ingestItems.ingested_at)
-    );
-  }
-
-  return or(
-    gt(ingestItems.ingested_at, cursor.ingestedAt),
-    and(eq(ingestItems.ingested_at, cursor.ingestedAt), gt(ingestItems.id, cursor.id))
-  );
-}
-
-export function ingestOrderCursor(row: {
-  ingested_at: number | null;
-  id: number;
-}): IngestOrderCursor {
-  return { ingestedAt: row.ingested_at, id: row.id };
-}
+export { afterIngestOrderCursor, ingestOrderCursor, type IngestOrderCursor };
 
 export type CloneItemType = 'session' | 'message' | 'part' | 'session_diff';
 
@@ -715,6 +766,29 @@ function isSameCloneStage(
   );
 }
 
+/**
+ * One repeat of a scoped upload transaction whose retirement read hit a
+ * transport fault, matching `readCommittedSessionRetirement`: the read runs
+ * before any write in both scoped transactions, so the repeat never retries
+ * an ambiguous write or commit.
+ */
+const SCOPED_RETIREMENT_READ_ATTEMPTS = 2;
+
+/** No retirement read has failed in this attempt yet. */
+const NO_RETIREMENT_READ_ERROR = Symbol('no retirement read error');
+
+const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
+
+function emptySessionExportStream(): ReadableStream<Uint8Array> {
+  const encoded = new TextEncoder().encode('{"info":{},"messages":[],"sessionDiff":[]}');
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoded);
+      controller.close();
+    },
+  });
+}
+
 export class SessionIngestDO extends DurableObject<Env> {
   static {
     // Every marked method reads SQLite rows and, for the transcript reads, R2 bodies. None writes
@@ -735,20 +809,144 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   private db: DrizzleSqliteDODatabase;
+  private schemaReady = false;
+  private migration: Promise<void> | undefined;
   private readonly activeR2Writes = new Set<Promise<unknown>>();
   private readonly replayStages = new Map<string, Set<Promise<unknown>>>();
   private readonly replayReleases = new Map<string, Promise<void>>();
   private cleanupOperation: Promise<void> | undefined;
   /** The excerpt a scheduled live persist carries, so an identical batch adds no column. */
   private briefingExcerptInFlight: BriefingExcerptIdentity | null = null;
+  /** Count of live activity persists currently awaiting Postgres, so concurrent batches see them. */
+  private activityPersistInFlightCount = 0;
 
   constructor(state: DurableObjectState, env: Env) {
     super(state, env);
     this.db = drizzle(state.storage, { logger: false });
 
-    void state.blockConcurrencyWhile(() => {
-      return migrate(this.db, migrations);
+    void state.blockConcurrencyWhile(async () => {
+      if (migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS)) {
+        this.schemaReady = true;
+        return;
+      }
+      if (this.hasStoredSchema()) {
+        await this.ensureMigrated();
+      }
     });
+  }
+
+  private hasStoredSchema(): boolean {
+    return this.schemaReady || hasStoredTable(this.db, getTableName(ingestItems));
+  }
+
+  private async ensureMigrated(): Promise<void> {
+    if (this.schemaReady) return;
+    this.migration ??= (async () => {
+      if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS)) {
+        await migrate(this.db, migrations);
+      }
+      this.schemaReady = true;
+    })().catch((error: unknown) => {
+      this.migration = undefined;
+      throw error;
+    });
+    await this.migration;
+  }
+
+  /**
+   * Runs one scoped upload transaction. Only a transport failure of the
+   * retirement read repeats, once, on a fresh connection: `getWorkerDb`
+   * builds a new single-use pool per call, and the read precedes the
+   * publication upsert and the live write, so nothing ambiguous replays.
+   * Every other failure (lock, upsert, live write, commit) propagates as-is.
+   */
+  private async runScopedUploadTransaction<T>(
+    kiloUserId: string,
+    sessionId: string,
+    run: (
+      db: WorkerDb,
+      checkRetired: (tx: Pick<WorkerDb, 'select'>) => Promise<boolean>
+    ) => Promise<T>
+  ): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+      // Recorded per attempt, before the read rethrows: a rollback of the
+      // broken transaction can reject with its own connection error and mask
+      // the callback's, so the attempt classifies and reports this recorded
+      // read failure instead of whatever the transaction boundary throws.
+      let retirementReadError: unknown = NO_RETIREMENT_READ_ERROR;
+      const checkRetired = async (tx: Pick<WorkerDb, 'select'>): Promise<boolean> => {
+        try {
+          return await isSessionRetired(tx, kiloUserId, sessionId);
+        } catch (error) {
+          retirementReadError = error;
+          throw error;
+        }
+      };
+      try {
+        return await run(getWorkerDb(this.env.HYPERDRIVE.connectionString), checkRetired);
+      } catch (error) {
+        if (retirementReadError === NO_RETIREMENT_READ_ERROR) throw error;
+        const failure = retirementReadError;
+        const retried =
+          attempt < SCOPED_RETIREMENT_READ_ATTEMPTS && isRetryableTransportFailure(failure);
+        if (retried) {
+          console.warn({
+            event: 'db_operation_retry',
+            attempt,
+            ...dbFailureFields('session_retirement_read', failure),
+          });
+        } else {
+          reportDbFailureOnce('session_retirement_read', failure, { attempt });
+          throw failure;
+        }
+      }
+    }
+  }
+
+  /**
+   * Deletes the R2 blobs a refused scoped batch uploaded and no stored row
+   * or replay record references. Every scoped refusal runs this, including
+   * one decided by the local deletion marker before any transaction opens.
+   */
+  private cleanupRefusedScopedR2References(r2References: Record<string, string> | undefined): void {
+    if (!r2References) return;
+    const keys = Object.values(r2References);
+    if (!this.hasStoredSchema()) {
+      const orphaned = keys.filter(key => key.length > 0);
+      if (orphaned.length > 0) {
+        this.ctx.waitUntil(
+          this.env.SESSION_INGEST_R2.delete(orphaned).catch(error => {
+            console.error('Failed to clean up refused scoped ingest items', {
+              errorClass: errorClass(error),
+            });
+          })
+        );
+      }
+      return;
+    }
+    // Durable Object SQLite binds at most 100 parameters per statement, and one ingest RPC
+    // may carry up to INGEST_CHUNK_MAX_ITEMS (128) keys, so the lookup splits to stay under
+    // the ceiling; every chunk's hits have to land before a key counts as orphaned.
+    const live = new Set<string>();
+    for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
+      const chunk = keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS);
+      const referenced = this.db
+        .select({ key: ingestItems.item_data_r2_key })
+        .from(ingestItems)
+        .where(inArray(ingestItems.item_data_r2_key, chunk))
+        .all();
+      for (const row of referenced) if (row.key !== null) live.add(row.key);
+    }
+    const orphaned = keys.filter(key => !live.has(key) && !this.replayableDiffRecord(key));
+    if (orphaned.length > 0) {
+      this.ctx.waitUntil(
+        this.env.SESSION_INGEST_R2.delete(orphaned).catch(error => {
+          console.error('Failed to clean up refused scoped ingest items', {
+            errorClass: errorClass(error),
+          });
+        })
+      );
+    }
   }
 
   async ingestScoped(
@@ -761,96 +959,132 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     personalUpload?: true | { uploadKey: string }
   ): Promise<IngestResult> {
-    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+    if (this.isDeleted()) {
+      this.cleanupRefusedScopedR2References(r2References);
       return { accepted: false, reason: 'deleted', changes: [] };
     }
     const manifestSha256 = await sha256Hex(
       JSON.stringify({ payload, ingestVersion, ingestedAt, r2References, personalUpload })
     );
 
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-    const published = await db.transaction(async tx => {
-      const authorization = await lockScopedUploadAccess(
-        tx,
-        kiloUserId,
-        sessionId,
-        expectedOrganizationId
-      );
-      if (!authorization) return false;
-      const manifest = {
-        publication_id: crypto.randomUUID(),
-        organization_id: expectedOrganizationId,
-        manifest_sha256: manifestSha256,
-      };
-      await tx
-        .insert(cli_session_ingest_publications)
-        .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
-        .onConflictDoUpdate({
-          target: [
-            cli_session_ingest_publications.session_id,
-            cli_session_ingest_publications.kilo_user_id,
-          ],
-          set: manifest,
-        });
-      return authorization;
+    let publicationRetired = false;
+    const published = await this.runScopedUploadTransaction(
+      kiloUserId,
+      sessionId,
+      (db, checkRetired) =>
+        db.transaction(async tx => {
+          publicationRetired = false;
+          const authorization = await lockScopedUploadAccess(
+            tx,
+            kiloUserId,
+            sessionId,
+            expectedOrganizationId
+          );
+          // The row lock above serializes against a delete committing its retirement
+          // rows, so this read on the transaction's own connection cannot miss a
+          // retirement that committed while this ingest waited for the lock. It runs
+          // before the authorization rejection because a completed delete already
+          // removed the session row the lock looks for, leaving only the retirement
+          // row: that batch is 'deleted', not 'scope_changed'.
+          if (await checkRetired(tx)) {
+            publicationRetired = true;
+            return 'retired' as const;
+          }
+          if (!authorization) return false;
+          const manifest = {
+            publication_id: crypto.randomUUID(),
+            organization_id: expectedOrganizationId,
+            manifest_sha256: manifestSha256,
+          };
+          await tx
+            .insert(cli_session_ingest_publications)
+            .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
+            .onConflictDoUpdate({
+              target: [
+                cli_session_ingest_publications.session_id,
+                cli_session_ingest_publications.kilo_user_id,
+              ],
+              set: manifest,
+            });
+          return authorization;
+        })
+    ).catch((error: unknown) => {
+      // A confirmed retirement ran no publication upsert, so a failure closing
+      // this read-only transaction cannot make the batch ambiguous.
+      if (publicationRetired) return 'retired' as const;
+      throw error;
     });
+    if (published === 'retired') {
+      if (!this.schemaReady) await this.ensureMigrated();
+      writeIngestMetaValue(this.db, 'deleted', 'true');
+    }
     // An acknowledged writer commit authorizes this exact in-memory batch. A failed or
     // ambiguous commit cannot fall through to the live transcript.
     // Reacquire the same row revision and hold its lock through the synchronous SQLite write.
-    const result: IngestResult = published
-      ? await this.ingestBatch(
-          payload,
-          kiloUserId,
-          sessionId,
-          ingestVersion,
-          ingestedAt,
-          r2References,
-          expectedOrganizationId,
-          published.personalDiffEligible ? personalUpload : undefined,
-          apply =>
-            db.transaction(async tx => {
-              const current = await lockScopedUploadAccess(
-                tx,
-                kiloUserId,
-                sessionId,
-                expectedOrganizationId
-              );
-              return current !== false && current.revision === published.revision && apply();
-            })
-        )
-      : { accepted: false, reason: 'scope_changed', changes: [] };
+    const result: IngestResult =
+      published === 'retired'
+        ? { accepted: false, reason: 'deleted', changes: [] }
+        : published
+          ? await this.ingestBatch(
+              payload,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              r2References,
+              expectedOrganizationId,
+              published.personalDiffEligible ? personalUpload : undefined,
+              async apply => {
+                let confirmedRetired = false;
+                const applied = await this.runScopedUploadTransaction(
+                  kiloUserId,
+                  sessionId,
+                  (db, checkRetired) =>
+                    db.transaction(async tx => {
+                      confirmedRetired = false;
+                      const current = await lockScopedUploadAccess(
+                        tx,
+                        kiloUserId,
+                        sessionId,
+                        expectedOrganizationId
+                      );
+                      if (await checkRetired(tx)) {
+                        confirmedRetired = true;
+                        return false;
+                      }
+                      if (current === false || current.revision !== published.revision) {
+                        return false;
+                      }
+                      return apply();
+                    })
+                ).catch((error: unknown) => {
+                  // The retirement is a committed row this transaction only read,
+                  // and `apply` never ran, so a failure closing the read-only
+                  // transaction cannot make the batch ambiguous: it is refused
+                  // as deleted. Any other failure keeps its original contract.
+                  if (confirmedRetired) return false;
+                  throw error;
+                });
+                // Outside the transaction's catch above, so a SQLite marker
+                // failure propagates instead of reading as 'scope_changed'.
+                if (confirmedRetired) writeIngestMetaValue(this.db, 'deleted', 'true');
+                return applied;
+              }
+            )
+          : { accepted: false, reason: 'scope_changed', changes: [] };
 
-    if (!result.accepted && r2References) {
-      const keys = Object.values(r2References);
-      // Durable Object SQLite binds at most 100 parameters per statement, and one ingest RPC
-      // may carry up to INGEST_CHUNK_MAX_ITEMS (128) keys, so the lookup splits to stay under
-      // the ceiling; every chunk's hits have to land before a key counts as orphaned.
-      const live = new Set<string>();
-      for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
-        const chunk = keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS);
-        const referenced = this.db
-          .select({ key: ingestItems.item_data_r2_key })
-          .from(ingestItems)
-          .where(inArray(ingestItems.item_data_r2_key, chunk))
-          .all();
-        for (const row of referenced) if (row.key !== null) live.add(row.key);
-      }
-      const orphaned = keys.filter(key => !live.has(key) && !this.replayableDiffRecord(key));
-      if (orphaned.length > 0) {
-        this.ctx.waitUntil(
-          this.env.SESSION_INGEST_R2.delete(orphaned).catch(error => {
-            console.error('Failed to clean up refused scoped ingest items', {
-              errorClass: errorClass(error),
-            });
-          })
-        );
-      }
-    }
+    if (!result.accepted) this.cleanupRefusedScopedR2References(r2References);
     return result;
   }
 
-  fencePersonalDiffForOrganization(): void {
+  async fencePersonalDiffForOrganization(): Promise<void> {
     if (this.isDeleted()) return;
+    if (!this.schemaReady) await this.ensureMigrated();
+    if (this.isDeleted()) return;
+    this.writePersonalDiffOrganizationFence();
+  }
+
+  private writePersonalDiffOrganizationFence(): void {
     writeIngestMetaIfChanged(this.db, {
       key: 'personalDiffOrganizationFence',
       incomingValue: 'true',
@@ -904,7 +1138,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         ? await personalDiffVersion(ingestedAt, candidateBody ?? '{}', candidateR2Key)
         : null;
     let personalDiff: { receipt: string; version: string } | undefined;
-    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+    const refuseDeleted = async (): Promise<IngestResult> => {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
       if (r2References && expectedOrganizationId === undefined) {
         const keys = Object.values(r2References);
@@ -913,6 +1147,25 @@ export class SessionIngestDO extends DurableObject<Env> {
         }
       }
       return { accepted: false, reason: 'deleted', changes: [] };
+    };
+    // A live write lock re-checks retirement inside its own transaction, after
+    // its row lock, and gates the only side-effecting step (`applyLiveRows`)
+    // below. Everything before that call is in-memory, so a scoped batch
+    // needs only the local deletion marker here, not a standalone read.
+    if (
+      (withLiveWriteLock === undefined && (await this.isRetired(kiloUserId, sessionId))) ||
+      this.isDeleted()
+    ) {
+      return refuseDeleted();
+    }
+    if (!this.schemaReady) {
+      await this.ensureMigrated();
+      if (
+        (withLiveWriteLock === undefined && (await this.isRetired(kiloUserId, sessionId))) ||
+        this.isDeleted()
+      ) {
+        return refuseDeleted();
+      }
     }
 
     const incomingByKey: Record<ExtractableMetaKey, string | null | undefined> = {
@@ -925,11 +1178,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       status: undefined,
       statusOccurredAt: undefined,
       statusTransitionId: undefined,
-      prPlatform: undefined,
-      prUrl: undefined,
-      prNumber: undefined,
-      prHeadRef: undefined,
-      prHeadSha: undefined,
+      ...emptyPrLinkIncoming(),
     };
 
     const lifecycleEvents: IngestLifecycleEvent[] = [];
@@ -1143,7 +1392,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         // the caller reports a terminal local decision. The ingest response will emit the
         // signal below whenever this row's state is `pending`.
         if (item.type === 'agent_notification') {
-          const identity = `agent_notification/${item.data.id}`;
+          const identity = getAgentNotificationItemIdentity(item.data.id);
           const inserted = this.db
             .insert(agentNotificationDispatch)
             .values({ identity, state: 'pending', created_at: Date.now() })
@@ -1209,23 +1458,22 @@ export class SessionIngestDO extends DurableObject<Env> {
         // map always receives all five keys together.
         const prLink = extractSessionPrLink(item);
         if (prLink !== undefined) {
-          incomingByKey.prPlatform = prLink.prPlatform;
-          incomingByKey.prUrl = prLink.prUrl;
-          incomingByKey.prNumber = prLink.prNumber;
-          incomingByKey.prHeadRef = prLink.prHeadRef;
-          incomingByKey.prHeadSha = prLink.prHeadSha;
+          assignExtractedPrLink(incomingByKey, prLink);
         }
 
         if (ingestVersion >= 1) {
           if (item.type === 'session_open') {
             lifecycleEvents.push({ type: 'session_open' });
           } else if (item.type === 'session_close') {
-            lifecycleEvents.push({ type: 'session_close', reason: item.data.reason });
+            lifecycleEvents.push({
+              type: 'session_close',
+              reason: terminationReasonForClose(item.data.reason),
+            });
           }
         }
       }
       if (sawOrgHint) {
-        this.fencePersonalDiffForOrganization();
+        this.writePersonalDiffOrganizationFence();
       }
       if (storedItems.some(item => item.type === 'session_diff')) {
         const version =
@@ -1296,420 +1544,496 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
       return true;
     };
-    const applyLiveRows = () => this.ctx.storage.transactionSync(writeLiveRows);
-    const applied = withLiveWriteLock ? await withLiveWriteLock(applyLiveRows) : applyLiveRows();
-    if (!applied) {
-      return {
-        accepted: false,
-        reason: this.isDeleted() ? 'deleted' : 'scope_changed',
-        changes: [],
-      };
-    }
-
-    // Lifecycle side effects (metrics alarm, open/close meta) run before any incoming
-    // metadata is committed, so a failed alarm write leaves that metadata unreported.
-    if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
-    if (ingestVersion >= 1) {
-      // v1 clients send explicit open/close pairs. Only those events drive alarms.
-      if (
-        lifecycleEvents.length === 0 &&
-        expectedOrganizationId !== undefined &&
-        hasIngestMeta(this.db, 'metricsAlarmAt')
-      ) {
-        this.attributeMetricsTurn(expectedOrganizationId);
+    let activityInFlightClaimed = false;
+    const releaseActivityInFlightClaim = () => {
+      if (!activityInFlightClaimed) return;
+      activityInFlightClaimed = false;
+      this.activityPersistInFlightCount = Math.max(0, this.activityPersistInFlightCount - 1);
+    };
+    const applyLiveRows = () => {
+      const ok = this.ctx.storage.transactionSync(writeLiveRows);
+      // Mark activity as in flight synchronously when rows commit to SQLite,
+      // before any post-commit await (scoped Postgres COMMIT or scheduleAlarm)
+      // can let a concurrent ingest observe stored rows with null activity meta.
+      if (ok && wroteActivityItem && !activityInFlightClaimed) {
+        this.activityPersistInFlightCount += 1;
+        activityInFlightClaimed = true;
       }
-      for (const event of lifecycleEvents) {
-        if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
-        if (event.type === 'session_open') {
-          // New turn starting — clear prior emission so metrics are re-computed.
-          this.db
-            .delete(ingestMeta)
-            .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
-            .run();
-          await this.scheduleAlarm(
-            Date.now() + INACTIVITY_TIMEOUT_MS,
-            expectedOrganizationId,
-            true
-          );
-        } else {
-          writeIngestMetaIfChanged(this.db, {
-            key: 'closeReason',
-            incomingValue: event.reason,
-          });
-          await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS, expectedOrganizationId);
-        }
-      }
-      // Events without open/close (stragglers) don't touch the alarm.
-    } else {
-      // v0 (legacy): no open/close signals, rely on inactivity timeout.
-      await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
-    }
-
-    // Read before the write loop below persists incoming values: whether this session had ever
-    // reported a status. The first-ever status write also registers as a change, and a
-    // full-history backfill of an already-idle session must not push about an old turn.
-    const hadPriorStatus = hasIngestMeta(this.db, 'status');
-    const previousStatusOccurredAt = incomingByKey.statusOccurredAt
-      ? readIngestMetaValue(this.db, 'statusOccurredAt')
-      : null;
-    const previousStatusTransitionId = incomingByKey.statusOccurredAt
-      ? readIngestMetaValue(this.db, 'statusTransitionId')
-      : null;
-    const historicalStatus =
-      incomingByKey.statusOccurredAt != null &&
-      precedesStatusTransition(
-        {
-          occurredAt: incomingByKey.statusOccurredAt,
-          transitionId: incomingByKey.statusTransitionId ?? null,
-        },
-        { occurredAt: previousStatusOccurredAt, transitionId: previousStatusTransitionId }
-      );
-
-    const changes: Changes = [];
-    for (const key of Object.keys(incomingByKey) as ExtractableMetaKey[]) {
-      if (
-        historicalStatus &&
-        (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId')
-      )
-        continue;
-      const incoming = incomingByKey[key];
-      if (incoming === undefined) continue;
-      const meta = writeIngestMetaIfChanged(this.db, {
-        key,
-        incomingValue: incoming,
-      });
-      if (meta.changed) {
-        changes.push({ name: key, value: meta.value });
-      }
-    }
-    const localStatusChange = changes.find(change => change.name === 'status');
-    if (
-      incomingByKey.status !== undefined &&
-      (historicalStatus ||
-        changes.some(
-          change =>
-            change.name === 'status' ||
-            change.name === 'statusOccurredAt' ||
-            change.name === 'statusTransitionId'
-        ))
-    ) {
-      if (!changes.some(change => change.name === 'status')) {
-        changes.push({ name: 'status', value: incomingByKey.status });
-      }
-      if (!changes.some(change => change.name === 'statusOccurredAt')) {
-        changes.push({ name: 'statusOccurredAt', value: incomingByKey.statusOccurredAt ?? null });
-      }
-      if (!changes.some(change => change.name === 'statusTransitionId')) {
-        changes.push({
-          name: 'statusTransitionId',
-          value: incomingByKey.statusTransitionId ?? null,
-        });
-      }
-    }
-
-    // Clean up orphaned R2 blobs after metadata is persisted. R2 is external I/O,
-    // so awaiting it before metadata writes can let another DO request interleave
-    // and then be overwritten by stale pre-await metadata from this request.
-    if (orphanedR2Keys.length > 0) {
-      this.ctx.waitUntil(
-        this.env.SESSION_INGEST_R2.delete(orphanedR2Keys).catch(error => {
-          console.error('Failed to delete orphaned session-ingest R2 blobs', {
-            kiloUserId,
-            sessionId,
-            count: orphanedR2Keys.length,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        })
-      );
-    }
-    if (retireReplacedDiff) {
-      await this.scheduleAlarm();
-      this.ctx.waitUntil(this.reclaimRetiredDiffs().catch(() => undefined));
-    }
-
-    // Live activity + cost Postgres persist (items 7 + 17). Not via applyMetadataChanges
-    // (avoids per-tick WS fanout). Throttle meta advances only after a successful write.
-    const statusChangeForLive = localStatusChange;
-    const idleTransition =
-      statusChangeForLive !== undefined && isCompletedStatus(statusChangeForLive.value);
-    const statusValue = statusChangeForLive?.value ?? readIngestMetaValue(this.db, 'status');
-    const nowMsLive = Date.now();
-
-    // Session card summary: fold this batch into the running value and apply
-    // the status transition. Only the derived summary leaves the DO.
-    const priorLiveSummary = readLiveSummaryState(this.db);
-    const foldedLiveSummary = foldSessionLiveSummary(priorLiveSummary, storedItems, statusValue);
-    const currentLiveSummaryState =
-      statusChangeForLive === undefined
-        ? foldedLiveSummary
-        : applySessionLiveSummaryStatus(foldedLiveSummary, statusChangeForLive.value);
-    const currentLiveSummaryChanged = sessionLiveSummaryChanged(
-      priorLiveSummary,
-      currentLiveSummaryState
-    );
-    if (currentLiveSummaryChanged) {
-      writeIngestMetaValue(this.db, 'liveSummaryState', JSON.stringify(currentLiveSummaryState));
-    }
-    const lastPersistedLiveSummary = readLiveSummaryPersisted(this.db);
-    const currentLiveSummary = currentLiveSummaryState;
-    const liveSummaryVisibleChanged = sessionLiveSummaryChanged(
-      lastPersistedLiveSummary ?? EMPTY_SESSION_LIVE_SUMMARY_STATE,
-      currentLiveSummary
-    );
-    const liveSummaryFailureChanged =
-      (lastPersistedLiveSummary?.failure?.kind ?? null) !==
-      (currentLiveSummary.failure?.kind ?? null);
-    const liveSummaryDecision = decideLiveSummaryPersist({
-      nowMs: nowMsLive,
-      statusTransition: statusChangeForLive !== undefined,
-      failureChanged: liveSummaryFailureChanged,
-      lastPersistedAtMs: readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs'),
-    });
-
-    // Only read the stored cost total when the cost-persist window is open (KB-3).
-    // Window needs no cost value: idle forces (D17), else assistant upsert + 30s throttle.
-    const nowMs = Date.now();
-    const lastCostPersistedAtMs = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
-    const costWindowOpen =
-      idleTransition ||
-      (wroteAssistantMessageItem &&
-        (lastCostPersistedAtMs === null ||
-          nowMs - lastCostPersistedAtMs >= COST_PERSIST_THROTTLE_MS));
-
-    // The running cost is committed with the rows, so a persist reads a stored total instead
-    // of the session's message history. A session without one — created before the total
-    // existed, or a clone destination — seeds it from its stored rows once: bounded batches
-    // that sum the stored contribution of every message row, reading a body only for a row
-    // that predates the column. The write lands after the last batch, so the key marks a
-    // complete seed and a later batch never repeats it.
-    let runningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
-    if (runningCostUsd === null && costWindowOpen) {
-      runningCostUsd = readStoredRunningAssistantCostUsd(this.db);
-      writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
-    }
-
-    const currentCostMicrodollars =
-      costWindowOpen && runningCostUsd !== null
-        ? runningAssistantCostMicrodollars(runningCostUsd)
-        : null;
-
-    const lastActivityValueMs = ingestedAt ?? nowMs;
-    const decision = decideLivePersist({
-      nowMs,
-      wroteActivityItem,
-      wroteAssistantMessageItem,
-      idleTransition,
-      lastActivityValueMs,
-      lastActivityPersistedAtMs: readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs'),
-      lastActivityPersistedValueMs: readIngestMetaNumber(this.db, 'lastActivityPersistedValueMs'),
-      currentCostMicrodollars,
-      lastCostPersistedAtMs,
-      lastCostPersistedMicrodollars: readIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars'),
-    });
-
-    const briefingResponseChanged = storedItems.some(
-      item =>
-        (item.type === 'message' && completedBriefingResponse(item.data) !== undefined) ||
-        (item.type === 'part' && isFinalizedBriefingText(item.data))
-    );
-    if (decision.persistActivity || decision.persistCost || briefingResponseChanged) {
-      const columns: {
-        costMicrodollars?: number;
-        lastActivityAtIso?: string;
-        liveSummary?: { summary: SessionLiveSummary; atIso: string };
-        briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
-      } = {};
-      if (decision.persistCost && currentCostMicrodollars !== null) {
-        columns.costMicrodollars = currentCostMicrodollars;
-      }
-      if (decision.persistActivity) {
-        columns.lastActivityAtIso = new Date(lastActivityValueMs).toISOString();
-      }
-      // The live summary rides the activity write: a summary change with no
-      // activity (a metadata-only or lifecycle-only batch) must not open a
-      // persist of its own, and the next activity carries the newer summary.
-      if (decision.persistActivity && liveSummaryDecision) {
-        columns.liveSummary = {
-          summary: currentLiveSummary,
-          atIso: new Date(lastActivityValueMs).toISOString(),
+      return ok;
+    };
+    try {
+      const applied = withLiveWriteLock ? await withLiveWriteLock(applyLiveRows) : applyLiveRows();
+      if (!applied) {
+        return {
+          accepted: false,
+          reason: this.isDeleted() ? 'deleted' : 'scope_changed',
+          changes: [],
         };
       }
-      const costToPersist = columns.costMicrodollars;
-      const activityValueMs = decision.persistActivity ? lastActivityValueMs : undefined;
-      const summaryToPersist = columns.liveSummary;
-      // The excerpt gate runs before the write is scheduled: a batch that repeats a response the
-      // object already persisted, or one a scheduled write still carries, adds no excerpt column.
-      // The in-flight identity is memory, so it lapses with the instance and a write that never
-      // runs leaves no trace.
-      let excerptInFlight: BriefingExcerptIdentity | undefined;
-      if (briefingResponseChanged) {
-        try {
-          const excerpt = this.latestBriefingExcerpt(storedItems);
-          const inFlight = this.briefingExcerptInFlight;
-          const alreadyInFlight =
-            inFlight !== null &&
-            inFlight.messageId === excerpt?.messageId &&
-            inFlight.completedAt === excerpt?.completedAt;
-          if (
-            excerpt &&
-            !alreadyInFlight &&
-            briefingExcerptIsNewer(excerpt, readBriefingExcerptPersisted(this.db))
-          ) {
-            excerptInFlight = excerpt;
-            this.briefingExcerptInFlight = excerpt;
-            columns.briefingExcerpt = {
-              excerpt,
-              receivedAtIso: new Date(ingestedAt ?? nowMsLive).toISOString(),
-            };
+
+      // Lifecycle side effects (metrics alarm, open/close meta) run before any incoming
+      // metadata is committed, so a failed alarm write leaves that metadata unreported.
+      if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
+      if (ingestVersion >= 1) {
+        // v1 clients send explicit open/close pairs. Only those events drive alarms.
+        if (
+          lifecycleEvents.length === 0 &&
+          expectedOrganizationId !== undefined &&
+          hasIngestMeta(this.db, 'metricsAlarmAt')
+        ) {
+          this.attributeMetricsTurn(expectedOrganizationId);
+        }
+        for (const event of lifecycleEvents) {
+          if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
+          if (event.type === 'session_open') {
+            // New turn starting — clear prior emission so metrics are re-computed.
+            this.db
+              .delete(ingestMeta)
+              .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
+              .run();
+            await this.scheduleAlarm(
+              Date.now() + INACTIVITY_TIMEOUT_MS,
+              expectedOrganizationId,
+              true
+            );
+          } else {
+            writeIngestMetaIfChanged(this.db, {
+              key: 'closeReason',
+              incomingValue: event.reason,
+            });
+            await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS, expectedOrganizationId);
           }
-        } catch (error) {
-          console.error('SessionIngestDO failed to read completed briefing response', {
-            kiloUserId,
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
+        }
+        // Events without open/close (stragglers) don't touch the alarm.
+      } else {
+        // v0 (legacy): no open/close signals, rely on inactivity timeout.
+        await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
+      }
+
+      // Read before the write loop below persists incoming values: whether this session had ever
+      // reported a status. The first-ever status write also registers as a change, and a
+      // full-history backfill of an already-idle session must not push about an old turn.
+      const hadPriorStatus = hasIngestMeta(this.db, 'status');
+      const previousStatusOccurredAt = incomingByKey.statusOccurredAt
+        ? readIngestMetaValue(this.db, 'statusOccurredAt')
+        : null;
+      const previousStatusTransitionId = incomingByKey.statusOccurredAt
+        ? readIngestMetaValue(this.db, 'statusTransitionId')
+        : null;
+      const historicalStatus =
+        incomingByKey.statusOccurredAt != null &&
+        precedesStatusTransition(
+          {
+            occurredAt: incomingByKey.statusOccurredAt,
+            transitionId: incomingByKey.statusTransitionId ?? null,
+          },
+          { occurredAt: previousStatusOccurredAt, transitionId: previousStatusTransitionId }
+        );
+
+      // Postgres owns validation and replay idempotency: every extracted metadata key
+      // leaves the DO on every delivery, even when it equals the local value or a
+      // previous write was refused. DO SQLite keeps only the local state it still
+      // needs: status transition ordering, attention signals, live summary folding,
+      // and the conservative orgId/personal-diff fence.
+      const changes: Changes = [];
+      let localStatusChange: { name: 'status'; value: string | null } | undefined;
+      for (const key of Object.keys(incomingByKey) as ExtractableMetaKey[]) {
+        const incoming = incomingByKey[key];
+        if (incoming === undefined) continue;
+        changes.push({ name: key, value: incoming });
+        if (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId') {
+          if (historicalStatus) continue;
+          const meta = writeIngestMetaIfChanged(this.db, {
+            key,
+            incomingValue: incoming,
           });
+          if (key === 'status' && meta.changed) {
+            localStatusChange = { name: 'status', value: meta.value };
+          }
+        } else if (key === 'orgId') {
+          writeIngestMetaIfChanged(this.db, { key, incomingValue: incoming });
         }
       }
-      const connectionString = this.env.HYPERDRIVE.connectionString;
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            if (this.isDeleted()) return;
-            const persisted = await persistLiveSessionColumns(
-              connectionString,
+
+      // Clean up orphaned R2 blobs after metadata is persisted. R2 is external I/O,
+      // so awaiting it before metadata writes can let another DO request interleave
+      // and then be overwritten by stale pre-await metadata from this request.
+      if (orphanedR2Keys.length > 0) {
+        this.ctx.waitUntil(
+          this.env.SESSION_INGEST_R2.delete(orphanedR2Keys).catch(error => {
+            console.error('Failed to delete orphaned session-ingest R2 blobs', {
               kiloUserId,
               sessionId,
-              columns,
-              expectedOrganizationId
-            );
-            if (!persisted) {
-              if (excerptInFlight !== undefined)
-                this.releaseBriefingExcerptInFlight(excerptInFlight);
-              return;
-            }
-            if (this.isDeleted()) return;
-            if (excerptInFlight !== undefined) {
-              // Max-merge, so a slower batch that carried an older excerpt cannot replace the
-              // identity of the newer one already recorded.
-              if (briefingExcerptIsNewer(excerptInFlight, readBriefingExcerptPersisted(this.db))) {
-                writeBriefingExcerptPersisted(this.db, excerptInFlight);
-              }
-              this.releaseBriefingExcerptInFlight(excerptInFlight);
-            }
-            if (summaryToPersist !== undefined) {
-              const prevSummaryAt = readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs');
-              if (prevSummaryAt === null || nowMsLive > prevSummaryAt) {
-                writeIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs', nowMsLive);
-                if (liveSummaryVisibleChanged) {
-                  writeIngestMetaValue(
-                    this.db,
-                    'lastLiveSummaryPersisted',
-                    JSON.stringify(summaryToPersist.summary)
-                  );
-                }
-              }
-            }
-            // Max-merge post-await so out-of-order concurrent ingests cannot regress throttle meta.
-            if (activityValueMs !== undefined) {
-              const prevAt = readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs');
-              if (prevAt === null || nowMs > prevAt) {
-                writeIngestMetaNumber(this.db, 'lastActivityPersistedAtMs', nowMs);
-              }
-              const prevPersistedValue = readIngestMetaNumber(
-                this.db,
-                'lastActivityPersistedValueMs'
-              );
-              if (prevPersistedValue === null || activityValueMs > prevPersistedValue) {
-                writeIngestMetaNumber(this.db, 'lastActivityPersistedValueMs', activityValueMs);
-              }
-              const prevActivityValue = readIngestMetaNumber(this.db, 'lastActivityValueMs');
-              if (prevActivityValue === null || activityValueMs > prevActivityValue) {
-                writeIngestMetaNumber(this.db, 'lastActivityValueMs', activityValueMs);
-              }
-            }
-            if (costToPersist !== undefined) {
-              const prevCostAt = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
-              if (prevCostAt === null || nowMs > prevCostAt) {
-                writeIngestMetaNumber(this.db, 'lastCostPersistedAtMs', nowMs);
-              }
-              const prevCost = readIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars');
-              if (prevCost === null || costToPersist > prevCost) {
-                writeIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars', costToPersist);
-              }
-            }
-            // The card reads the persisted row, so refresh only after the write
-            // landed and only when a card follows this session: the follow gate
-            // saves the whole snapshot build for a session nobody watches.
-            if (summaryToPersist !== undefined && liveSummaryVisibleChanged) {
-              try {
-                await refreshGlanceableSessions(this.env, {
-                  userId: kiloUserId,
-                  cliSessionIds: [sessionId],
-                  cardFollowSessionIds: [sessionId],
-                });
-              } catch (refreshError) {
-                console.error('SessionIngestDO failed to refresh the session card', {
-                  kiloUserId,
-                  sessionId,
-                  error:
-                    refreshError instanceof Error ? refreshError.message : String(refreshError),
-                });
-              }
+              count: orphanedR2Keys.length,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          })
+        );
+      }
+      if (retireReplacedDiff) {
+        await this.scheduleAlarm();
+        this.ctx.waitUntil(this.reclaimRetiredDiffs().catch(() => undefined));
+      }
+
+      // Live activity + cost Postgres persist (items 7 + 17). Not via applyMetadataChanges
+      // (avoids per-tick WS fanout). Throttle meta advances only after a successful write.
+      const statusChangeForLive = localStatusChange;
+      const idleTransition =
+        statusChangeForLive !== undefined && isCompletedStatus(statusChangeForLive.value);
+      const statusValue = statusChangeForLive?.value ?? readIngestMetaValue(this.db, 'status');
+      const nowMsLive = Date.now();
+
+      // Session card summary: fold this batch into the running value and apply
+      // the status transition. Only the derived summary leaves the DO.
+      const priorLiveSummary = readLiveSummaryState(this.db);
+      const foldedLiveSummary = foldSessionLiveSummary(priorLiveSummary, storedItems, statusValue);
+      const currentLiveSummaryState =
+        statusChangeForLive === undefined
+          ? foldedLiveSummary
+          : applySessionLiveSummaryStatus(foldedLiveSummary, statusChangeForLive.value);
+      const currentLiveSummaryChanged = sessionLiveSummaryChanged(
+        priorLiveSummary,
+        currentLiveSummaryState
+      );
+      if (currentLiveSummaryChanged) {
+        writeIngestMetaValue(this.db, 'liveSummaryState', JSON.stringify(currentLiveSummaryState));
+      }
+      const lastPersistedLiveSummary = readLiveSummaryPersisted(this.db);
+      const currentLiveSummary = currentLiveSummaryState;
+      const liveSummaryVisibleChanged = sessionLiveSummaryChanged(
+        lastPersistedLiveSummary ?? EMPTY_SESSION_LIVE_SUMMARY_STATE,
+        currentLiveSummary
+      );
+      const liveSummaryFailureChanged =
+        (lastPersistedLiveSummary?.failure?.kind ?? null) !==
+        (currentLiveSummary.failure?.kind ?? null);
+      const liveSummaryDecision = decideLiveSummaryPersist({
+        nowMs: nowMsLive,
+        statusTransition: statusChangeForLive !== undefined,
+        failureChanged: liveSummaryFailureChanged,
+        lastPersistedAtMs: readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs'),
+      });
+
+      // Only read the stored cost total when the cost-persist window is open (KB-3).
+      // Window needs no cost value: idle forces (D17), else assistant upsert + 30s throttle.
+      const nowMs = Date.now();
+      const lastCostPersistedAtMs = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
+      const costWindowOpen =
+        idleTransition ||
+        (wroteAssistantMessageItem &&
+          (lastCostPersistedAtMs === null ||
+            nowMs - lastCostPersistedAtMs >= COST_PERSIST_THROTTLE_MS));
+
+      // The running cost is committed with the rows, so a persist reads a stored total instead
+      // of the session's message history. A session without one — created before the total
+      // existed, or a clone destination — seeds it from its stored rows once: bounded batches
+      // that sum the stored contribution of every message row, reading a body only for a row
+      // that predates the column. The write lands after the last batch, so the key marks a
+      // complete seed and a later batch never repeats it.
+      let runningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+      if (runningCostUsd === null && costWindowOpen) {
+        runningCostUsd = readStoredRunningAssistantCostUsd(this.db);
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
+      }
+
+      const currentCostMicrodollars =
+        costWindowOpen && runningCostUsd !== null
+          ? runningAssistantCostMicrodollars(runningCostUsd)
+          : null;
+
+      const lastActivityValueMs = ingestedAt ?? nowMs;
+      const lastActivityPersistedValueMs = readIngestMetaNumber(
+        this.db,
+        'lastActivityPersistedValueMs'
+      );
+      const decision = decideLivePersist({
+        nowMs,
+        wroteActivityItem,
+        wroteAssistantMessageItem,
+        idleTransition,
+        lastActivityValueMs,
+        lastActivityPersistedAtMs: readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs'),
+        lastActivityPersistedValueMs,
+        currentCostMicrodollars,
+        lastCostPersistedAtMs,
+        lastCostPersistedMicrodollars: readIngestMetaNumber(
+          this.db,
+          'lastCostPersistedMicrodollars'
+        ),
+      });
+      // A session that did work but never wrote an activity time drops out of
+      // the live list with no error anywhere: name it where persistence is
+      // decided, once per offending batch, until activity lands. Guard against
+      // in-flight activity writes, cloned sessions, and empty busy->idle turns.
+      const activityPersistInFlight =
+        this.activityPersistInFlightCount > (activityInFlightClaimed ? 1 : 0);
+      const mayNeedMissingCheck =
+        !decision.persistActivity &&
+        lastActivityPersistedValueMs === null &&
+        !activityPersistInFlight;
+      const isClonedSession =
+        mayNeedMissingCheck &&
+        (readCloneMeta(this.db, 'cloneSourceSessionId') !== null ||
+          readCloneMeta(this.db, 'cloneCompleteSourceId') !== null);
+      const hasStoredActivityItem =
+        mayNeedMissingCheck &&
+        !isClonedSession &&
+        idleTransition &&
+        hadPriorStatus &&
+        (wroteActivityItem ||
+          this.db
+            .select({ id: ingestItems.id })
+            .from(ingestItems)
+            .where(inArray(ingestItems.item_type, ['message', 'part']))
+            .limit(1)
+            .get() !== undefined);
+      const missingActivity = missingActivityReason({
+        decision,
+        currentCostMicrodollars,
+        lastActivityPersistedValueMs,
+        activityPersistInFlight,
+        isClonedSession,
+        hasStoredActivityItem,
+        idleTransition,
+        hadPriorStatus,
+      });
+      if (missingActivity !== null) {
+        console.warn(
+          JSON.stringify({
+            event: 'session_ingest_activity_missing',
+            reason: missingActivity,
+            sessionId,
+          })
+        );
+      }
+
+      const briefingResponseChanged = storedItems.some(
+        item =>
+          (item.type === 'message' && completedBriefingResponse(item.data) !== undefined) ||
+          (item.type === 'part' && isFinalizedBriefingText(item.data))
+      );
+      if (decision.persistActivity || decision.persistCost || briefingResponseChanged) {
+        const columns: {
+          costMicrodollars?: number;
+          lastActivityAtIso?: string;
+          liveSummary?: { summary: SessionLiveSummary; atIso: string };
+          briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
+        } = {};
+        if (decision.persistCost && currentCostMicrodollars !== null) {
+          columns.costMicrodollars = currentCostMicrodollars;
+        }
+        if (decision.persistActivity) {
+          columns.lastActivityAtIso = new Date(lastActivityValueMs).toISOString();
+        }
+        // The live summary rides the activity write: a summary change with no
+        // activity (a metadata-only or lifecycle-only batch) must not open a
+        // persist of its own, and the next activity carries the newer summary.
+        if (decision.persistActivity && liveSummaryDecision) {
+          columns.liveSummary = {
+            summary: currentLiveSummary,
+            atIso: new Date(lastActivityValueMs).toISOString(),
+          };
+        }
+        const costToPersist = columns.costMicrodollars;
+        const activityValueMs = decision.persistActivity ? lastActivityValueMs : undefined;
+        const summaryToPersist = columns.liveSummary;
+        // The excerpt gate runs before the write is scheduled: a batch that repeats a response the
+        // object already persisted, or one a scheduled write still carries, adds no excerpt column.
+        // The in-flight identity is memory, so it lapses with the instance and a write that never
+        // runs leaves no trace.
+        let excerptInFlight: BriefingExcerptIdentity | undefined;
+        if (briefingResponseChanged) {
+          try {
+            const excerpt = this.latestBriefingExcerpt(storedItems);
+            const inFlight = this.briefingExcerptInFlight;
+            const alreadyInFlight =
+              inFlight !== null &&
+              inFlight.messageId === excerpt?.messageId &&
+              inFlight.completedAt === excerpt?.completedAt;
+            if (
+              excerpt &&
+              !alreadyInFlight &&
+              briefingExcerptIsNewer(excerpt, readBriefingExcerptPersisted(this.db))
+            ) {
+              excerptInFlight = excerpt;
+              this.briefingExcerptInFlight = excerpt;
+              columns.briefingExcerpt = {
+                excerpt,
+                receivedAtIso: new Date(ingestedAt ?? nowMsLive).toISOString(),
+              };
             }
           } catch (error) {
-            // Nothing was recorded, because the record is written after the statement. The
-            // in-flight identity still has to go, or the next batch would skip the same excerpt.
-            if (excerptInFlight !== undefined) this.releaseBriefingExcerptInFlight(excerptInFlight);
-            console.error('SessionIngestDO failed to persist live session columns', {
+            console.error('SessionIngestDO failed to read completed briefing response', {
               kiloUserId,
               sessionId,
               error: error instanceof Error ? error.message : String(error),
-              stack: error instanceof Error ? error.stack : undefined,
             });
           }
-        })()
-      );
-    }
+        }
+        const connectionString = this.env.HYPERDRIVE.connectionString;
+        let ownsActivityInFlight = false;
+        if (activityValueMs !== undefined) {
+          if (activityInFlightClaimed) {
+            // Hand this batch's claim off to the detached waitUntil task so
+            // ingestBatch's finally does not release it early.
+            activityInFlightClaimed = false;
+          } else {
+            this.activityPersistInFlightCount += 1;
+          }
+          ownsActivityInFlight = true;
+        }
+        this.ctx.waitUntil(
+          (async () => {
+            try {
+              if (this.isDeleted()) return;
+              const persisted = await persistLiveSessionColumns(
+                connectionString,
+                kiloUserId,
+                sessionId,
+                columns,
+                expectedOrganizationId
+              );
+              if (!persisted) {
+                if (excerptInFlight !== undefined)
+                  this.releaseBriefingExcerptInFlight(excerptInFlight);
+                return;
+              }
+              if (this.isDeleted()) return;
+              if (excerptInFlight !== undefined) {
+                // Max-merge, so a slower batch that carried an older excerpt cannot replace the
+                // identity of the newer one already recorded.
+                if (
+                  briefingExcerptIsNewer(excerptInFlight, readBriefingExcerptPersisted(this.db))
+                ) {
+                  writeBriefingExcerptPersisted(this.db, excerptInFlight);
+                }
+                this.releaseBriefingExcerptInFlight(excerptInFlight);
+              }
+              if (summaryToPersist !== undefined) {
+                const prevSummaryAt = readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs');
+                if (prevSummaryAt === null || nowMsLive > prevSummaryAt) {
+                  writeIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs', nowMsLive);
+                  if (liveSummaryVisibleChanged) {
+                    writeIngestMetaValue(
+                      this.db,
+                      'lastLiveSummaryPersisted',
+                      JSON.stringify(summaryToPersist.summary)
+                    );
+                  }
+                }
+              }
+              // Max-merge post-await so out-of-order concurrent ingests cannot regress throttle meta.
+              if (activityValueMs !== undefined) {
+                const prevAt = readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs');
+                if (prevAt === null || nowMs > prevAt) {
+                  writeIngestMetaNumber(this.db, 'lastActivityPersistedAtMs', nowMs);
+                }
+                const prevPersistedValue = readIngestMetaNumber(
+                  this.db,
+                  'lastActivityPersistedValueMs'
+                );
+                if (prevPersistedValue === null || activityValueMs > prevPersistedValue) {
+                  writeIngestMetaNumber(this.db, 'lastActivityPersistedValueMs', activityValueMs);
+                }
+                const prevActivityValue = readIngestMetaNumber(this.db, 'lastActivityValueMs');
+                if (prevActivityValue === null || activityValueMs > prevActivityValue) {
+                  writeIngestMetaNumber(this.db, 'lastActivityValueMs', activityValueMs);
+                }
+              }
+              if (costToPersist !== undefined) {
+                const prevCostAt = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
+                if (prevCostAt === null || nowMs > prevCostAt) {
+                  writeIngestMetaNumber(this.db, 'lastCostPersistedAtMs', nowMs);
+                }
+                const prevCost = readIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars');
+                if (prevCost === null || costToPersist > prevCost) {
+                  writeIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars', costToPersist);
+                }
+              }
+              // The card reads the persisted row, so refresh only after the write
+              // landed and only when a card follows this session: the follow gate
+              // saves the whole snapshot build for a session nobody watches.
+              if (summaryToPersist !== undefined && liveSummaryVisibleChanged) {
+                try {
+                  await refreshGlanceableSessions(this.env, {
+                    userId: kiloUserId,
+                    cliSessionIds: [sessionId],
+                    cardFollowSessionIds: [sessionId],
+                  });
+                } catch (refreshError) {
+                  console.error('SessionIngestDO failed to refresh the session card', {
+                    kiloUserId,
+                    sessionId,
+                    error:
+                      refreshError instanceof Error ? refreshError.message : String(refreshError),
+                  });
+                }
+              }
+            } catch (error) {
+              // Nothing was recorded, because the record is written after the statement. The
+              // in-flight identity still has to go, or the next batch would skip the same excerpt.
+              if (excerptInFlight !== undefined)
+                this.releaseBriefingExcerptInFlight(excerptInFlight);
+              console.error('SessionIngestDO failed to persist live session columns', {
+                kiloUserId,
+                sessionId,
+                error: error instanceof Error ? error.message : String(error),
+                stack: error instanceof Error ? error.stack : undefined,
+              });
+            } finally {
+              if (ownsActivityInFlight) {
+                this.activityPersistInFlightCount = Math.max(
+                  0,
+                  this.activityPersistInFlightCount - 1
+                );
+              }
+            }
+          })()
+        );
+      }
 
-    const attentionSignals: AttentionSignal[] = [];
+      const attentionSignals: AttentionSignal[] = [];
 
-    const statusChange = statusChangeForLive;
-    if (statusChange && isCompletedStatus(statusChange.value) && hadPriorStatus) {
-      // An idle transition means the assistant finished its turn. Pair it with the most recent
-      // completed assistant message so the signal carries that turn's excerpt; if none exists yet
-      // (e.g. a fresh session reporting idle before any turn), emit nothing rather than a spurious
-      // "Task completed" push.
-      const completedMessageId = this.findLastCompletedAssistantMessageId();
-      if (completedMessageId) {
+      const statusChange = statusChangeForLive;
+      if (statusChange && isCompletedStatus(statusChange.value) && hadPriorStatus) {
+        // An idle transition means the assistant finished its turn. Pair it with the most recent
+        // completed assistant message so the signal carries that turn's excerpt; if none exists yet
+        // (e.g. a fresh session reporting idle before any turn), emit nothing rather than a spurious
+        // "Task completed" push.
+        const completedMessageId = this.findLastCompletedAssistantMessageId();
+        if (completedMessageId) {
+          attentionSignals.push({
+            signalId: completedMessageId,
+            kind: 'completed',
+            messageExcerpt: this.buildAssistantExcerptForMessage(completedMessageId),
+          });
+        }
+      } else if (statusChange && isNeedsInputStatus(statusChange.value)) {
         attentionSignals.push({
-          signalId: completedMessageId,
-          kind: 'completed',
-          messageExcerpt: this.buildAssistantExcerptForMessage(completedMessageId),
+          signalId: `status:${statusChange.value}:${ingestedAt ?? Date.now()}`,
+          kind: 'needs_input',
+          attentionKind: attentionKindForNeedsInputStatus(statusChange.value),
+          messageExcerpt: '',
         });
       }
-    } else if (statusChange && isNeedsInputStatus(statusChange.value)) {
-      attentionSignals.push({
-        signalId: `status:${statusChange.value}:${ingestedAt ?? Date.now()}`,
-        kind: 'needs_input',
-        attentionKind: attentionKindForNeedsInputStatus(statusChange.value),
-        messageExcerpt: '',
-      });
-    }
 
-    // §4.10: include the agent_notification signal in the ingest response WHENEVER the
-    // identity's state is `pending` — fresh insert or replay alike. The caller flips the
-    // state to `dispatched` after a terminal local decision; only a thrown RPC/transport
-    // error leaves the marker `pending` so a subsequent replay can re-emit.
-    for (const [notificationId, message] of pendingAgentNotifications) {
-      attentionSignals.push({ kind: 'agent_notification', notificationId, message });
-    }
+      // §4.10: include the agent_notification signal in the ingest response WHENEVER the
+      // identity's state is `pending` — fresh insert or replay alike. The caller flips the
+      // state to `dispatched` after a terminal local decision; only a thrown RPC/transport
+      // error leaves the marker `pending` so a subsequent replay can re-emit.
+      for (const [notificationId, message] of pendingAgentNotifications) {
+        attentionSignals.push({ kind: 'agent_notification', notificationId, message });
+      }
 
-    return {
-      accepted: true,
-      changes,
-      attentionSignals,
-      ...(personalDiff && { personalDiff }),
-    };
+      return {
+        accepted: true,
+        changes,
+        attentionSignals,
+        ...(personalDiff && { personalDiff }),
+      };
+    } finally {
+      releaseActivityInFlightClaim();
+    }
   }
 
   /**
@@ -1720,7 +2044,8 @@ export class SessionIngestDO extends DurableObject<Env> {
    * is what allows a future replay to re-emit the signal.
    */
   markAgentNotificationDispatched(notificationId: string): void {
-    const identity = `agent_notification/${notificationId}`;
+    if (!this.hasStoredSchema()) return;
+    const identity = getAgentNotificationItemIdentity(notificationId);
     this.db
       .update(agentNotificationDispatch)
       .set({ state: 'dispatched' })
@@ -1736,13 +2061,14 @@ export class SessionIngestDO extends DurableObject<Env> {
    * CLI reconnects and UserConnectionDO evictions can't re-arm it. Push
    * failures are non-fatal: log and move on.
    */
-  claimSessionReadyPush(kiloUserId: string, sessionId: string, title?: string): void {
-    const deletedRow = this.db
-      .select({ value: ingestMeta.value })
-      .from(ingestMeta)
-      .where(eq(ingestMeta.key, 'deleted'))
-      .get();
-    if (deletedRow?.value === 'true') return;
+  async claimSessionReadyPush(
+    kiloUserId: string,
+    sessionId: string,
+    title?: string
+  ): Promise<void> {
+    if (this.isDeleted()) return;
+    if (!this.schemaReady) await this.ensureMigrated();
+    if (this.isDeleted()) return;
 
     const notified = writeIngestMetaIfChanged(this.db, {
       key: 'sessionReadyNotified',
@@ -1806,7 +2132,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         .from(ingestItems)
         .where(
           and(
-            eq(ingestItems.item_id, `message/${messageId}`),
+            eq(ingestItems.item_id, getMessageItemIdentity(messageId)),
             isNull(ingestItems.item_data_r2_key),
             sql`length(${ingestItems.item_data}) <= ${BRIEFING_MAX_INLINE_BYTES}`
           )
@@ -1977,18 +2303,28 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   async readKiloSdkSessionSnapshot(): Promise<KiloSdkSessionSnapshotRead> {
+    if (!this.hasStoredSchema()) return { kind: 'pending' };
     return readKiloSdkSessionSnapshot(this.db, this.env.SESSION_INGEST_R2);
   }
 
   async readKiloSdkMessages(params: { limit?: number; before?: string }) {
+    if (!this.hasStoredSchema()) {
+      const before =
+        params.before === undefined ? undefined : decodeKiloSdkMessagesCursor(params.before);
+      const requestedLimit = params.limit ?? 0;
+      if (requestedLimit <= 0 && before !== undefined) return { kind: 'invalid_data' as const };
+      return null;
+    }
     return readKiloSdkMessages(this.db, this.env.SESSION_INGEST_R2, params);
   }
 
   async readLatestAssistantResult() {
+    if (!this.hasStoredSchema()) return { kind: 'value' as const, text: null };
     return readLatestAssistantResult(this.db, this.env.SESSION_INGEST_R2);
   }
 
-  async readSessionDiff(): Promise<SessionDiffRead> {
+  async readSessionDiff(): Promise<StoredSessionDiffRead> {
+    if (!this.hasStoredSchema()) return { kind: 'value', files: [] };
     return readSessionDiff(this.db, this.env.SESSION_INGEST_R2);
   }
 
@@ -2001,6 +2337,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   async publishPersonalDiff(receipt: string, version: string | null): Promise<void> {
+    if (!this.hasStoredSchema()) return;
     const pending = pendingDiffProof(readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt'));
     if (this.isPersonalDiffSession() && pending?.receipt === receipt) {
       writeIngestMetaIfChanged(this.db, {
@@ -2019,16 +2356,18 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   async abandonPendingPersonalDiff(uploadKey: string): Promise<void> {
+    if (!this.hasStoredSchema()) return;
     const pending = pendingDiffProof(readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt'));
     if (pending?.uploadKey === uploadKey) {
       writeIngestMetaIfChanged(this.db, { key: 'pendingPersonalDiffReceipt', incomingValue: null });
     }
   }
 
-  async readPersonalSessionDiff(): Promise<SessionDiffRead | null> {
+  async readPersonalSessionDiff(): Promise<StoredSessionDiffRead | null> {
+    if (!this.hasStoredSchema()) return null;
     if (!this.isPersonalDiffSession()) return null;
     const version = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
-    const pendingResult = (): SessionDiffRead | null =>
+    const pendingResult = (): StoredSessionDiffRead | null =>
       pendingDiffProof(readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt'))
         ? { kind: 'retryable_failure' }
         : null;
@@ -2045,16 +2384,35 @@ export class SessionIngestDO extends DurableObject<Env> {
    * the inclusive cut (see `isItemWithinMessageCut`) and emit an empty
    * `sessionDiff`; without it the output is the full export.
    */
-  async getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array>> {
+  async getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array> | null> {
+    if (upToMessageId !== undefined && !this.hasMessageItem(upToMessageId)) {
+      return null;
+    }
+    if (!this.hasStoredSchema()) return emptySessionExportStream();
     return this.buildSessionExportStream({ upToMessageId });
+  }
+
+  /**
+   * Stream the full stored session for a user-data export, or null when this object has never
+   * stored a session. Unlike `getAllStream`, a missing or uninitialized object is absent rather
+   * than an empty transcript; a stored session with no messages still yields a stream.
+   */
+  async getStoredExportStream(): Promise<ReadableStream<Uint8Array> | null> {
+    if (!this.hasStoredSchema()) return null;
+    return this.buildSessionExportStream({});
   }
 
   /** Include later messages using the same session-info projection as snapshot shares. */
   async getLiveSharedSessionStream(): Promise<ReadableStream<Uint8Array>> {
+    if (!this.hasStoredSchema()) return emptySessionExportStream();
     const snapshot = await readKiloSdkSessionSnapshot(this.db, this.env.SESSION_INGEST_R2);
     // Session details are optional for reading an existing transcript.
     const shareInfo = snapshot.kind === 'value' ? projectSharedSessionInfo(snapshot.info) : '{}';
-    return this.buildSessionExportStream({ includeSessionDiff: false, shareInfo });
+    return this.buildSessionExportStream({
+      includeSessionDiff: false,
+      shareInfo,
+      publicShareDirectory: PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+    });
   }
 
   /**
@@ -2065,7 +2423,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   async captureShareInfo(publicId: string, duration: SessionShareDuration = '7d'): Promise<number> {
     const shareDuration = sessionShareDurationSchema.parse(duration);
     if (this.isDeleted()) throw new Error('Session deleted');
-    const snapshot = await readKiloSdkSessionSnapshot(this.db, this.env.SESSION_INGEST_R2);
+    const snapshot = await this.readKiloSdkSessionSnapshot();
     if (snapshot.kind === 'too_large') throw new Error(SHARE_INFO_TOO_LARGE_ERROR);
     if (snapshot.kind !== 'value' && snapshot.kind !== 'pending') {
       throw new Error('Share snapshot is unavailable');
@@ -2079,6 +2437,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (new TextEncoder().encode(value).byteLength > MAX_INGEST_ITEM_BYTES) {
       throw new Error(SHARE_INFO_TOO_LARGE_ERROR);
     }
+    if (!this.schemaReady) await this.ensureMigrated();
+    if (this.isDeleted()) throw new Error('Session deleted');
 
     this.db
       .insert(ingestMeta)
@@ -2090,6 +2450,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   async deleteShareInfo(publicId: string): Promise<void> {
+    if (!this.hasStoredSchema()) return;
     this.db
       .delete(ingestMeta)
       .where(eq(ingestMeta.key, shareInfoKey(publicId)))
@@ -2120,10 +2481,12 @@ export class SessionIngestDO extends DurableObject<Env> {
     publicId: string;
     ingestedBeforeMs: number;
   }): Promise<ReadableStream<Uint8Array>> {
+    if (!this.hasStoredSchema()) return emptySessionExportStream();
     return this.buildSessionExportStream({
       ingestedBeforeMs: params.ingestedBeforeMs,
       includeSessionDiff: false,
       shareInfo: this.readShareInfo(params.publicId),
+      publicShareDirectory: PUBLIC_SHARED_WORKSPACE_DIRECTORY,
     });
   }
 
@@ -2141,22 +2504,201 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestedBeforeMs?: number;
     includeSessionDiff?: boolean;
     shareInfo?: string | null;
+    publicShareDirectory?: string;
   }): ReadableStream<Uint8Array> {
     const db = this.db;
     const r2 = this.env.SESSION_INGEST_R2;
     const encoder = new TextEncoder();
     const upToMessageId = options.upToMessageId;
+    const publicShareDirectory = options.publicShareDirectory;
     const ingestedBeforeCondition =
       options.ingestedBeforeMs === undefined
         ? undefined
         : lt(ingestItems.ingested_at, options.ingestedBeforeMs);
 
+    let cancelled = false;
+    let activeCancel: (() => void) | null = null;
+    const pending: QueuedExportEntry[] = [];
+    const raceWithCancel = (
+      promise: Promise<SettledExportItem>
+    ): Promise<SettledExportItem | null> => {
+      if (cancelled) return Promise.resolve(null);
+      const { promise: raced, resolve } = Promise.withResolvers<SettledExportItem | null>();
+      const cancelCurrent = () => resolve(null);
+      activeCancel = cancelCurrent;
+      void promise.then(settled => {
+        if (activeCancel === cancelCurrent) {
+          activeCancel = null;
+        }
+        resolve(settled);
+      });
+      return raced;
+    };
+    const drainPendingR2Bodies = () => {
+      while (pending.length > 0) {
+        const leftover = pending.shift();
+        if (leftover && leftover.kind !== 'message_end' && leftover.r2Promise !== null) {
+          void leftover.r2Promise.then(settled => {
+            if (settled.ok) {
+              return cancelResolvedR2Body(settled.value);
+            }
+          });
+        }
+      }
+    };
     return new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+        activeCancel?.();
+        activeCancel = null;
+        drainPendingR2Bodies();
+      },
       async start(controller) {
         try {
+          const MAX_STREAM_COLLECTED_DIRECTORIES = 64;
+          const privateDirectories = new Set<string>();
+          let replacePublicText: ((text: string) => string) | null = null;
+          const collectPublicMetadataOnly = (value: unknown): boolean => {
+            if (privateDirectories.size >= MAX_STREAM_COLLECTED_DIRECTORIES) return false;
+            const before = privateDirectories.size;
+            collectPublicShareWorkspaceDirectories([value], privateDirectories);
+            return privateDirectories.size > before;
+          };
+          const collectPublicMetadata = (value: unknown): void => {
+            if (publicShareDirectory === undefined) return;
+            if (collectPublicMetadataOnly(value)) {
+              replacePublicText = createPublicShareTextProjector(
+                [...privateDirectories],
+                publicShareDirectory
+              );
+            }
+          };
+          const collectJsonMetadataOnly = (raw: string): void => {
+            try {
+              collectPublicMetadataOnly(JSON.parse(raw));
+            } catch {
+              // Ignore malformed JSON during metadata pre-scan.
+            }
+          };
+          const projectPublicJson = (raw: string, collectMetadata: boolean): string => {
+            if (replacePublicText === null) return raw;
+            // Fast path: skip JSON parse/serialize when no private workspace marker appears
+            // and no metadata collection is required.
+            if (!collectMetadata && !hasPotentialPrivateWorkspaceMarker(raw)) return raw;
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              return replacePublicText(raw);
+            }
+            if (collectMetadata) collectPublicMetadata(parsed);
+            if (typeof parsed === 'object' && parsed !== null) {
+              return JSON.stringify(projectPrivateWorkspaceObject(parsed, replacePublicText));
+            }
+            if (typeof parsed === 'string') {
+              return JSON.stringify(replacePublicText(parsed));
+            }
+            return raw;
+          };
+
+          if (publicShareDirectory !== undefined) {
+            let shareInfoHasDirectory = false;
+            if (options.shareInfo) {
+              try {
+                const parsedShareInfo: unknown = JSON.parse(options.shareInfo);
+                collectPublicMetadataOnly(parsedShareInfo);
+                shareInfoHasDirectory =
+                  typeof parsedShareInfo === 'object' &&
+                  parsedShareInfo !== null &&
+                  'directory' in parsedShareInfo &&
+                  typeof parsedShareInfo.directory === 'string' &&
+                  parsedShareInfo.directory.length > 0;
+              } catch {
+                // Ignore malformed shareInfo JSON during metadata pre-scan.
+              }
+            }
+            // Skip reading the stored session row (and any R2 blob behind it) when
+            // `shareInfo` already supplies the session directory.
+            if (!shareInfoHasDirectory) {
+              const sessionRow = db
+                .select({
+                  item_data: ingestItems.item_data,
+                  item_data_r2_key: ingestItems.item_data_r2_key,
+                })
+                .from(ingestItems)
+                .where(eq(ingestItems.item_type, 'session'))
+                .limit(1)
+                .get();
+              if (sessionRow) {
+                if (sessionRow.item_data_r2_key) {
+                  try {
+                    const resolvedSession = await resolveExportItemData(sessionRow, r2);
+                    if (resolvedSession?.kind === 'r2') {
+                      if (resolvedSession.obj.size <= MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES) {
+                        collectJsonMetadataOnly(await resolvedSession.obj.text());
+                      } else {
+                        await cancelResolvedR2Body(resolvedSession);
+                      }
+                    } else if (resolvedSession?.kind === 'inline') {
+                      collectJsonMetadataOnly(resolvedSession.data);
+                    }
+                  } catch {
+                    // Session metadata pre-scan is optional; embedded Cloud Agent root
+                    // redaction still applies without it.
+                  }
+                } else {
+                  collectJsonMetadataOnly(sessionRow.item_data);
+                }
+              }
+            }
+            // Extract only small path metadata fields in SQLite instead of hydrating full
+            // inline message bodies (which may carry multi-MiB summary.diffs), ordered
+            // deterministically.
+            const inlineMessagePaths = db
+              .selectDistinct({
+                directory: sql<
+                  string | null
+                >`json_extract(${ingestItems.item_data}, '$.directory')`,
+                role: sql<string | null>`json_extract(${ingestItems.item_data}, '$.role')`,
+                cwd: sql<string | null>`json_extract(${ingestItems.item_data}, '$.path.cwd')`,
+                root: sql<string | null>`json_extract(${ingestItems.item_data}, '$.path.root')`,
+              })
+              .from(ingestItems)
+              .where(
+                and(
+                  eq(ingestItems.item_type, 'message'),
+                  isNull(ingestItems.item_data_r2_key),
+                  ingestedBeforeCondition
+                )
+              )
+              .orderBy(sql`1, 2, 3, 4`)
+              .limit(512)
+              .all();
+            for (const row of inlineMessagePaths) {
+              collectPublicMetadataOnly({
+                ...(row.directory !== null ? { directory: row.directory } : {}),
+                ...(row.role !== null ? { role: row.role } : {}),
+                ...(row.cwd !== null || row.root !== null
+                  ? {
+                      path: {
+                        ...(row.cwd !== null ? { cwd: row.cwd } : {}),
+                        ...(row.root !== null ? { root: row.root } : {}),
+                      },
+                    }
+                  : {}),
+              });
+            }
+            // Build the matcher once after the pre-scan completes.
+            replacePublicText = createPublicShareTextProjector(
+              [...privateDirectories],
+              publicShareDirectory
+            );
+            if (cancelled) return;
+          }
+
           controller.enqueue(encoder.encode('{"info":'));
           if (options.shareInfo !== undefined) {
-            controller.enqueue(encoder.encode(options.shareInfo ?? '{}'));
+            controller.enqueue(encoder.encode(projectPublicJson(options.shareInfo ?? '{}', false)));
           } else {
             const sessionRow = db
               .select({
@@ -2175,98 +2717,223 @@ export class SessionIngestDO extends DurableObject<Env> {
           }
 
           const CURSOR_BATCH = 10;
+          const includePreviousLayout = createPreviousPartLayoutChecker(db);
           controller.enqueue(encoder.encode(',"messages":['));
-          let msgCursor: IngestOrderCursor | undefined;
+
+          const entries = iterateExportEntries(
+            db,
+            CURSOR_BATCH,
+            ingestedBeforeCondition,
+            upToMessageId,
+            includePreviousLayout
+          );
+          let entriesDone = false;
+          let inFlightR2 = 0;
+          let bufferedInlineBytes = 0;
+
           let firstMsg = true;
+          let firstPart = true;
+          let omitCurrentMessage = false;
 
-          while (true) {
-            const msgBatch = db
-              .select({
-                id: ingestItems.id,
-                ingested_at: ingestItems.ingested_at,
-                item_id: ingestItems.item_id,
-                item_data: ingestItems.item_data,
-                item_data_r2_key: ingestItems.item_data_r2_key,
-              })
-              .from(ingestItems)
-              .where(
-                and(
-                  eq(ingestItems.item_type, 'message'),
-                  ingestedBeforeCondition,
-                  msgCursor ? afterIngestOrderCursor(msgCursor) : undefined
-                )
-              )
-              .orderBy(ingestItems.ingested_at, ingestItems.id)
-              .limit(CURSOR_BATCH)
-              .all();
-
-            if (msgBatch.length === 0) break;
-            msgCursor = ingestOrderCursor(msgBatch[msgBatch.length - 1]);
-
-            for (const msgRow of msgBatch) {
+          const fillPrefetchWindow = () => {
+            while (
+              !cancelled &&
+              !entriesDone &&
+              inFlightR2 < EXPORT_R2_PREFETCH_CONCURRENCY &&
+              pending.length < EXPORT_PREFETCH_BUFFER_LIMIT &&
+              (pending.length === 0 || bufferedInlineBytes < EXPORT_PREFETCH_MAX_INLINE_BYTES)
+            ) {
+              const next = entries.next();
+              if (next.done) {
+                entriesDone = true;
+                break;
+              }
+              const entry = next.value;
+              if (entry.kind === 'message_end') {
+                pending.push(entry);
+                continue;
+              }
+              // Once the active message is known to be omitted and no newer message has been
+              // queued yet, skip prefetching its remaining parts altogether.
               if (
-                upToMessageId !== undefined &&
-                !isItemWithinMessageCut(
-                  { itemType: 'message', itemId: msgRow.item_id },
-                  upToMessageId
-                )
+                entry.kind === 'part' &&
+                omitCurrentMessage &&
+                !pending.some(queued => queued.kind === 'message_end')
               ) {
                 continue;
               }
-              if (!firstMsg) controller.enqueue(encoder.encode(','));
-              firstMsg = false;
+              if (entry.row.item_data_r2_key) {
+                inFlightR2 += 1;
+                pending.push({
+                  kind: entry.kind,
+                  row: entry.row,
+                  inlineBytes: 0,
+                  r2Promise: settleExportItemData(entry.row, r2),
+                });
+              } else {
+                const inlineBytes = entry.row.item_data.length;
+                bufferedInlineBytes += inlineBytes;
+                pending.push({
+                  kind: entry.kind,
+                  row: entry.row,
+                  inlineBytes,
+                  r2Promise: null,
+                });
+              }
+            }
+          };
 
-              controller.enqueue(encoder.encode('{"info":'));
-              await enqueueItemData(controller, msgRow, r2, encoder);
-
-              // parts for this message: `part/{msgId}/{partId}`, and `{msgId}/{partId}` for rows
-              // in the older layout
-              const msgId = msgRow.item_id.slice('message/'.length);
-              controller.enqueue(encoder.encode(',"parts":['));
-              let firstPart = true;
-
-              for (const partRow of streamMessagePartRows<PartExportRow>({
-                messageId: msgId,
-                order: 'ingest',
-                batchSize: CURSOR_BATCH,
-                fetchPage: (range, after, limit) =>
-                  db
-                    .select({
-                      id: ingestItems.id,
-                      ingested_at: ingestItems.ingested_at,
-                      item_id: ingestItems.item_id,
-                      item_data: ingestItems.item_data,
-                      item_data_r2_key: ingestItems.item_data_r2_key,
-                    })
-                    .from(ingestItems)
-                    .where(
-                      and(
-                        eq(ingestItems.item_type, 'part'),
-                        gte(ingestItems.item_id, range.start),
-                        lt(ingestItems.item_id, range.end),
-                        ingestedBeforeCondition,
-                        after
-                          ? afterIngestOrderCursor({
-                              ingestedAt: after.ingested_at,
-                              id: after.id,
-                            })
-                          : undefined
-                      )
-                    )
-                    .orderBy(ingestItems.ingested_at, ingestItems.id)
-                    .limit(limit)
-                    .all(),
-              })) {
-                if (!firstPart) controller.enqueue(encoder.encode(','));
-                firstPart = false;
-
-                await enqueueItemData(controller, partRow, r2, encoder);
+          fillPrefetchWindow();
+          while (pending.length > 0) {
+            if (cancelled) return;
+            const entry = pending.shift();
+            if (!entry) break;
+            const isR2Entry = entry.kind !== 'message_end' && entry.r2Promise !== null;
+            if (entry.kind !== 'message_end') {
+              bufferedInlineBytes -= entry.inlineBytes;
+            }
+            let entryFailed = false;
+            try {
+              if (entry.kind === 'message_end') {
+                if (!omitCurrentMessage) {
+                  controller.enqueue(encoder.encode(']}'));
+                }
+                omitCurrentMessage = false;
+                continue;
               }
 
-              controller.enqueue(encoder.encode(']}'));
+              // Parts of an omitted message are awaited (preserving the concurrency bound) and
+              // discarded without unwrapping errors so a transient R2 failure on an orphaned part
+              // never fails the whole export.
+              if (entry.kind === 'part' && omitCurrentMessage) {
+                if (entry.r2Promise !== null) {
+                  const raced = await raceWithCancel(entry.r2Promise);
+                  if (raced === null || cancelled) {
+                    void entry.r2Promise.then(settled => {
+                      if (settled.ok) {
+                        return cancelResolvedR2Body(settled.value);
+                      }
+                    });
+                    return;
+                  }
+                  if (raced.ok) {
+                    await cancelResolvedR2Body(raced.value);
+                  }
+                }
+                continue;
+              }
+
+              let resolved: ResolvedExportItem | null;
+              if (entry.r2Promise === null) {
+                resolved = { kind: 'inline', data: entry.row.item_data };
+              } else {
+                const raced = await raceWithCancel(entry.r2Promise);
+                if (raced === null || cancelled) {
+                  void entry.r2Promise.then(settled => {
+                    if (settled.ok) {
+                      return cancelResolvedR2Body(settled.value);
+                    }
+                  });
+                  return;
+                }
+                resolved = unwrapSettledExportItem(raced);
+              }
+
+              if (entry.kind === 'message') {
+                if (resolved === null) {
+                  console.error('R2 blob missing during export, omitting message', {
+                    r2Key: entry.row.item_data_r2_key,
+                  });
+                  omitCurrentMessage = true;
+                  continue;
+                }
+                omitCurrentMessage = false;
+                let streamed = false;
+                try {
+                  if (!firstMsg) controller.enqueue(encoder.encode(','));
+                  firstMsg = false;
+                  controller.enqueue(encoder.encode('{"info":'));
+                  streamed = true;
+                  if (replacePublicText !== null) {
+                    if (
+                      resolved.kind === 'r2' &&
+                      resolved.obj.size > MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES
+                    ) {
+                      await enqueueProjectedR2Stream(
+                        controller,
+                        resolved.obj,
+                        encoder,
+                        replacePublicText,
+                        [...privateDirectories]
+                      );
+                    } else {
+                      const rawMessage =
+                        resolved.kind === 'inline' ? resolved.data : await resolved.obj.text();
+                      controller.enqueue(encoder.encode(projectPublicJson(rawMessage, true)));
+                    }
+                  } else {
+                    await enqueueResolvedItemData(controller, resolved, encoder);
+                  }
+                  controller.enqueue(encoder.encode(',"parts":['));
+                  firstPart = true;
+                } finally {
+                  if (!streamed) {
+                    await cancelResolvedR2Body(resolved);
+                  }
+                }
+                continue;
+              }
+
+              if (resolved === null) {
+                console.error('R2 blob missing during export, omitting part', {
+                  r2Key: entry.row.item_data_r2_key,
+                });
+                continue;
+              }
+              let streamed = false;
+              try {
+                if (!firstPart) controller.enqueue(encoder.encode(','));
+                firstPart = false;
+                streamed = true;
+                if (replacePublicText !== null) {
+                  if (
+                    resolved.kind === 'r2' &&
+                    resolved.obj.size > MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES
+                  ) {
+                    await enqueueProjectedR2Stream(
+                      controller,
+                      resolved.obj,
+                      encoder,
+                      replacePublicText,
+                      [...privateDirectories]
+                    );
+                  } else {
+                    const rawPart =
+                      resolved.kind === 'inline' ? resolved.data : await resolved.obj.text();
+                    controller.enqueue(encoder.encode(projectPublicJson(rawPart, false)));
+                  }
+                } else {
+                  await enqueueResolvedItemData(controller, resolved, encoder);
+                }
+              } finally {
+                if (!streamed) {
+                  await cancelResolvedR2Body(resolved);
+                }
+              }
+            } catch (entryError) {
+              entryFailed = true;
+              throw entryError;
+            } finally {
+              if (isR2Entry) {
+                inFlightR2 -= 1;
+              }
+              if (!entryFailed && !cancelled) {
+                fillPrefetchWindow();
+              }
             }
           }
 
+          if (cancelled) return;
           controller.enqueue(encoder.encode(']'));
           controller.enqueue(encoder.encode(',"sessionDiff":'));
           const diffRow =
@@ -2289,7 +2956,11 @@ export class SessionIngestDO extends DurableObject<Env> {
           controller.enqueue(encoder.encode('}'));
           controller.close();
         } catch (err) {
-          controller.error(err);
+          if (!cancelled) {
+            controller.error(err);
+          }
+        } finally {
+          drainPendingR2Bodies();
         }
       },
     });
@@ -2327,11 +2998,17 @@ export class SessionIngestDO extends DurableObject<Env> {
     // The running total moves with each accepted batch. A read that counted every stored row
     // recomputes the cost from the rows: a divergence means some path wrote message rows
     // without adjusting the total, which the monotonic persist could never correct. A partial
-    // read cannot recompute the whole cost, so the stored total is the exact figure there.
-    const storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+    // read cannot recompute the whole cost, so the stored total is the exact figure there; a
+    // session without one is seeded from its stored rows, never from the partial window. The
+    // close-path seed shares the metrics window's read budget; when a long history exceeds it,
+    // the bounded window total stands in for the seed and no partial total is stored.
+    let storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
     if (!window.bounded) {
-      if (
-        storedRunningCostUsd !== null &&
+      if (storedRunningCostUsd === null) {
+        if (Number.isFinite(computed.totalCost)) {
+          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
+        }
+      } else if (
         Number.isFinite(computed.totalCost) &&
         Math.abs(storedRunningCostUsd - computed.totalCost) > COST_DIVERGENCE_TOLERANCE_USD
       ) {
@@ -2339,6 +3016,16 @@ export class SessionIngestDO extends DurableObject<Env> {
           storedUsd: storedRunningCostUsd,
           recomputedUsd: computed.totalCost,
         });
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
+      }
+    } else if (storedRunningCostUsd === null) {
+      const seed = seedStoredRunningAssistantCostUsd(this.db, {
+        maxRows: SESSION_METRICS_WINDOW_MAX_ROWS,
+        maxBodyBytes: SESSION_METRICS_WINDOW_MAX_BYTES,
+      });
+      if (seed.complete) {
+        storedRunningCostUsd = seed.totalCostUsd;
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, storedRunningCostUsd);
       }
     }
     const metrics =
@@ -2359,7 +3046,13 @@ export class SessionIngestDO extends DurableObject<Env> {
           { type: 'model' }
         >['data'];
         if (arr.length > 0) {
-          model = arr[arr.length - 1].id;
+          const lastId = arr[arr.length - 1]?.id;
+          if (typeof lastId === 'string') {
+            const trimmed = lastId.trim();
+            if (trimmed.length > 0) {
+              model = trimmed.slice(0, MAX_SESSION_MODEL_ID_LENGTH);
+            }
+          }
         }
       } catch {
         // Best-effort: skip model on parse errors.
@@ -2369,6 +3062,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     const metricsOrganizationId = readIngestMetaValue(this.db, 'metricsOrganizationId');
     const expectedOrganizationId =
       metricsOrganizationId === null ? undefined : metricsOrganizationId || null;
+    let authoritativeOrganizationId: string | undefined =
+      expectedOrganizationId === undefined ? undefined : (expectedOrganizationId ?? undefined);
 
     // Best-effort persist the per-session total cost to Postgres so the session
     // list can surface it. Runs before the O11Y RPC so an analytics failure cannot
@@ -2382,7 +3077,12 @@ export class SessionIngestDO extends DurableObject<Env> {
           kiloUserId,
           sessionId,
           { costMicrodollars: totalCostMicrodollars },
-          expectedOrganizationId
+          expectedOrganizationId,
+          expectedOrganizationId === undefined
+            ? session => {
+                authoritativeOrganizationId = session.organizationId ?? undefined;
+              }
+            : undefined
         );
         if (!persisted) return false;
       }
@@ -2400,9 +3100,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       ingestVersion,
       model,
       ...metrics,
-      ...(expectedOrganizationId !== undefined && {
-        organizationId: expectedOrganizationId ?? undefined,
-      }),
+      organizationId: authoritativeOrganizationId,
     });
 
     if (this.isDeleted()) return false;
@@ -2447,6 +3145,7 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   /** Emits session metrics after close drain or inactivity, once per turn. */
   async alarm(): Promise<void> {
+    if (!this.hasStoredSchema()) return;
     const metaRows = this.db
       .select()
       .from(ingestMeta)
@@ -2531,6 +3230,7 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   /** Returns true when no ingest data has been stored for this session. */
   isEmpty(): boolean {
+    if (!this.hasStoredSchema()) return true;
     const row = this.db.select({ id: ingestItems.id }).from(ingestItems).limit(1).get();
     return !row;
   }
@@ -2544,6 +3244,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   isDeleted(): boolean {
+    if (!this.hasStoredSchema()) return false;
     return (
       this.db
         .select({ value: ingestMeta.value })
@@ -2554,7 +3255,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   private replayableDiffRecord(key: string): string | undefined {
-    if (!isReplayableDiffKey(key)) return undefined;
+    if (!isReplayableDiffKey(key) || !this.hasStoredSchema()) return undefined;
     return (
       this.db
         .select({ value: ingestMeta.value })
@@ -2564,7 +3265,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     );
   }
 
-  markStagedUploadProcessed(uploadKey: string): void {
+  async markStagedUploadProcessed(uploadKey: string): Promise<void> {
+    if (!this.schemaReady) await this.ensureMigrated();
     const now = Date.now();
     this.db
       .delete(ingestMeta)
@@ -2586,6 +3288,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   wasStagedUploadProcessed(uploadKey: string): boolean {
+    if (!this.hasStoredSchema()) return false;
     const marker = this.db
       .select({ value: ingestMeta.value })
       .from(ingestMeta)
@@ -2696,6 +3399,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   private async retireReplayableDiffObjects(uploadKey: string): Promise<void> {
     const staging = this.replayStages.get(uploadKey);
     if (staging) await Promise.allSettled(staging);
+    if (!this.hasStoredSchema()) return;
     const prefix = REPLAY_PREFIX;
     const retired = `${RETIRED_PREFIX}${uploadKey}`;
     const rows = this.db
@@ -2798,10 +3502,23 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
     if (params.replayableFrom) {
       const sourceExists = await this.env.SESSION_INGEST_R2.head?.(params.replayableFrom);
+      if (!sourceExists || this.isDeleted() || this.replayReleases.has(params.replayableFrom)) {
+        await cancelBody();
+        return false;
+      }
+    }
+    const migrated = !this.schemaReady;
+    if (migrated) await this.ensureMigrated();
+    if (
+      (migrated && (await this.isRetired(params.kiloUserId, params.sessionId))) ||
+      this.isDeleted()
+    ) {
+      await cancelBody();
+      return false;
+    }
+    if (params.replayableFrom) {
       const prior = this.replayableDiffRecord(params.key);
       if (
-        !sourceExists ||
-        this.isDeleted() ||
         this.replayReleases.has(params.replayableFrom) ||
         (prior !== undefined && prior !== params.replayableFrom)
       ) {
@@ -3005,12 +3722,14 @@ export class SessionIngestDO extends DurableObject<Env> {
     const doKey = `${kiloUserId}/${sessionId}`;
     if (this.ctx.id.name && this.ctx.id.name !== doKey)
       throw new Error('Session identity conflict');
+    if (!this.schemaReady) await this.ensureMigrated();
     writeIngestMetaValue(this.db, 'deleted', 'true');
   }
 
   private async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
     if (this.isDeleted()) return true;
     if (!(await readCommittedSessionRetirement(this.env, kiloUserId, sessionId))) return false;
+    if (!this.schemaReady) await this.ensureMigrated();
     writeIngestMetaValue(this.db, 'deleted', 'true');
     return true;
   }
@@ -3018,6 +3737,10 @@ export class SessionIngestDO extends DurableObject<Env> {
   async clear(identity?: { kiloUserId: string; sessionId: string }): Promise<void> {
     if (identity) {
       await this.clearSessionData(identity);
+      return;
+    }
+    if (!this.hasStoredSchema()) {
+      await this.clearSessionData(undefined);
       return;
     }
     const meta = this.db
@@ -3034,6 +3757,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     kiloUserId: string;
     sessionId: string;
   }): Promise<void> {
+    if (!this.schemaReady) await this.ensureMigrated();
     this.db
       .insert(ingestMeta)
       .values({ key: 'deleted', value: 'true' })
@@ -3117,6 +3841,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
       throw new Error('Session deleted');
     }
+    if (!this.hasStoredSchema()) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     // Capture the R2 keys first (synchronous SQLite). The SQLite wipe below must
     // never be separated from this key read by an R2 await: an R2 await opens the
     // Durable Object input gate, so a same-destination stageCloneBatch could commit
@@ -3162,6 +3890,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     cursor: IngestOrderCursor | null,
     limit: number
   ): Promise<ExportCloneBatchResult> {
+    if (!this.hasStoredSchema()) return { rows: [], nextCursor: null, done: 0 < limit };
     const rows = this.db
       .select({
         id: ingestItems.id,
@@ -3211,17 +3940,22 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   /** True when this session holds a `message` row with exactly this message ID. */
   hasMessageItem(messageId: string): boolean {
+    if (!this.hasStoredSchema()) return false;
     const row = this.db
       .select({ id: ingestItems.id })
       .from(ingestItems)
       .where(
-        and(eq(ingestItems.item_type, 'message'), eq(ingestItems.item_id, `message/${messageId}`))
+        and(
+          eq(ingestItems.item_type, 'message'),
+          eq(ingestItems.item_id, getMessageItemIdentity(messageId))
+        )
       )
       .get();
     return row !== undefined;
   }
 
   private readCloneStage(): CloneStageState {
+    if (!this.hasStoredSchema()) return { kind: 'empty' };
     const completeSource = readCloneMeta(this.db, 'cloneCompleteSourceId');
     const upToMessageId = readCloneMeta(this.db, 'cloneUpToMessageId');
     if (completeSource !== null) {
@@ -3273,6 +4007,14 @@ export class SessionIngestDO extends DurableObject<Env> {
     params: StageCloneBatchParams
   ): Promise<StageCloneBatchResult> {
     if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
+    const migrated = !this.schemaReady;
+    if (migrated) await this.ensureMigrated();
+    if (
+      (migrated && (await this.isRetired(kiloUserId, params.destinationSessionId))) ||
+      this.isDeleted()
+    ) {
       throw new Error('Session deleted');
     }
     const stage = this.readCloneStage();
@@ -3488,7 +4230,178 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 }
 
+const EXPORT_R2_PREFETCH_CONCURRENCY = 6;
+const EXPORT_PREFETCH_BUFFER_LIMIT = 24;
+const EXPORT_PREFETCH_MAX_INLINE_BYTES = 2 * 1024 * 1024;
+
 type ItemDataRef = Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'>;
+
+type ResolvedExportItem = { kind: 'inline'; data: string } | { kind: 'r2'; obj: R2ObjectBody };
+
+type SettledExportItem =
+  | { ok: true; value: ResolvedExportItem | null }
+  | { ok: false; error: unknown };
+
+type RawExportEntry =
+  | { kind: 'message'; row: PartExportRow }
+  | { kind: 'part'; row: PartExportRow }
+  | { kind: 'message_end' };
+
+type QueuedExportEntry =
+  | {
+      kind: 'message';
+      row: PartExportRow;
+      inlineBytes: number;
+      r2Promise: Promise<SettledExportItem> | null;
+    }
+  | {
+      kind: 'part';
+      row: PartExportRow;
+      inlineBytes: number;
+      r2Promise: Promise<SettledExportItem> | null;
+    }
+  | { kind: 'message_end' };
+
+function* iterateExportEntries(
+  db: DrizzleSqliteDODatabase,
+  batchSize: number,
+  ingestedBeforeCondition: ReturnType<typeof lt> | undefined,
+  upToMessageId: string | undefined,
+  includePreviousLayout: (messageId: string) => boolean
+): Generator<RawExportEntry, void, void> {
+  let msgCursor: IngestOrderCursor | undefined;
+
+  while (true) {
+    const msgBatch = db
+      .select({
+        id: ingestItems.id,
+        ingested_at: ingestItems.ingested_at,
+        item_id: ingestItems.item_id,
+        item_data: ingestItems.item_data,
+        item_data_r2_key: ingestItems.item_data_r2_key,
+      })
+      .from(ingestItems)
+      .where(exportMessagePageWhere(ingestedBeforeCondition, msgCursor))
+      .orderBy(ingestItems.ingested_at, ingestItems.id)
+      .limit(batchSize)
+      .all();
+
+    if (msgBatch.length === 0) break;
+    msgCursor = ingestOrderCursor(msgBatch[msgBatch.length - 1]);
+
+    for (const msgRow of msgBatch) {
+      if (
+        upToMessageId !== undefined &&
+        !isItemWithinMessageCut({ itemType: 'message', itemId: msgRow.item_id }, upToMessageId)
+      ) {
+        continue;
+      }
+      yield { kind: 'message', row: msgRow };
+
+      const msgId =
+        parseMessageItemIdentity(msgRow.item_id) ??
+        msgRow.item_id.slice(MESSAGE_ITEM_ID_PREFIX.length);
+      for (const partRow of streamMessagePartRows<PartExportRow>({
+        messageId: msgId,
+        order: 'ingest',
+        batchSize,
+        includePreviousLayout: includePreviousLayout(msgId),
+        fetchPage: (range, after, limit) =>
+          db
+            .select({
+              id: ingestItems.id,
+              ingested_at: ingestItems.ingested_at,
+              item_id: ingestItems.item_id,
+              item_data: ingestItems.item_data,
+              item_data_r2_key: ingestItems.item_data_r2_key,
+            })
+            .from(ingestItems)
+            .where(
+              and(
+                eq(ingestItems.item_type, 'part'),
+                gte(ingestItems.item_id, range.start),
+                lt(ingestItems.item_id, range.end),
+                ingestedBeforeCondition,
+                after
+                  ? afterIngestOrderCursor({
+                      ingestedAt: after.ingested_at,
+                      id: after.id,
+                    })
+                  : undefined
+              )
+            )
+            .orderBy(ingestItems.ingested_at, ingestItems.id)
+            .limit(limit)
+            .all(),
+      })) {
+        yield { kind: 'part', row: partRow };
+      }
+
+      yield { kind: 'message_end' };
+    }
+  }
+}
+
+async function settleExportItemData(ref: ItemDataRef, r2: R2Bucket): Promise<SettledExportItem> {
+  try {
+    return { ok: true, value: await resolveExportItemData(ref, r2) };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+function unwrapSettledExportItem(settled: SettledExportItem): ResolvedExportItem | null {
+  if (!settled.ok) throw settled.error;
+  return settled.value;
+}
+
+async function cancelResolvedR2Body(resolved: ResolvedExportItem | null): Promise<void> {
+  if (resolved?.kind === 'r2') {
+    await resolved.obj.body.cancel().catch(() => {});
+  }
+}
+
+async function resolveExportItemData(
+  ref: ItemDataRef,
+  r2: R2Bucket
+): Promise<ResolvedExportItem | null> {
+  if (!ref.item_data_r2_key) {
+    return { kind: 'inline', data: ref.item_data };
+  }
+  const obj = await r2.get(ref.item_data_r2_key);
+  if (!obj) {
+    return null;
+  }
+  return { kind: 'r2', obj };
+}
+
+async function enqueueResolvedItemData(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  resolved: ResolvedExportItem,
+  encoder: TextEncoder
+): Promise<void> {
+  if (resolved.kind === 'inline') {
+    controller.enqueue(encoder.encode(resolved.data));
+    return;
+  }
+  const reader = resolved.obj.body.getReader();
+  let completed = false;
+  try {
+    while (true) {
+      const result: ReadableStreamReadResult<Uint8Array> = await reader.read();
+      if (result.done) {
+        completed = true;
+        break;
+      }
+      controller.enqueue(result.value);
+    }
+  } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+}
 
 async function enqueueItemData(
   controller: ReadableStreamDefaultController<Uint8Array>,
@@ -3497,24 +4410,15 @@ async function enqueueItemData(
   encoder: TextEncoder,
   missingFallback = '{}'
 ): Promise<void> {
-  if (ref.item_data_r2_key) {
-    const obj = await r2.get(ref.item_data_r2_key);
-    if (obj) {
-      const reader = obj.body.getReader();
-      while (true) {
-        const result: ReadableStreamReadResult<Uint8Array> = await reader.read();
-        if (result.done) break;
-        controller.enqueue(result.value);
-      }
-    } else {
-      console.error('R2 blob missing during export, using fallback item data', {
-        r2Key: ref.item_data_r2_key,
-      });
-      controller.enqueue(encoder.encode(missingFallback));
-    }
-  } else {
-    controller.enqueue(encoder.encode(ref.item_data));
+  const resolved = await resolveExportItemData(ref, r2);
+  if (resolved === null) {
+    console.error('R2 blob missing during export, using fallback item data', {
+      r2Key: ref.item_data_r2_key,
+    });
+    controller.enqueue(encoder.encode(missingFallback));
+    return;
   }
+  await enqueueResolvedItemData(controller, resolved, encoder);
 }
 
 export function getSessionIngestDO(

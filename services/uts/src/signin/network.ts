@@ -1,5 +1,5 @@
-import { z } from 'zod';
-import { ClientAddressSchema, ipv6Hextets, unmappedAddress } from '../network-address';
+import { CfGeoSchema, parseIPv6 } from '@kilocode/worker-utils/client-geo';
+import { ClientAddressSchema, unmappedAddress } from '../network-address';
 import type { NetworkContext } from './store';
 
 /**
@@ -10,19 +10,11 @@ import type { NetworkContext } from './store';
  * in that address's /24, not in one IPv6 /48 that every such address would share.
  */
 
-const CfSchema = z.looseObject({
-  asn: z.number().int().positive().optional(),
-  country: z.string().optional(),
-  city: z.string().optional(),
-});
-
 /** At most the 512 characters a session row keeps. */
 const MAX_USER_AGENT_LENGTH = 512;
 
 export function requestNetwork(request: Request): NetworkContext {
-  const cf = CfSchema.safeParse(request.cf).data;
-  const country = cf?.country;
-  const city = cf?.city;
+  const cf = CfGeoSchema.safeParse(request.cf).data;
   const userAgent = request.headers.get('User-Agent');
   return {
     userAgent:
@@ -33,8 +25,8 @@ export function requestNetwork(request: Request): NetworkContext {
       ClientAddressSchema.safeParse(request.headers.get('CF-Connecting-IP')).data
     ),
     asn: cf?.asn ?? null,
-    country: country !== undefined && /^[A-Z]{2}$/.test(country) ? country : null,
-    city: city !== undefined && city.length > 0 && city.length <= 128 ? city : null,
+    country: cf?.country ?? null,
+    city: cf?.city ?? null,
   };
 }
 
@@ -52,8 +44,7 @@ function clientAddress(address: string | undefined): string | null {
 export function anonymousWriter(clientIp: string | null): string | null {
   if (clientIp === null) return null;
   if (!clientIp.includes(':')) return clientIp;
-  return `${ipv6Hextets(clientIp)
-    .slice(0, 3)
-    .map(group => group.toString(16))
-    .join(':')}::/48`;
+  const hextets = parseIPv6(clientIp);
+  if (hextets === null) return clientIp;
+  return `${hextets[0].toString(16)}:${hextets[1].toString(16)}:${hextets[2].toString(16)}::/48`;
 }

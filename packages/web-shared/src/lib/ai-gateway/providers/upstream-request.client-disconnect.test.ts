@@ -36,10 +36,9 @@ function request(signal: AbortSignal, provider: Provider = OPENROUTER) {
     messages: [{ role: 'user', content: 'test' }],
   };
   return upstreamRequest({
-    chatApi: 'chat_completions',
     search: '',
     method: 'POST',
-    body,
+    request: { kind: 'chat_completions', body },
     extraHeaders: {},
     provider,
     signal,

@@ -242,6 +242,27 @@ describe('sandbox status stream failure relay', () => {
   });
 });
 
+describe('chat stream ticket failure relay', () => {
+  it('accepts the fixed code only and logs exactly that code', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const report = callerFor().cloudAgentNext.reportChatStreamTicketFailure;
+    try {
+      await expect(report({ code: 'unknown' } as never)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(
+        report({ code: 'request_failed', detail: 'extra' } as never)
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(report({ code: 'request_failed' })).resolves.toBeUndefined();
+      expect(
+        warn.mock.calls.filter(([event]) => event === 'cloud_agent_chat_stream_ticket_failure')
+      ).toEqual([['cloud_agent_chat_stream_ticket_failure', { code: 'request_failed' }]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('cloudAgentNext child lifecycle web adapters', () => {
   beforeEach(() => {
     jest.clearAllMocks();

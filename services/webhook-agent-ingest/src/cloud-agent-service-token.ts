@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets';
 import { waitUntil } from 'cloudflare:workers';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type {
@@ -45,10 +46,15 @@ export class CloudAgentCredentialUnavailableError extends Error {
  * the client's attempt timeout, with `waitUntil` keeping the invocation alive for a renewal.
  */
 export async function cloudAgentServiceBearer(
-  binding: MintBinding | undefined,
+  env: StsBrokerEnv & { STS?: MintBinding },
   scope: DispatchScope
 ): Promise<string> {
-  const read = await readStsToken(binding, scope, { waitUntil });
+  const read = await readStsToken(
+    env.STS,
+    scope,
+    { waitUntil },
+    { brokerProof: stsBrokerProof(env) }
+  );
   if (read.kind === 'token') return `Bearer ${read.token}`;
   if (read.reason === 'token_denied' || read.reason === 'sts_binding_missing') {
     // Fixed labels only: the scope, the rule, and STS's own denial reason. Never a token.

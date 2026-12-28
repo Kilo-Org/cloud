@@ -1,28 +1,78 @@
 import {
-  resourceOriginOf,
+  UTS_MAILBOX_RECOVERY_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY,
+  UTS_PROVIDER_CLIENT_HEADER,
+  UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
+  UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP,
   UTS_SIGN_IN_RESOLVE_PATH,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInCreateResponseSchema,
+  UtsSignInLinkResponseSchema,
   UtsSignInResolveResponseSchema,
   type UtsSignInCreateRequest,
   type UtsSignInCreateResponse,
+  type UtsSignInLinkRequest,
+  type UtsSignInLinkResponse,
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
-import { readStsToken } from '@kilocode/worker-utils/sts-sender';
-import type { Env, UtsConfig } from '../env';
-import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
 
-export type SignInResolver = (input: UtsSignInResolveRequest) => Promise<UtsSignInResolveResponse>;
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { Buffer } from 'node:buffer';
+import type { Env, UtsConfig } from '../env';
+import { postWeb, type WebBrokerProof } from '../web-internal';
+
+/** Web's resolve and create answers are small documents, never held whole beyond this. */
+const WEB_RESPONSE_MAX_BYTES = 64 * 1024;
+const LAZY_IMPORT_TEXT_DECODER = new TextDecoder();
+
+/**
+ * Reads a response body up to `maxBytes`, returning `null` and canceling on overflow while
+ * preserving any stream-abort `TimeoutError` / `AbortError` for structured timeout logging.
+ */
+async function readBoundedStreamText(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number
+): Promise<string | null> {
+  if (body === null) return '';
+  const result = await readBoundedStream(body, maxBytes);
+  if (!result.ok) return null;
+  return LAZY_IMPORT_TEXT_DECODER.decode(result.bytes);
+}
+
+/**
+ * What this Worker can tell Web about the sign-in it just completed, beside the strict request
+ * body: the OAuth client it authenticated with (for a proof Web may record) and the answers this
+ * Worker understands.
+ */
+export type SignInResolveContext = {
+  providerClientId?: string;
+  /** When UTS's provider exchange completed, so Web records the real observation instant. */
+  observedAt?: string;
+  mailboxRecovery?: 'offer' | { accountId: string; email: string };
+  /** The browser can render the account's own OAuth providers as the next step. */
+  oauthStepUp?: true;
+};
+
+export type SignInResolver = (
+  input: UtsSignInResolveRequest,
+  context?: SignInResolveContext
+) => Promise<UtsSignInResolveResponse>;
 
 /** The Web create's caller: UTS asks Web to make the account a proven identity signs in to. */
 export type SignInCreator = (input: UtsSignInCreateRequest) => Promise<UtsSignInCreateResponse>;
 
-function canMint(binding: Env['STS']): binding is NonNullable<Env['STS']> & PrincipalMintBinding {
-  return typeof binding?.mintTokens === 'function';
-}
+/**
+ * The Web link's caller: UTS asks Web to attach an OAuth identity it just authenticated to the
+ * Web-managed account whose live session holds the consumed Tier A `method_add` pass.
+ */
+export type SignInLinker = (input: UtsSignInLinkRequest) => Promise<UtsSignInLinkResponse>;
 
 /** The step of the resolve call that refused it; ids and outcomes only, never a token or input. */
 type LazyImportStage = 'unavailable' | 'token' | 'request' | 'http' | 'response' | 'outcome';
@@ -65,66 +115,59 @@ function logLazyImportFailed(failure: LazyImportFailure): void {
 export function signInResolver(
   binding: Env['STS'],
   config: UtsConfig,
-  context: ExecutionContext
+  context: ExecutionContext,
+  brokerProof: WebBrokerProof
 ): SignInResolver {
-  const origin = resourceOriginOf(config.environment, 'kilo-api');
-  return async input => {
+  return async (input, signIn) => {
     const startedAt = Date.now();
     const elapsed = () => Date.now() - startedAt;
-    if (origin === null || !canMint(binding)) {
-      logLazyImportFailed({
-        stage: 'unavailable',
-        reason: origin === null ? 'no_origin' : 'no_binding',
-        elapsedMs: elapsed(),
-      });
-      return { outcome: 'retry' };
-    }
-    let read;
-    try {
-      read = await readStsToken(
-        binding,
-        { audience: 'web', scope: UTS_SIGN_IN_RESOLVE_SCOPE },
-        context
+    const posted = await postWeb(binding, config, context, {
+      scope: UTS_SIGN_IN_RESOLVE_SCOPE,
+      path: UTS_SIGN_IN_RESOLVE_PATH,
+      body: input,
+      brokerProof,
+      headers: {
+        // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
+        // before that answer would parse it as invalid and retry.
+        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]: [
+          UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+          ...(signIn?.mailboxRecovery === undefined
+            ? []
+            : [UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY]),
+          ...(signIn?.oauthStepUp ? [UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP] : []),
+        ].join(','),
+        ...(typeof signIn?.mailboxRecovery !== 'object'
+          ? {}
+          : {
+              [UTS_MAILBOX_RECOVERY_HEADER]: Buffer.from(
+                JSON.stringify(signIn.mailboxRecovery)
+              ).toString('base64url'),
+            }),
+        ...(signIn?.providerClientId === undefined
+          ? {}
+          : { [UTS_PROVIDER_CLIENT_HEADER]: signIn.providerClientId }),
+        ...(signIn?.observedAt === undefined
+          ? {}
+          : { [UTS_PROVIDER_OBSERVED_AT_HEADER]: signIn.observedAt }),
+      },
+    });
+    if (posted.status !== 'sent') {
+      logLazyImportFailed(
+        posted.status === 'request_failed'
+          ? { stage: 'request', reason: 'failed', elapsedMs: elapsed(), error: posted.reason }
+          : posted.status === 'token_failed'
+            ? {
+                stage: 'token',
+                reason: posted.reason,
+                elapsedMs: elapsed(),
+                ...(posted.deniedReason === undefined ? {} : { deniedReason: posted.deniedReason }),
+                ...(posted.reason === 'threw' ? { error: 'threw' } : {}),
+              }
+            : { stage: 'unavailable', reason: posted.reason, elapsedMs: elapsed() }
       );
-    } catch {
-      logLazyImportFailed({
-        stage: 'token',
-        reason: 'threw',
-        elapsedMs: elapsed(),
-        error: 'threw',
-      });
       return { outcome: 'retry' };
     }
-    if (read.kind !== 'token') {
-      logLazyImportFailed({
-        stage: 'token',
-        reason: read.reason,
-        elapsedMs: elapsed(),
-        ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
-      });
-      return { outcome: 'retry' };
-    }
-    let response: Response;
-    try {
-      response = await fetch(new URL(UTS_SIGN_IN_RESOLVE_PATH, origin), {
-        method: 'POST',
-        body: JSON.stringify(input),
-        headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(8_000),
-      });
-    } catch (error) {
-      logLazyImportFailed({
-        stage: 'request',
-        reason: 'failed',
-        elapsedMs: elapsed(),
-        error:
-          error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-            ? 'timeout'
-            : 'network',
-      });
-      return { outcome: 'retry' };
-    }
+    const response = posted.response;
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       logLazyImportFailed({
@@ -137,14 +180,27 @@ export function signInResolver(
     }
     let text: string;
     try {
-      text = await response.text();
+      const bounded = await readBoundedStreamText(response.body, WEB_RESPONSE_MAX_BYTES);
+      if (bounded === null) {
+        logLazyImportFailed({
+          stage: 'response',
+          reason: 'invalid',
+          elapsedMs: elapsed(),
+          error: 'invalid_json',
+        });
+        return { outcome: 'retry' };
+      }
+      text = bounded;
     } catch (error) {
       logLazyImportFailed({
         stage: 'request',
         reason: 'body',
         elapsedMs: elapsed(),
         error:
-          error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+          typeof error === 'object' &&
+          error !== null &&
+          'name' in error &&
+          (error.name === 'TimeoutError' || error.name === 'AbortError')
             ? 'timeout'
             : 'network',
       });
@@ -179,6 +235,70 @@ export function signInResolver(
   };
 }
 
+type SignInCallEvent = 'uts.signin.create_failed' | 'uts.signin.link_failed';
+
+type SignInResponseSchema<TResponse> = {
+  safeParse(value: unknown): { success: true; data: TResponse } | { success: false };
+};
+
+/**
+ * The one Web call create and link share: the 10-second POST, bounded answer read, schema
+ * validation, `retry` mapping, and elapsed-time failure line. One of those lines names the
+ * endpoint's event, never the input or token.
+ */
+async function callSignInEndpoint<TResponse extends { outcome: string }>(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext,
+  brokerProof: WebBrokerProof,
+  call: {
+    event: SignInCallEvent;
+    scope: string;
+    path: string;
+    body: unknown;
+    schema: SignInResponseSchema<TResponse>;
+  }
+): Promise<TResponse | { outcome: 'retry' }> {
+  const startedAt = Date.now();
+  const failed = (stage: LazyImportStage, reason: string): { outcome: 'retry' } => {
+    console.error(
+      JSON.stringify({
+        event: call.event,
+        stage,
+        reason,
+        elapsedMs: Date.now() - startedAt,
+      })
+    );
+    return { outcome: 'retry' };
+  };
+  const posted = await postWeb(binding, config, context, {
+    scope: call.scope,
+    path: call.path,
+    body: call.body,
+    timeoutMs: 10_000,
+    brokerProof,
+  });
+  if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
+  if (posted.status === 'token_failed') return failed('token', posted.reason);
+  if (posted.status === 'request_failed') return failed('request', posted.reason);
+  const response = posted.response;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return failed('http', `status_${response.status}`);
+  }
+  const text = await readBoundedStreamText(response.body, WEB_RESPONSE_MAX_BYTES).catch(() => null);
+  let body: unknown;
+  try {
+    body = text === null ? undefined : JSON.parse(text);
+  } catch {
+    body = undefined;
+  }
+  const parsed = call.schema.safeParse(body);
+  if (!parsed.success) return failed('response', 'invalid');
+  if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
+  return parsed.data;
+}
+
 /**
  * The Web create a sign-up calls once its card is confirmed. A failed step answers `retry`, so
  * the card stays and the same admission id makes the next attempt idempotent; a Web refusal is
@@ -188,61 +308,37 @@ export function signInResolver(
 export function signUpCreator(
   binding: Env['STS'],
   config: UtsConfig,
-  context: ExecutionContext
+  context: ExecutionContext,
+  brokerProof: WebBrokerProof
 ): SignInCreator {
-  const origin = resourceOriginOf(config.environment, 'kilo-api');
-  return async input => {
-    const startedAt = Date.now();
-    const failed = (stage: LazyImportStage, reason: string) => {
-      console.error(
-        JSON.stringify({
-          event: 'uts.signin.create_failed',
-          stage,
-          reason,
-          elapsedMs: Date.now() - startedAt,
-        })
-      );
-      return { outcome: 'retry' as const };
-    };
-    if (origin === null || !canMint(binding)) {
-      return failed('unavailable', origin === null ? 'no_origin' : 'no_binding');
-    }
-    let read;
-    try {
-      read = await readStsToken(
-        binding,
-        { audience: 'web', scope: UTS_SIGN_IN_CREATE_SCOPE },
-        context
-      );
-    } catch {
-      return failed('token', 'threw');
-    }
-    if (read.kind !== 'token') return failed('token', read.reason);
-    let response: Response;
-    try {
-      response = await fetch(new URL(UTS_SIGN_IN_CREATE_PATH, origin), {
-        method: 'POST',
-        body: JSON.stringify(input),
-        headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(10_000),
-      });
-    } catch (error) {
-      return failed(
-        'request',
-        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-          ? 'timeout'
-          : 'network'
-      );
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return failed('http', `status_${response.status}`);
-    }
-    const body = await response.json().catch(() => undefined);
-    const parsed = UtsSignInCreateResponseSchema.safeParse(body);
-    if (!parsed.success) return failed('response', 'invalid');
-    if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
-    return parsed.data;
-  };
+  return async input =>
+    await callSignInEndpoint<UtsSignInCreateResponse>(binding, config, context, brokerProof, {
+      event: 'uts.signin.create_failed',
+      scope: UTS_SIGN_IN_CREATE_SCOPE,
+      path: UTS_SIGN_IN_CREATE_PATH,
+      body: input,
+      schema: UtsSignInCreateResponseSchema,
+    });
+}
+
+/**
+ * The Web link a callback calls once it verified the link flow, its live session and the open
+ * Tier A `method_add` pass. A failed step answers `retry`; a Web refusal is parsed and handed back,
+ * so the callback can send the user to the matching `/connected-accounts` error. The call writes
+ * the account and settles the mirror, so it waits as long as the create.
+ */
+export function signInLinker(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext,
+  brokerProof: WebBrokerProof
+): SignInLinker {
+  return async input =>
+    await callSignInEndpoint<UtsSignInLinkResponse>(binding, config, context, brokerProof, {
+      event: 'uts.signin.link_failed',
+      scope: UTS_SIGN_IN_LINK_SCOPE,
+      path: UTS_SIGN_IN_LINK_PATH,
+      body: input,
+      schema: UtsSignInLinkResponseSchema,
+    });
 }

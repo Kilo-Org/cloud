@@ -1,5 +1,4 @@
-import type * as z from 'zod';
-import { DirectByokModelEndpointSchema } from '@kilocode/db/schema-types';
+import type { ByokPrivateBedrockEndpoint } from '@kilocode/db/schema-types';
 import { isKimiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/moonshotai';
 import {
   ReasoningDetailsTransform,
@@ -16,30 +15,20 @@ import {
  *   Completions and the Responses API for models only available through a
  *   cross-region inference profile.
  */
-export const AwsBedrockEndpointSchema = DirectByokModelEndpointSchema.extract([
-  'mantle-chat',
-  'mantle-openai',
-  'runtime-anthropic',
-  'runtime-openai',
-  'runtime-responses',
-]);
-
-export type AwsBedrockEndpoint = z.infer<typeof AwsBedrockEndpointSchema>;
-
 export const AWS_BEDROCK_ENDPOINTS = {
   'mantle-chat': {
     api: 'chat_completions',
     url: region => `https://bedrock-mantle.${region}.api.aws/v1`,
   },
-  'mantle-openai': {
+  'mantle-responses': {
     api: 'responses',
     url: region => `https://bedrock-mantle.${region}.api.aws/openai/v1`,
   },
-  'runtime-anthropic': {
+  'runtime-messages': {
     api: 'messages',
     url: region => `https://bedrock-runtime.${region}.amazonaws.com/anthropic/v1`,
   },
-  'runtime-openai': {
+  'runtime-chat': {
     api: 'chat_completions',
     url: region => `https://bedrock-runtime.${region}.amazonaws.com/openai/v1`,
   },
@@ -48,7 +37,7 @@ export const AWS_BEDROCK_ENDPOINTS = {
     url: region => `https://bedrock-runtime.${region}.amazonaws.com/openai/v1`,
   },
 } as const satisfies Record<
-  AwsBedrockEndpoint,
+  ByokPrivateBedrockEndpoint,
   { api: GatewayChatApiKind; url(region: string): string }
 >;
 
@@ -58,11 +47,11 @@ export const AWS_BEDROCK_ENDPOINTS = {
  * which returns `reasoning_content`.
  */
 export function getAwsBedrockResponseTransforms(
-  endpoint: AwsBedrockEndpoint,
+  endpoint: ByokPrivateBedrockEndpoint,
   modelId: string
 ): ProviderResponseTransforms | null {
   if (AWS_BEDROCK_ENDPOINTS[endpoint].api !== 'chat_completions') return null;
-  if (endpoint === 'runtime-openai' && isKimiModel(modelId)) {
+  if (endpoint === 'runtime-chat' && isKimiModel(modelId)) {
     return ReasoningDetailsTransform.ReasoningContent;
   }
   return ReasoningDetailsTransform.Reasoning;

@@ -5,16 +5,17 @@ import { ByokPrivateProviderIdSchema, type ByokPrivateProviderId } from '@kiloco
 // every web read path compare with the same rule.
 import { normalizeInferenceProviderId as normalizeInferenceProviderIdFromAppShared } from '@kilocode/app-shared/organizations/model-access-providers';
 
+// To sync the provider lists in this file with the live OpenRouter and Vercel AI Gateway
+// catalogs, follow the inference-provider-sync skill (.kilo/skills/inference-provider-sync).
 export const OpenRouterInferenceProviderIdSchema = z.enum([
-  'ai21',
   'aion-labs',
   'akashml',
   'alibaba',
   'amazon-bedrock',
   'ambient',
+  'antdigital',
   'anthropic',
-  'arcee-ai',
-  'atlas-cloud',
+  'anyscale',
   'azure',
   'baidu',
   'baseten',
@@ -23,25 +24,34 @@ export const OpenRouterInferenceProviderIdSchema = z.enum([
   'claude-on-aws',
   'cloudflare',
   'cohere',
+  'confidential-ai',
   'coreweave',
   'crusoe',
   'darkbloom',
   'decart',
   'deepinfra',
   'deepseek',
+  'dekallm',
   'digitalocean',
+  'doubleword',
+  'featherless',
   'fireworks',
   'friendli',
-  'gmicloud',
   'google-ai-studio',
   'google-vertex',
   'groq',
-  'inception',
+  'hyperbolic',
   'inceptron',
+  'inferact-vllm',
+  'inference-net',
+  'inworld',
   'io-net',
   'ionstream',
-  'mancer',
-  'mara',
+  'juice',
+  'krea',
+  'kt',
+  'liquid',
+  'makora',
   // Not an OpenRouter provider: served by Vercel AI Gateway.
   'meituan',
   'meta',
@@ -51,35 +61,48 @@ export const OpenRouterInferenceProviderIdSchema = z.enum([
   'modelrun',
   'moonshotai',
   'morph',
+  'near-ai',
   'nebius',
   'nex-agi',
   'nextbit',
+  // Not an OpenRouter provider at the moment: served by Vercel AI Gateway.
   'novita',
   'nvidia',
   'open-inference',
   'openai',
+  'ornn',
   'parasail',
+  'pareto-inference',
   'particle-ai',
+  'pearl-research',
   'perceptron',
   'perplexity',
-  'phala',
-  'poolside',
+  'primalabs',
+  'primeintellect',
+  'recursive',
   // Not an OpenRouter provider: only Vercel AI Gateway serves reflection/beam-free.
   // OpenRouter offers Beam only as a paid model through third-party providers.
   'reflection',
   'reka',
   'relace',
+  'river',
   'sail-research',
   'sakana',
   'sambanova',
-  'sambanova-turbo',
+  'scaledown',
   'seed',
   'siliconflow',
+  // Not an OpenRouter provider at the moment: served by Vercel AI Gateway.
   'stealth',
   'stepfun',
   'streamlake',
+  'subquadratic',
   'tencent',
+  'tenstorrent',
+  'thinkingmachines',
+  'tinfoil',
   'together',
+  // Not an OpenRouter provider at the moment: served by Vercel AI Gateway as typesafe-ai.
   'typesafe',
   'upstage',
   'venice',
@@ -96,7 +119,6 @@ export const VercelUserByokInferenceProviderIdSchema = z.enum([
   'cohere',
   'deepseek',
   'fireworks',
-  'gmicloud',
   'google', // Google AI Studio
   'openai',
   'minimax',
@@ -104,7 +126,6 @@ export const VercelUserByokInferenceProviderIdSchema = z.enum([
   'moonshotai',
   'nebius',
   'novita',
-  'perplexity',
   'vertex',
   'xai',
   'xiaomi',
@@ -115,10 +136,7 @@ export type VercelUserByokInferenceProviderId = z.infer<
   typeof VercelUserByokInferenceProviderIdSchema
 >;
 
-export const DirectUserByokInferenceProviderIdSchema = z.enum([
-  ...DIRECT_BYOK_PROVIDER_IDS,
-  'codestral',
-]);
+export const DirectUserByokInferenceProviderIdSchema = z.enum(DIRECT_BYOK_PROVIDER_IDS);
 
 export type DirectUserByokInferenceProviderId = z.infer<
   typeof DirectUserByokInferenceProviderIdSchema
@@ -126,8 +144,8 @@ export type DirectUserByokInferenceProviderId = z.infer<
 
 /**
  * Keys for a whole gateway rather than one inference provider. They serve the
- * regular catalog models under their regular ids, ordered by preference: when a
- * user has both, the Vercel AI Gateway key wins for models Vercel can serve.
+ * regular catalog IDs. Enum order is the default, subject to the owner's
+ * explicit priorities in `byok/route-order.ts`.
  */
 export const GatewayUserByokProviderIdSchema = z.enum(['vercel-ai-gateway', 'openrouter']);
 
@@ -150,82 +168,73 @@ export const UserByokProviderIdSchema = VercelUserByokInferenceProviderIdSchema.
 
 export type UserByokProviderId = z.infer<typeof UserByokProviderIdSchema>;
 
-export const UserByokTestModels = {
-  [VercelUserByokInferenceProviderIdSchema.enum.anthropic]: 'anthropic/claude-haiku-4.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.azure]: 'openai/gpt-5.4-nano',
-  [VercelUserByokInferenceProviderIdSchema.enum.bedrock]: 'anthropic/claude-haiku-4.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.cohere]: 'cohere/command-a',
-  [VercelUserByokInferenceProviderIdSchema.enum.deepseek]: 'deepseek/deepseek-v3.2',
-  [VercelUserByokInferenceProviderIdSchema.enum.fireworks]: 'openai/gpt-oss-20b',
-  [VercelUserByokInferenceProviderIdSchema.enum.gmicloud]: 'zai/glm-5.3-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.moonshotai]: 'moonshotai/kimi-k2.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.nebius]: 'openai/gpt-oss-120b',
-  [VercelUserByokInferenceProviderIdSchema.enum.novita]: 'openai/gpt-oss-20b',
-  [VercelUserByokInferenceProviderIdSchema.enum.google]: 'google/gemini-2.5-flash-lite',
-  [VercelUserByokInferenceProviderIdSchema.enum.minimax]: 'minimax/minimax-m2.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.mistral]: 'mistral/mistral-medium-3.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.openai]: 'openai/gpt-5-nano',
-  [VercelUserByokInferenceProviderIdSchema.enum.perplexity]: 'perplexity/sonar',
-  [VercelUserByokInferenceProviderIdSchema.enum.vertex]: 'google/gemini-2.5-flash-lite',
-  [VercelUserByokInferenceProviderIdSchema.enum.xai]: 'spacexai/grok-4.7',
-  [VercelUserByokInferenceProviderIdSchema.enum.xiaomi]: 'xiaomi/mimo-v2-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.zai]: 'zai/glm-4.7-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'deepseek-v3.2',
-  [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'bytedance-seed-code',
-  [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'Qwen/Qwen3-30B-A3B',
-  [DirectUserByokInferenceProviderIdSchema.enum.codestral]: 'mistral/codestral',
-  [DirectUserByokInferenceProviderIdSchema.enum.edenai]: 'openai/gpt-5.6-luna',
-  [DirectUserByokInferenceProviderIdSchema.enum['kimi-coding']]: 'kimi-for-coding',
-  [DirectUserByokInferenceProviderIdSchema.enum['inceptron-byok']]: 'moonshotai/Kimi-K2.6',
-  [DirectUserByokInferenceProviderIdSchema.enum['morph-byok']]: 'morph-qwen35-397b',
-  [DirectUserByokInferenceProviderIdSchema.enum.neuralwatt]: 'Qwen/Qwen3.5-35B-A3B',
-  [DirectUserByokInferenceProviderIdSchema.enum['nvidia-byok']]:
-    'nvidia/nemotron-3-super-120b-a12b',
-  [DirectUserByokInferenceProviderIdSchema.enum['orcarouter']]: 'google/gemini-3.6-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['synthetic']]: 'hf:zai-org/GLM-5.1',
-  [DirectUserByokInferenceProviderIdSchema.enum['ollama-cloud']]: 'kimi-k2.6:cloud',
-  [DirectUserByokInferenceProviderIdSchema.enum['opencode-go']]: 'qwen3.7-plus',
-  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-ams']]: 'mimo-v2-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-sgp']]: 'mimo-v2-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['zai-coding']]: 'glm-4.7',
-  [GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']]: 'openai/gpt-5-nano',
-  [GatewayUserByokProviderIdSchema.enum.openrouter]: 'openai/gpt-5-nano',
-} satisfies Record<Exclude<UserByokProviderId, ByokPrivateProviderId>, string>;
-
 // This is a registry of provider IDs referenced explicitly in our mappings, not
 // an exhaustive schema for the open-ended provider IDs returned by Vercel.
 export const VercelNonUserByokInferenceProviderIdSchema = z.enum([
   'alibaba',
-  'arcee-ai',
+  'assemblyai',
   'baseten',
   'bfl',
-  'blackbox',
+  'boundless',
   'bytedance',
+  'callstack',
   'cerebras',
   'claudeaws',
   'crusoe',
+  'deepgram',
   'deepinfra',
   'digitalocean',
+  'elevenlabs',
+  'elorian',
+  'fish-audio',
   'friendli',
   'groq',
+  'heygen',
+  'humansand',
+  'inference-net',
   'interfaze',
+  'inworld',
+  'juice',
   'klingai',
+  'langchain',
+  'liquid',
   'meituan',
   'meta',
+  'mixedbread',
+  'modaic',
+  'modal',
   'morph',
+  'nace-ai',
+  'nvidia',
+  'parallel',
   'parasail',
+  'pareto',
   'particle',
-  'poolside',
+  'perplexity',
+  'piris',
   'prodia',
   'quiverai',
   'recraft',
+  'recursive',
+  'reflection',
+  'relace',
   'runware',
+  'sail-research',
   'sakana',
-  'sambanova',
+  'scaledown',
+  'scx-ai',
+  'stealth',
   'stepfun',
   'streamlake',
+  'subconscious',
+  'subquadratic',
+  'telnyx',
+  'tencent',
+  'thinkingmachines',
   'togetherai',
+  'topaz',
   'typesafe-ai',
+  'upstage',
   'vertexAnthropic',
   'voyage',
   'wafer',
@@ -248,6 +257,8 @@ const openRouterToVercelInferenceProviderMapping = {
     VercelUserByokInferenceProviderIdSchema.enum.google,
   [OpenRouterInferenceProviderIdSchema.enum['google-vertex']]:
     VercelUserByokInferenceProviderIdSchema.enum.vertex,
+  [OpenRouterInferenceProviderIdSchema.enum['pareto-inference']]:
+    VercelNonUserByokInferenceProviderIdSchema.enum.pareto,
   [OpenRouterInferenceProviderIdSchema.enum['particle-ai']]:
     VercelNonUserByokInferenceProviderIdSchema.enum.particle,
   [OpenRouterInferenceProviderIdSchema.enum.seed]:
@@ -284,24 +295,83 @@ export { normalizeInferenceProviderIds } from '@kilocode/app-shared/organization
 
 export function openRouterToVercelInferenceProviderId(providerId: string): string {
   const normalizedProviderId = normalizeInferenceProviderId(providerId);
+  // Vercel lists Vertex Anthropic under `vertexAnthropic`, but routes it as `vertex`.
+  if (normalizedProviderId === 'vertexanthropic') {
+    return VercelUserByokInferenceProviderIdSchema.enum.vertex;
+  }
   return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
 }
 
-/** The Vercel provider a user BYOK key is sent to. Vercel serves Codestral keys as Mistral keys. */
-export function getVercelProviderIdForUserByok(providerId: string): string {
-  return providerId === DirectUserByokInferenceProviderIdSchema.enum.codestral
-    ? VercelUserByokInferenceProviderIdSchema.enum.mistral
-    : providerId;
+export type ProviderPreferencesInput = {
+  readonly only?: readonly string[];
+  readonly ignore?: readonly string[];
+};
+
+export type CompiledProviderPreferences = {
+  /** Canonical ids in a non-empty `only` list, or undefined when `only` does not restrict. */
+  readonly only: ReadonlySet<string> | undefined;
+  /** Canonical whole-provider ids from non-endpoint `ignore` entries. */
+  readonly ignored: ReadonlySet<string>;
+  ignores: (providerId: string) => boolean;
+  allows: (providerId: string) => boolean;
+};
+
+/**
+ * One canonical provider id used for all preference matching: trimmed, model-shaped entries cut at
+ * `/`, lowercased, and mapped to the Vercel spelling so OpenRouter and Vercel ids compare
+ * symmetrically. Both routing aliases of Vertex Anthropic name the same provider.
+ */
+export function canonicalInferenceProviderId(providerId: string): string {
+  return openRouterToVercelInferenceProviderId(providerId);
+}
+
+/**
+ * Compiles the caller's `only`/`ignore` provider preferences into one matcher. An absent or empty
+ * `only` list imposes no restriction; a non-empty list is an allowlist. `ignore` wins over `only`,
+ * and an `ignore` entry containing `/` is endpoint-scoped so it leaves the provider eligible.
+ */
+export function compileProviderPreferences(
+  provider: ProviderPreferencesInput | undefined
+): CompiledProviderPreferences {
+  const only = provider?.only?.length
+    ? new Set(provider.only.map(canonicalInferenceProviderId))
+    : undefined;
+  const ignored = new Set<string>();
+  for (const providerId of provider?.ignore ?? []) {
+    if (providerId.includes('/')) continue;
+    ignored.add(canonicalInferenceProviderId(providerId));
+  }
+  return {
+    only,
+    ignored,
+    ignores: providerId => ignored.has(canonicalInferenceProviderId(providerId)),
+    allows: providerId => {
+      const canonicalProviderId = canonicalInferenceProviderId(providerId);
+      return (
+        !ignored.has(canonicalProviderId) && (only === undefined || only.has(canonicalProviderId))
+      );
+    },
+  };
+}
+
+/** Filters provider ids in input order, preserving each declared string. */
+export function filterAllowedInferenceProviders<T extends string>(
+  providerIds: readonly T[],
+  ...providerPreferences: ReadonlyArray<ProviderPreferencesInput | undefined>
+): T[] {
+  const matchers = providerPreferences.map(preference => compileProviderPreferences(preference));
+  return providerIds.filter(providerId => matchers.every(matcher => matcher.allows(providerId)));
 }
 
 /**
  * The Vercel providers the request's own `provider.ignore` names. Kilo's provider preferences are
- * added to the request later and never apply to the caller's keys.
+ * added to the request later and never apply to the caller's keys. Endpoint-scoped entries leave
+ * the whole provider eligible.
  */
 export function getRequestIgnoredVercelProviderIds(
   provider: { ignore?: string[] } | undefined
 ): ReadonlySet<string> {
-  return new Set((provider?.ignore ?? []).map(openRouterToVercelInferenceProviderId));
+  return compileProviderPreferences({ ignore: provider?.ignore }).ignored;
 }
 
 const providerPolicyVercelProviderIds: ReadonlySet<string> = new Set(
@@ -321,13 +391,26 @@ export function isVercelUserByokProviderAllowed(
   allowedProviders: ReadonlySet<string> | undefined
 ): boolean {
   if (!allowedProviders) return true;
-  const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(
-    getVercelProviderIdForUserByok(providerId)
-  ).data;
+  const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(providerId).data;
   if (!vercelProviderId || !providerPolicyVercelProviderIds.has(vercelProviderId)) return true;
-  return [...allowedProviders].some(
-    provider => openRouterToVercelInferenceProviderId(provider) === vercelProviderId
-  );
+  for (const provider of allowedProviders) {
+    if (openRouterToVercelInferenceProviderId(provider) === vercelProviderId) return true;
+  }
+  return false;
+}
+
+/**
+ * `isVercelUserByokProviderAllowed` against an allow-list already normalized by
+ * `normalizeAllowedVercelProviders`, so a catalog pass pays for the slug normalization once.
+ */
+export function isVercelUserByokProviderAllowedInNormalizedSet(
+  providerId: string,
+  normalizedAllowedProviders: ReadonlySet<string> | undefined
+): boolean {
+  if (!normalizedAllowedProviders) return true;
+  const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(providerId).data;
+  if (!vercelProviderId || !providerPolicyVercelProviderIds.has(vercelProviderId)) return true;
+  return normalizedAllowedProviders.has(vercelProviderId);
 }
 
 export function getVercelUserByokProviderIdForEndpoint(

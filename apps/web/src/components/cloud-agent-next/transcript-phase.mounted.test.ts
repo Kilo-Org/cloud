@@ -104,6 +104,9 @@ jest.mock('jotai', () => ({
       : (mockAtomValues[key] ?? null),
   useSetAtom: () => mockSetAtom,
 }));
+jest.mock('./chat-stream-ticket', () => ({
+  useStreamTicketAuthRequired: () => false,
+}));
 jest.mock('next/navigation', () => ({
   usePathname: () => '/cloud/chat',
   useSearchParams: () =>
@@ -140,6 +143,7 @@ jest.mock('./use-preview', () => ({
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useCloudAgent: () => ({}),
+  useUserWebConnection: () => null,
 }));
 jest.mock('./resume-anchor', () => ({
   planResumeAttempt: () => mockPlanResumeAttempt(),
@@ -157,6 +161,7 @@ jest.mock('./CloudSidebarLayout', () => ({
     selectedWorktreeId: mockWorktreeId,
     composerFocusRequest: mockComposerFocusRequest,
     worktreeChats: [],
+    workspaceControlChats: [],
     openWorktreeChats: [],
     closedWorktreeChats: [],
     deletingSessionIds: [],
@@ -174,6 +179,8 @@ jest.mock('./CloudAgentWorkspaceTabs', () => ({
 }));
 jest.mock('./CloudAgentTerminalDock', () => ({ CloudAgentTerminalPane: () => null }));
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfileMetadata: () => ({}),
+  useProfileMetadata: () => ({}),
   useCombinedProfiles: () => ({}),
   useProfiles: () => ({}),
   useProfile: () => ({}),
@@ -694,9 +701,13 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(skeleton()).toBeNull();
     expect(dom.container.querySelector('[data-conversation]')).not.toBeNull();
     expect(mockWorkspaceTabs?.currentChatLoadingLabel).toBeNull();
-    act(() => jest.advanceTimersByTime(999));
+    act(() => {
+      jest.advanceTimersByTime(999);
+    });
     expect(mockWorkspaceTabs?.currentChatLoadingLabel).toBeNull();
-    act(() => jest.advanceTimersByTime(1));
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
     expect(mockWorkspaceTabs?.currentChatLoadingLabel).toBe('Refreshing session…');
     expect(mockChatInput?.disabled).toBe(true);
     expect(mockPlanResumeAttempt).not.toHaveBeenCalled();
@@ -750,7 +761,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
       scroller.dispatchEvent(new window.Event('scroll'));
     });
 
-    act(() => jest.advanceTimersByTime(1500));
+    act(() => {
+      jest.advanceTimersByTime(1500);
+    });
     mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
     mockAtomValues.isRefreshingCachedTranscript = false;
     mockAtomValues.staticMessages = [anchorMessage('msg_1'), anchorMessage('msg_2')];
@@ -758,7 +771,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     dom.resize();
     dom.flushFrame();
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
 
     expect(scroller.scrollTop).toBe(400);
     expect(scrollButton()).not.toBeNull();
@@ -781,7 +796,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     scroller.scrollTop = 200;
 
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
 
     expect(skeleton()).not.toBeNull();
     expect(scroller.scrollTop).toBe(200);
@@ -796,7 +813,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     dom.flushFrame();
     dom.flushFrame();
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
     dom.flushFrame();
 
     mockAtomValues.dynamicMessages = [anchorMessage('msg_streamed')];
@@ -808,7 +827,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     });
     dom.flushFrame();
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
 
     expect(scroller.scrollTop).toBe(400);
   });
@@ -1007,6 +1028,61 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(
       Array.from(notice?.querySelectorAll('button') ?? []).map(button => button.textContent)
     ).toEqual(['View details']);
+  });
+
+  it('shows the durable hosted storage limit notice from the session read', () => {
+    mockAtomValues.fetchedSessionData = {
+      kiloSessionId: 'ses_b',
+      organizationId: null,
+      hostedStorageLimit: true,
+    };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.isLoading = false;
+
+    render();
+
+    const notice = alert();
+    expect(notice?.textContent).toContain('Hosted session storage limit reached.');
+    expect(notice?.textContent).toContain('not listed with your hosted sessions');
+  });
+
+  it("does not show another chat's hosted storage limit notice", () => {
+    mockAtomValues.fetchedSessionData = {
+      kiloSessionId: 'ses_a',
+      organizationId: null,
+      hostedStorageLimit: true,
+    };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.isLoading = false;
+
+    render();
+
+    expect(alert()).toBeNull();
+  });
+
+  it('does not show the hosted storage limit notice without the flag', () => {
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.isLoading = false;
+
+    render();
+
+    expect(alert()).toBeNull();
+  });
+
+  it("does not show a previous chat's hosted storage limit notice on a route with no chat", () => {
+    mockSessionId = null;
+    mockAtomValues.fetchedSessionData = {
+      kiloSessionId: 'ses_b',
+      organizationId: null,
+      hostedStorageLimit: true,
+    };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.isLoading = false;
+
+    render();
+
+    expect(alert()).toBeNull();
   });
 
   it('shows the Stop retry prompt and enables retry in a ready chat when a sibling is preparing', () => {

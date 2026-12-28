@@ -1,14 +1,14 @@
 import { Effect } from 'effect';
-import { ToolRegistry } from '@kilocode/harness-sdk';
-import { describe, expect, it, vi } from 'vitest';
+import { ModelCatalog, ToolRegistry } from '@kilocode/harness-sdk';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { layerToolsFor, modelFactsFor } from './layers';
+import { replaceGatewayModelCatalog } from './gateway-model-catalog';
+import { layerCatalogFor, layerToolsFor, modelFactsFor } from './layers';
 
 // The catalog is read here without the device plugins the runtime builds around
 // it, so the ones that only exist on a device are stubbed.
 vi.mock('expo-crypto', () => ({ getRandomBytes: (count: number) => new Uint8Array(count) }));
 vi.mock('@kilocode/harness-sdk/plugins/store/expo', () => ({ layerExpoStore: () => undefined }));
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: vi.fn() }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 vi.mock('./web-search-setting', () => ({
   webSearchEnabledFor: async () => {
@@ -47,6 +47,10 @@ vi.mock('./kilo-mcp', () => ({
   kiloMcpToolNames: () => mcp.tools.map(tool => tool.definition.name),
 }));
 
+beforeEach(() => {
+  replaceGatewayModelCatalog(new Map());
+});
+
 describe('the shape a gateway model is asked over', () => {
   it('is chat_completions, which every provider the gateway relays speaks', () => {
     expect(modelFactsFor({ id: 'fake-deterministic' }).apiKinds).toEqual(['chat_completions']);
@@ -61,6 +65,35 @@ describe('the shape a gateway model is asked over', () => {
 
   it('answers with a shape even when the gateway named no window', () => {
     expect(modelFactsFor({ id: 'unwindowed', context_length: null }).contextWindow).toBeUndefined();
+  });
+});
+
+describe('the gateway catalog layer', () => {
+  it('reads the context window from the chat organization scope', async () => {
+    replaceGatewayModelCatalog(
+      new Map([
+        [undefined, [{ id: 'vendor/model', context_length: 128_000 }]],
+        ['org-1', [{ id: 'vendor/model', context_length: 64_000 }]],
+      ])
+    );
+    const factsFor = (organizationId: string | undefined) =>
+      Effect.runPromise(
+        Effect.gen(function* readFacts() {
+          const catalog = yield* ModelCatalog;
+          return yield* catalog.facts('vendor/model');
+        }).pipe(Effect.provide(layerCatalogFor(organizationId)))
+      );
+
+    expect(await factsFor(undefined)).toEqual({
+      apiKinds: ['chat_completions'],
+      contextWindow: 128_000,
+    });
+    expect(await factsFor('org-1')).toEqual({
+      apiKinds: ['chat_completions'],
+      contextWindow: 64_000,
+    });
+    const org2Facts = await factsFor('org-2');
+    expect(org2Facts.contextWindow).toBeUndefined();
   });
 });
 

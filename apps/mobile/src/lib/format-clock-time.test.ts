@@ -108,4 +108,23 @@ describe('formatClockTime', () => {
     expect(state.options[0]).toEqual({ hour: 'numeric', minute: '2-digit' });
     expect(state.options[0]).not.toHaveProperty('hourCycle');
   });
+
+  it('reads the clock in the given zone and keeps the device clock setting', () => {
+    state.uses24hourClock = true;
+    state.parts = [
+      { type: 'hour', value: '02' },
+      { type: 'literal', value: ':' },
+      { type: 'minute', value: '40' },
+    ];
+
+    expect(formatClockTime(when, 'en-US', 'Pacific/Kiritimati')).toBe('02:40');
+    expect(state.options).toEqual([
+      {
+        hour: 'numeric',
+        minute: '2-digit',
+        hourCycle: 'h23',
+        timeZone: 'Pacific/Kiritimati',
+      },
+    ]);
+  });
 });

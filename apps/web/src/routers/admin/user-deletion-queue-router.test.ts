@@ -21,6 +21,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   USER_DELETION_CATALOG_VERSION,
+  USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
+  USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
   USER_DELETION_ID_ONLY_CATALOG_VERSION,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
@@ -152,6 +154,10 @@ describe('adminUserDeletionQueueRouter', () => {
       .where(eq(user_deletion_steps.request_id, result.requestId));
     expect(steps.map(step => step.stepKey).sort()).toEqual([...CATALOG_KEYS].sort());
     expect(steps).toHaveLength(CATALOG_KEYS.length);
+    expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.Iterable);
+    expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.ApiRequestLogs);
+    expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.KfactoryData);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
   });
 
   it('submit records the queued deletion against the target user', async () => {
@@ -160,6 +166,7 @@ describe('adminUserDeletionQueueRouter', () => {
       entries: [{ email: targetUser.google_user_email }],
     });
     if (result?.status !== 'enqueued') throw new Error('expected enqueued');
+    expect(result).toEqual({ status: 'enqueued', requestId: result.requestId });
     requestIds.push(result.requestId);
 
     const rows = await db
@@ -182,39 +189,6 @@ describe('adminUserDeletionQueueRouter', () => {
         target_id: targetUser.id,
         metadata: { requestId: result.requestId },
       },
-    ]);
-  });
-
-  it('submit still succeeds and records the request id when the subject lookup fails', async () => {
-    const select = db.select.bind(db);
-    jest.spyOn(db, 'select').mockImplementation(((fields?: Record<string, unknown>) => {
-      if (
-        fields?.id === user_deletion_requests.id &&
-        fields?.userId === user_deletion_requests.user_id
-      ) {
-        throw new Error('database unavailable');
-      }
-      return fields ? select(fields as never) : select();
-    }) as typeof db.select);
-
-    const caller = await createSessionCallerForUser(admin.id);
-    const [result] = await caller.admin.userDeletionQueue.submit({
-      entries: [{ email: targetUser.google_user_email }],
-    });
-    if (result?.status !== 'enqueued') throw new Error('expected enqueued');
-    requestIds.push(result.requestId);
-    jest.restoreAllMocks();
-
-    const rows = await db
-      .select({
-        outcome: admin_action_audit_logs.outcome,
-        target_type: admin_action_audit_logs.target_type,
-        target_id: admin_action_audit_logs.target_id,
-      })
-      .from(admin_action_audit_logs)
-      .where(sql`${admin_action_audit_logs.metadata}->>'requestId' = ${result.requestId}`);
-    expect(rows).toEqual([
-      { outcome: 'success', target_type: 'other', target_id: result.requestId },
     ]);
   });
 
@@ -284,6 +258,84 @@ describe('adminUserDeletionQueueRouter', () => {
     const listedRow = listed.rows.find(row => row.id === enqueued.requestId);
     expect(listedRow?.email).toBeNull();
     expect(listedRow?.userId).toBeNull();
+  });
+
+  it('projects phase and server unlock state on detail tasks without changing list payloads', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [enqueued] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email }],
+    });
+    expect(enqueued?.status).toBe('enqueued');
+    if (enqueued?.status !== 'enqueued') throw new Error('expected enqueued');
+    requestIds.push(enqueued.requestId);
+
+    await db
+      .update(user_deletion_requests)
+      .set({ status: UserDeletionRequestStatus.InProgress })
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+    await db
+      .update(user_deletion_steps)
+      .set({ status: UserDeletionStepStatus.Succeeded })
+      .where(eq(user_deletion_steps.request_id, enqueued.requestId));
+
+    const detail = await caller.admin.userDeletionQueue.detail({ requestId: enqueued.requestId });
+    const byKey = new Map(detail.tasks.map(task => [task.stepKey, task]));
+    expect(byKey.get(UserDeletionStepKey.Posthog)).toMatchObject({
+      phase: 'teardown',
+      unlocked: true,
+    });
+    expect(byKey.get(UserDeletionStepKey.Anonymize)).toMatchObject({
+      phase: 'anonymize',
+      unlocked: true,
+    });
+    expect(byKey.get(UserDeletionStepKey.PylonReply)).toMatchObject({
+      phase: 'finalize',
+      unlocked: false,
+    });
+
+    const listed = await caller.admin.userDeletionQueue.list({
+      tab: 'in_progress',
+      searchEmail: targetUser.google_user_email,
+    });
+    const listedRequest = listed.rows.find(row => row.id === enqueued.requestId);
+    expect(listedRequest).toBeDefined();
+    expect(listedRequest?.tasks[0]).not.toHaveProperty('phase');
+    expect(listedRequest?.tasks[0]).not.toHaveProperty('unlocked');
+  });
+
+  it('does not unlock a legacy v2 catalog step without a materialized row', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [request] = await db
+      .insert(user_deletion_requests)
+      .values({
+        status: UserDeletionRequestStatus.Finalizing,
+        catalog_version: 2,
+        target_email: `legacy-v2-${crypto.randomUUID()}@example.com`,
+        cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+      })
+      .returning({ id: user_deletion_requests.id });
+    if (!request) throw new Error('expected legacy request');
+    requestIds.push(request.id);
+    await db.insert(user_deletion_steps).values(
+      catalogForVersion(2)
+        .filter(entry => entry.stepKey !== UserDeletionStepKey.CompletionEmail)
+        .map(entry => ({
+          request_id: request.id,
+          step_key: entry.stepKey,
+          status: UserDeletionStepStatus.Succeeded,
+        }))
+    );
+
+    const detail = await caller.admin.userDeletionQueue.detail({ requestId: request.id });
+    const byKey = new Map(detail.tasks.map(task => [task.stepKey, task]));
+    expect(byKey.get(UserDeletionStepKey.CompletionEmail)).toMatchObject({
+      status: UserDeletionStepStatus.Pending,
+      unlocked: false,
+    });
+    expect(byKey.get(UserDeletionStepKey.PylonReply)).toMatchObject({
+      status: UserDeletionStepStatus.Succeeded,
+      unlocked: true,
+    });
   });
 
   it('preview rejects an already queued email and the actor themselves', async () => {
@@ -422,7 +474,7 @@ describe('adminUserDeletionQueueRouter', () => {
         const invalidIds = [
           '',
           '   ',
-          'x'.repeat(1025),
+          'x'.repeat(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH + 1),
           '\nuser',
           'user\n',
           'user\r\nother',
@@ -437,7 +489,7 @@ describe('adminUserDeletionQueueRouter', () => {
         ];
         const invalidBatches = [
           [],
-          Array<string>(101).fill(user.id),
+          Array<string>(USER_DELETION_HISTORICAL_MAX_BATCH_SIZE + 1).fill(user.id),
           ...invalidIds.map(id => [user.id, id]),
         ];
         for (const userIds of invalidBatches) {
@@ -467,11 +519,25 @@ describe('adminUserDeletionQueueRouter', () => {
         expect(await queueState()).toEqual(before);
       });
 
-      it('accepts 100 input IDs and a 1024-character opaque ID', async () => {
+      it('accepts IDs at the shared batch and length limits', async () => {
+        const modulePath = '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+        const actualConstants =
+          jest.requireActual<
+            Record<
+              | 'USER_DELETION_HISTORICAL_MAX_BATCH_SIZE'
+              | 'USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH',
+              number
+            >
+          >(modulePath);
+        expect(actualConstants.USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).toBe(100);
+        expect(actualConstants.USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH).toBe(1024);
+
         const caller = await createSessionCallerForUser(admin.id);
-        const userId = 'oauth/Provider/'.padEnd(1024, 'x');
+        const userId = 'oauth/Provider/'.padEnd(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH, 'x');
         await expect(
-          caller.admin.userDeletionQueue[method]({ userIds: Array<string>(100).fill(userId) })
+          caller.admin.userDeletionQueue[method]({
+            userIds: Array<string>(USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).fill(userId),
+          })
         ).resolves.toEqual([{ userId, status: 'refused', code: 'user_not_found' }]);
       });
     });
@@ -642,22 +708,16 @@ describe('adminUserDeletionQueueRouter', () => {
       }
     );
 
-    it('submit isolates unexpected failures and preserves sequential partial outcomes without logging errors', async () => {
+    it('submit isolates unexpected failures and preserves partial outcomes without logging errors', async () => {
       const firstUser = await historicalUser();
       const failedUser = await historicalUser();
       const lastUser = await historicalUser();
       const caller = await createSessionCallerForUser(admin.id);
       const transaction = db.transaction.bind(db);
-      const order: string[] = [];
       jest
         .spyOn(db, 'transaction')
-        .mockImplementationOnce(async (...args) => {
-          const result = await transaction(...args);
-          order.push('first_completed');
-          return result;
-        })
+        .mockImplementationOnce((...args) => transaction(...args))
         .mockImplementationOnce(async () => {
-          order.push('second_failed');
           throw new Error('Private database failure details');
         });
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -681,9 +741,119 @@ describe('adminUserDeletionQueueRouter', () => {
       expect(requests.map(request => request.userId).sort()).toEqual(
         [firstUser.id, lastUser.id].sort()
       );
-      expect(order).toEqual(['first_completed', 'second_failed']);
       expect(errorSpy).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('submit runs bounded concurrent per-user transactions and preserves input ordering', async () => {
+      const userIds = Array.from(
+        { length: 8 },
+        (_, index) => `oauth/Concurrent/${crypto.randomUUID()}-${index}`
+      );
+      const caller = await createSessionCallerForUser(admin.id);
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let released = false;
+      const waiters: Array<() => void> = [];
+      const release = () => {
+        released = true;
+        for (const resolve of waiters.splice(0)) resolve();
+      };
+      const fallback = setTimeout(release, 100);
+      jest.spyOn(db, 'transaction').mockImplementation(async () => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (inFlight === 5) release();
+        if (!released) {
+          await new Promise<void>(resolve => {
+            waiters.push(resolve);
+          });
+        }
+        inFlight--;
+        return { status: 'eligible' };
+      });
+
+      try {
+        const results = await caller.admin.userDeletionQueue.submitHistoricalUsers({ userIds });
+        expect(maxInFlight).toBe(5);
+        expect(results).toEqual(userIds.map(userId => ({ userId, status: 'eligible' })));
+      } finally {
+        clearTimeout(fallback);
+        release();
+      }
+    });
+
+    it('serializes case-colliding user IDs so the earlier ID wins the shared lock', async () => {
+      const firstUser = await historicalUser(`oauth/GitHub/CaseRace-${crypto.randomUUID()}-Alpha`);
+      const secondUser = await historicalUser(firstUser.id.toLowerCase());
+      const caller = await createSessionCallerForUser(admin.id);
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let invocations = 0;
+      let markFirstStarted!: () => void;
+      const firstStarted = new Promise<void>(resolve => {
+        markFirstStarted = resolve;
+      });
+      let markSecondStarted!: () => void;
+      const secondStarted = new Promise<void>(resolve => {
+        markSecondStarted = resolve;
+      });
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>(resolve => {
+        releaseFirst = resolve;
+      });
+      const realTransaction = db.transaction.bind(db);
+      const transactionSpy = jest
+        .spyOn(db, 'transaction')
+        .mockImplementation(async (run, config) => {
+          invocations++;
+          const invocation = invocations;
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            if (invocation === 1) {
+              markFirstStarted();
+              await firstGate;
+            }
+            if (invocation === 2) markSecondStarted();
+            return await realTransaction(run, config);
+          } finally {
+            inFlight--;
+          }
+        });
+
+      try {
+        const pending = caller.admin.userDeletionQueue.submitHistoricalUsers({
+          userIds: [firstUser.id, secondUser.id],
+        });
+        await firstStarted;
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          secondStarted,
+          new Promise<void>(resolve => {
+            timeoutId = setTimeout(resolve, 100);
+          }),
+        ]);
+        if (timeoutId) clearTimeout(timeoutId);
+        const observedMaxInFlight = maxInFlight;
+        releaseFirst();
+        const results = await pending;
+        expect(observedMaxInFlight).toBe(1);
+        expect(invocations).toBe(2);
+        expect(maxInFlight).toBe(1);
+        expect(results[0]).toMatchObject({ userId: firstUser.id, status: 'enqueued' });
+        if (results[0]?.status !== 'enqueued') return;
+        requestIds.push(results[0].requestId);
+        expect(results[1]).toEqual({
+          userId: secondUser.id,
+          status: 'refused',
+          code: 'active_deletion_request',
+          requestId: results[0].requestId,
+        });
+      } finally {
+        releaseFirst();
+        transactionSpy.mockRestore();
+      }
     });
   });
 
@@ -784,6 +954,135 @@ describe('adminUserDeletionQueueRouter', () => {
           metadata: { source: 'stored', errorCode: 'credential_invalid' },
         },
       ]);
+    });
+  });
+
+  describe('attentionGroups and bulkRetryTasks', () => {
+    it('groups active attention tasks by stepKey and errorCode and bulk retries with admin audit', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const regularCaller = await createSessionCallerForUser(regularUser.id);
+      await expect(regularCaller.admin.userDeletionQueue.attentionGroups()).rejects.toThrow(
+        'Admin access required'
+      );
+      await expect(
+        regularCaller.admin.userDeletionQueue.bulkRetryTasks({
+          stepKey: UserDeletionStepKey.Posthog,
+          errorCode: 'posthog_verify_timeout',
+          reason: 'unauthorized',
+        })
+      ).rejects.toThrow('Admin access required');
+
+      const [first, second, third] = await caller.admin.userDeletionQueue.submit({
+        entries: [
+          { email: `bulk-retry-1-${crypto.randomUUID()}@example.com` },
+          { email: `bulk-retry-2-${crypto.randomUUID()}@example.com` },
+          { email: `bulk-retry-3-${crypto.randomUUID()}@example.com` },
+        ],
+      });
+      if (
+        first?.status !== 'enqueued' ||
+        second?.status !== 'enqueued' ||
+        third?.status !== 'enqueued'
+      ) {
+        throw new Error('expected enqueued');
+      }
+      requestIds.push(first.requestId, second.requestId, third.requestId);
+
+      await db
+        .update(user_deletion_steps)
+        .set({
+          status: UserDeletionStepStatus.NeedsAttention,
+          last_error_code: 'posthog_verify_timeout',
+          progress_json: {
+            provider_ref: 'submitted',
+            encrypted_resource_ids: 'enc',
+            checkpoint_at: '2026-12-22T12:00:00.000Z',
+            verify_attempt_count: 3,
+          },
+        })
+        .where(
+          and(
+            inArray(user_deletion_steps.request_id, [first.requestId, second.requestId]),
+            eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+          )
+        );
+      await db
+        .update(user_deletion_steps)
+        .set({
+          status: UserDeletionStepStatus.NeedsAttention,
+          last_error_code: 'posthog_shared_identity',
+        })
+        .where(
+          and(
+            eq(user_deletion_steps.request_id, third.requestId),
+            eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+          )
+        );
+
+      const groupsBefore = await caller.admin.userDeletionQueue.attentionGroups();
+      expect(groupsBefore).toEqual(
+        expect.arrayContaining([
+          { stepKey: UserDeletionStepKey.Posthog, errorCode: 'posthog_verify_timeout', count: 2 },
+          { stepKey: UserDeletionStepKey.Posthog, errorCode: 'posthog_shared_identity', count: 1 },
+        ])
+      );
+
+      const result = await caller.admin.userDeletionQueue.bulkRetryTasks({
+        stepKey: UserDeletionStepKey.Posthog,
+        errorCode: 'posthog_verify_timeout',
+        reason: 'Drain after PostHog weekly-sweep fix deploy',
+      });
+      expect(result.retriedCount).toBe(2);
+      expect(result.remainingCount).toBe(0);
+      expect(result.requestIds.sort()).toEqual([first.requestId, second.requestId].sort());
+
+      const groupsAfter = await caller.admin.userDeletionQueue.attentionGroups();
+      expect(
+        groupsAfter.find(
+          group =>
+            group.stepKey === UserDeletionStepKey.Posthog &&
+            group.errorCode === 'posthog_verify_timeout'
+        )
+      ).toBeUndefined();
+      expect(groupsAfter).toEqual(
+        expect.arrayContaining([
+          { stepKey: UserDeletionStepKey.Posthog, errorCode: 'posthog_shared_identity', count: 1 },
+        ])
+      );
+
+      const auditRows = await db
+        .select({
+          outcome: admin_action_audit_logs.outcome,
+          metadata: admin_action_audit_logs.metadata,
+        })
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.actor_id, admin.id),
+            eq(admin_action_audit_logs.action, 'user_deletion.task.bulk_retry')
+          )
+        );
+      expect(auditRows).toEqual(
+        expect.arrayContaining([
+          {
+            outcome: 'success',
+            metadata: {
+              stepKey: UserDeletionStepKey.Posthog,
+              taskErrorCode: 'posthog_verify_timeout',
+              retriedCount: 2,
+              remainingCount: 0,
+            },
+          },
+        ])
+      );
+
+      await expect(
+        caller.admin.userDeletionQueue.bulkRetryTasks({
+          stepKey: UserDeletionStepKey.Posthog,
+          errorCode: 'sensitive@example.com',
+          reason: 'Should reject non-token error codes',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
   });
 });

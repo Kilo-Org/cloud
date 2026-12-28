@@ -1,4 +1,4 @@
-import { decodeAuditBatch, type MintResult } from '@kilocode/sts-contracts';
+import { decodeAuditBatch, mintBrokerCallerProof, type MintResult } from '@kilocode/sts-contracts';
 import type { E2eSecretsBroker } from './sts';
 
 /**
@@ -16,9 +16,16 @@ type SeenEvent = { stream: string; type: string; attributes: Record<string, unkn
 const seen: SeenEvent[] = [];
 
 async function mint(env: ProbeEnv, audiences: string[]): Promise<Response> {
-  const result: MintResult = await env.STS.mintTokens({
-    tokens: audiences.map(audience => ({ audience, scope: `${audience}:probe.read` })),
-  });
+  const proof = await mintBrokerCallerProof(
+    'synthetic-sts-e2e-probe-broker-key',
+    'mintTokens',
+    'development',
+    'secrets-broker-e2e-probe'
+  );
+  const result: MintResult = await env.STS.mintTokens(
+    { tokens: audiences.map(audience => ({ audience, scope: `${audience}:probe.read` })) },
+    proof
+  );
   return Response.json(result);
 }
 

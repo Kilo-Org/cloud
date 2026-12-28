@@ -2,7 +2,6 @@
  * Value redaction for browser network tool output, shared by both renderers.
  */
 /* eslint-disable max-lines -- header, JSON, form, and base64 replacement stay in one module so every renderer shares one rule set */
-import { z } from 'zod';
 
 /** Values of headers whose name matches one of these fragments are replaced. */
 const REPLACED_HEADER_NAME_FRAGMENTS = [
@@ -112,37 +111,91 @@ export const redactSensitiveHeaders = (
   return result;
 };
 
-/**
- * The JSON value shapes a request body can carry. Parsed values are the JSON
- * primitives, arrays, and plain objects; anything else fails the walk and
- * leaves the body untouched.
- */
-interface JsonObject {
-  [key: string]: JsonValue;
-}
-type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
-
-const jsonValueUnion = z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.null(),
-  z.array(z.lazy(() => jsonValueSchema)),
-  z.record(
-    z.string(),
-    z.lazy(() => jsonValueSchema)
-  ),
+/** Parameters that carry a credential under a name the fragments below do not cover: an OAuth code, a signed URL. */
+const REPLACED_URL_PARAMETER_NAMES: ReadonlySet<string> = new Set([
+  'auth',
+  'code',
+  'jwt',
+  'key',
+  'pwd',
+  'sig',
 ]);
 
-/** A zod schema matching the JSON value union, built once at module init. */
-const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => jsonValueUnion as z.ZodType<JsonValue>);
+const isSensitiveUrlParameter = (rawName: string): boolean => {
+  let name = rawName;
 
-const isJsonContainer = (value: JsonValue): value is Exclude<JsonValue, null> =>
+  try {
+    name = decodeURIComponent(rawName);
+  } catch {
+    // A malformed escape is matched as it is spelled.
+  }
+
+  return (
+    REPLACED_URL_PARAMETER_NAMES.has(name.toLowerCase()) ||
+    matchesAnyFragment(name, REPLACED_BODY_KEY_FRAGMENTS) ||
+    matchesAnyFragment(name, REPLACED_HEADER_NAME_FRAGMENTS)
+  );
+};
+
+/** URLs carried inside URL parameters are followed this deep; past it a value that may hold another is replaced. */
+const MAX_NESTED_URL_DEPTH = 4;
+
+/** Decodes like a browser reads a query: a malformed escape stays as it is and hides none of the valid ones. */
+const decodeUrlText = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    // Every character a URL is split at, and every sensitive name, is ASCII.
+    return text.replaceAll(/%([0-7][\da-f])/giu, (_escape: string, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16))
+    );
+  }
+};
+
+/** A parameter's value can be a URL of its own, spelled plainly or percent-encoded, so values are read the same way. */
+const redactUrlAt = (url: string, depth: number): string => {
+  if (depth > MAX_NESTED_URL_DEPTH) {
+    return /[?%@]/u.test(url) ? BODY_MASK : url;
+  }
+
+  const redacted = url
+    .replaceAll(/:\/\/[^/?#\s]*@/gu, `://${BODY_MASK}@`)
+    .replaceAll(/([?&#])([^=&#?]+)=[^&#]*/gu, (match: string, separator: string, name: string) => {
+      const start = `${separator}${name}=`;
+      const value = match.slice(start.length);
+
+      return `${start}${isSensitiveUrlParameter(name) ? BODY_MASK : redactUrlAt(value, depth + 1)}`;
+    })
+    .replaceAll(/;([^=&#?;/]+)=([^&#?;/]*)/gu, (match: string, name: string) =>
+      isSensitiveUrlParameter(name) ? `;${name}=${BODY_MASK}` : match
+    );
+
+  if (depth === 0 || !redacted.includes('%')) {
+    return redacted;
+  }
+
+  const decoded = decodeUrlText(redacted);
+
+  // Encoding the replaced text again would hide the mask, so an encoded value goes whole.
+  return decoded === redacted || redactUrlAt(decoded, depth + 1) === decoded ? redacted : BODY_MASK;
+};
+
+/**
+ * Replaces the credentials a URL carries: its userinfo, and the value of every
+ * query, fragment or path parameter with a sensitive name, also in a URL one of
+ * its parameters holds. The rest of the URL keeps its exact spelling.
+ */
+export const redactSensitiveUrl = (url: string): string => redactUrlAt(url, 0);
+
+/** A JSON container produced by `JSON.parse`. */
+type JsonContainer = unknown[] | Record<string, unknown>;
+
+const isJsonContainer = (value: unknown): value is JsonContainer =>
   value !== null && (Array.isArray(value) || value instanceof Object);
 
 /** A parsed JSON string leaf, as opposed to a number, boolean, null, array, or object. */
-const isJsonString = (value: JsonValue): value is string =>
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a value that already passed jsonValueSchema; the walk branches on the leaf kind and a schema parse per value would allocate for every string in the body
+const isJsonString = (value: unknown): value is string =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the walk branches on the leaf kind; a schema or wrapper per value would allocate for every string in the body
   typeof value === 'string';
 
 /** A redacted rendering plus whether the walk replaced any value. */
@@ -151,77 +204,267 @@ interface RedactedBody {
   readonly text: string;
 }
 
-interface RedactedJson {
-  readonly changed: boolean;
-  readonly value: JsonValue;
-}
+/**
+ * Assigns an own data property even for `"__proto__"`, which a plain assignment
+ * would route through `Object.prototype.__proto__` and turn into a prototype
+ * mutation instead of replacing the parsed key.
+ */
+const setJsonProperty = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: true,
+    value,
+    writable: true,
+  });
+};
 
-const redactJsonContainer = (value: Exclude<JsonValue, null>): RedactedJson => {
-  if (Array.isArray(value)) {
-    let changed = false;
-
-    const elements = value.map(element => {
-      if (isJsonContainer(element)) {
-        const nested = redactJsonContainer(element);
-        changed ||= nested.changed;
-
-        return nested.value;
-      }
-
-      if (isJsonString(element) && containsPrivateKeyMaterial(element)) {
-        changed = true;
-
-        return BODY_MASK;
-      }
-
-      return element;
-    });
-
-    return { changed, value: elements };
-  }
-
+const redactJsonArray = (container: unknown[], stack: JsonContainer[]): boolean => {
   let changed = false;
-  const result: JsonObject = {};
 
-  for (const [key, rawEntry] of Object.entries(value)) {
-    const entry: JsonValue = jsonValueSchema.parse(rawEntry);
+  for (let index = 0; index < container.length; index += 1) {
+    const entry = container[index];
 
-    if (matchesAnyFragment(key, REPLACED_BODY_KEY_FRAGMENTS)) {
-      result[key] = BODY_MASK;
-      changed = true;
-    } else if (isJsonContainer(entry)) {
-      const nested = redactJsonContainer(entry);
-      changed ||= nested.changed;
-      result[key] = nested.value;
+    if (isJsonContainer(entry)) {
+      stack.push(entry);
     } else if (isJsonString(entry) && containsPrivateKeyMaterial(entry)) {
-      result[key] = BODY_MASK;
+      container[index] = BODY_MASK;
       changed = true;
-    } else {
-      result[key] = entry;
     }
   }
 
-  return { changed, value: result };
+  return changed;
+};
+
+const redactJsonObject = (container: Record<string, unknown>, stack: JsonContainer[]): boolean => {
+  let changed = false;
+
+  for (const key of Object.keys(container)) {
+    const entry = container[key];
+
+    if (matchesAnyFragment(key, REPLACED_BODY_KEY_FRAGMENTS)) {
+      setJsonProperty(container, key, BODY_MASK);
+      changed = true;
+    } else if (isJsonContainer(entry)) {
+      stack.push(entry);
+    } else if (isJsonString(entry) && containsPrivateKeyMaterial(entry)) {
+      setJsonProperty(container, key, BODY_MASK);
+      changed = true;
+    }
+  }
+
+  return changed;
+};
+
+/**
+ * Redacts a freshly parsed JSON container in place with an iterative stack, so
+ * each visited container is enumerated once and nested payloads cannot exhaust
+ * the call stack. Subtrees under sensitive keys are replaced without descent.
+ */
+const redactJsonContainer = (root: JsonContainer): boolean => {
+  let changed = false;
+  const stack: JsonContainer[] = [root];
+
+  while (stack.length > 0) {
+    const container = stack.pop();
+
+    if (container !== undefined) {
+      changed =
+        (Array.isArray(container)
+          ? redactJsonArray(container, stack)
+          : redactJsonObject(container, stack)) || changed;
+    }
+  }
+
+  return changed;
 };
 
 const redactJsonBody = (text: string): RedactedBody | undefined => {
   try {
-    // Parsing and the recursive walk both run on page-controlled text, so one
-    // Guard covers them: a stack overflow from a deeply nested body falls back
-    // To the unstructured pass instead of failing the tool call.
+    // JSON.parse only yields JSON primitives, arrays, and plain objects, so no
+    // Schema pass is needed. A stack overflow during stringify falls back to
+    // The unstructured pass instead of failing the tool call.
     const raw: unknown = JSON.parse(text);
-    const parsed = jsonValueSchema.safeParse(raw);
 
-    if (!parsed.success || !isJsonContainer(parsed.data)) {
+    if (!isJsonContainer(raw)) {
       return undefined;
     }
 
-    const redacted = redactJsonContainer(parsed.data);
+    const changed = redactJsonContainer(raw);
 
-    return { changed: redacted.changed, text: JSON.stringify(redacted.value, null, 2) };
+    return { changed, text: JSON.stringify(raw, null, 2) };
   } catch {
     return undefined;
   }
+};
+
+/**
+ * The spelling of a JSON key once `passes` layers of escapes are gone, so an
+ * escaped letter does not hide a sensitive name. It only has to match a name:
+ * a malformed escape stands for its own character and hides none of the others.
+ */
+const jsonKeyText = (raw: string, passes: number): string => {
+  let text = raw;
+
+  for (let pass = 0; pass < passes && text.includes('\\'); pass += 1) {
+    text = text.replaceAll(
+      /\\(?:u([\da-fA-F]{4})|(.))/gsu,
+      (_escape: string, code: string | undefined, character: string | undefined) =>
+        code === undefined ? (character ?? '') : String.fromCodePoint(Number.parseInt(code, 16))
+    );
+  }
+
+  return text;
+};
+
+/** The index of the first non-space at or after `start`. Any white space counts: this text is not valid JSON anyway. */
+const skipSpace = (text: string, start: number): number => {
+  let index = start;
+
+  while (/\s/u.test(text[index] ?? '')) {
+    index += 1;
+  }
+
+  return index;
+};
+
+const backslashesBefore = (text: string, index: number): number => {
+  let start = index;
+
+  while (text[start - 1] === '\\') {
+    start -= 1;
+  }
+
+  return index - start;
+};
+
+/** More layers than the backslashes of the longest string can spell: each layer doubles them. */
+const MAX_QUOTE_LAYERS = 32;
+
+/**
+ * How many layers of escapes a quote behind this many backslashes sits under:
+ * 0 for a plain quote, 1 for `\"`, 2 for `\\\"`. A layer writes each backslash
+ * twice and adds one before the quote, so an even count is backslashes the
+ * text itself holds.
+ */
+const quoteLayer = (backslashes: number): number => {
+  let layer = 0;
+  let left = backslashes;
+
+  while (left % 2 === 1) {
+    left = (left - 1) / 2;
+    layer += 1;
+  }
+
+  return layer;
+};
+
+/**
+ * The end of a string whose opening quote is at `opening`. In text that was
+ * escaped once more, both its quotes carry backslashes. The closing one sits
+ * under as many layers as the opening one, with any backslashes the string ends
+ * with in front, or under fewer when it closes a string around this one.
+ */
+const jsonStringEnd = (text: string, opening: number): number => {
+  const layer = quoteLayer(backslashesBefore(text, opening));
+
+  for (
+    let quote = text.indexOf('"', opening + 1);
+    quote !== -1;
+    quote = text.indexOf('"', quote + 1)
+  ) {
+    const backslashes = backslashesBefore(text, quote);
+
+    if (quoteLayer(backslashes) === layer || backslashes < 2 ** layer - 1) {
+      return quote + 1;
+    }
+  }
+
+  return text.length;
+};
+
+/**
+ * Where the JSON value at `start` ends. A container is not walked: it ends with
+ * the text, so nothing in it survives. So does a bare value that runs into a
+ * key: that key's own value would otherwise be printed.
+ */
+const jsonValueEnd = (text: string, start: number): number => {
+  let index = start;
+
+  while (text[index] === '\\') {
+    index += 1;
+  }
+
+  const first = text[index];
+
+  if (first === '{' || first === '[') {
+    return text.length;
+  }
+
+  if (first === '"') {
+    return jsonStringEnd(text, index);
+  }
+
+  index = start;
+
+  // A backslash hides the character after it, so an escaped delimiter does not end the value.
+  while (index < text.length && !/[,}\]\s]/u.test(text[index] ?? '')) {
+    const next = text[index] === '\\' ? index + 1 : index;
+
+    if (text[next] === '"' && text[skipSpace(text, jsonStringEnd(text, next))] === ':') {
+      return text.length;
+    }
+
+    index = next + 1;
+  }
+
+  return index;
+};
+
+/**
+ * Replaces the values of sensitive keys in text that looks like JSON but could
+ * not be walked: a body nested past the walk, a truncated one, or one record
+ * per line. A key is the text between two neighbouring quotes that a colon
+ * follows, so a stray quote cannot hide the next key. A quote behind a backslash
+ * can end a key too, because the text can be JSON that was escaped once more,
+ * but a quote under more layers of escapes than the one that ends the key is
+ * part of the key. The scan reads each character a fixed number of times.
+ */
+const redactJsonText = (text: string): RedactedBody | undefined => {
+  const parts: string[] = [];
+  let copied = 0;
+  /** Where a key starts that a quote of each layer ends: after the last quote under that many layers or fewer. */
+  const keyStarts = Array.from({ length: MAX_QUOTE_LAYERS }, () => 0);
+  let quote = text.indexOf('"');
+
+  while (quote !== -1) {
+    const layer = quoteLayer(backslashesBefore(text, quote));
+    const colon = skipSpace(text, quote + 1);
+    let next = quote + 1;
+
+    if (
+      text[colon] === ':' &&
+      matchesAnyFragment(
+        // The backslashes of the closing quote itself are no part of the key.
+        jsonKeyText(text.slice(keyStarts[layer] ?? 0, quote - (2 ** layer - 1)), layer + 1),
+        REPLACED_BODY_KEY_FRAGMENTS
+      )
+    ) {
+      const start = skipSpace(text, colon + 1);
+
+      parts.push(text.slice(copied, start), `"${BODY_MASK}"`);
+      copied = jsonValueEnd(text, start);
+      next = copied;
+      keyStarts.fill(next);
+    } else {
+      keyStarts.fill(next, layer);
+    }
+
+    quote = text.indexOf('"', next);
+  }
+
+  return parts.length === 0
+    ? undefined
+    : { changed: true, text: `${parts.join('')}${text.slice(copied)}` };
 };
 
 const redactBodyText = (text: string): RedactedBody | undefined => {
@@ -232,6 +475,12 @@ const redactBodyText = (text: string): RedactedBody | undefined => {
 
     if (json !== undefined) {
       return json;
+    }
+
+    const masked = redactJsonText(text);
+
+    if (masked !== undefined) {
+      return { changed: true, text: redactUnstructuredBody(masked.text)?.text ?? masked.text };
     }
   } else if (trimmed.includes('=')) {
     const form = redactFormBody(text);
@@ -291,11 +540,16 @@ export const redactSensitiveBase64Body = (payload: string): string | undefined =
 
 /**
  * Response body text for a CDP body, with the shared replacement applied. A
- * base64 body keeps a marker; a decoded body states that it was decoded.
+ * base64 body keeps a marker; a decoded body states that it was decoded. One
+ * too long to decode is left out, because nothing checked it for credentials.
  */
 export const renderResponseBody = (body: string, base64Encoded: boolean | undefined): string => {
   if (base64Encoded !== true) {
     return redactSensitiveBody(body) ?? body;
+  }
+
+  if (body.length > MAX_BASE64_PAYLOAD_LENGTH) {
+    return `(base64) [${String(body.length)} characters left out: too long to check for credentials]`;
   }
 
   const decoded = redactSensitiveBase64Body(body);

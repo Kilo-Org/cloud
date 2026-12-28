@@ -9,6 +9,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { formatCodeReviewSeconds } from './code-review-format';
 
 type SegmentationData = {
   ownershipBreakdown: {
@@ -41,18 +42,6 @@ type Props = {
   onUserClick?: (userId: string, email: string | null, name: string | null) => void;
   onOrgClick?: (orgId: string, name: string | null, plan: string | null) => void;
 };
-
-function formatWaitSeconds(seconds: number | undefined): string {
-  if (seconds == null) return '-';
-  if (seconds < 1) return '0s';
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) {
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = Math.round(seconds - minutes * 60);
-    return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
-  }
-  return `${(seconds / 3600).toFixed(1)}h`;
-}
 
 export function CodeReviewUserSegmentation({ data, onUserClick, onOrgClick }: Props) {
   const personal = data.ownershipBreakdown.find(o => o.type === 'personal');
@@ -87,8 +76,18 @@ export function CodeReviewUserSegmentation({ data, onUserClick, onOrgClick }: Pr
               </div>
               {personal && personal.waitStartedCount > 0 && (
                 <div className="text-muted-foreground flex items-center justify-between text-xs">
-                  <span>Avg wait {formatWaitSeconds(personal.avgWaitSeconds)}</span>
-                  <span>P95 {formatWaitSeconds(personal.p95WaitSeconds)}</span>
+                  <span>
+                    Avg wait{' '}
+                    {formatCodeReviewSeconds(personal.avgWaitSeconds, {
+                      clampSubSecondToZero: true,
+                    })}
+                  </span>
+                  <span>
+                    P95{' '}
+                    {formatCodeReviewSeconds(personal.p95WaitSeconds, {
+                      clampSubSecondToZero: true,
+                    })}
+                  </span>
                 </div>
               )}
               <div className="h-2 w-full overflow-hidden rounded-full bg-gray-200">
@@ -112,8 +111,14 @@ export function CodeReviewUserSegmentation({ data, onUserClick, onOrgClick }: Pr
               </div>
               {org && org.waitStartedCount > 0 && (
                 <div className="text-muted-foreground flex items-center justify-between text-xs">
-                  <span>Avg wait {formatWaitSeconds(org.avgWaitSeconds)}</span>
-                  <span>P95 {formatWaitSeconds(org.p95WaitSeconds)}</span>
+                  <span>
+                    Avg wait{' '}
+                    {formatCodeReviewSeconds(org.avgWaitSeconds, { clampSubSecondToZero: true })}
+                  </span>
+                  <span>
+                    P95{' '}
+                    {formatCodeReviewSeconds(org.p95WaitSeconds, { clampSubSecondToZero: true })}
+                  </span>
                 </div>
               )}
               <div className="h-2 w-full overflow-hidden rounded-full bg-gray-200">

@@ -35,6 +35,21 @@ function attempt(overrides: Partial<PreparationAttempt>): PreparationAttempt {
 }
 
 describe('summarizePreparationAttempt', () => {
+  it('keeps the workspace reset notice on a completed cold start', () => {
+    const text =
+      'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+    const reset = step({ key: 'workspace_reset', status: 'completed', latestDetail: text });
+    const completed = attempt({ status: 'completed', completedAt: 2000, steps: [reset] });
+    expect(summarizePreparationAttempt(completed)).toEqual({ kind: 'reset', text });
+    expect(preparationSummaryLine(completed)).toContain('workspace files were reset');
+  });
+
+  it('shows no reset notice after a warm reuse', () => {
+    const boot = step({ key: 'sandbox_boot', status: 'completed' });
+    const completed = attempt({ status: 'completed', completedAt: 2000, steps: [boot] });
+    expect(summarizePreparationAttempt(completed).kind).toBe('completed');
+  });
+
   it.each([
     ['environment_snapshot', 'Using environment snapshot'],
     ['workspace_restore', 'Using workspace snapshot'],

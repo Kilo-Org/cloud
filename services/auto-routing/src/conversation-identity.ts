@@ -1,4 +1,9 @@
-import type { NormalizedClassifierInput } from '@kilocode/auto-routing-contracts';
+import {
+  classifierPromptPrefix,
+  SYSTEM_PROMPT_PREFIX_MAX_LENGTH,
+  USER_PROMPT_PREFIX_MAX_LENGTH,
+  type NormalizedClassifierInput,
+} from '@kilocode/auto-routing-contracts';
 
 // Identity scheme for the decision cache: which conversation a mirrored
 // request belongs to, and which exact classifier input it carries. Owning
@@ -10,8 +15,8 @@ export type ContentHashes = {
   // Includes the bucketed message count, so it only matches requests at a
   // similar conversation depth.
   exact: string;
-  // Ignores message count entirely; matches any request with the same
-  // prompt prefixes.
+  // Ignores message count and the latest-turn prompt; matches any request
+  // sharing the same stable conversation prefix.
   loose: string;
 };
 
@@ -52,16 +57,19 @@ export async function computeContentHashes(
   // Canonical JSON encoding rather than a delimiter join: prompt fields can
   // contain any character (including a delimiter), so joining on one would
   // let distinct inputs collide onto the same hash.
-  const fields = [
+  const stableFields = [
     input.apiKind,
     input.hasTools,
-    input.systemPromptPrefix?.slice(0, 200) ?? '',
-    input.userPromptPrefix?.slice(0, 800) ?? '',
-    input.latestUserPromptPrefix?.slice(0, 800) ?? '',
+    classifierPromptPrefix(input.systemPromptPrefix, SYSTEM_PROMPT_PREFIX_MAX_LENGTH) ?? '',
+    classifierPromptPrefix(input.userPromptPrefix, USER_PROMPT_PREFIX_MAX_LENGTH) ?? '',
+  ];
+  const exactFields = [
+    ...stableFields,
+    classifierPromptPrefix(input.latestUserPromptPrefix, USER_PROMPT_PREFIX_MAX_LENGTH) ?? '',
   ];
   const [loose, exact] = await Promise.all([
-    sha256Hex16(JSON.stringify(fields)),
-    sha256Hex16(JSON.stringify([...fields, messageCountBucket(input.messageCount)])),
+    sha256Hex16(JSON.stringify(stableFields)),
+    sha256Hex16(JSON.stringify([...exactFields, messageCountBucket(input.messageCount)])),
   ]);
   return { exact, loose };
 }

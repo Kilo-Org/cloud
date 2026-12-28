@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type {
   ListWorkspaceArtifactsOutput,
   WorkspaceArtifactEntry,
 } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
-import type { TRPCContext } from '../../types.js';
+import type { TRPCContext, ValidatedSessionAccess } from '../../types.js';
 
 const { queryAccess, createR2Client, getSignedURL } = vi.hoisted(() => ({
   queryAccess: vi.fn(),
@@ -22,6 +24,7 @@ vi.mock('@kilocode/worker-utils/r2-client', () => ({ createR2Client }));
 import { logger } from '../../logger.js';
 import { appRouter } from '../../router.js';
 import {
+  WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG,
   WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
   type RetiredSharedArtifactReason,
 } from './session-workspace-artifacts.js';
@@ -56,6 +59,8 @@ function setup(
     userId?: string;
     metadata?: SessionMetadata | null;
     env?: Record<string, unknown>;
+    authority?: CloudAgentAuthority;
+    validatedSessionAccess?: ValidatedSessionAccess;
   } = {}
 ) {
   const sessionStub = { getMetadata: vi.fn().mockResolvedValue(metadata) };
@@ -69,9 +74,21 @@ function setup(
     deleteWorkspaceArtifactForUser: vi.fn().mockResolvedValue({ status: 'deleted', revision: 4 }),
   };
   const control = { getByName: vi.fn(() => controlStub) };
+  const workspaceStub = { assertAuthority: vi.fn().mockResolvedValue(undefined) };
+  const workspace = { idFromName: vi.fn(name => name), get: vi.fn(() => workspaceStub) };
 
   if (options.metadata !== undefined) {
     sessionStub.getMetadata.mockResolvedValue(options.metadata);
+  } else if (options.authority !== undefined) {
+    sessionStub.getMetadata.mockResolvedValue({
+      identity: {
+        sessionId,
+        userId: options.authority.ownerId,
+        orgId: options.authority.organizationId,
+      },
+      workspace: { sandboxId },
+      parentCloudAgentSessionId: options.authority.parentSessionId,
+    } as unknown as SessionMetadata);
   }
   createR2Client.mockReturnValue({ getSignedURL });
   getSignedURL.mockResolvedValue('https://account.r2.cloudflarestorage.com/signed');
@@ -80,10 +97,15 @@ function setup(
     userId: options.userId ?? 'user_owner',
     authToken: 'test-token',
     request: new Request('https://worker.test/trpc'),
+    ...(options.authority === undefined ? {} : { cloudAgentAuthority: options.authority }),
+    ...(options.validatedSessionAccess === undefined
+      ? {}
+      : { validatedSessionAccess: options.validatedSessionAccess }),
     env: {
       HYPERDRIVE: { connectionString: 'postgresql://test' },
       SANDBOX_SESSION: session,
       SANDBOX_CONTROL: control,
+      CLOUD_AGENT_WORKSPACE: workspace,
       R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
       WORKSPACE_ARTIFACTS_BUCKET_NAME: 'cloud-agent-workspace-artifacts',
       R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'test-access-key',
@@ -98,6 +120,8 @@ function setup(
     sessionStub,
     control,
     controlStub,
+    workspace,
+    workspaceStub,
   };
 }
 
@@ -279,6 +303,41 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.control.getByName).not.toHaveBeenCalled();
     });
 
+    it('does not reuse validated metadata for a different session', async () => {
+      const foreignMetadata = {
+        ...metadata,
+        workspace: { sandboxId: 'ses-foreign-sandbox' },
+      } as unknown as SessionMetadata;
+      const harness = setup({
+        validatedSessionAccess: {
+          kiloSessionId: 'kilo_foreign',
+          organizationId: 'org_current',
+          kiloUserId: 'user_owner',
+          cloudAgentSessionId: 'workspace_ffffffff-ffff-4fff-8fff-ffffffffffff',
+          sessionMetadata: foreignMetadata,
+        },
+      });
+
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).resolves.toEqual(list);
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.control.getByName).toHaveBeenCalledWith(sandboxId);
+      expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledOnce();
+    });
+
+    it('answers a session its DO has not registered yet as a retryable read', async () => {
+      const harness = setup({ metadata: null });
+
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_READ_UNAVAILABLE_MESSAGES.workspaceArtifacts,
+      });
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+    });
+
     it('fails closed when the access lookup is unavailable', async () => {
       queryAccess.mockRejectedValueOnce(new Error('database unavailable'));
       const harness = setup();
@@ -390,7 +449,11 @@ describe('Worker workspace artifact procedures', () => {
         missing: [],
       }));
       const harness = setup({
-        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+        env: {
+          ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          STS: { getBundle, mintTokens: vi.fn() },
+        },
       });
 
       await harness.caller.getWorkspaceArtifactDownloadUrl({
@@ -419,7 +482,11 @@ describe('Worker workspace artifact procedures', () => {
         missing: ['R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'],
       }));
       const harness = setup({
-        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+        env: {
+          ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          STS: { getBundle, mintTokens: vi.fn() },
+        },
       });
 
       await harness.caller.getWorkspaceArtifactDownloadUrl({
@@ -465,7 +532,113 @@ describe('Worker workspace artifact procedures', () => {
         code: 'PRECONDITION_FAILED',
         message: 'Workspace artifact downloads are not configured',
       });
+      expect(harness.control.getByName).not.toHaveBeenCalled();
       expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+      expect(getSignedURL).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an invalid secrets source', { ENVIRONMENT: 'development', SECRETS_SOURCE: 'infisical' }],
+      ['a missing STS binding', { ENVIRONMENT: 'production' }],
+      ['an empty legacy access key', { R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: '' }],
+      ['an empty legacy secret', { R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: '' }],
+    ])('fails fast for %s without invoking SandboxControl', async (_name, env) => {
+      const harness = setup({ env });
+
+      await expect(
+        harness.caller.getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId: sessionId,
+          relativePath: entry.relativePath,
+        })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'Workspace artifact downloads are not configured',
+      });
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+      expect(getSignedURL).not.toHaveBeenCalled();
+    });
+
+    it('starts R2 credential retrieval and artifact lookup concurrently', async () => {
+      const bundle = Promise.withResolvers<Record<string, unknown>>();
+      const getBundle = vi.fn(() => bundle.promise);
+      const harness = setup({
+        env: {
+          ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          STS: { getBundle, mintTokens: vi.fn() },
+        },
+      });
+
+      const pending = harness.caller.getWorkspaceArtifactDownloadUrl({
+        cloudAgentSessionId: sessionId,
+        relativePath: entry.relativePath,
+      });
+      const outcome = await Promise.race([
+        vi
+          .waitFor(
+            () =>
+              expect(harness.controlStub.getWorkspaceArtifact).toHaveBeenCalledWith(
+                entry.relativePath
+              ),
+            { timeout: 200 }
+          )
+          .then(() => 'started' as const),
+        new Promise<'waiting'>(resolve => setTimeout(() => resolve('waiting'), 300)),
+      ]);
+      bundle.resolve({
+        status: 'ok',
+        workload: 'cloud-agent-next',
+        environment: 'production',
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-07T00:00:00.000Z',
+        secrets: {
+          R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: { value: 'bundle-access-key', version: 1 },
+          R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: { value: 'bundle-secret-key', version: 1 },
+        },
+        missing: [],
+      });
+
+      await expect(pending).resolves.toMatchObject({
+        url: 'https://account.r2.cloudflarestorage.com/signed',
+      });
+      expect(outcome).toBe('started');
+      expect(getBundle).toHaveBeenCalledOnce();
+    });
+
+    it('returns PRECONDITION_FAILED before NOT_FOUND when STS credentials are missing', async () => {
+      const getBundle = vi.fn(async () => ({
+        status: 'ok' as const,
+        workload: 'cloud-agent-next',
+        environment: 'production' as const,
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-07T00:00:00.000Z',
+        secrets: {
+          R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: { value: '', version: 1 },
+        },
+        missing: ['R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'],
+      }));
+      const harness = setup({
+        env: {
+          ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          STS: { getBundle, mintTokens: vi.fn() },
+        },
+      });
+      harness.controlStub.getWorkspaceArtifact.mockResolvedValue(null);
+
+      await expect(
+        harness.caller.getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId: sessionId,
+          relativePath: 'missing.pdf',
+        })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'Workspace artifact downloads are not configured',
+      });
+      expect(harness.controlStub.getWorkspaceArtifact).toHaveBeenCalledOnce();
       expect(getSignedURL).not.toHaveBeenCalled();
     });
 
@@ -481,6 +654,147 @@ describe('Worker workspace artifact procedures', () => {
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
       expect(getSignedURL).not.toHaveBeenCalled();
+    });
+
+    it('answers a session its DO has not registered yet as a retryable read', async () => {
+      const harness = setup({ metadata: null });
+
+      await expect(
+        harness.caller.getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId: sessionId,
+          relativePath: entry.relativePath,
+        })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_READ_UNAVAILABLE_MESSAGES.workspaceArtifacts,
+      });
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+      expect(getSignedURL).not.toHaveBeenCalled();
+
+      const counted = emittedArtifactLogs().filter(
+        logged => logged.logTag === WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG
+      );
+      expect(counted).toHaveLength(1);
+      expect(counted[0]).toMatchObject({ level: 'info' });
+      expect(counted[0]?.tags).toMatchObject({ source: 'getWorkspaceArtifactDownloadUrl' });
+      for (const identityTag of ['userId', 'sessionId', 'sandboxId']) {
+        expect(counted[0]?.tags).not.toHaveProperty(identityTag);
+      }
+    });
+
+    it.each([
+      '../escape.txt',
+      'reports/../../escape.txt',
+      '/etc/passwd',
+      'reports//summary.pdf',
+      'reports\\summary.pdf',
+      '.git/config',
+    ])('refuses the invalid path %s before the access lookup', async relativePath => {
+      const harness = setup();
+
+      await expect(
+        harness.caller.getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId: sessionId,
+          relativePath,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(queryAccess).not.toHaveBeenCalled();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+    });
+
+    describe('with a scoped Cloud Agent authority', () => {
+      const scopedSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
+      const parentSessionId = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const authority: CloudAgentAuthority = {
+        version: 1,
+        ownerId: 'user_owner',
+        parentSessionId,
+        organizationId: 'org_current',
+        authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      };
+      const scopedMetadata = {
+        identity: { sessionId: scopedSessionId, userId: 'user_owner', orgId: 'org_current' },
+        workspace: { sandboxId },
+        parentCloudAgentSessionId: parentSessionId,
+      } as unknown as SessionMetadata;
+
+      it.each(['../x', 'reports/../../x', '/etc/passwd', '.git/config', 'node_modules/x.js'])(
+        'answers the invalid path %s as BAD_REQUEST before any authorization lookup',
+        async relativePath => {
+          const harness = setup({ authority, metadata: scopedMetadata });
+
+          await expect(
+            harness.caller.getWorkspaceArtifactDownloadUrl({
+              cloudAgentSessionId: scopedSessionId,
+              relativePath,
+              organizationId: 'org_current',
+            })
+          ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+          // The path refusal runs after the scope binding and before the parent
+          // authority and child metadata lookups.
+          expect(harness.workspace.get).not.toHaveBeenCalled();
+          expect(harness.workspaceStub.assertAuthority).not.toHaveBeenCalled();
+          expect(queryAccess).not.toHaveBeenCalled();
+          expect(harness.session.get).not.toHaveBeenCalled();
+          expect(harness.sessionStub.getMetadata).not.toHaveBeenCalled();
+          expect(harness.control.getByName).not.toHaveBeenCalled();
+          expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+        }
+      );
+
+      it('reuses validated child metadata on delegated list without a second Session DO read', async () => {
+        const harness = setup({ authority, metadata: scopedMetadata });
+
+        await expect(
+          harness.caller.listWorkspaceArtifacts({
+            cloudAgentSessionId: scopedSessionId,
+            organizationId: 'org_current',
+          })
+        ).resolves.toEqual(list);
+        expect(queryAccess).toHaveBeenCalledTimes(1);
+        expect(harness.sessionStub.getMetadata).toHaveBeenCalledTimes(1);
+        expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledOnce();
+      });
+
+      it('reuses validated child metadata on delegated downloads without a second Session DO read', async () => {
+        const harness = setup({ authority, metadata: scopedMetadata });
+
+        await expect(
+          harness.caller.getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId: scopedSessionId,
+            relativePath: entry.relativePath,
+            organizationId: 'org_current',
+          })
+        ).resolves.toMatchObject({
+          url: 'https://account.r2.cloudflarestorage.com/signed',
+        });
+        expect(queryAccess).toHaveBeenCalledTimes(1);
+        expect(harness.sessionStub.getMetadata).toHaveBeenCalledTimes(1);
+        expect(harness.controlStub.getWorkspaceArtifact).toHaveBeenCalledOnce();
+      });
+
+      it('keeps a scoped caller for another target FORBIDDEN', async () => {
+        const harness = setup({
+          authority,
+          metadata: {
+            ...scopedMetadata,
+            parentCloudAgentSessionId: 'workspace_ffffffff-ffff-4fff-8fff-ffffffffffff',
+          } as unknown as SessionMetadata,
+        });
+
+        await expect(
+          harness.caller.getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId: scopedSessionId,
+            relativePath: entry.relativePath,
+            organizationId: 'org_current',
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(harness.control.getByName).not.toHaveBeenCalled();
+        expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -516,6 +830,21 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
     });
 
+    it('rejects an invalid path before access lookup or the sandbox read', async () => {
+      const harness = setup();
+
+      await expect(
+        harness.caller.deleteWorkspaceArtifact({
+          cloudAgentSessionId: sessionId,
+          relativePath: '../escape.txt',
+          expectedHash: entry.contentHash,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(queryAccess).not.toHaveBeenCalled();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
+    });
+
     it('rejects denied access before deleting', async () => {
       queryAccess.mockResolvedValue(null);
       const harness = setup();
@@ -527,6 +856,19 @@ describe('Worker workspace artifact procedures', () => {
           expectedHash: entry.contentHash,
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
+    });
+
+    it('keeps the not-found refusal for an unregistered session', async () => {
+      const harness = setup({ metadata: null });
+
+      await expect(
+        harness.caller.deleteWorkspaceArtifact({
+          cloudAgentSessionId: sessionId,
+          relativePath: entry.relativePath,
+          expectedHash: entry.contentHash,
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
       expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
     });
   });

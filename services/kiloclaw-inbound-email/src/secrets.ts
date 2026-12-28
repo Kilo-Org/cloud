@@ -1,13 +1,20 @@
 import {
+  brokerProofFromEnv,
+  readLegacyBinding,
+  secretsSource as sharedSecretsSource,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
+  type LegacySecretValue,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { requireWorkerEnvironment } from '@kilocode/sts-contracts';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding local development reads. `INTERNAL_API_SECRET`
- * resolves from `/shared`; services/sts/policy/kiloclaw-inbound-email.yaml grants it.
+ * environment suffix) mapped to the binding local development reads. Production pins
+ * platform calls to STS (`WORKER_ENV=production`), so `services/sts/policy/kiloclaw-inbound-email.yaml`
+ * grants no secrets; `INTERNAL_API_SECRET` stays only for the local development Secrets Store arm.
  */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
@@ -17,9 +24,6 @@ export type KiloclawInboundEmailSecretName = keyof typeof BINDINGS;
 
 type BindingName = (typeof BINDINGS)[KiloclawInboundEmailSecretName];
 
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
-
 type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
 
 /**
@@ -28,20 +32,29 @@ type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
  * `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding, a `.dev.vars` string
  * included. Any other value, an absent one included, reads neither and refuses.
  */
-export type KiloclawInboundEmailSecretsEnv = LegacyBindings & {
-  WORKER_ENV?: string;
-  STS?: BundleBinding;
-};
+export type KiloclawInboundEmailSecretsEnv = BrokerProofEnv &
+  LegacyBindings & {
+    WORKER_ENV?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
+
+export function kiloclawInboundEmailBrokerProof(
+  env: Pick<KiloclawInboundEmailSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
+) {
+  return brokerProofFromEnv(
+    env,
+    'kiloclaw-inbound-email',
+    requireWorkerEnvironment(env.WORKER_ENV)
+  );
+}
 
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
   env: Pick<KiloclawInboundEmailSecretsEnv, 'WORKER_ENV'>
 ): SecretsSource | undefined {
-  if (env.WORKER_ENV === 'production') return 'sts';
-  if (env.WORKER_ENV === 'development') return 'secrets-store';
-  return undefined;
+  return sharedSecretsSource({ WORKER_ENV: env.WORKER_ENV });
 }
 
 /**
@@ -83,7 +96,9 @@ export async function readKiloclawInboundEmailSecret(
   if (binding === undefined) {
     throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
   }
-  const value = await workerSecretsFor(binding).get(name, ctx);
+  const value = await workerSecretsFor(binding, {
+    brokerProof: kiloclawInboundEmailBrokerProof(env),
+  }).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }
@@ -92,10 +107,5 @@ async function readLegacySecret(
   env: LegacyBindings,
   name: KiloclawInboundEmailSecretName
 ): Promise<string> {
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
+  return readLegacyBinding(env, BINDINGS[name]);
 }

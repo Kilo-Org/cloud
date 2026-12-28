@@ -1,3 +1,12 @@
+import {
+  LIVE_RECONNECT_BOUNDS_MS,
+  clampLiveReconnectAfterMs,
+  liveEnvelopeSchema,
+  liveTicketSubprotocol,
+  sessionSyncTenantSchema,
+  type LiveEnvelope,
+} from '@kilocode/session-ingest-contracts';
+import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import { z } from 'zod';
 import {
   fetchNativeSnapshot,
@@ -5,13 +14,10 @@ import {
   type NativeSnapshotMessage,
   type NativeSnapshotSession,
 } from './native-sync-snapshot';
-import {
-  applyNativeEvent,
-  applyNativeSessionEvent,
-  projectNativeEvent,
-} from './native-conversation-reducer';
+import { applyNativeSessionEvent, projectNativeEvent } from './native-conversation-reducer';
 import { messageIDFromEventID } from './message-id';
 import {
+  clearNativeConversationProjectionCache,
   reduceNativePendingRequests,
   type NativePendingRequests,
 } from './native-conversation-source';
@@ -23,24 +29,20 @@ import {
   type Kilo2FileReference,
 } from './kilo2-source-messages';
 import { NativeSnapshotBlobCache } from './native-snapshot-blobs';
+import { isNativeCommand } from './native-command';
 import {
   NATIVE_SNAPSHOT_BLOB_CACHE_BYTES,
+  NATIVE_SYNC_ERROR_MAX_BYTES,
+  NATIVE_SYNC_EVENT_RING_BYTES,
+  NATIVE_SYNC_JSON_MAX_BYTES,
   NATIVE_SYNC_REQUEST_DEADLINE_MS,
   NATIVE_SYNC_RETAINED_WORK_BYTES,
   NATIVE_SYNC_RETAINED_WORK_FRAMES,
   NATIVE_SYNC_TICKET_MINT_DEADLINE_MS,
+  NATIVE_SYNC_TRACKED_COMMANDS,
 } from './limits';
 
-const tenantSchema = z.object({ type: z.enum(['user', 'organization']), id: z.string() });
-const envelopeSchema = z.object({
-  v: z.literal(1),
-  channel: z.enum(['events', 'commands', 'control']),
-  seq: z.number().int().nonnegative(),
-  from: z.string(),
-  at: z.number(),
-  type: z.string(),
-  body: z.unknown(),
-});
+const tenantSchema = sessionSyncTenantSchema;
 const ticketSchema = z.object({ ticket: z.string(), expiresAt: z.iso.datetime() });
 const grantSchema = z.object({ token: z.string(), expiresAt: z.iso.datetime() });
 const commandStatusSchema = z.enum(['queued', 'delivered', 'expired']);
@@ -74,7 +76,7 @@ const listSchema = z.object({
   ),
   cursor: z.string().nullable(),
 });
-export type NativeEvent = z.infer<typeof envelopeSchema>;
+export type NativeEvent = LiveEnvelope;
 export type NativeSessionSummary = z.infer<typeof listSchema>['items'][number];
 export type NativeConnection = 'connecting' | 'connected' | 'disconnected';
 export type NativePresenceState = {
@@ -179,15 +181,18 @@ function record(value: unknown) {
 const reason = (error: unknown) =>
   error instanceof Error ? error['message'] : 'Native connection failed';
 /**
- * Authorization failures and deleted sessions cannot recover by reconnecting. A 404 stays
- * retryable: a just-created session is briefly unknown until its runner registers it.
- * `snapshot_unavailable` is the latched transcript failure: only an explicit refresh retries.
+ * Authorization failures and deleted sessions cannot recover by reconnecting. A missing-session
+ * 404 stays retryable within its per-session registration budget: a just-created session is
+ * briefly unknown until its runner registers it. `snapshot_unavailable` is the latched failure:
+ * only an explicit refresh retries.
  */
 const isPermanent = (error: unknown) =>
   (error instanceof NativeSyncError && (error.status === 401 || error.status === 403)) ||
   (error instanceof Error &&
     'code' in error &&
     (error.code === 'session_deleted' || error.code === 'snapshot_unavailable'));
+const isMissingSession = (error: unknown) =>
+  error instanceof NativeSyncError && error.status === 404 && error.code === 'session_not_found';
 
 /**
  * Settles with `operation` unless the signal aborts first, then rejects with `failure()`.
@@ -222,6 +227,15 @@ function raceAbort<T>(
       }
     );
   });
+}
+
+async function readJson(
+  response: Response,
+  maxBytes: number = NATIVE_SYNC_JSON_MAX_BYTES
+): Promise<unknown> {
+  const text = await readBoundedResponseText(response, maxBytes);
+  if (text === null) throw new NativeSyncError('response_too_large', response.status);
+  return JSON.parse(text);
 }
 
 /** Read one authorized asset body, bounded to the advertised blob size and never left locked. */
@@ -270,10 +284,13 @@ async function readAssetBytes(response: Response, advertisedBytes: number): Prom
 // Count UTF-16 storage conservatively for raw frames and retained parsed replay.
 const liveFrameBytes = 512 * 1024;
 const SNAPSHOT_FAILURE_LIMIT = 3;
+// Registration tolerance: a just-created session is briefly unknown, so a hello or a
+// successful ticket mint proves nothing until an authoritative snapshot succeeds.
+const MISSING_SESSION_FAILURE_LIMIT = 6;
 // Bounds for a connect that never reaches hello: a failing ticket mint, an offline fetch, or an
 // immediate close.
-const connectBackoffFloorMs = 1000;
-const connectBackoffCeilMs = 60_000;
+const connectBackoffFloorMs = LIVE_RECONNECT_BOUNDS_MS.min;
+const connectBackoffCeilMs = LIVE_RECONNECT_BOUNDS_MS.max;
 type SocketEpoch = {
   signal: AbortSignal;
   current: () => boolean;
@@ -538,7 +555,7 @@ export class NativeSyncClient {
             headers: { Authorization: `Bearer ${credential}` },
             body: JSON.stringify({ version: 1, ...(organizationID ? { organizationID } : {}) }),
           },
-          response => response.json()
+          readJson
         )
       );
     })();
@@ -608,7 +625,7 @@ export class NativeSyncClient {
           await raceAbort(
             controller.signal,
             () => failure,
-            () => response.json().catch(() => null)
+            () => readJson(response, NATIVE_SYNC_ERROR_MAX_BYTES).catch(() => null)
           )
         );
         const error = record(body['error']);
@@ -682,7 +699,7 @@ export class NativeSyncClient {
   async request<T>(path: string, init?: RequestInit, organizationID?: string): Promise<T> {
     // Snapshot parsing lives at its canonical boundary; other callers validate below.
     try {
-      return (await this.authorized(path, init, organizationID, response => response.json())) as T;
+      return (await this.authorized(path, init, organizationID, readJson)) as T;
     } catch (error) {
       if (init?.signal?.aborted) throw new NativeSyncError('request_canceled');
       throw error;
@@ -703,10 +720,12 @@ export class NativeSyncClient {
       throw error;
     }
   }
-  async listSessions(cursor?: string) {
+  async listSessions(cursor?: string, organizationID?: string | null) {
     return listSchema.parse(
       await this.request(
-        `/v1/sessions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+        `/v1/sessions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+        undefined,
+        organizationID ?? undefined
       )
     );
   }
@@ -720,14 +739,16 @@ export class NativeSyncClient {
       epoch: SocketEpoch,
       bytes: number
     ) => Promise<void> | void,
-    onConnection: (state: NativeConnection, error?: string) => void
+    onConnection: (state: NativeConnection, error?: string) => void,
+    onFailure?: (error: unknown) => unknown
   ) {
+    const failure = (error: unknown) => onFailure?.(error) ?? error;
     let stopped = false;
     let socket: NativeSocket | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let renewalTimer: ReturnType<typeof setTimeout> | undefined;
-    let reconnectAfterMs = 1000;
-    let connectBackoffMs = connectBackoffFloorMs;
+    let reconnectAfterMs: number = LIVE_RECONNECT_BOUNDS_MS.min;
+    let connectBackoffMs: number = connectBackoffFloorMs;
     let greeted = false;
     let generation = 0;
     let retire: (() => void) | undefined;
@@ -789,7 +810,7 @@ export class NativeSyncClient {
                 send({ type: 'reauth', ticket: ticket.ticket });
             })
             .catch((error: unknown) => {
-              if (current === generation && !stopped) reconnect(error);
+              if (current === generation && !stopped) reconnect(failure(error));
             });
         },
         Math.max(0, deadline - Date.now())
@@ -804,11 +825,11 @@ export class NativeSyncClient {
       socket?.close();
       socket = undefined;
       onConnection('disconnected', error ? reason(error) : undefined);
+      clearTimeout(reconnectTimer);
       if (isPermanent(error)) {
         stopped = true;
         return;
       }
-      clearTimeout(reconnectTimer);
       const retry = error instanceof NativeSyncError ? error['retryAfterMs'] : 0;
       const delay = Math.max(retry, reconnectAfterMs, connectBackoffMs);
       // Without hello there is no server retry budget to honour, so each miss doubles the wait.
@@ -871,7 +892,7 @@ export class NativeSyncClient {
         if (!epoch.current()) return;
         const url = new URL(path, this.options.baseUrl);
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-        const next = new this.socketConstructor(url.href, [`kilo-session-ticket.${ticket.ticket}`]);
+        const next = new this.socketConstructor(url.href, [liveTicketSubprotocol(ticket.ticket)]);
         socket = next;
         const sendCurrent = (value: unknown) => epoch.current() && send(value);
         // Starts the one ticket mint this connection may have in flight and returns at once, so
@@ -885,7 +906,7 @@ export class NativeSyncClient {
             .then(
               value => sendCurrent({ type: 'reauth', ticket: value.ticket }),
               (error: unknown) => {
-                if (epoch.current()) reconnect(error);
+                if (epoch.current()) reconnect(failure(error));
               }
             )
             .finally(() => {
@@ -900,13 +921,13 @@ export class NativeSyncClient {
               const item = queue.shift();
               if (!item) return;
               epoch.release(item.bytes);
-              const frame = envelopeSchema.parse(JSON.parse(item.data));
+              const frame = liveEnvelopeSchema.parse(JSON.parse(item.data));
               item.data = '';
               if (frame.channel === 'control') {
                 const body = record(frame.body);
                 if (frame.type === 'hello') {
                   if (typeof body['reconnectAfterMs'] === 'number')
-                    reconnectAfterMs = Math.min(60_000, Math.max(1000, body['reconnectAfterMs']));
+                    reconnectAfterMs = clampLiveReconnectAfterMs(body['reconnectAfterMs']);
                   greeted = true;
                   connectBackoffMs = connectBackoffFloorMs;
                   onConnection('connected');
@@ -943,7 +964,7 @@ export class NativeSyncClient {
           void drain();
         };
       } catch (error) {
-        epoch.fail(error);
+        if (epoch.current()) epoch.fail(failure(error));
       }
     };
     void connect();
@@ -1116,6 +1137,7 @@ export class NativeSyncClient {
     let failureError: string | undefined;
     let snapshotFailures = 0;
     let snapshotFailure: string | undefined;
+    let missingSessionFailures = 0;
     let integrityGap = false;
     let quarantined: { seq: number; position: number }[] = [];
     let remoteState: NativeEvent | undefined;
@@ -1126,33 +1148,37 @@ export class NativeSyncClient {
      * leaves it untouched.
      */
     let known = new Map<string, NativeSnapshotMessage>();
-    /** Chronological live frames once the ring is full, oldest-first from `ringStart`. */
-    const ring: NativeEvent[] = [];
-    let ringStart = 0;
+    /** The retained live frames, oldest first, bounded by count and by raw frame bytes. */
+    const ring: { frame: NativeEvent; bytes: number }[] = [];
+    let ringBytes = 0;
+    /** Commands this client issued or asked about; the service cannot add any other. */
+    const trackedCommands = new Set<string>();
+    /** Active POST/poll requests per command id so one failing poll never untracks another. */
+    const inFlightCommands = new Map<string, number>();
     const indexPublished = (messages: NativeSnapshotMessage[]) => {
       known = indexNativeMessages(messages);
       return messages;
     };
     /** The published ring: the current remote state, then the retained live frames. */
     const publishedEvents = (): NativeEvent[] => {
-      const recent =
-        ring.length < EVENT_RING_LIMIT
-          ? ring.slice()
-          : [...ring.slice(ringStart), ...ring.slice(0, ringStart)];
+      const recent = ring.map(item => item.frame);
       return remoteState ? [remoteState, ...recent] : recent;
     };
-    const recordEvent = (frame: NativeEvent) => {
+    const recordEvent = (frame: NativeEvent, bytes: number) => {
       if (frame.type === 'remote.state') {
         ring.length = 0;
-        ringStart = 0;
+        ringBytes = 0;
         remoteState = frame;
         return;
       }
-      if (ring.length < EVENT_RING_LIMIT) ring.push(frame);
-      else {
-        ring[ringStart] = frame;
-        ringStart = (ringStart + 1) % EVENT_RING_LIMIT;
-      }
+      ring.push({ frame, bytes });
+      ringBytes += bytes;
+      // The newest frame always stays, whatever its size.
+      while (
+        ring.length > 1 &&
+        (ring.length > EVENT_RING_LIMIT || ringBytes > NATIVE_SYNC_EVENT_RING_BYTES)
+      )
+        ringBytes -= ring.shift()?.bytes ?? 0;
     };
     const publish = (patch: Partial<NativeSessionState>) => {
       if (closed) return;
@@ -1164,15 +1190,66 @@ export class NativeSyncClient {
       state = { ...state, ...patch, error };
       listener(state);
     };
+    const pruneTrackedCommands = (keepID?: string) => {
+      if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) return;
+      // Only a settled command with no active request leaves: dropping one in flight loses its outcome.
+      const commands = { ...state.commands };
+      let evicted = false;
+      for (const id of trackedCommands) {
+        if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) break;
+        const status = commands[id];
+        if (
+          id === keepID ||
+          (inFlightCommands.get(id) ?? 0) > 0 ||
+          status === undefined ||
+          status === 'queued'
+        )
+          continue;
+        trackedCommands.delete(id);
+        delete commands[id];
+        evicted = true;
+      }
+      if (evicted) publish({ commands });
+    };
+    const trackCommand = (commandID: string) => {
+      trackedCommands.add(commandID);
+      inFlightCommands.set(commandID, (inFlightCommands.get(commandID) ?? 0) + 1);
+      pruneTrackedCommands(commandID);
+    };
+    const releaseCommandRequest = (commandID: string) => {
+      const remaining = (inFlightCommands.get(commandID) ?? 1) - 1;
+      if (remaining > 0) {
+        inFlightCommands.set(commandID, remaining);
+        return remaining;
+      }
+      inFlightCommands.delete(commandID);
+      pruneTrackedCommands(commandID);
+      return 0;
+    };
+    /** A command whose request failed has no status to wait for, so it must not hold a place. */
+    const untrackFailedCommand = (commandID: string) => {
+      if (releaseCommandRequest(commandID) === 0 && state.commands[commandID] === undefined)
+        trackedCommands.delete(commandID);
+    };
+    /** An acknowledgement of another command says nothing about the one that was asked. */
+    const readCommandAck = (value: unknown, commandID: string) => {
+      const ack = commandAckSchema.parse(value);
+      if (ack.commandID !== commandID) throw new NativeSyncError('invalid_command_ack');
+      return ack;
+    };
     // Status moves only forward: a late POST/poll answer must not regress a frame-reported delivery.
     const recordCommandStatus = (
       commandID: string,
       status: z.infer<typeof commandStatusSchema>
     ): z.infer<typeof commandStatusSchema> => {
+      if (!trackedCommands.has(commandID)) return status;
       const current = state.commands[commandID];
-      if (current !== undefined && commandStatusRank[current] >= commandStatusRank[status])
+      if (current !== undefined && commandStatusRank[current] >= commandStatusRank[status]) {
+        if (current !== 'queued') pruneTrackedCommands();
         return current;
+      }
       publish({ commands: { ...state.commands, [commandID]: status } });
+      if (status !== 'queued') pruneTrackedCommands(commandID);
       return status;
     };
     /**
@@ -1202,6 +1279,7 @@ export class NativeSyncClient {
     const snapshot = async (epoch: SocketEpoch) => {
       const next = await readSnapshot(epoch);
       if (!epoch.current() || next.position < snapshotPosition) return;
+      missingSessionFailures = 0;
       snapshotPosition = next.position;
       pruneQuarantined(next.position);
       integrityError =
@@ -1247,6 +1325,17 @@ export class NativeSyncClient {
       if (snapshotFailures < SNAPSHOT_FAILURE_LIMIT) return undefined;
       const cause = reason(error);
       const message = `Native transcript is unavailable: ${/[.!?]$/.test(cause) ? cause : `${cause}.`} Open the session again to retry.`;
+      snapshotFailure = message;
+      integrityError = undefined;
+      publish({ snapshotFailure: { error: message }, error: message });
+      return Object.assign(new Error(message), { code: 'snapshot_unavailable' });
+    };
+    const noteMissingSession = (error: unknown) => {
+      if (!isMissingSession(error)) return undefined;
+      missingSessionFailures += 1;
+      if (missingSessionFailures < MISSING_SESSION_FAILURE_LIMIT) return undefined;
+      const cause = reason(error);
+      const message = `Native session is unavailable: ${/[.!?]$/.test(cause) ? cause : `${cause}.`} Open the session again to retry.`;
       snapshotFailure = message;
       integrityError = undefined;
       publish({ snapshotFailure: { error: message }, error: message });
@@ -1327,6 +1416,11 @@ export class NativeSyncClient {
               epoch.fail(error);
               return;
             }
+            const missing = noteMissingSession(error);
+            if (missing) {
+              epoch.fail(missing);
+              return;
+            }
             if (current.attempt >= 4) {
               const stop = noteSnapshotFailure(error);
               if (stop) {
@@ -1340,10 +1434,13 @@ export class NativeSyncClient {
             continue;
           }
           if (!epoch.current() || recovery !== current) return;
+          missingSessionFailures = 0;
           const stale = next.position < snapshotPosition;
           let messages = next.messages;
           let session = next.session;
           let assetURLs = next.assetURLs;
+          let ownedMessages = false;
+          let messagesByID = indexNativeMessages(messages);
           const requiredReplay = new Set(current.requirements.keys());
           if (!stale) {
             for (const [seq, requirement] of current.requirements)
@@ -1364,13 +1461,19 @@ export class NativeSyncClient {
               !(ephemeral && requiredReplay.has(item.frame.seq))
             )
               continue;
-            const previous = messages;
-            messages = applyNativeEvent(messages, item.frame, session);
-            assetURLs = nativeAssetURLsAfterMessages(
-              indexNativeMessages(previous),
-              messages,
-              assetURLs
-            );
+            const previousMessages = messages;
+            const projection = ownedMessages
+              ? projectNativeEvent(messages, item.frame, session, { mutable: true })
+              : projectNativeEvent(messages, item.frame, session);
+            messages = projection.messages;
+            if (messages !== previousMessages) ownedMessages = true;
+            if (projection.changed !== undefined) {
+              assetURLs = nativeAssetURLsAfterMessages(messagesByID, projection.changed, assetURLs);
+              for (const entry of projection.changed) messagesByID.set(entry.message.id, entry);
+            } else {
+              assetURLs = nativeAssetURLsAfterMessages(messagesByID, messages, assetURLs);
+              messagesByID = indexNativeMessages(messages);
+            }
             session = applyNativeSessionEvent(session, item.frame);
           }
           if (!stale) {
@@ -1455,7 +1558,7 @@ export class NativeSyncClient {
               } catch (error) {
                 // A read the retiring socket canceled never described the transcript.
                 if (!epoch.current()) throw error;
-                throw noteSnapshotFailure(error) ?? error;
+                throw noteMissingSession(error) ?? noteSnapshotFailure(error) ?? error;
               }
               if (!epoch.current()) return;
               if (transcriptSettled()) settleSnapshotStreak();
@@ -1471,7 +1574,7 @@ export class NativeSyncClient {
               await snapshot(epoch);
             } catch (error) {
               if (!epoch.current()) throw error;
-              throw noteSnapshotFailure(error) ?? error;
+              throw noteMissingSession(error) ?? noteSnapshotFailure(error) ?? error;
             }
             if (!epoch.current()) return;
             if (transcriptSettled()) settleSnapshotStreak();
@@ -1629,7 +1732,7 @@ export class NativeSyncClient {
         if (fast && changed) {
           for (const item of changed) known.set(item.message.id, item);
         } else indexPublished(messages);
-        recordEvent(frame);
+        recordEvent(frame, bytes);
         // The frame is retained: acknowledge the cursor before notifying a consumer, so a
         // throwing listener cannot replay the same sequence for ever.
         lastSeq = frame.seq;
@@ -1667,7 +1770,8 @@ export class NativeSyncClient {
           error: backlog ? undefined : error,
           ...(connection !== 'connected' ? { runnerConnected: false } : {}),
         });
-      }
+      },
+      noteMissingSession
     );
     const command = async (
       type: string,
@@ -1678,18 +1782,26 @@ export class NativeSyncClient {
       if (options.liveOnly && (state.connection !== 'connected' || !state.runnerConnected))
         throw new NativeSyncError('runner_offline');
       const commandID = cloudAgentSdkRuntime.randomUUID();
-      const result = commandAckSchema.parse(
-        await this.request(
-          `${path}/commands`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ channel: 'commands', commandID, type, body, ...options }),
-          },
-          organizationID
-        )
-      );
-      recordCommandStatus(result.commandID, result.status);
-      return result.commandID;
+      trackCommand(commandID);
+      try {
+        const result = readCommandAck(
+          await this.request(
+            `${path}/commands`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ channel: 'commands', commandID, type, body, ...options }),
+            },
+            organizationID
+          ),
+          commandID
+        );
+        releaseCommandRequest(commandID);
+        recordCommandStatus(result.commandID, result.status);
+        return result.commandID;
+      } catch (error) {
+        untrackFailedCommand(commandID);
+        throw error;
+      }
     };
     const live = (type: string, body: Record<string, unknown> = {}) => {
       if (!identity?.runID)
@@ -1700,6 +1812,7 @@ export class NativeSyncClient {
     const clearTranscript = () => {
       for (const item of state.messages) clearedIDs.add(item.message.id);
       known.clear();
+      clearNativeConversationProjectionCache(sessionID);
       publish({ messages: [] });
     };
     return {
@@ -1726,7 +1839,7 @@ export class NativeSyncClient {
           clearTranscript();
           return Promise.resolve('local-clear');
         }
-        if (!['compact', 'new', 'skill', 'models', 'agents'].includes(name ?? ''))
+        if (!isNativeCommand(name))
           return Promise.reject<string>(new NativeSyncError('unsafe_command'));
         return command(
           'send_command',
@@ -1735,14 +1848,22 @@ export class NativeSyncClient {
         );
       },
       getCommandStatus: async (commandID: string) => {
-        const result = commandAckSchema.parse(
-          await this.request(
-            `${path}/commands/${encodeURIComponent(commandID)}`,
-            undefined,
-            organizationID
-          )
-        );
-        return recordCommandStatus(result.commandID, result.status);
+        trackCommand(commandID);
+        try {
+          const result = readCommandAck(
+            await this.request(
+              `${path}/commands/${encodeURIComponent(commandID)}`,
+              undefined,
+              organizationID
+            ),
+            commandID
+          );
+          releaseCommandRequest(commandID);
+          return recordCommandStatus(result.commandID, result.status);
+        } catch (error) {
+          untrackFailedCommand(commandID);
+          throw error;
+        }
       },
       requestRecovery: async () => {
         if (closed) return;
@@ -1774,6 +1895,7 @@ export class NativeSyncClient {
         recovery?.cancel();
         snapshotFailures = 0;
         snapshotFailure = undefined;
+        missingSessionFailures = 0;
         lastSeq = undefined;
         snapshotPosition = -1;
         integrityGap = false;
@@ -1792,6 +1914,7 @@ export class NativeSyncClient {
         // The closed session's snapshot history is gone, so its retained attachment bodies
         // leave with it instead of occupying the shared budget.
         this.snapshotBlobs.forgetSession(sessionID);
+        clearNativeConversationProjectionCache(sessionID);
         state = {
           ...state,
           session: undefined,
@@ -1814,7 +1937,9 @@ export class NativeSyncClient {
         known.clear();
         remoteState = undefined;
         ring.length = 0;
-        ringStart = 0;
+        ringBytes = 0;
+        trackedCommands.clear();
+        inFlightCommands.clear();
         identity = undefined;
         liveEpoch = undefined;
       },

@@ -7,6 +7,18 @@ import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { RootRouter } from '@/routers/root-router';
 import type { HistoricalUserIdsForm as HistoricalUserIdsFormComponent } from './HistoricalUserIdsForm';
 
+const MOCK_HISTORICAL_MAX_BATCH_SIZE = 5;
+const MOCK_HISTORICAL_MAX_USER_ID_LENGTH = 1500;
+
+jest.mock('@kilocode/web-shared/lib/user/deletion-queue/deletion-constants', () => {
+  const modulePath = '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+  return {
+    ...jest.requireActual<Record<string, unknown>>(modulePath),
+    USER_DELETION_HISTORICAL_MAX_BATCH_SIZE: MOCK_HISTORICAL_MAX_BATCH_SIZE,
+    USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH: MOCK_HISTORICAL_MAX_USER_ID_LENGTH,
+  };
+});
+
 type HistoricalResults =
   inferRouterOutputs<RootRouter>['admin']['userDeletionQueue']['previewHistoricalUsers'];
 type HistoricalInput = { userIds: string[] };
@@ -242,6 +254,32 @@ describe('HistoricalUserIdsForm', () => {
     expect(onSubmittingChange).not.toHaveBeenCalled();
   });
 
+  it('derives the batch and length limits from shared constants', async () => {
+    const modulePath = '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+    const actualConstants =
+      jest.requireActual<
+        Record<
+          'USER_DELETION_HISTORICAL_MAX_BATCH_SIZE' | 'USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH',
+          number
+        >
+      >(modulePath);
+    expect(actualConstants.USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).toBe(100);
+    expect(actualConstants.USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH).toBe(1024);
+
+    const helpText = dom.container.querySelector('#historical-deletion-help')?.textContent ?? '';
+    expect(helpText).toContain(`Up to ${MOCK_HISTORICAL_MAX_BATCH_SIZE} IDs`);
+
+    editText(
+      Array.from({ length: MOCK_HISTORICAL_MAX_BATCH_SIZE }, (_, index) => `user-${index}`).join(
+        '\n'
+      )
+    );
+    expect(errorText()).toBe('');
+
+    editText('x'.repeat(MOCK_HISTORICAL_MAX_USER_ID_LENGTH));
+    expect(errorText()).toBe('');
+  });
+
   it('cancels cleared input and removes eligibility for empty or invalid edits', async () => {
     editText('abandoned-user');
     await advanceTime(399);
@@ -256,10 +294,16 @@ describe('HistoricalUserIdsForm', () => {
 
     for (const [text, message] of [
       [
-        Array.from({ length: 101 }, (_, index) => `user-${index}`).join('\n'),
-        'Paste no more than 100 unique user IDs at a time.',
+        Array.from(
+          { length: MOCK_HISTORICAL_MAX_BATCH_SIZE + 1 },
+          (_, index) => `user-${index}`
+        ).join('\n'),
+        `Paste no more than ${MOCK_HISTORICAL_MAX_BATCH_SIZE} unique user IDs at a time.`,
       ],
-      ['x'.repeat(1025), 'Each user ID must be at most 1,024 characters.'],
+      [
+        'x'.repeat(MOCK_HISTORICAL_MAX_USER_ID_LENGTH + 1),
+        `Each user ID must be at most ${MOCK_HISTORICAL_MAX_USER_ID_LENGTH.toLocaleString('en-US')} characters.`,
+      ],
       ['', ''],
     ]) {
       editText(text);
@@ -535,9 +579,10 @@ describe('HistoricalUserIdsForm', () => {
     expect(resultText()).toContain('Queued');
     expect(resultText()).toContain('refused-user');
     expect(resultText()).toContain('This is not a recognized soft-deleted account.');
-    expect(dom.container.querySelector('a')?.getAttribute('href')).toBe(
-      `/admin/deletion-queue/${requestId}`
-    );
+    const requestLink = dom.container.querySelector('a');
+    expect(requestLink?.getAttribute('href')).toBe(`/admin/deletion-queue/${requestId}`);
+    expect(requestLink?.getAttribute('target')).toBeNull();
+    expect(requestLink?.getAttribute('rel')).toBeNull();
     expect(textarea().disabled).toBe(false);
     expect(button('Confirm ID-only cleanup').disabled).toBe(true);
     expect(findButton('Retry check')).toBeUndefined();
@@ -557,5 +602,187 @@ describe('HistoricalUserIdsForm', () => {
     expect(mockPreview).toHaveBeenCalledTimes(1);
     expect(mockSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reset results or recheck when text edits keep the same parsed IDs', async () => {
+    mockPreview.mockResolvedValue([{ userId: 'stable-user', status: 'eligible' }]);
+    editText('stable-user');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+    expect(resultText()).toContain('Ready to queue');
+
+    editText('  stable-user  \n\nstable-user\n');
+    expect(resultText()).toContain('Ready to queue');
+    await advanceTime(1000);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+    expect(resultText()).toContain('stable-user');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(false);
+  });
+
+  it('requests only uncached IDs and merges cached outcomes in input order', async () => {
+    mockPreview.mockImplementation(async ({ userIds }) =>
+      userIds.map(userId => ({ userId, status: 'eligible' as const }))
+    );
+    editText('user-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([['user-a']]);
+
+    editText('user-a\nuser-b');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['user-a'],
+      ['user-b'],
+    ]);
+    expect(resultText().indexOf('user-a')).toBeLessThan(resultText().indexOf('user-b'));
+    expect(dom.container.textContent).toContain('Ready to queue: 2 of 2');
+
+    editText('user-b');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(2);
+    expect(resultText()).toContain('user-b');
+    expect(resultText()).not.toContain('user-a');
+
+    editText('user-b\nuser-a');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(2);
+    expect(resultText().indexOf('user-b')).toBeLessThan(resultText().indexOf('user-a'));
+  });
+
+  it('preserves input order when a fresh ID precedes a cached ID', async () => {
+    mockPreview.mockImplementation(async ({ userIds }) =>
+      userIds.map(userId => ({ userId, status: 'eligible' as const }))
+    );
+    editText('user-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([['user-a']]);
+
+    editText('user-b\nuser-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['user-a'],
+      ['user-b'],
+    ]);
+    expect(resultText().indexOf('user-b')).toBeLessThan(resultText().indexOf('user-a'));
+    expect(dom.container.textContent).toContain('Ready to queue: 2 of 2');
+  });
+
+  it('does not cache failed preview outcomes for incremental edits', async () => {
+    mockPreview
+      .mockResolvedValueOnce([{ userId: 'flaky-user', status: 'failed' }])
+      .mockResolvedValueOnce([
+        { userId: 'flaky-user', status: 'eligible' },
+        { userId: 'new-user', status: 'eligible' },
+      ]);
+    editText('flaky-user');
+    await advanceTime(401);
+    expect(resultText()).toContain('Could not confirm the result.');
+
+    editText('flaky-user\nnew-user');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['flaky-user'],
+      ['flaky-user', 'new-user'],
+    ]);
+    expect(dom.container.textContent).toContain('Ready to queue: 2 of 2');
+  });
+
+  it('rechecks cached IDs after Retry check and clears the preview cache on submit', async () => {
+    mockPreview
+      .mockResolvedValueOnce([
+        { userId: 'failed-user', status: 'failed' },
+        { userId: 'cached-user', status: 'eligible' },
+      ])
+      .mockResolvedValueOnce([
+        { userId: 'failed-user', status: 'eligible' },
+        { userId: 'cached-user', status: 'eligible' },
+      ])
+      .mockResolvedValueOnce([
+        { userId: 'failed-user', status: 'eligible' },
+        { userId: 'cached-user', status: 'eligible' },
+        { userId: 'new-user', status: 'eligible' },
+      ]);
+    mockSubmit.mockResolvedValueOnce([
+      { userId: 'failed-user', status: 'enqueued', requestId: 'request-1' },
+      { userId: 'cached-user', status: 'enqueued', requestId: 'request-2' },
+    ]);
+    editText('failed-user\ncached-user');
+    await advanceTime(401);
+
+    act(() => button('Retry check').click());
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['failed-user', 'cached-user'],
+      ['failed-user', 'cached-user'],
+    ]);
+
+    act(() => button('Confirm ID-only cleanup').click());
+    await advanceTime(0);
+    await settle(() => undefined);
+
+    editText('failed-user\ncached-user\nnew-user');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['failed-user', 'cached-user'],
+      ['failed-user', 'cached-user'],
+      ['failed-user', 'cached-user', 'new-user'],
+    ]);
+  });
+
+  it('bounds the preview cache with a 60 second TTL and 500 entry LRU eviction', async () => {
+    const { HistoricalPreviewCache } = await import('./HistoricalUserIdsForm');
+    const cache = new HistoricalPreviewCache();
+    const eligible = { userId: 'eligible', status: 'eligible' as const };
+    cache.set('expiring', eligible, 1000);
+    expect(cache.get('expiring', 1000 + 60_000 - 1)).toEqual(eligible);
+    expect(cache.get('expiring', 1000 + 60_000)).toBeUndefined();
+    cache.set('failed', { userId: 'failed', status: 'failed' }, 1000);
+    expect(cache.get('failed', 1000)).toBeUndefined();
+
+    const lru = new HistoricalPreviewCache();
+    for (let index = 0; index < 500; index++) lru.set(`user-${index}`, eligible, 1000);
+    lru.get('user-0', 1001);
+    lru.set('overflow', eligible, 1002);
+    expect(lru.get('user-0', 1002)).toEqual(eligible);
+    expect(lru.get('user-1', 1002)).toBeUndefined();
+    expect(lru.get('overflow', 1002)).toEqual(eligible);
+    lru.clear();
+    expect(lru.get('user-0', 1002)).toBeUndefined();
+  });
+
+  it('disables View request navigation while historical cleanup is submitting', async () => {
+    const existingId = '11111111-1111-4111-8111-111111111111';
+    const enqueuedId = '22222222-2222-4222-8222-222222222222';
+    mockPreview.mockResolvedValue([
+      {
+        userId: 'existing-user',
+        status: 'existing',
+        requestId: existingId,
+        requestStatus: 'pending',
+      },
+      { userId: 'eligible-user', status: 'eligible' },
+    ]);
+    const submission = Promise.withResolvers<HistoricalResults>();
+    mockSubmit.mockReturnValue(submission.promise);
+
+    editText('existing-user\neligible-user');
+    await advanceTime(400);
+
+    const beforeLink = dom.container.querySelector('a');
+    expect(beforeLink?.getAttribute('href')).toBe(`/admin/deletion-queue/${existingId}`);
+    expect(beforeLink?.getAttribute('target')).toBeNull();
+
+    await settle(() => button('Confirm ID-only cleanup').click());
+    expect(dom.container.querySelector('a')).toBeNull();
+    expect(dom.container.querySelector('[aria-disabled="true"]')?.textContent).toBe('View request');
+
+    await settle(() =>
+      submission.resolve([{ userId: 'eligible-user', status: 'enqueued', requestId: enqueuedId }])
+    );
+    const links = Array.from(dom.container.querySelectorAll('a'));
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      `/admin/deletion-queue/${existingId}`,
+      `/admin/deletion-queue/${enqueuedId}`,
+    ]);
+    expect(links.every(link => link.getAttribute('target') === null)).toBe(true);
   });
 });

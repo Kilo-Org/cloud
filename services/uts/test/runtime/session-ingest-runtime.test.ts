@@ -42,11 +42,12 @@ function setup(stored: RuntimeTokenResult, nowSeconds: number) {
   return { signed, send: () => handleRuntimeTokenRequest(request, deps) };
 }
 
-const issued = (expiresAt: number): RuntimeTokenResult => ({
+const issued = (expiresAt: number, issuedAt?: number): RuntimeTokenResult => ({
   outcome: 'issued',
   tokenId: crypto.randomUUID(),
   accountId: 'runtime-owner',
   expiresAt,
+  ...(issuedAt === undefined ? {} : { issuedAt }),
 });
 
 describe('runtime Session Ingest mint expiry', () => {
@@ -67,6 +68,40 @@ describe('runtime Session Ingest mint expiry', () => {
 
   it('refuses an expiry this clock already sees as past', async () => {
     const { signed, send } = setup(issued(NOW), NOW + 1);
+    const response = await send();
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(signed).toEqual([]);
+  });
+
+  // Deterministic shrunk counterexample: DB mint time at NOW, parent expiry NOW + 300,
+  // Worker clock lagging 300s. Capping against the Worker clock makes exp == iat.
+  it('caps the lifetime from the DB mint time when this clock lags by the cap', async () => {
+    const { signed, send } = setup(issued(NOW + 300, NOW), NOW - 300);
+    const response = await send();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ expires_in: 300 });
+    expect(signed[0]).toMatchObject({ iat: NOW, exp: NOW + 300 });
+  });
+
+  it('caps the lifetime from the DB mint time when this clock lags beyond the cap', async () => {
+    const { signed, send } = setup(issued(NOW + 300, NOW), NOW - 400);
+    const response = await send();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ expires_in: 300 });
+    expect(signed[0]).toMatchObject({ iat: NOW, exp: NOW + 300 });
+  });
+
+  it('caps store expiry at 300s from DB mint time when this clock leads', async () => {
+    const { signed, send } = setup(issued(NOW + 1000, NOW), NOW + 200);
+    const response = await send();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ expires_in: 300 });
+    expect(signed[0]).toMatchObject({ iat: NOW, exp: NOW + 300 });
+  });
+
+  it('refuses a store expiry not strictly after the DB mint time', async () => {
+    const { signed, send } = setup(issued(NOW - 1, NOW), NOW - 400);
     const response = await send();
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: 'invalid_grant' });

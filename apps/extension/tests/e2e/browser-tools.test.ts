@@ -15,11 +15,11 @@ import {
 } from './kilo-api-fixture';
 import type { ExtensionAgentMode } from './kilo-api-fixture';
 import type { FixtureServer } from './extension-context-fixture';
-import {
-  launchExtensionContext,
-  seedExtensionAuth,
-  startFixtureServer,
-} from './extension-context-fixture';
+import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import { runFixtureCleanups } from './fixture-cleanup';
+import type { FixtureCleanup } from './fixture-cleanup';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
+import { openAuthedSidePanel, switchToDangerMode, toolPanel } from './side-panel-e2e-helpers';
 
 /*
  * The end-to-end proof for the exposure request: with the extension running,
@@ -40,7 +40,6 @@ const secondPageHtml =
 
 const launchFixturePage = async (
   options: {
-    bodyHtml?: string;
     pathJson?: Record<string, string>;
     pathText?: Record<string, string>;
   } = {}
@@ -52,40 +51,31 @@ const launchFixturePage = async (
   userDataDir: string;
 }> => {
   const fixture = await startFixtureServer({
-    bodyHtml: options.bodyHtml ?? fixtureBodyHtml,
+    bodyHtml: fixtureBodyHtml,
     pathHtml: { [secondPath]: secondPageHtml },
     ...(options.pathJson === undefined ? {} : { pathJson: options.pathJson }),
     ...(options.pathText === undefined ? {} : { pathText: options.pathText }),
     title: fixtureTitle,
   });
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  const page = await context.newPage();
-  await page.goto(fixture.url);
+  const cleanups: FixtureCleanup[] = [() => fixture.close()];
+  try {
+    const { context, extensionId, userDataDir } = await launchExtensionContext();
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
+    const page = await context.newPage();
+    await page.goto(fixture.url);
 
-  return { context, extensionId, fixture, page, userDataDir };
+    return { context, extensionId, fixture, page, userDataDir };
+  } catch (error) {
+    await runFixtureCleanups(cleanups, { error });
+    throw error;
+  }
 };
-
-const openAuthedSidePanel = async (context: BrowserContext, extensionId: string): Promise<Page> => {
-  const sidePanel = await context.newPage();
-  await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await seedExtensionAuth(sidePanel);
-  await sidePanel.reload();
-
-  return sidePanel;
-};
-
-const sendMessage = async (sidePanel: Page, text: string): Promise<void> => {
-  await sidePanel.getByLabel('Message agent').fill(text);
-  await sidePanel.getByLabel('Message agent').press('Enter');
-};
-
-const switchToDangerMode = async (sidePanel: Page): Promise<void> => {
-  await sidePanel.getByRole('button', { name: /Safe mode/u }).click();
-  await sidePanel.getByRole('button', { name: 'Dangerous' }).click();
-};
-
-const toolPanel = (sidePanel: Page, title: string, status: 'completed' | 'failed') =>
-  sidePanel.getByText(`${title} ${status}`).locator('xpath=ancestor::details[1]');
 
 const listingRequestSchema = z.object({
   tools: z.array(z.object({ function: z.object({ name: z.string() }) })),
@@ -142,7 +132,7 @@ test('safe mode lists the read-only kilo_ browser tools against their playwright
     await expect(sidePanel.getByRole('button', { name: /Safe mode/u })).toBeVisible();
     await expect(sidePanel.getByLabel('Target tab')).toContainText(fixtureTitle);
 
-    await sendMessage(sidePanel, 'Which tools do you have?');
+    await submitAgentMessage(sidePanel, 'Which tools do you have?');
     await expect(sidePanel.getByText('No tool needed.')).toBeVisible();
 
     expectToolListing(seenChatBodies, 'safe');
@@ -168,7 +158,7 @@ test('danger mode lists all 26 kilo_browser_ tools against their playwright_ cou
     const sidePanel = await openAuthedSidePanel(context, extensionId);
     await switchToDangerMode(sidePanel);
 
-    await sendMessage(sidePanel, 'Which tools do you have now?');
+    await submitAgentMessage(sidePanel, 'Which tools do you have now?');
     await expect(sidePanel.getByText('No tool needed.')).toBeVisible();
 
     expectToolListing(seenChatBodies, 'dangerous');
@@ -219,7 +209,7 @@ test('safe mode read-only kilo_browser_snapshot shows the page snapshot', async 
     await expect(sidePanel.getByRole('button', { name: /Safe mode/u })).toBeVisible();
     await expect(sidePanel.getByLabel('Target tab')).toContainText(fixtureTitle);
 
-    await sendMessage(sidePanel, 'Take a snapshot of this page.');
+    await submitAgentMessage(sidePanel, 'Take a snapshot of this page.');
 
     const panel = toolPanel(sidePanel, 'Page snapshot', 'completed');
     await expect(panel).toBeVisible();
@@ -269,7 +259,7 @@ test('safe mode refuses the state-changing kilo_browser_click and leaves the pag
     await expect(sidePanel.getByRole('button', { name: /Safe mode/u })).toBeVisible();
     await expect(sidePanel.getByLabel('Target tab')).toContainText(fixtureTitle);
 
-    await sendMessage(sidePanel, 'Click the button.');
+    await submitAgentMessage(sidePanel, 'Click the button.');
 
     const panel = toolPanel(sidePanel, 'Click', 'failed');
     await expect(panel).toBeVisible();
@@ -341,7 +331,7 @@ test('danger mode completes kilo_browser_click and a second snapshot shows the c
     const sidePanel = await openAuthedSidePanel(context, extensionId);
     await switchToDangerMode(sidePanel);
 
-    await sendMessage(sidePanel, 'Click the button and show me the result.');
+    await submitAgentMessage(sidePanel, 'Click the button and show me the result.');
 
     await expect(toolPanel(sidePanel, 'Click', 'completed')).toBeVisible();
 
@@ -392,7 +382,7 @@ test('danger mode kilo_browser_navigate returns the new URL', async () => {
     const sidePanel = await openAuthedSidePanel(context, extensionId);
     await switchToDangerMode(sidePanel);
 
-    await sendMessage(sidePanel, 'Open the second page.');
+    await submitAgentMessage(sidePanel, 'Open the second page.');
 
     const panel = toolPanel(sidePanel, 'Navigate to a URL', 'completed');
     await expect(panel).toBeVisible();
@@ -468,7 +458,7 @@ test('a snapshot of an uninspectable tab reports the error and the next snapshot
     await expect(sidePanel.getByRole('button', { name: /Safe mode/u })).toBeVisible();
     await expect(sidePanel.getByLabel('Target tab')).toContainText(fixtureTitle);
 
-    await sendMessage(sidePanel, 'Take a snapshot of this page.');
+    await submitAgentMessage(sidePanel, 'Take a snapshot of this page.');
 
     const failed = toolPanel(sidePanel, 'Page snapshot', 'failed');
     await expect(failed).toBeVisible();
@@ -480,7 +470,7 @@ test('a snapshot of an uninspectable tab reports the error and the next snapshot
     await page.bringToFront();
     await expect(sidePanel.getByLabel('Target tab')).toContainText(fixtureTitle);
 
-    await sendMessage(sidePanel, 'Now snapshot the fixture page.');
+    await submitAgentMessage(sidePanel, 'Now snapshot the fixture page.');
 
     const completed = toolPanel(sidePanel, 'Page snapshot', 'completed');
     await expect(completed).toBeVisible();
@@ -587,7 +577,7 @@ test('safe mode hides private-key material in a captured response body', async (
     await expect(sidePanel.getByLabel('Target tab')).toContainText(fixtureTitle);
 
     // The listing call attaches the tool session; the fetch below is then the only buffered request.
-    await sendMessage(sidePanel, 'List the network requests.');
+    await submitAgentMessage(sidePanel, 'List the network requests.');
     await expect(toolPanel(sidePanel, 'List network requests', 'completed')).toBeVisible();
     await expect(sidePanel.getByText('The network list is empty.')).toBeVisible();
 
@@ -595,7 +585,7 @@ test('safe mode hides private-key material in a captured response body', async (
       await fetch('/account.json').then(response => response.text());
     });
 
-    await sendMessage(sidePanel, 'Show the first response body.');
+    await submitAgentMessage(sidePanel, 'Show the first response body.');
 
     const panel = toolPanel(sidePanel, 'Show network request details', 'completed');
     await expect(panel).toBeVisible();
@@ -608,7 +598,7 @@ test('safe mode hides private-key material in a captured response body', async (
       await fetch('/material.txt').then(response => response.text());
     });
 
-    await sendMessage(sidePanel, 'Show the second response body.');
+    await submitAgentMessage(sidePanel, 'Show the second response body.');
 
     const textPanel = toolPanel(sidePanel, 'Show network request details', 'completed').last();
     await expect(textPanel).toContainText('downloaded material');

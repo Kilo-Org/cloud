@@ -18,18 +18,17 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { RefreshCw, Download } from 'lucide-react';
 import {
+  useCodeReviewDashboardStats,
   useCodeReviewQueueHealthStats,
-  useCodeReviewOverviewStats,
-  useCodeReviewDailyStats,
-  useCodeReviewPerformanceStats,
-  useCodeReviewWaitTimeStats,
-  useCodeReviewCancellationAnalysis,
-  useCodeReviewErrorAnalysis,
-  useCodeReviewUserSegmentation,
   type FilterParams,
+  type ScopeFilterParams,
 } from '@/app/admin/api/code-reviews/hooks';
 import { exportCodeReviewsToCSV } from './utils/csvExport';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
+import {
+  isAllAttemptsMode,
+  type RetryAccountingMode,
+} from '@/app/admin/api/code-reviews/contracts';
 import {
   ScopeFilters,
   type OwnershipType,
@@ -45,7 +44,6 @@ const breadcrumbs = (
 
 type PresetRangeType = '30m' | '1h' | '2h' | '7d';
 type RangeType = PresetRangeType | 'interval';
-type RetryAccountingModeType = 'final_outcome' | 'all_attempts';
 
 type ActiveDateInterval = {
   startDate: string;
@@ -158,7 +156,7 @@ export default function CodeReviewsPage() {
 
   const [ownershipType, setOwnershipType] = useState<OwnershipType>('all');
   const [retryAccountingMode, setRetryAccountingMode] =
-    useState<RetryAccountingModeType>('final_outcome');
+    useState<RetryAccountingMode>('final_outcome');
   const [selectedUser, setSelectedUser] = useState<SelectedUser | null>(null);
   const [selectedOrg, setSelectedOrg] = useState<SelectedOrg | null>(null);
 
@@ -199,26 +197,38 @@ export default function CodeReviewsPage() {
     }));
   };
 
+  const scopeFilterParams: ScopeFilterParams = useMemo(
+    () => ({
+      userId: selectedUser?.id,
+      organizationId: selectedOrg?.id,
+      ownershipType: selectedUser || selectedOrg ? undefined : ownershipType,
+    }),
+    [selectedUser, selectedOrg, ownershipType]
+  );
+
   const filterParams: FilterParams = useMemo(
     () => ({
       startDate,
       endDate,
-      userId: selectedUser?.id,
-      organizationId: selectedOrg?.id,
-      ownershipType: selectedUser || selectedOrg ? undefined : ownershipType,
+      ...scopeFilterParams,
       retryAccountingMode,
     }),
-    [startDate, endDate, selectedUser, selectedOrg, ownershipType, retryAccountingMode]
+    [startDate, endDate, scopeFilterParams, retryAccountingMode]
   );
 
-  const queueHealthQuery = useCodeReviewQueueHealthStats(filterParams);
-  const overviewQuery = useCodeReviewOverviewStats(filterParams);
-  const dailyQuery = useCodeReviewDailyStats(filterParams);
-  const performanceQuery = useCodeReviewPerformanceStats(filterParams);
-  const waitTimeQuery = useCodeReviewWaitTimeStats(filterParams);
-  const cancellationQuery = useCodeReviewCancellationAnalysis(filterParams);
-  const errorQuery = useCodeReviewErrorAnalysis(filterParams);
-  const segmentationQuery = useCodeReviewUserSegmentation(filterParams);
+  const dashboardQuery = useCodeReviewDashboardStats({
+    ...filterParams,
+    includeQueueHealth: false,
+  });
+  const queueHealthQuery = useCodeReviewQueueHealthStats(scopeFilterParams);
+  const queueHealthData = queueHealthQuery.data;
+  const overviewData = dashboardQuery.data?.overview;
+  const dailyData = dashboardQuery.data?.daily;
+  const performanceData = dashboardQuery.data?.performance;
+  const waitTimeData = dashboardQuery.data?.waitTime;
+  const cancellationData = dashboardQuery.data?.cancellations;
+  const errorData = dashboardQuery.data?.errors;
+  const segmentationData = dashboardQuery.data?.segmentation;
 
   const handleRefresh = useCallback(() => {
     if (isIntervalDraftInvalid) return;
@@ -230,32 +240,14 @@ export default function CodeReviewsPage() {
         nextPresetState.activeInterval.endDate !== endDate
       ) {
         setDateIntervalState(nextPresetState);
+        void queueHealthQuery.refetch();
         return;
       }
     }
 
+    void dashboardQuery.refetch();
     void queueHealthQuery.refetch();
-    void overviewQuery.refetch();
-    void dailyQuery.refetch();
-    void performanceQuery.refetch();
-    void waitTimeQuery.refetch();
-    void cancellationQuery.refetch();
-    void errorQuery.refetch();
-    void segmentationQuery.refetch();
-  }, [
-    isIntervalDraftInvalid,
-    rangeType,
-    startDate,
-    endDate,
-    queueHealthQuery,
-    overviewQuery,
-    dailyQuery,
-    performanceQuery,
-    waitTimeQuery,
-    cancellationQuery,
-    errorQuery,
-    segmentationQuery,
-  ]);
+  }, [isIntervalDraftInvalid, rangeType, startDate, endDate, dashboardQuery, queueHealthQuery]);
 
   const handleSelectUser = (user: SelectedUser) => {
     setSelectedUser(user);
@@ -313,21 +305,10 @@ export default function CodeReviewsPage() {
     }
   }, [trpcClient, filterParams, startDate, endDate, isExporting, isIntervalDraftInvalid]);
 
+  const queryError = dashboardQuery.error ?? queueHealthQuery.error;
   const isQueueHealthLoading = queueHealthQuery.isLoading;
-  const isHistoricalLoading =
-    overviewQuery.isLoading ||
-    dailyQuery.isLoading ||
-    performanceQuery.isLoading ||
-    waitTimeQuery.isLoading;
-  const isRefreshing =
-    queueHealthQuery.isFetching ||
-    overviewQuery.isFetching ||
-    dailyQuery.isFetching ||
-    performanceQuery.isFetching ||
-    waitTimeQuery.isFetching ||
-    cancellationQuery.isFetching ||
-    errorQuery.isFetching ||
-    segmentationQuery.isFetching;
+  const isHistoricalLoading = dashboardQuery.isLoading;
+  const isRefreshing = dashboardQuery.isFetching || queueHealthQuery.isFetching;
 
   return (
     <AdminPage
@@ -364,6 +345,14 @@ export default function CodeReviewsPage() {
           </p>
         </div>
 
+        {queryError && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
+            <p className="text-sm text-red-800">
+              Error loading dashboard data: {queryError.message || 'Unknown error'}
+            </p>
+          </div>
+        )}
+
         {/* Current Queue Health — live snapshot, not affected by the date range below */}
         <section className="bg-background flex flex-col gap-4 rounded-lg border p-4">
           <div>
@@ -392,14 +381,8 @@ export default function CodeReviewsPage() {
             <div className="flex items-center justify-center py-12">
               <div className="text-muted-foreground">Loading queue health...</div>
             </div>
-          ) : queueHealthQuery.error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-              <p className="text-sm text-red-800">
-                Error loading queue health: {queueHealthQuery.error.message}
-              </p>
-            </div>
           ) : (
-            queueHealthQuery.data && <CodeReviewQueueHealthSummary data={queueHealthQuery.data} />
+            queueHealthData && <CodeReviewQueueHealthSummary data={queueHealthData} />
           )}
         </section>
 
@@ -501,7 +484,7 @@ export default function CodeReviewsPage() {
               <div className="flex items-center gap-2">
                 <Switch
                   id="retry-aware-metrics"
-                  checked={retryAccountingMode === 'final_outcome'}
+                  checked={!isAllAttemptsMode(retryAccountingMode)}
                   onCheckedChange={checked =>
                     setRetryAccountingMode(checked ? 'final_outcome' : 'all_attempts')
                   }
@@ -511,7 +494,7 @@ export default function CodeReviewsPage() {
                 </label>
               </div>
               <span className="text-muted-foreground text-xs">
-                {retryAccountingMode === 'final_outcome'
+                {!isAllAttemptsMode(retryAccountingMode)
                   ? 'Recovered infra retries count as the final review outcome.'
                   : 'Every session attempt is counted separately.'}
               </span>
@@ -539,72 +522,47 @@ export default function CodeReviewsPage() {
           ) : (
             <div className="flex flex-col gap-6">
               {/* KPI Cards */}
-              {overviewQuery.data && <CodeReviewStats data={overviewQuery.data} />}
+              {overviewData && <CodeReviewStats data={overviewData} />}
 
               {/* Queue Wait Summary */}
-              {overviewQuery.data && <CodeReviewWaitTimeSummary data={overviewQuery.data} />}
+              {overviewData && <CodeReviewWaitTimeSummary data={overviewData} />}
 
               {/* Daily Chart */}
-              {dailyQuery.data && <CodeReviewDailyChart data={dailyQuery.data} />}
+              {dailyData && <CodeReviewDailyChart data={dailyData} />}
 
               {/* Queue Wait Trend */}
-              {waitTimeQuery.data && (
+              {waitTimeData && (
                 <CodeReviewWaitTimeChart
-                  data={waitTimeQuery.data}
+                  data={waitTimeData}
                   splitByOwnership={splitWaitTimeByOwnership}
                   filteredSeriesLabel={waitTimeSeriesLabel}
                 />
               )}
 
               {/* Performance Trend */}
-              {performanceQuery.data && (
+              {performanceData && (
                 <CodeReviewPerformanceChart
-                  data={performanceQuery.data}
+                  data={performanceData}
                   retryAccountingMode={retryAccountingMode}
                 />
               )}
 
               {/* User Segmentation */}
-              {segmentationQuery.data && (
+              {segmentationData && (
                 <CodeReviewUserSegmentation
-                  data={segmentationQuery.data}
+                  data={segmentationData}
                   onUserClick={handleUserClick}
                   onOrgClick={handleOrgClick}
                 />
               )}
 
               {/* Cancellation Reasons */}
-              {cancellationQuery.data && (
-                <CodeReviewCancellationAnalysis data={cancellationQuery.data} />
-              )}
+              {cancellationData && <CodeReviewCancellationAnalysis data={cancellationData} />}
 
               {/* Error Analysis */}
-              {errorQuery.data && (
-                <CodeReviewErrorAnalysis data={errorQuery.data} filterParams={filterParams} />
+              {errorData && (
+                <CodeReviewErrorAnalysis data={errorData} filterParams={filterParams} />
               )}
-            </div>
-          )}
-
-          {/* Historical Error State */}
-          {(overviewQuery.error ||
-            dailyQuery.error ||
-            performanceQuery.error ||
-            waitTimeQuery.error ||
-            cancellationQuery.error ||
-            errorQuery.error ||
-            segmentationQuery.error) && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-              <p className="text-sm text-red-800">
-                Error loading data:{' '}
-                {overviewQuery.error?.message ||
-                  dailyQuery.error?.message ||
-                  performanceQuery.error?.message ||
-                  waitTimeQuery.error?.message ||
-                  cancellationQuery.error?.message ||
-                  errorQuery.error?.message ||
-                  segmentationQuery.error?.message ||
-                  'Unknown error'}
-              </p>
             </div>
           )}
         </section>

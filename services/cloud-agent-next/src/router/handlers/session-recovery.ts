@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type {} from '../../control-plane/session/session-do.js';
 import type { SessionId } from '../../types.js';
@@ -42,7 +43,7 @@ export function createSessionRecoveryHandlers() {
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
             validatedSessionAccess: ctx.validatedSessionAccess,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
           try {
@@ -74,7 +75,7 @@ export function createSessionRecoveryHandlers() {
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
             validatedSessionAccess: ctx.validatedSessionAccess,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
           try {

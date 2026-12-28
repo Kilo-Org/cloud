@@ -120,12 +120,20 @@ export function usePrReviewDiscussionThreads(args: {
     pages,
     firstPageLoaded
   );
+  // A page can be shortened by the server's byte or page ceilings: review
+  // thread comments may be cut, and thread metadata may be clamped or dropped.
+  // Both markers stay on their own page, so any loaded page makes either
+  // partial and the tab can tell the reader instead of silently omitting it.
+  const threadCommentsTruncated = pages.some(page => page.threadCommentsTruncated === true);
+  const threadsTruncated = pages.some(page => page.threadsTruncated === true);
 
   return {
     query,
     threads,
     conversation: conversationEntry.comments,
     conversationTruncated: conversationEntry.truncated,
+    threadCommentsTruncated,
+    threadsTruncated,
     firstPageErrorState,
     laterPageError,
   };

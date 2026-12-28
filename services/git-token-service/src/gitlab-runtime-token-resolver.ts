@@ -1,52 +1,34 @@
 import * as z from 'zod';
 import { isValidGitLabRepositoryUrl } from '@kilocode/worker-utils/gitlab-url';
-import type { GitLabCredentialBroker } from './gitlab-credential-broker.js';
+import type { GitLabCredentialService } from './gitlab-credential-service.js';
 import {
   matchGitLabRepositoryToIntegration,
   type GitLabLookupService,
   type GitLabRepositoryMatch,
 } from './gitlab-lookup-service.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
-import type { GitLabCapabilityCredentialSource } from './gitlab-session-capability.js';
+import type {
+  GetGitLabTokenFailure,
+  GetGitLabTokenParams,
+  GetGitLabTokenSuccess as SharedGetGitLabTokenSuccess,
+  GitLabCapabilityCredentialSource,
+} from '@kilocode/worker-utils/github-authorization';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
 
-export type GetGitLabTokenParams = {
-  userId: string;
-  orgId?: string;
-  repositoryUrl?: string;
-  createdOnPlatform?: string;
-};
+export type {
+  GetGitLabTokenFailure,
+  GetGitLabTokenParams,
+} from '@kilocode/worker-utils/github-authorization';
 
-export type GetGitLabTokenSuccess = {
-  success: true;
-  token: string;
-  instanceUrl: string;
-  glabIsOAuth2: boolean;
+export type GetGitLabTokenSuccess = SharedGetGitLabTokenSuccess & {
   integrationId: string;
   source: GitLabCapabilityCredentialSource;
 };
 
-export type GetGitLabTokenFailure = {
-  success: false;
-  reason:
-    | 'database_not_configured'
-    | 'no_integration_found'
-    | 'invalid_org_id'
-    | 'no_token'
-    | 'token_refresh_failed'
-    | 'token_expired_no_refresh'
-    | 'invalid_instance_url'
-    | 'repository_url_required'
-    | 'invalid_repository_url'
-    | 'no_matching_integration'
-    | 'ambiguous_integration'
-    | 'project_lookup_failed'
-    | 'no_project_token';
-};
-
 export type GetGitLabTokenResult = GetGitLabTokenSuccess | GetGitLabTokenFailure;
 
-type GitLabCredentialResolver = Pick<GitLabCredentialBroker, 'resolveCredential'> & {
+type GitLabCredentialResolver = Pick<GitLabCredentialService, 'getCredential'> & {
   hasProjectCredentialCandidates?(
     actor: { userId: string; orgId?: string },
     integrationId: string
@@ -59,7 +41,87 @@ type GitLabRuntimeTokenDependencies = {
     'findGitLabIntegration' | 'findAuthorizedGitLabIntegrations'
   >;
   credentialResolver: GitLabCredentialResolver;
+  projectLookupTimeoutMs?: number;
+  projectIdCache?: GitLabProjectIdCache;
 };
+
+export type GitLabProjectIdCacheOptions = {
+  maxEntries?: number;
+  ttlMs?: number;
+  now?: () => number;
+};
+
+export type GitLabProjectIdCache = {
+  get(key: string): number | undefined;
+  set(key: string, value: number, integrationId: string): void;
+  invalidateIntegration(integrationId: string): void;
+  clear(): void;
+  size(): number;
+};
+
+type GitLabProjectIdCacheEntry = {
+  integrationId: string;
+  value: number;
+  expiresAt: number;
+};
+
+export const DEFAULT_GITLAB_PROJECT_ID_CACHE_MAX_ENTRIES = 1000;
+export const DEFAULT_GITLAB_PROJECT_ID_CACHE_TTL_MS = 60_000;
+export const DEFAULT_GITLAB_PROJECT_LOOKUP_TIMEOUT_MS = 10_000;
+
+export function createGitLabProjectIdCache(
+  options: GitLabProjectIdCacheOptions = {}
+): GitLabProjectIdCache {
+  const maxEntries = options.maxEntries ?? DEFAULT_GITLAB_PROJECT_ID_CACHE_MAX_ENTRIES;
+  const ttlMs = options.ttlMs ?? DEFAULT_GITLAB_PROJECT_ID_CACHE_TTL_MS;
+  const now = options.now ?? Date.now;
+  const entries = new Map<string, GitLabProjectIdCacheEntry>();
+
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      if (now() >= entry.expiresAt) {
+        entries.delete(key);
+        return undefined;
+      }
+      // Refresh recency without extending expiry.
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.value;
+    },
+    set(key, value, integrationId) {
+      if (!Number.isInteger(value) || value <= 0) return;
+      if (entries.has(key)) entries.delete(key);
+      if (entries.size >= maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey !== undefined) entries.delete(oldestKey);
+      }
+      entries.set(key, { integrationId, value, expiresAt: now() + ttlMs });
+    },
+    invalidateIntegration(integrationId) {
+      for (const [key, entry] of entries) {
+        if (entry.integrationId === integrationId) entries.delete(key);
+      }
+    },
+    clear() {
+      entries.clear();
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
+
+const defaultGitLabProjectIdCache = createGitLabProjectIdCache();
+
+export function invalidateGitLabProjectIdCacheForIntegration(integrationId: string): void {
+  defaultGitLabProjectIdCache.invalidateIntegration(integrationId);
+}
+
+export function clearGitLabProjectIdCache(): void {
+  defaultGitLabProjectIdCache.clear();
+}
 
 type GitLabProjectTokenCandidate = {
   token: string;
@@ -93,6 +155,14 @@ function mapCredentialFailure(status: string, project = false): GetGitLabTokenFa
   };
 }
 
+async function cancelUnreadBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Body cancellation is best effort.
+  }
+}
+
 async function readBoundedProjectIdentity(response: Response): Promise<number | null> {
   const stream = response.body;
   if (!stream) return null;
@@ -101,6 +171,7 @@ async function readBoundedProjectIdentity(response: Response): Promise<number | 
     contentLength &&
     (!/^[0-9]+$/.test(contentLength) || Number(contentLength) > MAX_PROJECT_LOOKUP_RESPONSE_BYTES)
   ) {
+    await cancelUnreadBody(response);
     return null;
   }
   try {
@@ -109,23 +180,59 @@ async function readBoundedProjectIdentity(response: Response): Promise<number | 
     );
     return parsed.success ? parsed.data.id : null;
   } catch {
+    await cancelUnreadBody(response);
     return null;
   }
 }
 
+function projectIdCacheKey(input: {
+  integrationId: string;
+  credentialId?: string;
+  credentialVersion?: number;
+  instanceUrl: string;
+  projectPath: string;
+}): string {
+  return JSON.stringify([
+    input.integrationId,
+    input.credentialId ?? null,
+    input.credentialVersion ?? null,
+    input.instanceUrl,
+    input.projectPath,
+  ]);
+}
+
 async function lookupGitLabProjectId(
   match: GitLabRepositoryMatch,
-  integrationToken: string
+  integrationToken: string,
+  credential: { credentialId?: string; credentialVersion?: number },
+  cache: GitLabProjectIdCache,
+  timeoutMs: number
 ): Promise<number | null> {
+  const key = projectIdCacheKey({
+    integrationId: match.integrationId,
+    credentialId: credential.credentialId,
+    credentialVersion: credential.credentialVersion,
+    instanceUrl: match.instanceUrl,
+    projectPath: match.projectPath,
+  });
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
   try {
-    const response = await fetch(
+    const response = await fetchGitLabInstance(
       `${match.instanceUrl}/api/v4/projects/${encodeURIComponent(match.projectPath)}`,
       {
-        redirect: 'manual',
         headers: { Authorization: `Bearer ${integrationToken}` },
+        signal: AbortSignal.timeout(timeoutMs),
       }
     );
-    return response.ok ? readBoundedProjectIdentity(response) : null;
+    if (!response.ok) {
+      await cancelUnreadBody(response);
+      return null;
+    }
+    const projectId = await readBoundedProjectIdentity(response);
+    if (projectId === null) return null;
+    cache.set(key, projectId, match.integrationId);
+    return projectId;
   } catch {
     return null;
   }
@@ -134,11 +241,14 @@ async function lookupGitLabProjectId(
 async function evaluateGitLabProjectTokenCandidate(
   params: GetGitLabTokenParams,
   match: GitLabRepositoryMatch,
-  resolver: GitLabCredentialResolver
+  resolver: GitLabCredentialResolver,
+  cache: GitLabProjectIdCache,
+  timeoutMs: number
 ): Promise<GitLabCandidateEvaluation> {
   if (resolver.hasProjectCredentialCandidates) {
     try {
       if (!(await resolver.hasProjectCredentialCandidates(params, match.integrationId))) {
+        cache.invalidateIntegration(match.integrationId);
         return { status: 'ruled_out' };
       }
     } catch {
@@ -149,19 +259,34 @@ async function evaluateGitLabProjectTokenCandidate(
     }
   }
 
-  const integrationCredential = await resolver.resolveCredential(params, {
+  const integrationCredential = await resolver.getCredential(params, {
     credential: 'integration',
     integrationId: match.integrationId,
   });
   if (integrationCredential.status !== 'available') {
+    if (
+      integrationCredential.status === 'reconnect_required' ||
+      integrationCredential.status === 'not_connected'
+    ) {
+      cache.invalidateIntegration(match.integrationId);
+    }
     return { status: 'token_failed', failure: mapCredentialFailure(integrationCredential.status) };
   }
-  if (integrationCredential.instanceUrl !== match.instanceUrl) return { status: 'ruled_out' };
+  if (integrationCredential.instanceUrl !== match.instanceUrl) {
+    cache.invalidateIntegration(match.integrationId);
+    return { status: 'ruled_out' };
+  }
 
-  const projectId = await lookupGitLabProjectId(match, integrationCredential.token);
+  const projectId = await lookupGitLabProjectId(
+    match,
+    integrationCredential.token,
+    integrationCredential,
+    cache,
+    timeoutMs
+  );
   if (projectId === null) return { status: 'lookup_failed' };
 
-  const projectCredential = await resolver.resolveCredential(params, {
+  const projectCredential = await resolver.getCredential(params, {
     credential: 'project-exact',
     integrationId: match.integrationId,
     projectId: String(projectId),
@@ -210,7 +335,7 @@ export async function resolveGitLabRuntimeToken(
   if (params.createdOnPlatform !== 'code-review') {
     const integration = await dependencies.lookupService.findGitLabIntegration(params);
     if (!integration.success) return integration;
-    const credential = await dependencies.credentialResolver.resolveCredential(params, {
+    const credential = await dependencies.credentialResolver.getCredential(params, {
       credential: 'integration',
       integrationId: integration.integrationId,
     });
@@ -237,9 +362,17 @@ export async function resolveGitLabRuntimeToken(
     .filter((match): match is GitLabRepositoryMatch => match !== null);
   if (matches.length === 0) return { success: false, reason: 'no_matching_integration' };
 
+  const cache = dependencies.projectIdCache ?? defaultGitLabProjectIdCache;
+  const timeoutMs = dependencies.projectLookupTimeoutMs ?? DEFAULT_GITLAB_PROJECT_LOOKUP_TIMEOUT_MS;
   const evaluations = await Promise.all(
     matches.map(match =>
-      evaluateGitLabProjectTokenCandidate(params, match, dependencies.credentialResolver)
+      evaluateGitLabProjectTokenCandidate(
+        params,
+        match,
+        dependencies.credentialResolver,
+        cache,
+        timeoutMs
+      )
     )
   );
   const qualified = evaluations.flatMap(evaluation =>

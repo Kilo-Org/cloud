@@ -39,6 +39,13 @@
 
 import { z } from 'zod';
 
+import {
+  parseTrpcErrorEnvelope,
+  readTrpcErrorTopLevelCode,
+  TrpcErrorClientDataSchema,
+} from '@kilocode/app-shared/control-plane';
+import { SUPPORT_GRANT_LOOKUP_FAILED_REASON } from '@kilocode/app-shared/support';
+import { securitySyncPreconditionForCode } from '@kilocode/app-shared/security-agent';
 import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-response-class';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 import { isAbortError, isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
@@ -77,6 +84,13 @@ export type TrpcErrorContext = {
    * access decision, so it is never an expected answer.
    */
   supportAccessReason?: string;
+  /**
+   * The stable upstream code the server formatter copies from the error's
+   * cause (`data.upstreamCode`). Read only to separate a rendered sync
+   * precondition from a security-service outage, which answers the same
+   * `PRECONDITION_FAILED` status; it never rides on a report.
+   */
+  upstreamCode?: string;
   /**
    * The input paths a `BAD_REQUEST` validation failure names, comma-separated,
    * never its messages: a Zod message can echo the input value back, while the
@@ -167,37 +181,9 @@ function isTrpcErrorCode(code: string): code is TrpcErrorCode {
 }
 
 // tRPC server error shape (packages @trpc/server `getErrorShape`) exposes
-// `data.httpStatus` / `data.path`; v11 client errors expose flat `data.*`. A
-// code stays a plain string here: a name this module does not know must not
-// discard the status and path the same body carries (a batch item's status is
-// what names its defect), so membership is checked when the code is read.
-const TrpcErrorDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-  path: z.string().optional(),
-  // Present only on a `BAD_REQUEST` the server's own schema produced
-  // (`trpcErrorFormatter` fills it from the `ZodError` cause), and `null` for
-  // every other failure. Read through {@link readValidationContext}.
-  zodError: z.unknown().optional(),
-  // The account-blocked refusal marker (`data.accountBlocked`, see
-  // `packages/web-shared/src/lib/trpc/transport.ts`): the app answers it with
-  // the blocked-account explanation, so it is a handled state, not a defect.
-  accountBlocked: z.boolean().optional(),
-  // The support-access refusal reason (`data.supportAccessReason`, same
-  // formatter): only its lookup-failure value is read, to keep that outage
-  // reported (see {@link TrpcErrorContext.supportAccessReason}).
-  supportAccessReason: z.string().optional(),
-});
-
-const DirectTrpcErrorSchema = z.looseObject({
-  data: TrpcErrorDataSchema.optional(),
-});
-
-const ShapedTrpcErrorSchema = z.looseObject({
-  shape: z.looseObject({ data: TrpcErrorDataSchema.optional() }),
-});
-
-const TopLevelCodeSchema = z.looseObject({ code: z.string() });
+// `data.httpStatus` / `data.path`; v11 client errors expose flat `data.*`. The
+// neutral wire contract and tolerant direct/shaped envelope readers live in
+// `@kilocode/app-shared/control-plane`.
 
 /**
  * The flattened form the server sends for a schema failure
@@ -281,8 +267,6 @@ const FORBIDDEN_STATUS = 403;
  *   localized copy and treat `FORBIDDEN` as terminal (no retry is offered).
  * - `codeReviews.get` / `githubPrReview.listChecks`: the screens classify
  *   `FORBIDDEN` into a rendered permission state.
- * - `user.unlinkAuthProvider`: the login-methods screen maps the refusal to
- *   its own catalog copy and state.
  * Procedures not listed stay reported: their `FORBIDDEN` also comes from the
  * organization access middleware, where it still names a state worth
  * reporting. The one outage typed as a refusal — a failed support-grant
@@ -297,16 +281,40 @@ const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
   'organizations.securityAgent.saveConfig',
   'codeReviews.get',
   'githubPrReview.listChecks',
-  'user.unlinkAuthProvider',
+]);
+
+const PRECONDITION_FAILED_STATUS = 412;
+
+/**
+ * The procedures whose `PRECONDITION_FAILED` (412) a screen already renders
+ * as the answer, so filing it would name no defect:
+ * `githubPrReview.listInbox` / `githubPrReview.getPullRequest` — their 412
+ * is strictly a dead GitHub credential, which the reconnect UI presents in
+ * its own copy. `providerReview.listInbox` answers the same 412 for a dead
+ * GitLab/Bitbucket connection; its inbox renders the reconnect state, and a
+ * speculative first-page read for a still-pending status is an answer the
+ * inbox intentionally hides. Any unlisted 412, or a 412 whose tRPC code is
+ * not `PRECONDITION_FAILED`, stays reported.
+ */
+const HANDLED_PRECONDITION_FAILED_PROCEDURES: ReadonlySet<string> = new Set([
+  'githubPrReview.listInbox',
+  'githubPrReview.getPullRequest',
+  'providerReview.listInbox',
 ]);
 
 /**
- * The support-access reason that is an outage, not a decision: the grant
- * lookup itself failed, so the server answered `FORBIDDEN` without knowing
- * the caller's access. It stays reported on every procedure, allowlisted or
- * not; the other reasons are answers a caller renders like any refusal.
+ * The sync procedures whose 412 is expected only for a rendered precondition:
+ * the security screens present a refused sync inline, but the same status
+ * also answers a security-service outage (`SECURITY_SERVICE_NOT_CONFIGURED`
+ * / `SECURITY_SERVICE_UNAVAILABLE` upstream codes), which must stay
+ * reported. A sync 412 is therefore expected only when its `upstreamCode`
+ * resolves through the canonical contract in
+ * `packages/app-shared/src/security-agent/sync-preconditions.ts`.
  */
-const SUPPORT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
+const HANDLED_SECURITY_SYNC_PROCEDURES: ReadonlySet<string> = new Set([
+  'securityAgent.triggerSync',
+  'organizations.securityAgent.triggerSync',
+]);
 
 /**
  * True when a status is an expected answer: one of
@@ -327,10 +335,20 @@ function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (EXPECTED_HTTP_STATUSES.has(status)) {
     return true;
   }
+  if (
+    status === PRECONDITION_FAILED_STATUS &&
+    trpc.code === 'PRECONDITION_FAILED' &&
+    trpc.path !== undefined &&
+    (HANDLED_PRECONDITION_FAILED_PROCEDURES.has(trpc.path) ||
+      (HANDLED_SECURITY_SYNC_PROCEDURES.has(trpc.path) &&
+        securitySyncPreconditionForCode(trpc.upstreamCode) !== null))
+  ) {
+    return true;
+  }
   if (status !== FORBIDDEN_STATUS) {
     return false;
   }
-  if (trpc.supportAccessReason === SUPPORT_LOOKUP_FAILED_REASON) {
+  if (trpc.supportAccessReason === SUPPORT_GRANT_LOOKUP_FAILED_REASON) {
     return false;
   }
   if (trpc.accountBlocked === true) {
@@ -392,15 +410,12 @@ export function trpcProcedureFromUrl(url: string): string | undefined {
  */
 export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
   try {
-    const direct = DirectTrpcErrorSchema.safeParse(error);
-    const shaped = ShapedTrpcErrorSchema.safeParse(error);
-    const directData = direct.success ? direct.data.data : undefined;
-    const shapedData = shaped.success ? shaped.data.shape.data : undefined;
-    const topLevelCode = TopLevelCodeSchema.safeParse(error);
-    const code =
-      directData?.code ??
-      shapedData?.code ??
-      (topLevelCode.success ? topLevelCode.data.code : undefined);
+    const envelope = parseTrpcErrorEnvelope(error);
+    const direct = envelope ? TrpcErrorClientDataSchema.safeParse(envelope.data) : undefined;
+    const shaped = envelope ? TrpcErrorClientDataSchema.safeParse(envelope.shape?.data) : undefined;
+    const directData = direct?.success ? direct.data : undefined;
+    const shapedData = shaped?.success ? shaped.data : undefined;
+    const code = directData?.code ?? shapedData?.code ?? readTrpcErrorTopLevelCode(error);
     return {
       code: code !== undefined && isTrpcErrorCode(code) ? code : undefined,
       httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
@@ -410,10 +425,20 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
           ? true
           : undefined,
       supportAccessReason: directData?.supportAccessReason ?? shapedData?.supportAccessReason,
+      upstreamCode: directData?.upstreamCode ?? shapedData?.upstreamCode,
       ...readValidationContext(directData?.zodError ?? shapedData?.zodError),
     };
   } catch {
     return {};
+  }
+}
+
+/** Clone a response so telemetry can parse the body without consuming it. */
+function cloneResponse(response: Response): Response | undefined {
+  try {
+    return response.clone();
+  } catch {
+    return undefined;
   }
 }
 
@@ -431,8 +456,15 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
 export async function readTrpcResponseError(
   response: Response
 ): Promise<TrpcResponseError | undefined> {
+  // Clone synchronously so the caller can consume (or cancel) `response`
+  // immediately; decoding the clone happens after a microtask yield.
+  const clone = cloneResponse(response);
+  if (clone === undefined) {
+    return undefined;
+  }
+  await Promise.resolve();
   try {
-    const body: unknown = await response.clone().json();
+    const body: unknown = await clone.json();
     if (Array.isArray(body)) {
       const errors = body
         .map(item => errorPropertyOf(item))
@@ -696,13 +728,138 @@ const expectedAnswerBreadcrumbs = new Map<string, true>();
  */
 const MAX_REPORTED_NETWORK_ERRORS = 200;
 
+/** Invalidates in-flight response observations when the process state resets. */
+let reportGeneration = 0;
+
+/**
+ * The most detached response observations tracked at once. Each observation
+ * holds its response context (including `init`) until its reader settles, so
+ * past this cap the oldest observation is abandoned instead of retained.
+ */
+const MAX_PENDING_NETWORK_ERROR_OBSERVATIONS = 50;
+
+/**
+ * How long a detached response observation may wait for its reader before it
+ * is abandoned. A reader that stalls after headers would otherwise retain its
+ * response context for the life of the process.
+ */
+const NETWORK_ERROR_OBSERVATION_TTL_MS = 30_000;
+
+/** A detached response observation and the handles needed to abandon it. */
+type PendingNetworkErrorObservation = {
+  promise: Promise<void>;
+  abandon: () => void;
+  timeout: ReturnType<typeof setTimeout>;
+};
+
+/** Detached response observations still settling, awaited by tests. */
+const pendingNetworkErrorObservations = new Set<PendingNetworkErrorObservation>();
+
 /**
  * Test seam: forget the process's network-error reports and its
- * expected-answer breadcrumbs.
+ * expected-answer breadcrumbs, and invalidate any in-flight response
+ * observations so stale detached work cannot record into the next test.
  */
 export function resetNetworkErrorReports(): void {
+  reportGeneration += 1;
+  for (const observation of pendingNetworkErrorObservations) {
+    observation.abandon();
+  }
+  pendingNetworkErrorObservations.clear();
   reportedNetworkErrors.clear();
   expectedAnswerBreadcrumbs.clear();
+}
+
+/**
+ * Test seam: wait for every in-flight detached response observation to settle
+ * so tests can assert on the telemetry it recorded.
+ */
+export async function flushPendingNetworkErrorReports(): Promise<void> {
+  while (pendingNetworkErrorObservations.size > 0) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each settled observation is removed before the next check
+    await Promise.allSettled(
+      [...pendingNetworkErrorObservations].map(observation => observation.promise)
+    );
+  }
+}
+
+/**
+ * Finish observing a failed response with an asynchronously parsed body. Runs
+ * detached from the response handoff: errors are swallowed, stale generations
+ * record nothing, and the promise is tracked for {@link flushPendingNetworkErrorReports}.
+ * An observation whose reader does not settle within
+ * {@link NETWORK_ERROR_OBSERVATION_TTL_MS}, or that is pushed past
+ * {@link MAX_PENDING_NETWORK_ERROR_OBSERVATIONS}, is abandoned and records
+ * nothing so its response context is not retained for the process lifetime.
+ */
+function observeFailedResponse(params: {
+  readResult: Promise<TrpcResponseError | undefined>;
+  context: NetworkErrorContext;
+  isExpectedAnswer: ((context: NetworkErrorContext) => boolean) | undefined;
+  generation: number;
+}): void {
+  const { readResult, context, isExpectedAnswer, generation } = params;
+  const state = { abandoned: false };
+  let signalAbandon: () => void = () => undefined;
+  const abandonment = new Promise<undefined>(resolve => {
+    signalAbandon = () => {
+      resolve(undefined);
+    };
+  });
+  const observation = (async () => {
+    try {
+      let error: TrpcResponseError | undefined = undefined;
+      try {
+        error = await Promise.race([readResult, abandonment]);
+      } catch {
+        error = undefined;
+      }
+      if (state.abandoned || generation !== reportGeneration) {
+        return;
+      }
+      recordObservedResponseError(error, context, isExpectedAnswer);
+    } catch {
+      // Telemetry must never change what the caller receives or reject.
+    }
+  })();
+  const timeout: ReturnType<typeof setTimeout> = setTimeout(() => {
+    if (state.abandoned) {
+      return;
+    }
+    state.abandoned = true;
+    signalAbandon();
+  }, NETWORK_ERROR_OBSERVATION_TTL_MS);
+  const entry: PendingNetworkErrorObservation = {
+    promise: observation,
+    abandon: () => {
+      if (state.abandoned) {
+        return;
+      }
+      state.abandoned = true;
+      signalAbandon();
+    },
+    timeout,
+  };
+  while (pendingNetworkErrorObservations.size >= MAX_PENDING_NETWORK_ERROR_OBSERVATIONS) {
+    const oldest = pendingNetworkErrorObservations.values().next();
+    if (oldest.done === true) {
+      break;
+    }
+    pendingNetworkErrorObservations.delete(oldest.value);
+    oldest.value.abandon();
+  }
+  pendingNetworkErrorObservations.add(entry);
+  void settleNetworkErrorObservation(entry);
+}
+
+/** Track a detached observation's settlement for {@link flushPendingNetworkErrorReports}. */
+async function settleNetworkErrorObservation(entry: PendingNetworkErrorObservation): Promise<void> {
+  try {
+    await entry.promise;
+  } finally {
+    clearTimeout(entry.timeout);
+    pendingNetworkErrorObservations.delete(entry);
+  }
 }
 
 /** What the process may record for a fingerprint: its event, one repeat, or nothing. */
@@ -1009,6 +1166,19 @@ function safeShouldReport(url: string, shouldReport: (url: string) => boolean): 
   }
 }
 
+/** Attach a parsed body error to the response context and record it. */
+function recordObservedResponseError(
+  error: TrpcResponseError | undefined,
+  context: NetworkErrorContext,
+  isExpectedAnswer: ((context: NetworkErrorContext) => boolean) | undefined
+): void {
+  const observedContext: NetworkErrorContext =
+    error === undefined ? context : { ...context, error };
+  if (!isBatchEnvelopeWithoutError(observedContext)) {
+    recordFailedResponse(observedContext, isExpectedAnswer);
+  }
+}
+
 /**
  * Record one failed response: an expected answer leaves at most one breadcrumb
  * per fingerprint per process
@@ -1066,29 +1236,42 @@ export function createNetworkErrorFetch(
     const startedAt = Date.now();
     try {
       const response = await baseFetch(input, init);
+      // Network time ends when the response arrives, not when deferred
+      // telemetry finishes parsing its body.
+      const durationMs = Date.now() - startedAt;
       if (isResponseError(response.status) && safeShouldReport(url, shouldReport)) {
-        let error: TrpcResponseError | undefined = undefined;
-        if (options?.readResponseError) {
-          try {
-            error = await options.readResponseError(response);
-          } catch {
-            error = undefined;
-          }
-        }
         const context: NetworkErrorContext = {
           source,
           url,
           method,
           status: response.status,
           statusText: response.statusText,
-          durationMs: Date.now() - startedAt,
-          ...(error === undefined ? {} : { error }),
+          durationMs,
           ...(init === undefined ? {} : { init }),
         };
-        if (isBatchEnvelopeWithoutError(context)) {
-          return response;
+        if (options?.readResponseError) {
+          let readResult: Promise<TrpcResponseError | undefined> | TrpcResponseError | undefined =
+            undefined;
+          try {
+            // Call synchronously so a response-cloning reader takes its clone
+            // before the caller can consume the original.
+            readResult = options.readResponseError(response);
+          } catch {
+            readResult = undefined;
+          }
+          if (readResult instanceof Promise) {
+            observeFailedResponse({
+              readResult,
+              context,
+              isExpectedAnswer: options.isExpectedAnswer,
+              generation: reportGeneration,
+            });
+          } else {
+            recordObservedResponseError(readResult, context, options.isExpectedAnswer);
+          }
+        } else if (!isBatchEnvelopeWithoutError(context)) {
+          recordFailedResponse(context, options?.isExpectedAnswer);
         }
-        recordFailedResponse(context, options?.isExpectedAnswer);
       }
       return response;
     } catch (error) {

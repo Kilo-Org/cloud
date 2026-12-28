@@ -1,6 +1,7 @@
 'use client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { useInvalidateCloudAgentSettings } from './useCloudAgentSettings';
 
 export function useAwsComputeData(organizationId?: string) {
   const trpc = useTRPC();
@@ -16,22 +17,9 @@ export function useAwsComputeData(organizationId?: string) {
       ? trpc.organizations.awsCompute.getEnrollment.queryOptions({ organizationId })
       : trpc.awsCompute.getEnrollment.queryOptions()
   );
+  const invalidateSettings = useInvalidateCloudAgentSettings(organizationId);
   const invalidate = () => cache.invalidateQueries({ queryKey: statusOptions.queryKey });
-  const invalidateSandboxAvailability = () =>
-    Promise.all([
-      invalidate(),
-      cache.invalidateQueries({
-        queryKey: trpc.cloudAgentSettings.get.queryKey({ organizationId }),
-      }),
-      cache.invalidateQueries({
-        queryKey:
-          organizationId !== undefined
-            ? trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
-                organizationId,
-              })
-            : trpc.cloudAgentNext.getSandboxSelectionOptions.queryKey(),
-      }),
-    ]);
+  const invalidateSandboxAvailability = () => Promise.all([invalidate(), invalidateSettings()]);
   const prepare = useMutation({
     mutationKey: [...statusOptions.queryKey, 'prepare'],
     gcTime: 0,
@@ -49,6 +37,15 @@ export function useAwsComputeData(organizationId?: string) {
         ? client.organizations.awsCompute.instructions.mutate({ organizationId })
         : client.awsCompute.instructions.mutate(),
   });
+  const updateInstructions = useMutation({
+    mutationKey: [...statusOptions.queryKey, 'updateInstructions'],
+    gcTime: 0,
+    mutationFn: () =>
+      organizationId !== undefined
+        ? client.organizations.awsCompute.updateInstructions.mutate({ organizationId })
+        : client.awsCompute.updateInstructions.mutate(),
+    onSuccess: invalidate,
+  });
   const validate = useMutation({
     mutationKey: [...statusOptions.queryKey, 'validate'],
     gcTime: 0,
@@ -57,7 +54,12 @@ export function useAwsComputeData(organizationId?: string) {
         ? client.organizations.awsCompute.validate.mutate({ organizationId })
         : client.awsCompute.validate.mutate(),
     // A draft poll returns `waiting` until its stack completes; only a connection changes data.
-    onSuccess: result => (result.state === 'waiting' ? undefined : invalidateSandboxAvailability()),
+    onSuccess: async result => {
+      if (result.state === 'waiting') return;
+      // The check may follow a stack update, so the old panel's release and command are stale.
+      updateInstructions.reset();
+      await invalidateSandboxAvailability();
+    },
   });
   const discard = useMutation({
     mutationKey: [...statusOptions.queryKey, 'discard'],
@@ -76,5 +78,29 @@ export function useAwsComputeData(organizationId?: string) {
       await invalidate();
     },
   });
-  return { status, enrollment, prepare, instructions, validate, discard };
+  const disconnect = useMutation({
+    mutationKey: [...statusOptions.queryKey, 'disconnect'],
+    gcTime: 0,
+    mutationFn: () =>
+      organizationId !== undefined
+        ? client.organizations.awsCompute.disconnect.mutate({ organizationId })
+        : client.awsCompute.disconnect.mutate(),
+    onSuccess: async () => {
+      instructions.reset();
+      prepare.reset();
+      validate.reset();
+      updateInstructions.reset();
+      await invalidateSandboxAvailability();
+    },
+  });
+  return {
+    status,
+    enrollment,
+    prepare,
+    instructions,
+    validate,
+    discard,
+    updateInstructions,
+    disconnect,
+  };
 }

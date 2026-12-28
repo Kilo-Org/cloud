@@ -101,6 +101,9 @@ function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () =
         files: { ...index.manifestFiles },
         totalFiles: Object.keys(index.manifestFiles).length,
         lastUpdated: new Date(0).toISOString(),
+        totalLines: 0,
+        totalAILines: 0,
+        percentageOfAILines: 0,
       });
     }
     if (url.pathname.endsWith('/upsert-by-file')) {
@@ -166,12 +169,14 @@ function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () =
 function knownMatch(index: MockIndex): Response {
   return jsonResponse(
     200,
-    index.uploadedPaths.map(filePath => ({
+    index.uploadedPaths.map((filePath, resultIndex) => ({
+      id: `00000000-0000-4000-8000-${String(resultIndex + 1).padStart(12, '0')}`,
       filePath,
       startLine: 1,
       endLine: 1,
       score: 0.9,
       gitBranch: index.branch,
+      fromPreferredBranch: true,
     }))
   );
 }
@@ -201,6 +206,32 @@ describe('managed-indexing smoke fixture', () => {
     );
 
     expect(requestedUrls.some(url => url.includes('/manifest'))).toBe(false);
+    expect(requestedUrls.some(url => url.includes('/upsert-by-file'))).toBe(false);
+    expect(requestedUrls.some(url => url.includes('/delete'))).toBe(false);
+  });
+
+  test('a manifest response missing the canonical line-count fields fails the run', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const a = 1;\n');
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/manifest')) {
+        return jsonResponse(200, {
+          organizationId,
+          projectId: 'fixture-project',
+          gitBranch: 'smoke/test',
+          files: {},
+          totalFiles: 0,
+          lastUpdated: new Date(0).toISOString(),
+        });
+      }
+      return jsonResponse(200, { enabled: true });
+    });
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'Manifest returned an unexpected body'
+    );
+
     expect(requestedUrls.some(url => url.includes('/upsert-by-file'))).toBe(false);
     expect(requestedUrls.some(url => url.includes('/delete'))).toBe(false);
   });
@@ -244,11 +275,53 @@ describe('managed-indexing smoke fixture', () => {
     expect(deleted.some(filePath => filePath.endsWith('b.ts'))).toBe(true);
   });
 
+  test.each([
+    [
+      'missing canonical fields',
+      { filePath: 'a.ts', startLine: 1, endLine: 1, score: 0.9, gitBranch: 'smoke/test' },
+    ],
+    [
+      'non-positive line bounds',
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        filePath: 'a.ts',
+        startLine: 0,
+        endLine: 0,
+        score: 0.9,
+        gitBranch: 'smoke/test',
+        fromPreferredBranch: true,
+      },
+    ],
+  ])('a search response with %s fails the run after cleanup', async (_label, result) => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(() => jsonResponse(200, [result]));
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'Search returned an unexpected body'
+    );
+
+    expect(index.deleteFilePaths).toHaveLength(1);
+  });
+
   test('a search refusal still cleans up the uploads and fails the run', async () => {
     writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
     const index = mockIndexServer(() => jsonResponse(500, { error: 'search down' }));
 
     await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow('search down');
+
+    expect(index.deleteFilePaths).toHaveLength(1);
+    expect((index.deleteFilePaths[0] ?? []).some(filePath => filePath.endsWith('a.ts'))).toBe(true);
+  });
+
+  test('a non-JSON search refusal surfaces its response text and still cleans up', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(
+      () => new Response('search gateway unavailable', { status: 503 })
+    );
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'search gateway unavailable'
+    );
 
     expect(index.deleteFilePaths).toHaveLength(1);
     expect((index.deleteFilePaths[0] ?? []).some(filePath => filePath.endsWith('a.ts'))).toBe(true);

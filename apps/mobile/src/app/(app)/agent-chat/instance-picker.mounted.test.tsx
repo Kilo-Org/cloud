@@ -7,7 +7,7 @@
 // through the FlashList the picker now uses.
 
 import { createElement, type EffectCallback, Fragment, type ReactNode, useEffect } from 'react';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
 import { createTestQueryClient } from '@/test/render-with-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -194,11 +194,11 @@ async function settle(): Promise<void> {
 
 /**
  * Mount the screen and flush the query. A fresh client per mount keeps one
- * test's cached instances out of the next.
+ * test's cached instances out of the next unless the caller supplies a client.
  */
-async function mount(): Promise<TestRenderer.ReactTestRenderer> {
+async function mount(suppliedClient?: QueryClient): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-  const queryClient = createTestQueryClient();
+  const queryClient = suppliedClient ?? createTestQueryClient();
   await act(async () => {
     ref.current = TestRenderer.create(
       createElement(
@@ -237,6 +237,41 @@ describe('InstancePickerScreen list', () => {
     bridge.onSelect.mockClear();
     router.back.mockClear();
     insets.bottom = 0;
+  });
+
+  it('fetches instances once when opening with a cold cache', async () => {
+    const renderer = await mount();
+
+    expect(fetchInstances).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('fetches instances once when opening with a stale cached list', async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(['instance-picker'], { instances: [CLI_INSTANCE] });
+    await queryClient.invalidateQueries({ queryKey: ['instance-picker'], refetchType: 'none' });
+    const renderer = await mount(queryClient);
+
+    expect(fetchInstances).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('fetches instances once when opening with a fresh cached list', async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(['instance-picker'], { instances: [CLI_INSTANCE] });
+    const renderer = await mount(queryClient);
+
+    expect(fetchInstances).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.unmount();
+    });
   });
 
   it('polls the instances query and never asks for a window-focus refetch', async () => {

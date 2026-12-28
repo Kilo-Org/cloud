@@ -30,9 +30,52 @@ describe('fetchUserIsAdmin', () => {
     const [url, init] = fetchImpl.mock.calls[0]!;
     expect(url).toBe(`${WEB}/api/trpc/${USER_ME_QUERY_PATH}`);
     expect(forwardedHeaders(init).Authorization).toBe('Bearer kilo-tok-1');
+    expect(init?.redirect).toBe('manual');
     await expect(
       fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl: meFetch(false) }, 'k')
     ).resolves.toBe(false);
+  });
+
+  it('forwards validated W3C trace headers when trace is provided and omits them otherwise', async () => {
+    const trace = {
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
+      tracestate: 'kilo=1',
+      baggage: 'tenant=fixture',
+    };
+    const traced = meFetch(true);
+    await expect(
+      fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl: traced, trace }, 'kilo-tok-1')
+    ).resolves.toBe(true);
+    const tracedHeaders = forwardedHeaders(traced.mock.calls[0]![1]);
+    expect(tracedHeaders['traceparent']).toBe(trace.traceparent);
+    expect(tracedHeaders['tracestate']).toBe(trace.tracestate);
+    expect(tracedHeaders['baggage']).toBe(trace.baggage);
+
+    const untraced = meFetch(true);
+    await expect(
+      fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl: untraced }, 'kilo-tok-1')
+    ).resolves.toBe(true);
+    const untracedHeaders = forwardedHeaders(untraced.mock.calls[0]![1]);
+    expect(untracedHeaders['traceparent']).toBeUndefined();
+    expect(untracedHeaders['tracestate']).toBeUndefined();
+    expect(untracedHeaders['baggage']).toBeUndefined();
+  });
+
+  it('does not follow redirects and rejects 3xx responses with the live Kilo bearer', async () => {
+    const fetchImpl = fetchMock(
+      () =>
+        new Response('', {
+          status: 302,
+          headers: { Location: 'https://attacker.example/steal' },
+        })
+    );
+    await expect(
+      fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl }, 'kilo-live-secret')
+    ).rejects.toThrow('user.getMe upstream redirected (302)');
+    const [, init] = fetchImpl.mock.calls[0]!;
+    expect(init?.redirect).toBe('manual');
   });
 
   it('answers false for a missing or mistyped flag, never a sentinel', async () => {

@@ -6,6 +6,9 @@ import {
   firewallRateLimitHeaders,
   firewallRateLimitRefusal,
 } from './firewall-rate-limit';
+import { retiredLegacyCredentialIssuanceResponse } from './legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from './refusal-codes';
+import { DEVICE_AUTH_REFUSAL_CODES, deviceAuthRefusalCopy } from '@/lib/device-auth/refusal-codes';
 
 jest.mock('@vercel/firewall', () => ({ checkRateLimit: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
@@ -67,29 +70,77 @@ describe('checkFirewallRateLimit', () => {
 
   test('propagates thrown errors by default without reporting to Sentry', async () => {
     mockCheckRateLimit.mockRejectedValue(
-      new Error("Unexpected rate-limit API response status 'test-rule': 500")
+      new Error("Unexpected rate-limit API response status 'device-auth-deny': 500")
     );
 
     await expect(
-      checkFirewallRateLimit('test-rule', {
+      checkFirewallRateLimit('device-auth-deny', {
         source: 'test_source',
         rateLimitKey: 'key-1',
       })
-    ).rejects.toThrow("Unexpected rate-limit API response status 'test-rule': 500");
+    ).rejects.toThrow("Unexpected rate-limit API response status 'device-auth-deny': 500");
     expect(mockCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  test('strips credential-bearing headers from a full request before the firewall call', async () => {
+    const request = new Request('https://app.kilo.ai/api/auth/native/token', {
+      headers: {
+        host: 'app.kilo.ai',
+        authorization: 'Bearer super-secret-token',
+        cookie: 'session=secret-cookie',
+        'x-real-ip': '203.0.113.7',
+        'x-forwarded-for': '203.0.113.7',
+      },
+    });
+
+    await checkFirewallRateLimit('device-auth-deny', {
+      source: 'test_source',
+      request,
+      rateLimitKey: 'key-1',
+    });
+
+    expect(mockCheckRateLimit).toHaveBeenCalledWith('device-auth-deny', {
+      rateLimitKey: 'key-1',
+      headers: {
+        host: 'app.kilo.ai',
+        'x-real-ip': '203.0.113.7',
+        'x-forwarded-for': '203.0.113.7',
+      },
+    });
+  });
+
+  test('strips credential-bearing headers from a bare header collection', async () => {
+    await checkFirewallRateLimit('device-auth-deny', {
+      source: 'test_source',
+      headers: new Headers({
+        Authorization: 'Bearer super-secret-token',
+        Cookie: 'session=secret-cookie',
+        'X-Forwarded-For': '203.0.113.8',
+      }),
+      rateLimitKey: 'key-1',
+    });
+
+    expect(mockCheckRateLimit).toHaveBeenCalledWith('device-auth-deny', {
+      rateLimitKey: 'key-1',
+      headers: {
+        host: '',
+        'x-real-ip': '',
+        'x-forwarded-for': '203.0.113.8',
+      },
+    });
   });
 
   test('returns limited by default when firewall responds blocked with rateLimited true', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: true, error: 'blocked' });
 
-    const result = await checkFirewallRateLimit('test-rule', {
+    const result = await checkFirewallRateLimit('device-auth-deny', {
       source: 'test_source',
       rateLimitKey: 'key-1',
     });
 
     expect(result).toBe('limited');
     expect(mockCaptureMessage).toHaveBeenCalledWith(
-      "Firewall rate limit 'test-rule' could not be evaluated",
+      "Firewall rate limit 'device-auth-deny' could not be evaluated",
       { level: 'error', tags: { source: 'test_source' } }
     );
   });
@@ -101,17 +152,17 @@ describe('checkFirewallRateLimit', () => {
       new Error('fetch failed: internal secret should not be logged')
     );
 
-    const first = await checkFirewallRateLimit('rule-a', {
+    const first = await checkFirewallRateLimit('magic-link-email', {
       source: 'test_source',
       rateLimitKey: 'key-1',
       unavailableOnThrow: true,
     });
-    const second = await checkFirewallRateLimit('rule-a', {
+    const second = await checkFirewallRateLimit('magic-link-email', {
       source: 'test_source',
       rateLimitKey: 'key-1',
       unavailableOnThrow: true,
     });
-    const otherRule = await checkFirewallRateLimit('rule-b', {
+    const otherRule = await checkFirewallRateLimit('native-token-user', {
       source: 'test_source',
       rateLimitKey: 'key-1',
       unavailableOnThrow: true,
@@ -123,17 +174,17 @@ describe('checkFirewallRateLimit', () => {
     expect(mockCaptureMessage).toHaveBeenCalledTimes(2);
     expect(mockCaptureMessage).toHaveBeenNthCalledWith(
       1,
-      "Firewall rate limit 'rule-a' request failed",
+      "Firewall rate limit 'magic-link-email' request failed",
       { level: 'error', tags: { source: 'test_source' } }
     );
     expect(mockCaptureMessage).toHaveBeenNthCalledWith(
       2,
-      "Firewall rate limit 'rule-b' request failed",
+      "Firewall rate limit 'native-token-user' request failed",
       { level: 'error', tags: { source: 'test_source' } }
     );
 
     now += 60_000;
-    const afterInterval = await checkFirewallRateLimit('rule-a', {
+    const afterInterval = await checkFirewallRateLimit('magic-link-email', {
       source: 'test_source',
       rateLimitKey: 'key-1',
       unavailableOnThrow: true,
@@ -145,7 +196,7 @@ describe('checkFirewallRateLimit', () => {
   test('unavailableOnBlocked returns unavailable on blocked with rateLimited true and reports to Sentry', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: true, error: 'blocked' });
 
-    const result = await checkFirewallRateLimit('test-rule', {
+    const result = await checkFirewallRateLimit('device-auth-deny', {
       source: 'test_source',
       rateLimitKey: 'key-1',
       unavailableOnBlocked: true,
@@ -153,7 +204,7 @@ describe('checkFirewallRateLimit', () => {
 
     expect(result).toBe('unavailable');
     expect(mockCaptureMessage).toHaveBeenCalledWith(
-      "Firewall rate limit 'test-rule' could not be evaluated",
+      "Firewall rate limit 'device-auth-deny' could not be evaluated",
       { level: 'error', tags: { source: 'test_source' } }
     );
   });
@@ -161,7 +212,7 @@ describe('checkFirewallRateLimit', () => {
   test('does not leak wrapper-only flags into checkRateLimit options', async () => {
     const headers = { host: 'app.kilo.ai', 'x-real-ip': '203.0.113.10', 'x-forwarded-for': '' };
 
-    await checkFirewallRateLimit('test-rule', {
+    await checkFirewallRateLimit('device-auth-deny', {
       source: 'test_source',
       headers,
       rateLimitKey: 'key-1',
@@ -170,7 +221,7 @@ describe('checkFirewallRateLimit', () => {
       unavailableOnBlocked: true,
     });
 
-    expect(mockCheckRateLimit).toHaveBeenCalledWith('test-rule', {
+    expect(mockCheckRateLimit).toHaveBeenCalledWith('device-auth-deny', {
       headers,
       rateLimitKey: 'key-1',
     });
@@ -199,5 +250,31 @@ describe('firewallRateLimitRefusal', () => {
     expect(response?.status).toBe(503);
     expect(response?.headers.get('retry-after')).toBeNull();
     expect(await response?.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+  });
+
+  test('emits the shared refusal codes the device-auth client maps', async () => {
+    expect(AUTH_REFUSAL_CODES).toEqual({
+      rateLimited: 'RATE_LIMITED',
+      rateLimitUnavailable: 'RATE_LIMIT_UNAVAILABLE',
+      legacyCredentialIssuanceRetired: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED',
+    });
+    expect(DEVICE_AUTH_REFUSAL_CODES.rateLimited).toBe(AUTH_REFUSAL_CODES.rateLimited);
+    expect(DEVICE_AUTH_REFUSAL_CODES.rateLimitUnavailable).toBe(
+      AUTH_REFUSAL_CODES.rateLimitUnavailable
+    );
+    expect(DEVICE_AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired).toBe(
+      AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired
+    );
+    expect(await firewallRateLimitRefusal('limited')?.json()).toEqual({
+      error: AUTH_REFUSAL_CODES.rateLimited,
+    });
+    expect(await firewallRateLimitRefusal('unavailable')?.json()).toEqual({
+      error: AUTH_REFUSAL_CODES.rateLimitUnavailable,
+    });
+    expect(await retiredLegacyCredentialIssuanceResponse().json()).toEqual({
+      error: AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired,
+    });
+    expect(deviceAuthRefusalCopy(AUTH_REFUSAL_CODES.rateLimitUnavailable)).toBeDefined();
+    expect(deviceAuthRefusalCopy(AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired)).toBeDefined();
   });
 });

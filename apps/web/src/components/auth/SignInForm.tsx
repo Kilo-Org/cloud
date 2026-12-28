@@ -20,7 +20,6 @@ import { SquareUserRound } from 'lucide-react';
 import React from 'react';
 import type { SignInFormInitialState } from '@/hooks/useSignInFlow';
 import { OAuthProviderIds } from '@/lib/auth/provider-metadata';
-import { useClaudeSignInConfigured } from '@/lib/auth/claude/use-claude-sign-in-configured';
 import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-in-navigation';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
 import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
@@ -35,7 +34,8 @@ type SignInFormProps = {
   subtitle?: string;
   emailOnly?: boolean; // If true, only show email input (for SSO page)
   ssoMode?: boolean; // If true, triggers SSO-specific messaging and email input view
-  accountMismatch?: SsoAccountMismatch; // SSO request for a different account than the session
+  // SSO request for a different account than the signed-in session.
+  accountMismatch?: SsoAccountMismatch & { currentUserId?: string };
   checkPasskeyBrowserSession?: boolean;
   storybookInitialState?: SignInFormInitialState;
   /**
@@ -43,6 +43,7 @@ type SignInFormProps = {
    * "back to sign in options" link is the one exit this form renders.
    */
   shell?: boolean;
+  claudeSignInConfigured?: boolean;
 };
 
 export function SignInForm({
@@ -58,6 +59,7 @@ export function SignInForm({
   checkPasskeyBrowserSession,
   storybookInitialState,
   shell = false,
+  claudeSignInConfigured = false,
 }: SignInFormProps) {
   const browserMode = useBrowserSessionMode();
   const scopedPasskey = checkPasskeyBrowserSession || browserMode === 'uts';
@@ -68,16 +70,21 @@ export function SignInForm({
     isSignUp,
     storybookInitialState,
   });
-  const claudeConfigured = useClaudeSignInConfigured();
   const offeredOAuthProviderIds = OAuthProviderIds.filter(
-    id => id !== 'claude' || claudeConfigured
+    id => id !== 'claude' || claudeSignInConfigured
   );
 
   // An Enterprise SSO request for a different address than the signed-in
   // session cannot proceed; offer the one-tap switch before any normal
   // sign-in UI renders (including the returning-user hint loading state).
   if (accountMismatch) {
-    return <SsoAccountMismatchNotice mismatch={accountMismatch} searchParams={searchParams} />;
+    return (
+      <SsoAccountMismatchNotice
+        mismatch={accountMismatch}
+        searchParams={searchParams}
+        expectedUserId={accountMismatch.currentUserId}
+      />
+    );
   }
 
   // Show minimal loading state while checking localStorage for returning user hint
@@ -244,7 +251,7 @@ export function SignInForm({
                 // The remembered provider is the whole list; "see other
                 // sign-in methods" below opens the full group.
                 const displayedProviders =
-                  lastAuthMethod === 'claude' && !claudeConfigured ? [] : [lastAuthMethod];
+                  lastAuthMethod === 'claude' && !claudeSignInConfigured ? [] : [lastAuthMethod];
 
                 return (
                   <div className="mx-auto max-w-md space-y-4">

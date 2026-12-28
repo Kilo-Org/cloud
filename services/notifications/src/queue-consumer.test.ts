@@ -3,22 +3,13 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { TicketTokenPair } from './lib/expo-push';
+import type { ReceiptCheckMessage } from './lib/expo-push';
 import { checkPushReceipts } from './lib/expo-push';
 import { queue } from './queue-consumer';
 
 vi.mock('./lib/expo-push', () => ({
   checkPushReceipts: vi.fn(),
 }));
-
-type ReceiptCheckMessage = {
-  ticketTokenPairs: TicketTokenPair[];
-};
-
-const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
-  ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
-  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-];
 
 function fakeEnv(vars: Record<string, unknown> = {}): Env {
   return {
@@ -64,6 +55,7 @@ describe('receipt queue consumer', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.mocked(checkPushReceipts).mockResolvedValueOnce({
       staleTokens: [],
+      staleRegistrations: [],
       receiptErrors: [
         { ticketId: 'ticket-terminal', errorCode: 'InvalidCredentials' },
         { ticketId: 'ticket-rate-exceeded', errorCode: 'MessageRateExceeded' },
@@ -138,6 +130,14 @@ describe('receipt queue consumer', () => {
     const staleToken = 'ExponentPushToken[stale-secret]';
     vi.mocked(checkPushReceipts).mockResolvedValueOnce({
       staleTokens: [staleToken],
+      staleRegistrations: [
+        {
+          ticketId: 'ticket-stale',
+          token: staleToken,
+          registrationId: 'registration-1',
+          registrationUpdatedAt: '1700000000.5',
+        },
+      ],
       receiptErrors: [],
     });
     // A database error's message is the SQL plus its params: here, the push token.
@@ -145,8 +145,8 @@ describe('receipt queue consumer', () => {
       delete: () => ({
         where: async () => {
           throw new DrizzleQueryError(
-            'delete from "user_push_tokens" where "user_push_tokens"."token" in ($1)',
-            [staleToken],
+            'delete from "user_push_tokens" where "user_push_tokens"."id" = $1',
+            ['registration-1'],
             new Error('connection reset')
           );
         },
@@ -154,7 +154,14 @@ describe('receipt queue consumer', () => {
     };
     const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue(fakeDb as unknown as WorkerDb);
     const { batch, ack, retry } = fakeBatch({
-      ticketTokenPairs: [{ ticketId: 'ticket-stale', token: staleToken }],
+      ticketTokenPairs: [
+        {
+          ticketId: 'ticket-stale',
+          token: staleToken,
+          registrationId: 'registration-1',
+          registrationUpdatedAt: '1700000000.5',
+        },
+      ],
     });
 
     await queue(batch, fakeEnv(), { waitUntil: vi.fn() });
@@ -189,37 +196,134 @@ describe('receipt queue consumer', () => {
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('device-secret');
   });
 
-  it.each([
-    ['absent', {}],
-    ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-  ])('acks staging receipt work unread when the switch is %s', async (_label, vars) => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const getBundle = vi.fn();
-    const env = fakeEnv({ WORKER_ENV: 'staging', STS: { getBundle }, ...vars });
-    const { batch, ack, retry } = fakeBatch({
-      ticketTokenPairs: [{ ticketId: 'ticket-1', token: 'ExponentPushToken[staging]' }],
+  it('batches receipt checks and stale token cleanup across queue messages', async () => {
+    const pairA = {
+      ticketId: 'ticket-a',
+      token: 'ExponentPushToken[stale-a]',
+      registrationId: 'registration-a',
+      registrationUpdatedAt: '1700000000.5',
+    };
+    const pairB = {
+      ticketId: 'ticket-b',
+      token: 'ExponentPushToken[stale-b]',
+      registrationId: 'registration-b',
+      registrationUpdatedAt: '1700000000.6',
+    };
+    vi.mocked(checkPushReceipts).mockResolvedValueOnce({
+      staleTokens: [pairA.token, pairB.token],
+      staleRegistrations: [
+        {
+          ticketId: pairA.ticketId,
+          token: pairA.token,
+          registrationId: pairA.registrationId,
+          registrationUpdatedAt: pairA.registrationUpdatedAt,
+        },
+        {
+          ticketId: pairB.ticketId,
+          token: pairB.token,
+          registrationId: pairB.registrationId,
+          registrationUpdatedAt: pairB.registrationUpdatedAt,
+        },
+      ],
+      receiptErrors: [],
     });
+    const where = vi.fn(async () => undefined);
+    const deleteFn = vi.fn(() => ({ where }));
+    const fakeDb = { delete: deleteFn } as unknown as WorkerDb;
+    const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue(fakeDb);
+    const readSecret = vi.fn(async () => 'access-token');
+    const ackA = vi.fn();
+    const retryA = vi.fn();
+    const ackB = vi.fn();
+    const retryB = vi.fn();
+    const batch = {
+      messages: [
+        { body: { ticketTokenPairs: [pairA] }, ack: ackA, retry: retryA },
+        { body: { ticketTokenPairs: [pairB] }, ack: ackB, retry: retryB },
+      ],
+    } as unknown as MessageBatch<ReceiptCheckMessage>;
 
-    await queue(batch, env, { waitUntil: vi.fn() });
+    await queue(batch, fakeEnv({ EXPO_ACCESS_TOKEN: { get: readSecret } }), { waitUntil: vi.fn() });
+
+    expect(readSecret).toHaveBeenCalledOnce();
+    expect(checkPushReceipts).toHaveBeenCalledOnce();
+    expect(checkPushReceipts).toHaveBeenCalledWith([pairA, pairB], 'access-token');
+    expect(dbSpy).toHaveBeenCalledOnce();
+    expect(deleteFn).toHaveBeenCalledOnce();
+    expect(ackA).toHaveBeenCalledOnce();
+    expect(ackB).toHaveBeenCalledOnce();
+    expect(retryA).not.toHaveBeenCalled();
+    expect(retryB).not.toHaveBeenCalled();
+    dbSpy.mockRestore();
+  });
+
+  it('acknowledges empty messages without reading secrets or checking receipts', async () => {
+    vi.mocked(checkPushReceipts).mockClear();
+    const readSecret = vi.fn(async () => 'access-token');
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const batch = {
+      messages: [{ body: { ticketTokenPairs: [] }, ack, retry }],
+    } as unknown as MessageBatch<ReceiptCheckMessage>;
+
+    await queue(batch, fakeEnv({ EXPO_ACCESS_TOKEN: { get: readSecret } }), { waitUntil: vi.fn() });
 
     expect(ack).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
-    expect(env.EXPO_ACCESS_TOKEN?.get).not.toHaveBeenCalled();
-    expect(getBundle).not.toHaveBeenCalled();
+    expect(readSecret).not.toHaveBeenCalled();
     expect(checkPushReceipts).not.toHaveBeenCalled();
   });
 
-  it.each(OPEN_GATES)('checks receipts in %s', async (_label, vars) => {
-    vi.mocked(checkPushReceipts).mockResolvedValueOnce({ staleTokens: [], receiptErrors: [] });
-    const env = fakeEnv(vars);
-    const pairs = [{ ticketId: 'ticket-1', token: 'ExponentPushToken[device]' }];
-    const { batch, ack, retry } = fakeBatch({ ticketTokenPairs: pairs });
+  it('retries only messages whose stale cleanup failed', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const stalePair = {
+      ticketId: 'ticket-stale',
+      token: 'ExponentPushToken[stale-batch]',
+      registrationId: 'registration-stale',
+      registrationUpdatedAt: '1700000000.5',
+    };
+    const healthyPair = { ticketId: 'ticket-healthy', token: 'ExponentPushToken[healthy]' };
+    vi.mocked(checkPushReceipts).mockResolvedValueOnce({
+      staleTokens: [stalePair.token],
+      staleRegistrations: [
+        {
+          ticketId: stalePair.ticketId,
+          token: stalePair.token,
+          registrationId: stalePair.registrationId,
+          registrationUpdatedAt: stalePair.registrationUpdatedAt,
+        },
+      ],
+      receiptErrors: [],
+    });
+    const fakeDb = {
+      delete: () => ({
+        where: async () => {
+          throw new DrizzleQueryError('delete from "user_push_tokens"', [], new Error('db down'));
+        },
+      }),
+    };
+    const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue(fakeDb as unknown as WorkerDb);
+    const ackStale = vi.fn();
+    const retryStale = vi.fn();
+    const ackHealthy = vi.fn();
+    const retryHealthy = vi.fn();
+    const batch = {
+      messages: [
+        { body: { ticketTokenPairs: [stalePair] }, ack: ackStale, retry: retryStale },
+        { body: { ticketTokenPairs: [healthyPair] }, ack: ackHealthy, retry: retryHealthy },
+      ],
+    } as unknown as MessageBatch<ReceiptCheckMessage>;
 
-    await queue(batch, env, { waitUntil: vi.fn() });
+    await queue(batch, fakeEnv(), { waitUntil: vi.fn() });
 
-    expect(env.EXPO_ACCESS_TOKEN?.get).toHaveBeenCalledOnce();
-    expect(checkPushReceipts).toHaveBeenCalledWith(pairs, 'access-token');
-    expect(ack).toHaveBeenCalledOnce();
-    expect(retry).not.toHaveBeenCalled();
+    expect(ackStale).not.toHaveBeenCalled();
+    expect(retryStale).toHaveBeenCalledOnce();
+    expect(ackHealthy).toHaveBeenCalledOnce();
+    expect(retryHealthy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith('Receipt check failed, will retry', {
+      ticketCount: 1,
+      error: 'notifications_stale_push_token_cleanup_failed (DrizzleQueryError)',
+    });
+    dbSpy.mockRestore();
   });
 });

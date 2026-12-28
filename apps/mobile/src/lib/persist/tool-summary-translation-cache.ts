@@ -14,9 +14,9 @@ import { TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE } from '@/lib/storage-keys';
  * the cap counts every entry and needs no key-prefix filter — unlike
  * `session-transcript-cache.ts`, whose `transcript:` keys share the read-cache
  * scope with an unrelated blob.
- * {@link encryptedKv.listEntries} is oldest-first by `updated_at`, so a write
- * past {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP} deletes the oldest entries
- * first.
+ * {@link encryptedKv.evictOldestEntries} evicts oldest-first by `updated_at`,
+ * and only touches the table when the scope overflows
+ * {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP}.
  *
  * Expiry is the caller's decision: {@link readToolSummaryTranslations} returns
  * each entry's `storedAt`, and this module applies no TTL, so the runtime owns
@@ -40,6 +40,10 @@ export const TOOL_SUMMARY_TRANSLATION_CACHE_CAP = 200;
 export const TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS = 1000;
 
 const ITEM_KEY_PREFIX = 'tt:';
+/** Longest source summary text a stored entry may carry. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
+/** Longest translated summary a stored entry may carry. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
 
 export type CachedToolSummaryTranslation = {
   itemId: string;
@@ -57,8 +61,8 @@ const cachedToolSummaryTranslationSchema = z.object({
   itemId: z.string(),
   language: z.string(),
   modelId: z.string(),
-  text: z.string(),
-  translation: z.string(),
+  text: z.string().max(TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH),
+  translation: z.string().max(TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH),
   storedAt: z.number(),
 });
 
@@ -100,6 +104,9 @@ function parseEntry(raw: string | null): CachedToolSummaryTranslation | null {
  * returns `[]`. Never throws.
  */
 export async function readToolSummaryTranslations(): Promise<CachedToolSummaryTranslation[]> {
+  if (activeClears.size > 0) {
+    await waitForActiveClear();
+  }
   try {
     const values = await encryptedKv.listValues(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE);
     const parsed = values.map(value => parseEntry(value));
@@ -111,58 +118,87 @@ export async function readToolSummaryTranslations(): Promise<CachedToolSummaryTr
 }
 
 /**
- * Writes one translated summary under
+ * Writes a batch of translated summaries under
  * `tt:<language>:<modelId>:<itemId>:<text>`, then evicts the oldest entries
- * beyond {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP}. An entry that fails
- * validation is dropped instead of written. Never throws.
+ * beyond {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP} once. Each entry is
+ * validated individually — a malformed one is dropped without failing its
+ * valid siblings — and duplicate keys collapse last-write-wins. A batch larger
+ * than the cap is trimmed to its newest entries before writing. An empty or
+ * all-invalid batch never touches the store. Never throws.
  *
  * `epoch` is the auth epoch captured when the write was dispatched (see
- * `persistTranslation`). Sign-out and a direct account switch both advance the
+ * `persistTranslations`). Sign-out and a direct account switch both advance the
  * epoch and clear this scope, and a write the caller's bounded drain already
- * abandoned can still land afterwards; the entry is therefore removed again
+ * abandoned can still land afterwards; the entries are therefore removed again
  * once it settles when the epoch moved, so a late write can never recreate the
  * previous account's tool text after the scope was cleared. A write that lands
  * under a newer account's epoch is left alone: it belongs to that account, and
- * the removal only drops the value this write stored, so a newer entry the same
- * key now holds is never deleted.
+ * the removal only drops the values this write stored, so a newer entry the
+ * same key now holds is never deleted.
  */
-export async function writeToolSummaryTranslation(
-  entry: CachedToolSummaryTranslation,
+export async function writeToolSummaryTranslations(
+  entries: readonly CachedToolSummaryTranslation[],
   epoch: number = currentAuthEpoch()
 ): Promise<void> {
-  const parsed = cachedToolSummaryTranslationSchema.safeParse(entry);
-  if (!parsed.success) {
+  // Capture the clear generation on entry, before awaiting any active clear:
+  // a write started during clear 1 must follow clear 1, so if a newer clear 2
+  // starts while this write is waiting (even without changing the auth epoch),
+  // the waiting write is discarded instead of adopting clear 2's generation.
+  // When no clear is active the write proceeds synchronously to its store call
+  // so a clear starting right after it still sees this write as pre-clear and
+  // the post-setItems check removes the values.
+  const clearGenerationAtStart = clearGeneration;
+  const byKey = new Map<string, { k: string; value: string }>();
+  for (const entry of entries) {
+    const parsed = cachedToolSummaryTranslationSchema.safeParse(entry);
+    if (parsed.success) {
+      const k = translationItemKey(
+        parsed.data.language,
+        parsed.data.modelId,
+        parsed.data.itemId,
+        parsed.data.text
+      );
+      // Delete before set so the duplicate's position becomes its newest write.
+      byKey.delete(k);
+      byKey.set(k, { k, value: JSON.stringify(parsed.data) });
+    }
+  }
+  if (byKey.size === 0) {
     return;
   }
-  const itemKey = translationItemKey(
-    parsed.data.language,
-    parsed.data.modelId,
-    parsed.data.itemId,
-    parsed.data.text
-  );
-  const serialized = JSON.stringify(parsed.data);
+  let batch = [...byKey.values()];
+  if (batch.length > TOOL_SUMMARY_TRANSLATION_CACHE_CAP) {
+    batch = batch.slice(batch.length - TOOL_SUMMARY_TRANSLATION_CACHE_CAP);
+  }
+  if (activeClears.size > 0) {
+    await waitForActiveClear();
+  }
   try {
-    // The transition already cleared the scope before this write could start:
-    // committing would recreate the entry the clear removed.
-    if (epoch !== currentAuthEpoch()) {
+    // A newer clear or auth transition already ran before this write could
+    // start: committing would recreate an entry that belongs to a previous
+    // account.
+    if (epoch !== currentAuthEpoch() || clearGenerationAtStart !== clearGeneration) {
       return;
     }
-    await encryptedKv.setItem(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE, itemKey, serialized);
-    if (epoch !== currentAuthEpoch()) {
-      // The scope was cleared while this write was in flight. Remove the entry
-      // the clear could not have seen, so the durable scope stays empty — but
-      // only while it is still this write's value. The key names a
-      // server-issued part id, so a later sign-in that reopens the same part
+    await encryptedKv.setItems(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE, batch);
+    if (epoch !== currentAuthEpoch() || clearGenerationAtStart !== clearGeneration) {
+      // The scope was cleared while this write was in flight. Remove the
+      // entries the clear could not have seen, so the durable scope stays
+      // empty — but only while each is still this write's value. The key names
+      // a server-issued part id, so a later sign-in that reopens the same part
       // writes the same key; if such a write under the current epoch committed
       // while this one was unsettled, the stored value is the newer account's
       // entry and removing it would delete valid data. The compare happens
       // inside one conditional delete, so a newer same-key write that lands
       // between the epoch check and the removal is never deleted either.
-      await encryptedKv.removeItemIfValue(
-        TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE,
-        itemKey,
-        serialized
-      );
+      for (const item of batch) {
+        // eslint-disable-next-line no-await-in-loop -- sequential conditional deletes keep one statement per item without parallel SQLCipher writes
+        await encryptedKv.removeItemIfValue(
+          TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE,
+          item.k,
+          item.value
+        );
+      }
       return;
     }
     await evictOldestBeyondCap();
@@ -188,6 +224,41 @@ async function clearScopeBestEffort(): Promise<void> {
 const noopVoidResolution = (): void => undefined;
 
 /**
+ * Monotonic counter bumped by every sign-out/account-switch scope clear. A
+ * write captures it before touching disk and removes its own value if the
+ * generation moved while the write was in flight.
+ */
+let clearGeneration = 0;
+
+/** Every bounded scope clear currently in flight, including overlapping clears. */
+const activeClears = new Set<Promise<void>>();
+
+/**
+ * Waits for every in-flight scope clear to settle. Each clear's own timeout
+ * bounds this wait, so a hung native clear cannot block reads or writes
+ * forever. Reads and writes initiated during a clear call this before touching
+ * disk so the outgoing clear cannot erase their entries.
+ */
+async function waitForActiveClear(): Promise<void> {
+  if (activeClears.size === 0) {
+    return;
+  }
+  try {
+    await Promise.all(activeClears);
+  } catch {
+    // The clears are best effort and never reject; keep the check defensive.
+  }
+  if (activeClears.size > 0) {
+    await waitForActiveClear();
+  }
+}
+
+/** Exposes the bounded in-flight scope-clear barrier to sibling state owners. */
+export function waitForToolSummaryTranslationClearBarrier(): Promise<void> {
+  return waitForActiveClear();
+}
+
+/**
  * Sign-out cleanup: drop the whole translation scope.
  *
  * The stored entries carry the signed-out account's tool text (file paths,
@@ -211,35 +282,33 @@ const noopVoidResolution = (): void => undefined;
  * teardown.
  */
 export async function clearToolSummaryTranslationsForSignOut(): Promise<void> {
+  clearGeneration += 1;
   let resolveTimeout: () => void = noopVoidResolution;
-  const timeout = new Promise<'timeout'>(resolve => {
+  const timeout = new Promise<void>(resolve => {
     resolveTimeout = () => {
-      resolve('timeout');
+      resolve();
     };
   });
   const timeoutId = setTimeout(resolveTimeout, TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS);
+  const bounded = Promise.race([clearScopeBestEffort(), timeout]);
+  activeClears.add(bounded);
   try {
-    await Promise.race([clearScopeBestEffort(), timeout]);
+    await bounded;
   } finally {
     clearTimeout(timeoutId);
+    activeClears.delete(bounded);
   }
 }
 
 /**
  * Keeps at most {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP} entries. This scope
- * holds nothing but translations, so every listed entry counts and no key
- * prefix filter is needed. `listEntries` is oldest-first by `updated_at`, so
- * the oldest translations go first.
+ * holds nothing but translations, so every row counts and no key prefix filter
+ * is needed. `evictOldestEntries` checks the count inside SQLite and deletes
+ * the oldest overflow rows there, oldest-first by `updated_at`.
  */
 async function evictOldestBeyondCap(): Promise<void> {
-  const entries = await encryptedKv.listEntries(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE);
-  const overflow = entries.length - TOOL_SUMMARY_TRANSLATION_CACHE_CAP;
-  if (overflow <= 0) {
-    return;
-  }
-  await Promise.all(
-    entries.slice(0, overflow).map(async entry => {
-      await encryptedKv.removeItem(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE, entry.k);
-    })
+  await encryptedKv.evictOldestEntries(
+    TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE,
+    TOOL_SUMMARY_TRANSLATION_CACHE_CAP
   );
 }

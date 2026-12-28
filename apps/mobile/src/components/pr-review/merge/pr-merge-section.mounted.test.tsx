@@ -1,4 +1,4 @@
-// The bounded mergeability poll owns one interval for the whole `unknown`
+// The bounded mergeability poll owns one timer chain for the whole `unknown`
 // window. The orchestrator re-creates its refetch callback on every render, so
 // the timer must read the current callback through a ref rather than through
 // the closure it was created with: a re-render must reach the next tick without
@@ -124,9 +124,9 @@ function countOf(renderer: Renderer, type: string): number {
   return renderer.root.findAll(node => String(node.type) === type).length;
 }
 
-function advance(ms: number): void {
-  act(() => {
-    vi.advanceTimersByTime(ms);
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
   });
 }
 
@@ -144,7 +144,7 @@ afterEach(() => {
 });
 
 describe('PrMergeSection mergeability poll', () => {
-  it('calls the callback a later render supplies, on the same bounded budget', () => {
+  it('calls the callback a later render supplies, on the same bounded budget', async () => {
     const first = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const second = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     act(() => {
@@ -156,7 +156,7 @@ describe('PrMergeSection mergeability poll', () => {
     }
     expect(countOf(mounted, 'MergeabilityCheckingRow')).toBe(1);
 
-    advance(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(first).toHaveBeenCalledOnce();
     expect(second).not.toHaveBeenCalled();
 
@@ -165,26 +165,131 @@ describe('PrMergeSection mergeability poll', () => {
       mounted.update(sectionElement(overview(), second));
     });
 
-    advance(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(second).toHaveBeenCalledOnce();
     expect(first).toHaveBeenCalledOnce();
 
-    // The interval was not restarted: the tick budget carries on from tick 2,
+    // The poll was not restarted: the tick budget carries on from tick 2,
     // so ticks 3..9 still poll and tick 10 times out.
-    advance(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(second).toHaveBeenCalledTimes(2);
 
-    advance(POLL_INTERVAL_MS * (POLL_MAX_TICKS - 3));
+    await advance(POLL_INTERVAL_MS * (POLL_MAX_TICKS - 3));
     // Ticks 2..9 poll (8 calls), tick 10 surfaces the timeout row instead.
     expect(second).toHaveBeenCalledTimes(POLL_MAX_TICKS - 2);
     expect(countOf(mounted, 'MergeabilityTimedOutRow')).toBe(1);
     expect(countOf(mounted, 'MergeabilityCheckingRow')).toBe(0);
 
-    advance(POLL_INTERVAL_MS * 5);
+    await advance(POLL_INTERVAL_MS * 5);
     expect(second).toHaveBeenCalledTimes(POLL_MAX_TICKS - 2);
   });
 
-  it('stops polling when mergeability resolves', () => {
+  it('waits for a slow refetch to settle before scheduling the next tick', async () => {
+    let resolveFirst: () => void = () => undefined;
+    const first = new Promise<void>(resolve => {
+      resolveFirst = resolve;
+    });
+    const onRefetch = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(first)
+      .mockResolvedValue(undefined);
+    act(() => {
+      renderer = TestRenderer.create(sectionElement(overview(), onRefetch));
+    });
+    const mounted = renderer;
+    if (!mounted) {
+      throw new Error('the merge section did not mount');
+    }
+
+    await advance(POLL_INTERVAL_MS);
+    expect(onRefetch).toHaveBeenCalledOnce();
+
+    // The first refetch is still in flight: no overlapping tick may fire.
+    await advance(POLL_INTERVAL_MS * 3);
+    expect(onRefetch).toHaveBeenCalledOnce();
+
+    resolveFirst();
+    await advance(0);
+    await advance(POLL_INTERVAL_MS);
+    expect(onRefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps polling after a rejected refetch without an unhandled rejection', async () => {
+    const onRefetch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValue(undefined);
+    act(() => {
+      renderer = TestRenderer.create(sectionElement(overview(), onRefetch));
+    });
+
+    await advance(POLL_INTERVAL_MS);
+    expect(onRefetch).toHaveBeenCalledOnce();
+
+    await advance(POLL_INTERVAL_MS);
+    expect(onRefetch).toHaveBeenCalledTimes(2);
+
+    await advance(POLL_INTERVAL_MS * (POLL_MAX_TICKS - 2));
+    expect(onRefetch).toHaveBeenCalledTimes(POLL_MAX_TICKS - 1);
+  });
+
+  it('cancels a pending next tick when a refetch resolves status away from unknown', async () => {
+    let resolveFirst: () => void = () => undefined;
+    const first = new Promise<void>(resolve => {
+      resolveFirst = resolve;
+    });
+    const onRefetch = vi.fn<() => Promise<void>>().mockReturnValueOnce(first);
+    act(() => {
+      renderer = TestRenderer.create(sectionElement(overview(), onRefetch));
+    });
+    const mounted = renderer;
+    if (!mounted) {
+      throw new Error('the merge section did not mount');
+    }
+
+    await advance(POLL_INTERVAL_MS);
+    expect(onRefetch).toHaveBeenCalledOnce();
+
+    act(() => {
+      mounted.update(
+        sectionElement(overview({ mergeable: true, mergeableState: 'clean' }), onRefetch)
+      );
+    });
+    resolveFirst();
+    await advance(0);
+    await advance(POLL_INTERVAL_MS * (POLL_MAX_TICKS + 5));
+    expect(onRefetch).toHaveBeenCalledOnce();
+    expect(countOf(mounted, 'MergeabilityTimedOutRow')).toBe(0);
+  });
+
+  it('does not schedule a tick or time out after unmounting mid-refetch', async () => {
+    let resolveFirst: () => void = () => undefined;
+    const first = new Promise<void>(resolve => {
+      resolveFirst = resolve;
+    });
+    const onRefetch = vi.fn<() => Promise<void>>().mockReturnValueOnce(first);
+    act(() => {
+      renderer = TestRenderer.create(sectionElement(overview(), onRefetch));
+    });
+    const mounted = renderer;
+    if (!mounted) {
+      throw new Error('the merge section did not mount');
+    }
+
+    await advance(POLL_INTERVAL_MS);
+    expect(onRefetch).toHaveBeenCalledOnce();
+
+    act(() => {
+      mounted.unmount();
+    });
+    renderer = undefined;
+    resolveFirst();
+    await advance(0);
+    await advance(POLL_INTERVAL_MS * (POLL_MAX_TICKS + 5));
+    expect(onRefetch).toHaveBeenCalledOnce();
+  });
+
+  it('stops polling when mergeability resolves', async () => {
     const onRefetch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     act(() => {
       renderer = TestRenderer.create(sectionElement(overview(), onRefetch));
@@ -193,7 +298,7 @@ describe('PrMergeSection mergeability poll', () => {
     if (!mounted) {
       throw new Error('the merge section did not mount');
     }
-    advance(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(onRefetch).toHaveBeenCalledOnce();
 
     act(() => {
@@ -203,7 +308,7 @@ describe('PrMergeSection mergeability poll', () => {
     });
     expect(countOf(mounted, 'MergeabilityCheckingRow')).toBe(0);
 
-    advance(POLL_INTERVAL_MS * (POLL_MAX_TICKS + 5));
+    await advance(POLL_INTERVAL_MS * (POLL_MAX_TICKS + 5));
     expect(onRefetch).toHaveBeenCalledOnce();
   });
 

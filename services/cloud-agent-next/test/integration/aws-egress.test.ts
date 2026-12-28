@@ -15,6 +15,11 @@ import { awsEgressFixture } from '../fixtures/aws-egress.js';
 
 const namespace = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
+const methodOverrideClearingHeaders: [string, string][] = [
+  ['x-http-method-override', ''],
+  ['x-http-method', ''],
+  ['x-method-override', ''],
+];
 afterEach(async () => {
   await reset();
 });
@@ -101,7 +106,10 @@ describe('AWS stack proxy requests through the sandbox DO', () => {
     expect(await answerStackProxyRequest(h.workerEnv, h.grant, h.scm)).toEqual({
       type: 'scm_result',
       id: h.scm.id,
-      result: { kind: 'forward', headers: [['authorization', 'Bearer upstream-secret']] },
+      result: {
+        kind: 'forward',
+        headers: [['authorization', 'Bearer upstream-secret'], ...methodOverrideClearingHeaders],
+      },
     });
     expect(h.admitted).toEqual([
       {
@@ -132,10 +140,44 @@ describe('AWS stack proxy requests through the sandbox DO', () => {
     expect(reply).toEqual({
       type: 'scm_result',
       id: h.scm.id,
-      result: { kind: 'forward', headers: [['authorization', 'Bearer upstream-secret']] },
+      result: {
+        kind: 'forward',
+        headers: [['authorization', 'Bearer upstream-secret'], ...methodOverrideClearingHeaders],
+      },
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+
+  it('passes a GitHub GraphQL body from the link to credential redemption', async () => {
+    const h = await admittedSandbox();
+    const payload = JSON.stringify({
+      query: 'query { repository(owner: "acme", name: "repo") { id } }',
+    });
+    const reply = await answerStackProxyRequest(h.workerEnv, h.grant, {
+      ...h.scm,
+      url: 'https://api.github.com/graphql',
+      body: {
+        contentType: 'application/json',
+        base64: Buffer.from(payload).toString('base64'),
+      },
+    });
+    expect(reply).toEqual({
+      type: 'scm_result',
+      id: h.scm.id,
+      result: {
+        kind: 'forward',
+        headers: [['authorization', 'Bearer upstream-secret'], ...methodOverrideClearingHeaders],
+      },
+    });
+    expect(h.fixture.redeem).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        requestMethod: 'POST',
+        requestUrl: 'https://api.github.com/graphql',
+        requestContentType: 'application/json',
+        requestBody: new TextEncoder().encode(payload),
+      })
+    );
   });
 
   it('denies a retired grant without redeeming', async () => {

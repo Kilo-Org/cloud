@@ -31,7 +31,11 @@ function client(getMany: Mock) {
   return { get };
 }
 
-const env = { SECRETS_SOURCE: 'sts', STS: { getBundle: vi.fn() } };
+const env = {
+  SECRETS_SOURCE: 'sts',
+  STS: { getBundle: vi.fn() },
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+};
 
 beforeEach(() => {
   mocks.workerSecretsFor.mockReset();

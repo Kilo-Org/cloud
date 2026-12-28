@@ -1,6 +1,8 @@
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
 } from '@kilocode/app-shared/organizations';
 import {
   AutoRouterSchema,
@@ -24,11 +26,19 @@ import {
   startPaidBenchmark,
   type PaidBenchmarkWorkerError,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import type { CustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -41,7 +51,7 @@ import {
 
 const BenchmarkRouterScopeInput = z.object({
   slug: CustomRouterSlugSchema,
-  organizationId: z.uuid().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const StartBenchmarkInput = BenchmarkRouterScopeInput.extend({ quoteId: PaidBenchmarkIdSchema });
@@ -61,7 +71,7 @@ const BlockedModelsInput = z.object({
     .min(1)
     .max(MAX_CUSTOM_ROUTER_ENTRIES),
   baseRouter: AutoRouterSchema,
-  organizationId: z.uuid().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 /**
@@ -73,12 +83,15 @@ const BlockedModelsInput = z.object({
  * is owner/admin; a billing manager can pause (which only stops spend) but cannot start.
  */
 async function resolveOwner(
-  ctx: Parameters<typeof ensureOrganizationAccess>[0],
+  ctx: TRPCContext,
   organizationId: string | undefined,
   action: 'read' | 'start' | 'pause'
 ): Promise<CustomRouterOwner> {
-  if (!organizationId) return { type: 'user', id: ctx.user.id };
-  const role = await ensureOrganizationAccess(ctx, organizationId);
+  const canonicalOrganizationId =
+    organizationId === undefined ? undefined : normalizeOrganizationId(organizationId);
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
+  if (!canonicalOrganizationId) return { type: 'user', id: ctx.user.id };
+  const role = await ensureOrganizationAccess(ctx, canonicalOrganizationId);
   if (action === 'start' && !canManageOrganization(role)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -91,12 +104,17 @@ async function resolveOwner(
       message: 'Only organization owners, admins, and billing managers can pause a benchmark',
     });
   }
-  return { type: 'org', id: organizationId };
+  return { type: 'org', id: canonicalOrganizationId };
 }
 
-function routerNotFoundError(error: unknown): never {
-  if (error instanceof CustomRouterApiError && error.code === 'router_not_found') {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Custom router not found' });
+function customRouterBenchmarkError(error: unknown): never {
+  if (error instanceof CustomRouterApiError) {
+    if (error.code === 'router_not_found') {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Custom router not found' });
+    }
+    if (error.code === 'invalid_request') {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+    }
   }
   throw error;
 }
@@ -105,7 +123,7 @@ async function loadSubjectOrThrow(
   owner: CustomRouterOwner,
   slug: string
 ): Promise<CustomRouterBenchmarkSubject> {
-  return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(routerNotFoundError);
+  return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(customRouterBenchmarkError);
 }
 
 function workerRef(subject: CustomRouterBenchmarkSubject) {
@@ -188,6 +206,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
    * the target base router. It never admits or spends; a previously saved model stays in the pool.
    */
   blockedModels: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
     .input(BlockedModelsInput)
     .output(CustomRouterBlockedModelsResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -236,9 +255,8 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
    * (an unusual constructor) is also refused. Quotes, reads and pause keep their authority.
    *
    * A pool holds one live request, so a second confirmation answers with that request's
-   * progress (`status: 'started'` with `alreadyInProgress: true`, plus the tolerated legacy
-   * `already_in_progress` during a worker rollout) rather than an error: the UI shows the run in
-   * flight and no second request, quote consumption or charge happens.
+   * progress (`status: 'started'` with `alreadyInProgress: true`) rather than an error: the UI
+   * shows the run in flight and no second request, quote consumption or charge happens.
    */
   start: baseProcedure
     .input(StartBenchmarkInput)
@@ -265,7 +283,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
         });
         if (!result.ok) throw paidBenchmarkError(result);
         return result.body;
-      }).catch(routerNotFoundError);
+      }).catch(customRouterBenchmarkError);
     }),
 
   /** Per-case progress and spend for this pool's current or named request. */

@@ -1,9 +1,23 @@
 import { z } from 'zod';
 import type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
+import { ClientErrorSchema } from './client-error';
 
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
-export { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  type CloudAgentFailureResponsibility,
+} from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_USER_FAILURE_MESSAGES,
+  CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+} from '@kilocode/app-shared/cloud-agent-error';
+
+export {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  SANDBOX_UNREACHABLE_MESSAGE,
+  type CloudAgentFailureResponsibility,
+} from '@kilocode/app-shared/cloud-agent';
 
 export const CLOUD_AGENT_FAILURE_STAGES = [
   'pre_dispatch',
@@ -35,6 +49,7 @@ export const CLOUD_AGENT_FAILURE_CODES = [
   'payment_required',
   'admission_billing_unavailable',
   'container_limit_reached',
+  'compute_account_limit_reached',
   'account_blocked',
   'user_interrupt',
   'container_shutdown',
@@ -53,6 +68,7 @@ export const WORKSPACE_FAILURE_SUBTYPES = [
   'git_ip_allow_list_blocked',
   'git_rate_limited',
   'git_network_failed',
+  'git_remote_server_error',
   'git_pack_corrupt',
   'git_checkout_conflict',
   'git_branch_missing',
@@ -72,59 +88,17 @@ export const WORKSPACE_FAILURE_SUBTYPES = [
 export const WorkspaceFailureSubtypeSchema = z.enum(WORKSPACE_FAILURE_SUBTYPES);
 export type WorkspaceFailureSubtype = z.infer<typeof WorkspaceFailureSubtypeSchema>;
 
-const USER_FAILURE_MESSAGES = {
-  sandbox_connect_failed: 'Could not connect to the sandbox',
-  workspace_setup_failed: 'Workspace setup failed',
-  kilo_server_failed: 'Kilo server failed to start',
-  wrapper_start_failed: 'Agent wrapper failed to start',
-  invalid_delivery_request: 'The message could not be delivered',
-  session_metadata_missing: 'Session metadata is unavailable',
-  model_missing: 'No model was selected',
-  delivery_failure_unknown: 'The message could not be delivered',
-  wrapper_disconnected: 'Agent wrapper disconnected',
-  wrapper_no_output: 'Agent wrapper made no execution progress during the watchdog window',
-  wrapper_ping_timeout: 'Agent wrapper stopped responding',
-  wrapper_error_before_activity: 'Agent wrapper failed before processing the message',
-  assistant_error: 'Assistant request failed',
-  wrapper_error_after_activity: 'Agent wrapper failed while processing the message',
-  missing_assistant_reply: 'No assistant reply was produced',
-  payment_required: 'Assistant request failed: insufficient credits',
-  admission_billing_unavailable:
-    'Sandbox billing or capacity verification is unavailable. Try again shortly.',
-  container_limit_reached:
-    'Concurrent container limit reached. Stop an existing container before starting another.',
-  account_blocked: 'This account is blocked.',
-  user_interrupt: 'The message was interrupted by the user',
-  container_shutdown: 'The agent container shut down',
-  system_interrupt: 'The message was interrupted',
-  unclassified: 'The message failed',
-} as const satisfies Record<CloudAgentFailureCode, string>;
+// Adding a failure code to the union forces its copy into the shared map.
+const USER_FAILURE_MESSAGES = CLOUD_AGENT_USER_FAILURE_MESSAGES satisfies Record<
+  CloudAgentFailureCode,
+  string
+>;
 
-const WORKSPACE_FAILURE_MESSAGES = {
-  git_clone_timeout: 'Repository clone timed out',
-  git_checkout_timeout: 'Repository checkout timed out',
-  commit_read_timeout: 'Reading the repository commit timed out',
-  git_authentication_failed: 'Repository authentication failed',
-  git_ip_allow_list_blocked:
-    "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
-  git_rate_limited: 'Repository request was rate limited',
-  git_network_failed: 'Repository network request failed',
-  git_pack_corrupt: 'Repository data is corrupt',
-  git_checkout_conflict: 'Repository checkout conflict',
-  git_branch_missing: 'Requested repository branch was not found',
-  base_branch_changed: 'Base branch changed while the workspace was starting',
-  base_branch_missing: 'Base branch has not been pushed',
-  base_branch_stale:
-    'Base branch no longer contains this workspace’s recorded base; recreate the stacked workspace',
-  sandbox_storage_full: 'Workspace setup failed: sandbox storage full',
-  kilo_import_timeout: 'Session import timed out',
-  kilo_import_failed: 'Session import failed',
-  setup_command_timeout: 'Setup command timed out',
-  setup_command_failed: 'Setup command failed',
-  workspace_snapshot_start_failed: 'Workspace snapshot could not be restored',
-  environment_snapshot_required: 'Sandbox could not start from the environment snapshot',
-  workspace_setup_unknown: 'Workspace setup failed',
-} as const satisfies Record<WorkspaceFailureSubtype, string>;
+// Adding a workspace subtype forces its copy into the shared map.
+const WORKSPACE_FAILURE_MESSAGES = CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES satisfies Record<
+  WorkspaceFailureSubtype,
+  string
+>;
 
 export function userVisibleFailureMessage(code: CloudAgentFailureCode): string {
   return USER_FAILURE_MESSAGES[code];
@@ -216,14 +190,28 @@ export function toAdmissionFailureCode(code: string | undefined): CloudAgentAdmi
     : 'UNKNOWN';
 }
 
-export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
-  'platform',
-  'provider',
-  'user',
-  'unknown',
-] as const;
+/**
+ * Canonical session-establishment failure contract shared by producers, report
+ * storage, and telemetry. The stage/code pairs are closed, and an
+ * `initial_admission` failure must carry the bounded admission code so the
+ * classifier can attribute the rejection.
+ */
+export const CloudAgentSessionFailureSchema = z.discriminatedUnion('stage', [
+  z.object({
+    stage: z.literal('sandbox_identity'),
+    code: z.literal('sandbox_id_derivation_failed'),
+  }),
+  z.object({ stage: z.literal('registration'), code: z.literal('do_registration_rejected') }),
+  z.object({
+    stage: z.literal('initial_admission'),
+    code: z.enum(['initial_admission_rejected', 'initial_queue_full', 'invalid_initial_intent']),
+    admissionCode: CloudAgentAdmissionFailureCodeSchema,
+  }),
+  z.object({ stage: z.literal('transport'), code: z.literal('do_rpc_outcome_unknown') }),
+]);
+export type CloudAgentSessionFailure = z.infer<typeof CloudAgentSessionFailureSchema>;
+
 export const CloudAgentFailureResponsibilitySchema = z.enum(CLOUD_AGENT_FAILURE_RESPONSIBILITIES);
-export type CloudAgentFailureResponsibility = z.infer<typeof CloudAgentFailureResponsibilitySchema>;
 
 export const CLOUD_AGENT_FAILURE_REASONS = [
   'insufficient_credits',
@@ -259,6 +247,7 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
   'assistant_structured_output',
   'provider_ownership_unknown',
   'source_control_network',
+  'source_control_server_error',
   'assistant_unknown',
   'wrapper_disconnected',
   'wrapper_startup',
@@ -272,6 +261,7 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
   'session_import_failed',
   'setup_command_timeout',
   'container_limit_reached',
+  'compute_account_limit_reached',
   'account_blocked',
   'admission_capacity',
   'admission_not_found',
@@ -315,6 +305,7 @@ export const CLOUD_AGENT_ASSISTANT_FAILURE_REASONS = [
   'structured_output',
   'model_catalog_unavailable',
   'chatgpt_usage_limit',
+  'account_quota_exceeded',
   'organization_unavailable',
   'variant_unsupported',
   'unknown',
@@ -388,6 +379,8 @@ function classifyWorkspaceFailure(
       return classified('platform', 'workspace_unknown');
     case 'git_network_failed':
       return classified('platform', 'source_control_network');
+    case 'git_remote_server_error':
+      return classified('platform', 'source_control_server_error');
     case 'git_pack_corrupt':
       return classified('platform', 'source_control_repository_corrupt');
     case 'kilo_import_timeout':
@@ -456,6 +449,12 @@ function classifyAssistantFailure(input: RunFailureFacts): CloudAgentFailureClas
     return classified('platform', 'model_catalog_unavailable');
   }
   if (input.assistantReason === 'rate_limited') return classified('provider', 'rate_limited');
+  // A confirmed account quota is a limit on the model-serving path, so it keeps
+  // the same responsibility and reporting reason as a rate limit. Only the
+  // Code Review outcome reads the finer assistant reason.
+  if (input.assistantReason === 'account_quota_exceeded') {
+    return classified('provider', 'rate_limited');
+  }
   if (input.assistantReason === 'chatgpt_usage_limit') {
     return classified('user', 'chatgpt_usage_limit');
   }
@@ -553,6 +552,8 @@ export function classifyCloudAgentFailure(
   switch (input.code) {
     case 'container_limit_reached':
       return classified('user', 'container_limit_reached');
+    case 'compute_account_limit_reached':
+      return classified('user', 'compute_account_limit_reached');
     case 'account_blocked':
       return classified('user', 'account_blocked');
     case 'workspace_setup_failed':
@@ -630,6 +631,61 @@ export const CloudAgentCallbackFailureSchema = z.preprocess(failure => {
   const parsed = CloudAgentSafeFailureSchema.safeParse(failure);
   return parsed.success ? parsed.data : undefined;
 }, CloudAgentSafeFailureSchema.optional());
+
+export const CallbackTextTruncationSchema = z
+  .object({
+    originalUtf8ByteLength: z.number().int().nonnegative(),
+    retainedUtf8ByteLength: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export type CallbackTextTruncation = z.infer<typeof CallbackTextTruncationSchema>;
+
+const ModelNotFoundRuntimeDiagnosticsSchema = z.object({
+  requestedModel: z.string(),
+  availableModelCount: z.number().int().nonnegative(),
+  availableModels: z.array(z.string()),
+  suggestedModels: z.array(z.string()),
+  suggestionSource: z.enum(['fuzzy', 'first-five', 'none']),
+});
+
+export const ExecutionCallbackPayloadSchema = z.object({
+  sessionId: z.string().min(1),
+  cloudAgentSessionId: z.string().min(1),
+  /** Deprecated compatibility alias for messageId. */
+  executionId: z.string().optional(),
+  /** Message ID correlated with this execution. */
+  messageId: z.string().optional(),
+  status: z.enum(['completed', 'failed', 'interrupted']),
+  errorMessage: z.string().optional(),
+  failure: CloudAgentCallbackFailureSchema,
+  modelNotFoundRuntimeDiagnostics: ModelNotFoundRuntimeDiagnosticsSchema.optional(),
+  failureStage: CloudAgentFailureStageSchema.optional(),
+  clientError: ClientErrorSchema.optional(),
+  /** Present when errorMessage was shortened to fit the callback queue. */
+  errorMessageTruncation: CallbackTextTruncationSchema.optional(),
+  lastSeenBranch: z.string().optional(),
+  kiloSessionId: z.string().optional(),
+  /** Gate result reported by the agent when gate_threshold is active */
+  gateResult: z.enum(['pass', 'fail']).optional(),
+  /**
+   * Concatenated text of the latest assistant message at the time of callback.
+   * Undefined when no assistant message has been recorded yet.
+   */
+  lastAssistantMessageText: z.string().optional(),
+  /** Partial chronological activity, at most 12,000 JS chars: assistant text and tool names/statuses only. */
+  recentActivity: z.string().optional(),
+  /** Present when lastAssistantMessageText was omitted to fit the callback queue. */
+  lastAssistantMessageTextTruncation: CallbackTextTruncationSchema.optional(),
+  /**
+   * Deterministic idempotency key based on messageId.
+   * Receivers can use this to safely deduplicate retried callbacks after a
+   * DO crash between queue.send() and callbackEnqueuedAt persistence.
+   */
+  idempotencyKey: z.string().optional(),
+});
+
+export type ExecutionCallbackPayload = z.infer<typeof ExecutionCallbackPayloadSchema>;
 
 export function isWorkspaceFailureSubtype(value: unknown): value is WorkspaceFailureSubtype {
   return WorkspaceFailureSubtypeSchema.safeParse(value).success;

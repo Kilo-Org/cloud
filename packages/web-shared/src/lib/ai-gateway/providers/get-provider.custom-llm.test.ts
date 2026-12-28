@@ -26,6 +26,7 @@ const definition: CustomLlmDefinition = {
   base_url: 'https://secure-proxy.example.com/api/proxy',
   disable_url_suffix: true,
   organization_ids: [ORG_ID],
+  pricing: [{ start_context_length: 0, input: 2, output: 8 }],
 };
 
 async function insertCustomLlm(credentials: CustomLlmCredentials) {
@@ -74,6 +75,7 @@ describe('getProvider custom LLM credentials', () => {
     expect(result).toMatchObject({
       bypassAccessCheck: true,
       isFree: false,
+      pricing: definition.pricing,
       provider: {
         type: 'custom',
         apiUrl: 'https://llm.example.com/v1/chat/completions',

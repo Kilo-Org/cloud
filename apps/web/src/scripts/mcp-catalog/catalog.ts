@@ -18,7 +18,10 @@ import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
+import type { CatalogRow } from '@kilocode/uts-contracts';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+
+export type { Catalog, CatalogRow } from '@kilocode/uts-contracts';
 
 /** Repository root: five levels above apps/web/src/scripts/mcp-catalog. */
 const REPO_ROOT = join(__dirname, '..', '..', '..', '..', '..');
@@ -50,6 +53,7 @@ export const ADMIN_GUARD_PROCEDURES = [
   'superadminProcedure',
   'sessionViewerProcedure',
   'apiRequestLogExporterProcedure',
+  'internalReadProxyProcedure',
 ] as const;
 
 /** Instruction every generated summary must follow. */
@@ -77,26 +81,8 @@ export type CatalogLeaf = {
    * one; the list is empty when the procedure takes no input.
    */
   inputs: unknown[];
-};
-
-export type CatalogRow = {
-  path: string;
-  kind: 'query' | 'mutation';
-  summary: string;
-  inputSchema: Record<string, unknown>;
-  tags: string[];
-  searchBlob: string;
-  /**
-   * Emitted only on rows whose procedure sits behind an admin guard;
-   * absent means every grant may use the row.
-   */
-  admin?: true;
-  /**
-   * Emitted only on rows whose procedure's top-level segment is `debug`;
-   * absent means the row is not a debug endpoint. A debug row behind an admin
-   * guard carries both marks.
-   */
-  debug?: true;
+  /** Withheld from the MCP catalog by the procedure's own `mcpExcluded` meta. */
+  mcpExcluded?: boolean;
 };
 
 /** Failure while generating summaries. `retryable` failures name the failed batch. */
@@ -110,7 +96,9 @@ export class CatalogSummaryError extends Error {
   }
 }
 
-type LooseProcedure = { _def?: { type?: unknown; inputs?: unknown[] } };
+type LooseProcedure = {
+  _def?: { type?: unknown; inputs?: unknown[]; meta?: unknown };
+};
 
 /**
  * Flattens a tRPC router into leaves. tRPC merges sub-routers into
@@ -129,10 +117,12 @@ export function collectCatalogLeaves(router: { _def?: unknown }): CatalogLeaf[] 
     const def = (entry as LooseProcedure | undefined)?._def;
     if (!def) continue;
     const inputs = Array.isArray(def.inputs) ? def.inputs : [];
+    const meta = def.meta as { mcpExcluded?: unknown } | undefined;
     leaves.push({
       path,
       type: typeof def.type === 'string' ? def.type : '',
       inputs,
+      ...(meta?.mcpExcluded === true ? { mcpExcluded: true } : {}),
     });
   }
   if (leaves.length === 0) {
@@ -277,9 +267,10 @@ function shapeRow(leaf: CatalogLeaf, summary: string, admin: boolean, debug: boo
 
 /**
  * Filters the leaves down to the exported catalog: every query and mutation
- * whose path is not internal-only (see {@link isDenylistedPath}). Subscriptions
- * are never exported. Rows whose summary is provided keep it byte-for-byte; the
- * rest come back as `missing` for LLM generation.
+ * whose path is not internal-only (see {@link isDenylistedPath}) and not withheld
+ * by its own `mcpExcluded` meta. Subscriptions are never exported. Rows whose
+ * summary is provided keep it byte-for-byte; the rest come back as `missing`
+ * for LLM generation.
  *
  * Drift guard: an enumeration that exposes no mutation procedure throws instead
  * of emitting a query-only catalog in silence. Mutations without a committed
@@ -301,7 +292,7 @@ export function buildCatalogRows(
   const missing: CatalogLeaf[] = [];
   for (const leaf of leaves) {
     if (leaf.type !== 'query' && leaf.type !== 'mutation') continue;
-    if (isDenylistedPath(leaf.path)) continue;
+    if (isDenylistedPath(leaf.path) || leaf.mcpExcluded === true) continue;
     if (leaf.type === 'mutation') exposedMutations += 1;
     const summary = summaries.get(leaf.path);
     if (typeof summary === 'string' && summary !== '') {

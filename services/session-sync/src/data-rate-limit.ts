@@ -1,54 +1,108 @@
+import { overloaded } from './overload';
 import { fail, ok, type Result } from './protocol';
+import {
+  RATE_LIMIT_BLOCK_REQUESTS,
+  RATE_LIMIT_MESSAGE,
+  RATE_LIMIT_PERIOD_MS,
+  RATE_LIMIT_SESSION_REQUESTS,
+} from './rate-limit';
 
-const PERIOD_MS = 60_000;
-const BLOCK_REQUESTS = 10;
-const SESSION_REQUESTS = 1200;
+/** A credit purchase may never wedge a Durable Object's data plane indefinitely. */
+export const RATE_LIMIT_PURCHASE_TIMEOUT_MS = 2_000;
+
+type PurchaseOutcome = 'granted' | 'retry' | 'denied' | 'failed';
 
 /** Instance-local session bucket and prepaid user credits; eviction only loses credits. */
 export class DataRateLimit {
-  private tokens = SESSION_REQUESTS;
+  private tokens = RATE_LIMIT_SESSION_REQUESTS;
   private updatedAt = Date.now();
   private windowEnd = 0;
   private credits = new Map<string, number>();
-  private gate: Promise<void> = Promise.resolve();
+  private inFlight = new Map<string, Promise<PurchaseOutcome>>();
+
+  constructor(private readonly purchaseTimeoutMs = RATE_LIMIT_PURCHASE_TIMEOUT_MS) {}
 
   async admit(limiter: RateLimit, userID: string): Promise<Result<null>> {
-    const prior = this.gate;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    this.gate = promise;
-    await prior;
-    try {
-      let now = Date.now();
+    const deadline = Date.now() + this.purchaseTimeoutMs;
+    for (;;) {
+      const now = Date.now();
       this.tokens = Math.min(
-        SESSION_REQUESTS,
-        this.tokens + ((now - this.updatedAt) * SESSION_REQUESTS) / PERIOD_MS
+        RATE_LIMIT_SESSION_REQUESTS,
+        this.tokens + ((now - this.updatedAt) * RATE_LIMIT_SESSION_REQUESTS) / RATE_LIMIT_PERIOD_MS
       );
       this.updatedAt = now;
       if (this.tokens < 1) return this.denied(now);
-      for (;;) {
-        if (now >= this.windowEnd) {
-          this.credits.clear();
-          this.windowEnd = (Math.floor(now / PERIOD_MS) + 1) * PERIOD_MS;
-        }
-        const remaining = this.credits.get(userID) ?? 0;
-        if (remaining > 0) {
-          this.credits.set(userID, remaining - 1);
-          this.tokens--;
-          return ok(null);
-        }
-        const chargedWindowEnd = this.windowEnd;
-        if (!(await limiter.limit({ key: userID })).success) return this.denied(Date.now());
-        now = Date.now();
-        // Never carry credits purchased in the preceding window across its boundary.
-        if (now >= chargedWindowEnd) continue;
-        this.credits.set(userID, BLOCK_REQUESTS);
+      if (now >= this.windowEnd) {
+        this.credits.clear();
+        this.windowEnd = (Math.floor(now / RATE_LIMIT_PERIOD_MS) + 1) * RATE_LIMIT_PERIOD_MS;
       }
-    } finally {
-      resolve();
+      const remaining = this.credits.get(userID) ?? 0;
+      if (remaining > 0) {
+        this.credits.set(userID, remaining - 1);
+        this.tokens--;
+        return ok(null);
+      }
+      if (now >= deadline) return overloaded();
+      const outcome = await this.purchase(limiter, userID, deadline);
+      if (outcome === 'failed') return overloaded();
+      if (outcome === 'denied') return this.denied(Date.now());
+      // `granted` loops to consume a credit; `retry` crosses the boundary and repurchases.
     }
   }
 
+  /**
+   * Coalesces concurrent purchases for one user without holding a lock across I/O,
+   * so unrelated users and prepaid credits never wait behind another user's limiter.
+   */
+  private purchase(limiter: RateLimit, userID: string, deadline: number): Promise<PurchaseOutcome> {
+    const existing = this.inFlight.get(userID);
+    if (existing) return existing;
+    const chargedWindowEnd = this.windowEnd;
+    const { promise, resolve } = Promise.withResolvers<PurchaseOutcome>();
+    this.inFlight.set(userID, promise);
+    let settled = false;
+    const settle = (outcome: PurchaseOutcome) => {
+      if (this.inFlight.get(userID) === promise) this.inFlight.delete(userID);
+      resolve(outcome);
+    };
+    function fail() {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      settle('failed');
+    }
+    const remaining = Math.max(0, Math.min(this.purchaseTimeoutMs, deadline - Date.now()));
+    const timer = setTimeout(fail, remaining);
+    try {
+      const call = limiter.limit({ key: userID });
+      Promise.resolve(call).then(value => {
+        if (settled) return;
+        try {
+          settled = true;
+          clearTimeout(timer);
+          if (!value.success) {
+            settle('denied');
+            return;
+          }
+          // Never carry credits purchased in the preceding window across its boundary.
+          if (Date.now() >= chargedWindowEnd) {
+            settle('retry');
+            return;
+          }
+          this.credits.set(userID, RATE_LIMIT_BLOCK_REQUESTS);
+          settle('granted');
+        } catch {
+          settled = false;
+          fail();
+        }
+      }, fail);
+    } catch {
+      fail();
+    }
+    return promise;
+  }
+
   private denied(now: number): Result<never> {
-    return fail('rate_limited', 'Too many requests; retry later', { retryAt: now + PERIOD_MS });
+    return fail('rate_limited', RATE_LIMIT_MESSAGE, { retryAt: now + RATE_LIMIT_PERIOD_MS });
   }
 }

@@ -1,8 +1,9 @@
 import { Stack } from 'expo-router';
 import { appScreenLayout } from '@/components/app-screen-layout';
 import { useEffect, useRef } from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Platform } from 'react-native';
 
+import { NEW_SESSION_ROUTE_NAME } from '@/components/agents/session-list-routes';
 import { UserWebConnectionProvider } from '@/components/agents/user-web-connection-provider';
 import { EventServiceProvider } from '@/components/event-service-provider';
 import { PickerLaunchRestoreMount } from '@/components/agents/picker-launch-restore-mount';
@@ -10,6 +11,7 @@ import { BriefingSyncMount } from '@/components/agent-briefing/briefing-sync-mou
 import { LauncherSurfacesMount } from '@/components/launcher-surfaces-mount';
 import { ScreenErrorBoundary } from '@/components/screen-error-boundary';
 import { SharePayloadNavigator } from '@/components/share/share-payload-navigator';
+import { SshSessionRuntime } from '@/components/ssh/session/ssh-session-runtime';
 import { TourAutoOpen } from '@/components/tour/tour-auto-open';
 import { ActiveSessionsLiveSyncMount } from '@/lib/active-sessions-live-sync-mount';
 import { StorePurchaseRecoveryMount } from '@/lib/iap/store-purchase-recovery-mount';
@@ -21,7 +23,6 @@ import {
   attemptPushRegistrationReconciliation,
   subscribeToPushTokenRotation,
 } from '@/lib/auth/push-registration-reconciliation';
-import { searchPickerHeaderInList } from '@/lib/form-sheet-detents';
 import { useFormSheetScreenOptions } from '@/lib/form-sheet';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
@@ -132,18 +133,7 @@ export default function AppLayout() {
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
   };
-  // Android's half-height search sheets leave their results behind the IME, so
-  // they keep the existing safe-area-capped full detent. iOS keeps its native
-  // detent expansion on focus, except in a short window: there the half detent
-  // sizes the sheet to its header (measured: a 213pt sheet in a 501pt window,
-  // first row clipped at the sheet edge), so a searchable picker presents full
-  // height and the shared `searchPickerHeaderInList` rule moves its search
-  // field into the list.
-  const shortWindow = searchPickerHeaderInList({ windowHeight: useWindowDimensions().height });
-  const searchSheetOptions =
-    Platform.OS === 'android' || shortWindow
-      ? { ...sheetOptions, sheetAllowedDetents: [sheetOptions.sheetAllowedDetents[1]] }
-      : sheetOptions;
+  const searchSheetOptions = useFormSheetScreenOptions({ searchable: true });
   // Android lays a formSheet route's content out at the sheet's largest
   // detent, not at the detent it presents: the run-target list measured 789dp
   // inside a sheet whose presented body is 384dp, so whatever overflowed the
@@ -172,6 +162,7 @@ export default function AppLayout() {
       <ToolSummaryTranslationRetryMount />
       <StorePurchaseRecoveryMount />
       <ForegroundReconciliationMount />
+      <SshSessionRuntime />
       <AppWideFreshnessMount />
       <SharePayloadNavigator />
       <PickerLaunchRestoreMount />
@@ -213,9 +204,43 @@ export default function AppLayout() {
               name="pr-review/[owner]/[repo]/[number]"
               options={{ headerShown: false }}
             />
-            <Stack.Screen name="agent-chat/new" options={{ headerShown: false }} />
+            <Stack.Screen name={NEW_SESSION_ROUTE_NAME} options={{ headerShown: false }} />
             <Stack.Screen name="agent-chat/[session-id]" />
             <Stack.Screen name="native-remote" />
+            <Stack.Screen name="ssh/index" />
+            <Stack.Screen name="ssh/host/new" />
+            <Stack.Screen name="ssh/host/[host-id]" />
+            <Stack.Screen name="ssh/import" />
+            <Stack.Screen name="ssh/backup/export" />
+            <Stack.Screen name="ssh/backup/import" />
+            <Stack.Screen name="ssh/key/new" />
+            <Stack.Screen name="ssh/key/import" />
+            <Stack.Screen name="ssh/known-hosts" />
+            <Stack.Screen name="ssh/snippets" />
+            {/* A sandbox terminal is a live shell too: a swipe back would end
+              its pty, and the session it belongs to is where it is reopened. */}
+            <Stack.Screen
+              name="ssh/sandbox/[session-id]"
+              options={{ gestureEnabled: false, headerShown: false }}
+            />
+            {/* A session screen is a live shell: a swipe back would hide it,
+              not end it, and the switcher is how a person leaves one. */}
+            <Stack.Screen
+              name="ssh/session/[session-id]/index"
+              options={{ gestureEnabled: false, headerShown: false }}
+            />
+            {/* The file browser is a view of the same live session: leaving it
+              returns to the terminal, and a swipe back must not end it. */}
+            <Stack.Screen
+              name="ssh/session/[session-id]/files"
+              options={{ gestureEnabled: false, headerShown: false }}
+            />
+            {/* A prompt is a question the connection cannot proceed without, so
+              it presents as a sheet that cannot be swiped away. */}
+            <Stack.Screen
+              name="ssh/prompt/[session-id]"
+              options={{ ...sheetOptions, gestureEnabled: false }}
+            />
             <Stack.Screen name="session-changes/[session-id]" options={{ headerShown: false }} />
             <Stack.Screen name="shared/[token]" options={{ headerShown: false }} />
             <Stack.Screen name="agent-chat/model-picker" options={searchSheetOptions} />
@@ -281,26 +306,32 @@ export default function AppLayout() {
                 headerShown: false,
               }}
             />
+            {/* Full-screen card, not `modal`: keeps `tour` aligned with
+                `consent` so external deep links arriving while the tour is
+                open are never promoted into stacked iOS page sheets. */}
             <Stack.Screen
               name="tour"
               options={{
-                presentation: 'modal',
                 headerShown: false,
-                // A swipe-down dismissal would bypass the tour's own dismissal
+                // A swipe-back dismissal would bypass the tour's own dismissal
                 // (which records the per-account decision). Match `consent`:
                 // the only exits are the tour's own controls and
                 // Android hardware Back, both of which record first.
                 gestureEnabled: false,
               }}
             />
+            {/* Full-screen card, not `modal`: onboarding is the stack's first
+                route and review mode renders a pushed `ScreenHeader`. Marking
+                it `modal` promotes routes pushed above it on iOS regular-width
+                displays (iPad, unfolded iPhone Duo) into floating page sheets. */}
             <Stack.Screen
               name="consent"
               options={{
-                presentation: 'modal',
                 headerShown: false,
                 gestureEnabled: false,
               }}
             />
+
             <Stack.Screen
               name="consent-details"
               options={{

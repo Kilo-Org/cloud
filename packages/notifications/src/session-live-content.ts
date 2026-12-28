@@ -3,6 +3,7 @@ import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import {
   GLANCEABLE_STATUS_KINDS,
   GLANCEABLE_TITLE_LIMIT,
+  SESSION_LIVE_ACTIVITY_NAME,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   SESSION_LIVE_COMMAND_LIMIT,
@@ -31,6 +32,8 @@ import { nonEmptyStringSchema } from './non-empty-string';
  * never appears here.
  */
 
+export { SESSION_LIVE_ACTIVITY_NAME };
+
 /**
  * The card's status kinds: the shared glanceable vocabulary plus a turn that
  * failed. `pushDataSchema` validates a pushed `statusKind` against this list,
@@ -44,7 +47,9 @@ export type SessionCardStatusKind = (typeof SESSION_CARD_STATUS_KINDS)[number];
  * turn. The content builder and the relevance ranking share this one test, so a
  * new terminal kind changes both together.
  */
-export function isFinishedSessionCardStatus(kind: SessionCardStatusKind): boolean {
+export function isFinishedSessionCardStatus(
+  kind: SessionCardStatusKind
+): kind is 'idle' | 'failed' {
   return kind === 'idle' || kind === 'failed';
 }
 
@@ -101,6 +106,15 @@ const sessionLiveActivityContentStateShape = {
 
 /** The shape's own type, so the refinement below reads the field types from the shape. */
 const sessionLiveActivityContentStateShapeSchema = z.object(sessionLiveActivityContentStateShape);
+
+/**
+ * The content-state field names in schema order. Consumers that compare or
+ * project a state read this list instead of mirroring the shape, so a new field
+ * participates everywhere without a second edit.
+ */
+export const SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS = Object.keys(
+  sessionLiveActivityContentStateShape
+) as readonly (keyof typeof sessionLiveActivityContentStateShape)[];
 
 /**
  * `awaitingPermission` states that Approve can answer the waiting request, and

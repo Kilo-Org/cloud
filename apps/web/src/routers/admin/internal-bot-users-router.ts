@@ -1,15 +1,22 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
+  cli_sessions_v2,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  shared_cloud_agent_sessions,
+} from '@kilocode/db/schema';
 import {
-  BOUNCER_WATCH_BOT,
+  ensurableInternalBotAccount,
+  type EnsurableInternalBot,
+  FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_SLUGS,
   type GatewayCiBot,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PATTERN,
   InternalBotAccountResponseSchema,
+  isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_ENDPOINTS,
@@ -22,19 +29,33 @@ import {
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
+
+import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   ensureInternalBotUser,
   InternalBotUnusableError,
   listInternalBotUsers,
 } from '@/lib/bot-users/bot-user-service';
+import { CI_BOT_DEFAULT_DAILY_LIMIT_USD, CI_BOTS } from '@/lib/bot-users/types';
+import { MAX_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
+import { isEligibleInternalBotAccount } from '@/lib/bot-users/eligibility';
 import {
-  CI_BOT_DEFAULT_DAILY_LIMIT_USD,
-  CI_BOTS,
-  INTERNAL_BOT_SLUG_PATTERN,
-  internalBotUserEmail,
-} from '@/lib/bot-users/types';
+  createRetiredInternalBotBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete-reasons';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { blockUser } from '@/lib/user/block';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
+import {
+  enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  userAuthorityActor,
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   addAdminAuditMetadata,
   setAdminAuditTarget,
@@ -53,14 +74,14 @@ export const CreateInternalBotUserInputSchema = z.object({
   organizationId: z.string().uuid(),
 });
 
-const internalBotTargets = {
-  'bouncer-watch': BOUNCER_WATCH_BOT,
-  benchmark: { userId: DEFAULT_BENCHMARK_USER_ID, organizationId: DEFAULT_BENCHMARK_ORG_ID },
-} as const;
-
-/** The legacy ensure serves only the two fixed internal bots; CI bots go through provisionCiBots. */
-export const EnsureInternalBotInputSchema = z.strictObject({
-  bot: z.enum(['bouncer-watch', 'benchmark']),
+export const RemoveInternalBotUserInputSchema = z.strictObject({
+  userId: z
+    .string()
+    .regex(
+      INTERNAL_BOT_USER_ID_PATTERN,
+      'User id must be an internal bot id (bot-internal-<slug>)'
+    ),
+  reason: z.string().trim().min(1).max(200).optional(),
 });
 
 export const ProvisionCiBotsInputSchema = z.strictObject({
@@ -68,7 +89,7 @@ export const ProvisionCiBotsInputSchema = z.strictObject({
     .array(
       z.strictObject({
         bot: z.enum(GATEWAY_CI_BOT_SLUGS as [GatewayCiBot['slug'], ...GatewayCiBot['slug'][]]),
-        dailyLimitUsd: z.number().min(0).max(2000),
+        dailyLimitUsd: z.number().min(0).max(MAX_DAILY_LIMIT_USD),
       })
     )
     .max(CI_BOTS.length)
@@ -76,18 +97,38 @@ export const ProvisionCiBotsInputSchema = z.strictObject({
   overwriteLimits: z.boolean().optional(),
 });
 
-async function requestBotAccount(path: string, input: object) {
+async function ensureUtsBotAccount(bot: EnsurableInternalBot) {
   const token = await stsServiceToken('production', {
     audience: 'uts',
     scope: UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   });
-  return fetch(new URL(path, UTS_ENDPOINTS.production.issuer), {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-  });
+  const response = await fetch(
+    new URL(UTS_INTERNAL_BOT_ACCOUNT_PATH, UTS_ENDPOINTS.production.issuer),
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bot }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    }
+  );
+  if (response.status === 409) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Internal bot account is unusable in UTS',
+    });
+  }
+  const uts =
+    response.status === 200
+      ? InternalBotAccountResponseSchema.safeParse(await response.json().catch(() => null))
+      : null;
+  if (!uts?.success) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: 'UTS did not confirm internal bot provisioning',
+    });
+  }
+  return uts.data;
 }
 
 export const adminInternalBotUsersRouter = createTRPCRouter({
@@ -97,14 +138,12 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.provision_ci_bots' } })
     .input(ProvisionCiBotsInputSchema)
     .mutation(async ({ input }) => {
-      if (process.env.INTERNAL_BOT_ENSURE_MODE !== 'on') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal bot ensure is off' });
-      }
       if (!isAdminStepUpEnabled()) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
       const organizationId = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       addAdminAuditMetadata({ organizationId, bots: CI_BOTS.map(bot => bot.slug) });
+
       const [organization] = await db
         .select({ id: organizations.id, requireSeats: organizations.require_seats })
         .from(organizations)
@@ -178,25 +217,14 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           continue;
         }
         try {
-          const response = await requestBotAccount(UTS_INTERNAL_BOT_ACCOUNT_PATH, {
-            bot: bot.slug,
-          });
-          const uts =
-            response.status === 200
-              ? InternalBotAccountResponseSchema.safeParse(await response.json().catch(() => null))
-              : null;
-          if (uts?.success) {
-            result.uts = 'ensured';
-          } else {
-            result.uts = 'error';
-            result.error =
-              response.status === 409
-                ? 'CI bot account is unusable in UTS'
-                : 'UTS did not confirm CI bot provisioning';
-          }
-        } catch {
+          await ensureUtsBotAccount(bot.slug);
+          result.uts = 'ensured';
+        } catch (error) {
           result.uts = 'error';
-          result.error = 'UTS did not confirm CI bot provisioning';
+          result.error =
+            error instanceof TRPCError && error.code === 'CONFLICT'
+              ? 'CI bot account is unusable in UTS'
+              : 'UTS did not confirm CI bot provisioning';
         }
         bots.push(result);
       }
@@ -217,19 +245,17 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
   // Only UTS is written. Cloud is the authority for the already-enrolled bot and payer.
   ensureInternalBot: adminProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.ensure_internal_bot' } })
-    .input(EnsureInternalBotInputSchema)
+    .input(FixedInternalBotInputSchema)
     .mutation(async ({ input }) => {
-      if (process.env.INTERNAL_BOT_ENSURE_MODE !== 'on') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal bot ensure is off' });
-      }
       if (!isAdminStepUpEnabled()) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
-      const target = internalBotTargets[input.bot];
+      const target = ensurableInternalBotAccount(input.bot);
       setAdminAuditTarget(userActionTarget(target.userId));
+
       addAdminAuditMetadata({ bot: input.bot, organizationId: target.organizationId });
-      const [eligible] = await db
-        .select({ id: kilocode_users.id })
+      const [candidate] = await db
+        .select({ user: kilocode_users })
         .from(kilocode_users)
         .innerJoin(
           organization_memberships,
@@ -239,48 +265,26 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         .where(
           and(
             eq(kilocode_users.id, target.userId),
-            eq(kilocode_users.google_user_email, internalBotUserEmail(input.bot)),
-            eq(kilocode_users.is_bot, true),
-            eq(kilocode_users.is_admin, false),
-            eq(kilocode_users.is_super_admin, false),
-            isNull(kilocode_users.blocked_at),
-            isNull(kilocode_users.blocked_reason),
             eq(organizations.id, target.organizationId),
             isNull(organizations.deleted_at),
             eq(organization_memberships.role, 'member')
           )
         )
         .limit(1);
-      if (!eligible) {
+      if (!candidate || !isEligibleInternalBotAccount(candidate.user)) {
         throw new TRPCError({ code: 'CONFLICT', message: 'Internal bot is not eligible in Cloud' });
       }
-      const response = await requestBotAccount(UTS_INTERNAL_BOT_ACCOUNT_PATH, input);
-      if (response.status === 409) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'Internal bot account is unusable in UTS',
-        });
-      }
-      const uts =
-        response.status === 200
-          ? InternalBotAccountResponseSchema.safeParse(await response.json().catch(() => null))
-          : null;
-      if (!uts?.success) {
-        throw new TRPCError({
-          code: 'BAD_GATEWAY',
-          message: 'UTS did not confirm internal bot provisioning',
-        });
-      }
+      const uts = await ensureUtsBotAccount(input.bot);
       addAdminAuditMetadata({
-        utsAccountCreated: uts.data.accountCreated,
-        utsMembershipCreated: uts.data.membershipCreated,
+        utsAccountCreated: uts.accountCreated,
+        utsMembershipCreated: uts.membershipCreated,
       });
       return {
         bot: input.bot,
         cloudEligible: true,
         role: 'member' as const,
-        utsAccountCreated: uts.data.accountCreated,
-        utsMembershipCreated: uts.data.membershipCreated,
+        utsAccountCreated: uts.accountCreated,
+        utsMembershipCreated: uts.membershipCreated,
       };
     }),
 
@@ -293,6 +297,14 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           code: 'BAD_REQUEST',
           message: 'Reserved CI bot slugs are provisioned through provisionCiBots',
         });
+      }
+      const fixed = FixedInternalBotInputSchema.safeParse({ bot: input.slug });
+      const shouldEnsureInUts =
+        fixed.success &&
+        input.organizationId.toLowerCase() ===
+          ensurableInternalBotAccount(fixed.data.bot).organizationId;
+      if (shouldEnsureInUts && !isAdminStepUpEnabled()) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
       addAdminAuditMetadata({ slug: input.slug, organizationId: input.organizationId });
       const [organization] = await db
@@ -307,6 +319,18 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         const { user, created } = await ensureInternalBotUser(input);
         setAdminAuditTarget(userActionTarget(user.id));
         addAdminAuditMetadata({ created });
+        if (shouldEnsureInUts && fixed.success) {
+          const uts = await ensureUtsBotAccount(fixed.data.bot);
+          addAdminAuditMetadata({
+            utsAccountCreated: uts.accountCreated,
+            utsMembershipCreated: uts.membershipCreated,
+          });
+          return {
+            id: user.id,
+            created,
+            utsAccountCreated: uts.accountCreated,
+          };
+        }
         return { id: user.id, created };
       } catch (error) {
         if (error instanceof InternalBotUnusableError) {
@@ -314,5 +338,133 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         }
         throw error;
       }
+    }),
+
+  remove: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.remove' } })
+    .input(RemoveInternalBotUserInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(userActionTarget(input.userId));
+      if (isEnsurableInternalBotAccount(input.userId)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Active fixed and CI internal bots cannot be removed while configured in code',
+        });
+      }
+      const retiredReason = createRetiredInternalBotBlockedReason(input.reason);
+      const outcome = await withWebAuthorityWriter(async tx => {
+        const [user] = await tx
+          .select({
+            id: kilocode_users.id,
+            isBot: kilocode_users.is_bot,
+            isAdmin: kilocode_users.is_admin,
+            isSuperAdmin: kilocode_users.is_super_admin,
+            blockedAt: kilocode_users.blocked_at,
+            blockedReason: kilocode_users.blocked_reason,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, input.userId))
+          .for('update')
+          .limit(1);
+        if (!user) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Internal bot user not found' });
+        }
+        if (!user.isBot || user.isAdmin || user.isSuperAdmin) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Target account is not a removable internal bot user',
+          });
+        }
+        // Lock and delete organization memberships before enqueuing UTS authority events so
+        // lock order stays `kilocode_users -> organization_memberships -> uts_web_authority_versions`
+        // (matching `ensureInternalBotUser` and `updateUserRoleInOrganization`).
+        const lockedMemberships = await tx
+          .select({ organizationId: organization_memberships.organization_id })
+          .from(organization_memberships)
+          .where(eq(organization_memberships.kilo_user_id, input.userId))
+          .orderBy(asc(organization_memberships.organization_id))
+          .for('update');
+        const removedMemberships =
+          lockedMemberships.length > 0
+            ? await tx
+                .delete(organization_memberships)
+                .where(eq(organization_memberships.kilo_user_id, input.userId))
+                .returning({ organizationId: organization_memberships.organization_id })
+            : [];
+        // Revoke any public links and shared sessions created by the bot so re-adding
+        // the account to an organization cannot reactivate old share URLs.
+        await tx
+          .update(cli_sessions_v2)
+          .set({ public_id: null })
+          .where(
+            and(
+              eq(cli_sessions_v2.kilo_user_id, input.userId),
+              isNotNull(cli_sessions_v2.public_id)
+            )
+          );
+        await tx
+          .update(shared_cloud_agent_sessions)
+          .set({ revoked_at: sql`now()` })
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.kilo_user_id, input.userId),
+              isNull(shared_cloud_agent_sessions.revoked_at)
+            )
+          );
+        const blocked = await blockUser({
+          kiloUserId: input.userId,
+          reason: retiredReason,
+          blockedByKiloUserId: ctx.user.id,
+          dbOrTx: tx,
+        });
+        const alreadyRetired = isRetiredInternalBotBlockedReason(user.blockedReason);
+        if (!blocked && !alreadyRetired) {
+          await tx
+            .update(kilocode_users)
+            .set({
+              blocked_reason: retiredReason,
+              blocked_at: user.blockedAt ?? new Date().toISOString(),
+              blocked_by_kilo_user_id: ctx.user.id,
+              api_token_pepper: sql`gen_random_uuid()::text`,
+            })
+            .where(eq(kilocode_users.id, input.userId));
+          await revokeUserSessions(tx, [input.userId], {
+            stepUp: 'blocked',
+            deviceSession: 'user_blocked',
+          });
+          if (webAuthorityEnabled()) {
+            await enqueueUserAuthority(tx, input.userId, {
+              kind: 'revoke',
+              body: {
+                actor: userAuthorityActor(ctx.user.id, 'access-block'),
+                reason: 'access_block',
+              },
+            });
+          } else {
+            await revokeInternalReadProxyForSubjects(tx, [input.userId], 'account_blocked');
+          }
+        }
+        return {
+          blocked,
+          newlyRetired: blocked || !alreadyRetired,
+          membershipsRemoved: removedMemberships.length,
+        };
+      });
+      if (outcome.newlyRetired || outcome.membershipsRemoved > 0) {
+        invalidateOpenAiChatGptConnectorCache(input.userId);
+        evictBotInferenceTokens({ subject: input.userId });
+        await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+      }
+      addAdminAuditMetadata({
+        blocked: outcome.blocked,
+        newlyRetired: outcome.newlyRetired,
+        retired: true,
+        membershipsRemoved: outcome.membershipsRemoved,
+      });
+      return {
+        id: input.userId,
+        blocked: outcome.blocked,
+        membershipsRemoved: outcome.membershipsRemoved,
+      };
     }),
 });

@@ -32,8 +32,8 @@ import {
   rememberSnapshotRows,
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
-import { setSurfaceExtras } from '@/lib/glanceable/surface-extras';
-import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
+import { writePrivacySnapshotAndEnd, writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { GlanceablePublisher } from '@/lib/glanceable/publisher';
 import {
   registerGlanceableSink,
@@ -47,6 +47,7 @@ import {
 } from '@/lib/glanceable/waiting-ask';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
+import { ActiveAgentsWidget } from './active-agents-widget';
 import {
   _resetIosSinkForTests,
   adoptNativeActivity,
@@ -54,11 +55,12 @@ import {
   getActivityKitDenied,
   iosSink,
   renderStoredSnapshotWithNotice,
+  republishAggregateCard,
+  setGlanceableActionApproving,
   setGlanceableActionNotice,
   sweepStrayActivities,
 } from './ios-sink';
 import {
-  buildExpiredWidgetProps,
   buildGlanceableLiveActivityContentState,
   buildGlanceableViewProps,
   type GlanceableViewProps,
@@ -69,6 +71,29 @@ import {
 // Native surfaces are unreachable under vitest: expo-widgets factories, the
 // swift-ui component tree, and react-native are stubbed so the sink is the real
 // logic under test.
+// The credential clear is the module that deletes the widget's stored timeline.
+// It stays pending by default, so no case that ends in a terminal frame also
+// schedules a late write into another case's recorded surfaces.
+const mockClearListeners = vi.hoisted(() => new Set<() => void>());
+const mockClearWidgetCredential = vi.hoisted(() => vi.fn(() => new Promise<void>(() => undefined)));
+function notifyMockClearListeners(): void {
+  const listeners = [...mockClearListeners];
+  for (const listener of listeners) {
+    listener();
+  }
+}
+vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
+  clearHomeWidgetRefresh: async () => {
+    await mockClearWidgetCredential();
+    notifyMockClearListeners();
+  },
+  subscribeHomeWidgetRefreshCleared: (listener: () => void) => {
+    mockClearListeners.add(listener);
+    return () => {
+      mockClearListeners.delete(listener);
+    };
+  },
+}));
 vi.mock('@expo/ui/swift-ui', () => ({
   Text: () => null,
   VStack: () => null,
@@ -98,6 +123,7 @@ const mockAppState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   PlatformColor: (name: string) => name,
   AppState: {
     get currentState() {
@@ -113,17 +139,26 @@ vi.mock('react-native', () => ({
 const mockState = vi.hoisted(() => ({
   startError: null as { code: string; message: string } | null,
   instancesError: null as { code: string; message: string } | null,
+  instancesFailures: 0,
+  startedInfoFailures: 0,
   instances: [] as object[],
+  getInstancesCalls: 0,
   started: [] as { props: unknown; url?: string; ended: boolean; dismissAt: number | null }[],
   updated: [] as unknown[],
   snapshots: [] as unknown[],
   timeline: [] as { date: Date; props: unknown }[],
   ended: [] as { policy: unknown; props?: unknown; contentDate?: unknown }[],
   updatePromise: null as Promise<void> | null,
+  systemAllows: true,
+}));
+
+vi.mock('./system-switch', () => ({
+  liveActivitiesAllowedBySystem: () => mockState.systemAllows,
 }));
 
 vi.mock('expo-widgets', () => ({
   after: (date: Date) => ({ after: date }),
+  areLiveActivitiesEnabled: () => mockState.systemAllows,
   widgetsDirectory: 'file:///app-group/ExpoWidgets/',
   createLiveActivity: () => ({
     start: (props: unknown, url?: string) => {
@@ -136,7 +171,13 @@ vi.mock('expo-widgets', () => ({
       const id = `local-${mockState.started.length}`;
       mockState.started.push(state);
       const instance = {
-        getInfo: () => ({ id, state: state.ended ? 'ended' : 'active' }),
+        getInfo: () => {
+          if (mockState.startedInfoFailures > 0) {
+            mockState.startedInfoFailures -= 1;
+            throw new Error('ActivityKit instance info unavailable');
+          }
+          return { id, state: state.ended ? 'ended' : 'active' };
+        },
         getPushToken: vi.fn().mockResolvedValue(null),
         update: async (next: unknown) => {
           mockState.updated.push(next);
@@ -163,6 +204,11 @@ vi.mock('expo-widgets', () => ({
       return instance;
     },
     getInstances: (includeEnded = false) => {
+      mockState.getInstancesCalls += 1;
+      if (mockState.instancesFailures > 0) {
+        mockState.instancesFailures -= 1;
+        throw new Error('ActivityKit transient discovery failure');
+      }
       if (mockState.instancesError !== null) {
         const error = new Error(mockState.instancesError.message) as Error & { code: string };
         error.code = mockState.instancesError.code;
@@ -262,13 +308,17 @@ beforeEach(() => {
   subscriptions.clear();
   mockState.startError = null;
   mockState.instancesError = null;
+  mockState.instancesFailures = 0;
+  mockState.startedInfoFailures = 0;
   mockState.instances = [];
+  mockState.getInstancesCalls = 0;
   mockState.started = [];
   mockState.updated = [];
   mockState.snapshots = [];
   mockState.timeline = [];
   mockState.ended = [];
   mockState.updatePromise = null;
+  mockState.systemAllows = true;
   setGlanceableDelivery(delivery);
   registerGlanceableSink(iosSink);
   vi.clearAllMocks();
@@ -398,6 +448,123 @@ describe('iosSink start and update', () => {
     iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
     expect(mockState.started.length).toBe(1);
     expect(getActivityKitDenied()).toBe(false);
+  });
+
+  it('materializes each discovered instance once per refresh', async () => {
+    const card = (id: string) => {
+      const getInfo = vi.fn(() => ({ id, state: 'active' }));
+      const end = vi.fn().mockResolvedValue(undefined);
+      const update = vi.fn().mockResolvedValue(undefined);
+      return { getInfo, end, update, getPushToken: vi.fn().mockResolvedValue(null) };
+    };
+    const cards = [card('a'), card('b'), card('c')];
+    mockState.instances = cards;
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(mockState.getInstancesCalls).toBe(1);
+    for (const item of cards) {
+      expect(item.getInfo).toHaveBeenCalledTimes(1);
+    }
+    await vi.waitFor(() => {
+      expect(cards[0]?.end).toHaveBeenCalledTimes(1);
+      expect(cards[1]?.end).toHaveBeenCalledTimes(1);
+    });
+    expect(cards[2]?.end).not.toHaveBeenCalled();
+    expect(cards[2]?.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('enumerates native instances once before starting on publish', () => {
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    // One read before the start plus startCard's post-start duplicate check.
+    expect(mockState.getInstancesCalls).toBe(2);
+  });
+
+  it('retains and registers a started card when the first info read fails', () => {
+    mockState.startedInfoFailures = 1;
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+    expect(subscriptions.has('activity')).toBe(true);
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 1), CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.updated).toContainEqual(expect.objectContaining({ running: 2 }));
+  });
+
+  it('retires a cached card that ended remotely when native discovery fails', () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(subscriptions.has('activity')).toBe(true);
+    const [started] = mockState.started;
+    if (started === undefined) {
+      throw new Error('expected a started activity');
+    }
+    started.ended = true;
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(subscriptions.has('activity')).toBe(false);
+    expect(delivery.cleanupTokens).toHaveBeenCalledWith('activity', expect.anything());
+  });
+
+  it('retires a cached card that ended remotely when a discovered instance read fails', () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(subscriptions.has('activity')).toBe(true);
+    const [started] = mockState.started;
+    if (started === undefined) {
+      throw new Error('expected a started activity');
+    }
+    started.ended = true;
+    mockState.instances.push({
+      getInfo: () => {
+        throw new Error('ActivityKit instance info unavailable');
+      },
+    });
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(subscriptions.has('activity')).toBe(false);
+    expect(delivery.cleanupTokens).toHaveBeenCalledWith('activity', expect.anything());
+  });
+
+  it('still ends cards materialized before a failing native info read', async () => {
+    const ended: string[] = [];
+    const card = (id: string, failInfo: boolean) => ({
+      getInfo: () => {
+        if (failInfo) {
+          throw new Error('ActivityKit instance info unavailable');
+        }
+        return { id, state: 'active' };
+      },
+      getPushToken: vi.fn().mockResolvedValue(null),
+      end: vi.fn(() => {
+        ended.push(id);
+        return Promise.resolve();
+      }),
+    });
+    mockState.instances = [card('first', false), card('second', true)];
+
+    iosSink.publish(snapshotFor([], 0, 'privacy'));
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(ended).toEqual(['first']);
+  });
+
+  it('retries native discovery through the start fallback after a transient read failure', () => {
+    mockState.instancesFailures = 1;
+
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(1);
   });
 
   it('adopts the newest existing instance instead of starting a second activity', () => {
@@ -581,6 +748,56 @@ describe('iosSink end', () => {
     expect(subscriptions.size).toBe(0);
   });
 
+  it('keeps a retained card registered when publish reuses it after a failed end', () => {
+    mockState.startedInfoFailures = 1;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(mockState.started).toHaveLength(1);
+    expect(subscriptions.has('activity')).toBe(true);
+
+    // Native discovery and the cached handle both fail during an end.
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+    mockState.startedInfoFailures = 1;
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    expect(mockState.started[0]?.ended).toBe(false);
+    // The retained card is still live, so a publish-only update must still
+    // reach the server through its registered activity token.
+    expect(subscriptions.has('activity')).toBe(true);
+
+    mockState.instancesError = null;
+    iosSink.publish(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2));
+    expect(mockState.updated.at(-1)).toMatchObject({ running: 2 });
+    expect(subscriptions.has('activity')).toBe(true);
+  });
+
+  it('keeps a card whose id read fails during an end and ends it once the handle recovers', async () => {
+    mockState.startedInfoFailures = 1;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(mockState.started).toHaveLength(1);
+
+    // Native discovery and the cached handle both fail during the dismissal.
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+    mockState.startedInfoFailures = 1;
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    expect(mockState.started[0]?.ended).toBe(false);
+
+    // The handle read recovers while discovery still fails: the retained
+    // handle is the only path left to release the card.
+    mockState.startedInfoFailures = 0;
+    iosSink.endImmediate();
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    expect(mockState.ended).toHaveLength(1);
+    expect(mockState.ended[0]?.policy).toBe('immediate');
+  });
+
   it('ends with the wall-clock of the last publish, not the eligible start', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(NOW));
@@ -661,6 +878,46 @@ describe('iosSink end', () => {
     expect((mockState.ended[0]?.contentDate as Date | undefined)?.getTime()).toBeGreaterThanOrEqual(
       nativeWriteTime
     );
+  });
+
+  it('cancels a deferred start when the newer snapshot is only idle work', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    // Work resumed while the ended card waits out its dismissal, so the
+    // replacement start is deferred until the card is dismissed.
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // Idle-only work is eligible but must not raise a card, so the newer
+    // snapshot drops the deferred start instead of opening a stale card.
+    iosSink.startOrUpdate(snapshotFor([{ status: 'idle' }], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+  });
+
+  it('cancels a deferred start when publish carries only idle work', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // A follow change republishes an idle-only snapshot through `publish` with
+    // the publish context; it must drop the deferred start like `startOrUpdate`.
+    iosSink.publish(snapshotFor([{ status: 'idle' }], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
   });
 
   it('keeps a new activity and its pending update when an older end finishes', async () => {
@@ -914,6 +1171,16 @@ describe('iosSink end', () => {
     expect(delivery.registerTokens).not.toHaveBeenCalled();
   });
 
+  it('leaves a card alone while the system switch disallows Live Activities', () => {
+    mockState.systemAllows = false;
+    mockState.instances.push({ getPushToken: vi.fn().mockResolvedValue('token'), end: vi.fn() });
+
+    adoptNativeActivity(snapshotFor([{ status: 'busy' }]), CTX);
+
+    expect(delivery.registerTokens).not.toHaveBeenCalled();
+    expect(getActivityKitDenied()).toBe(true);
+  });
+
   it('supersedes a pending terminal intent without ending new-scope work', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
@@ -1086,6 +1353,122 @@ describe('iosSink widget publish', () => {
     expect(mockState.timeline).toHaveLength(1);
   });
 
+  it('keeps the signed-out frame after the credential clear deletes the timeline', async () => {
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    const signedOut = snapshotFor([], 0, 'signed_out');
+    iosSink.publish(signedOut);
+    expect(mockState.snapshots).toHaveLength(1);
+    // The clear's deletion lands after the frame above: it waits for the
+    // push-token unregister, so WidgetKit is left with no timeline and would
+    // fall back to the neutral placeholder.
+    mockState.timeline = [];
+    releaseClear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
+    expect(mockState.timeline).toHaveLength(1);
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('restores the signed-out frame again when a second sign-out clear deletes the timeline later', async () => {
+    mockClearWidgetCredential.mockResolvedValueOnce(undefined);
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+
+    // Later in sign-out, the mount's `!signedIn` effect runs a second native
+    // clear after the token flips, deleting the timeline again.
+    mockState.timeline = [];
+    notifyMockClearListeners();
+    expect(mockState.snapshots).toHaveLength(3);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
+    expect(mockState.timeline).toHaveLength(1);
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('still restores the signed-out frame when the initial updateSnapshot throws', async () => {
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      expect(() => {
+        iosSink.publish(snapshotFor([], 0, 'signed_out'));
+      }).toThrow('UpdatedTimelineWithoutLayout');
+    } finally {
+      updateSpy.mockRestore();
+    }
+    expect(mockState.snapshots).toHaveLength(0);
+    releaseClear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(1);
+    expect(mockState.snapshots[0]).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('does not overwrite a newer content publish when the credential clear finishes later', async () => {
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    // Org switch: publishes a privacy blank, then the new scope publishes live
+    // counts before the native credential clear finishes awaiting unregister.
+    iosSink.publish(snapshotFor([], 0, 'privacy'));
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 0));
+    expect(mockState.snapshots).toHaveLength(2);
+    releaseClear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'content' } });
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'content' } });
+  });
+
+  it('contains native errors during delayed terminal frame restore without unhandled rejections', async () => {
+    mockClearWidgetCredential.mockRejectedValueOnce(new Error('clear unavailable'));
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(1);
+
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      releaseClear();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
   it('publishes the four-state widget props', () => {
     const cases: [GlanceableAgentsSnapshot, string, number, boolean][] = [
       // The empty surface is the one that offers `New agent`, so its copy says
@@ -1111,6 +1494,132 @@ describe('iosSink widget publish', () => {
 describe('iosSink followed sessions', () => {
   afterEach(() => {
     setFollowedSessionsSource(null);
+  });
+
+  const ACCOUNT_A = { userId: 'u1', organizationId: 'org-a' };
+
+  function startableSnapshotForAccount(userId: string, organizationId: string, revision = 0) {
+    return buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId,
+      organizationId,
+      now: NOW,
+      previousRevision: revision,
+    });
+  }
+
+  it.each([
+    ['sign-out', writeSignedOutSnapshotAndEnd],
+    ['privacy switch', writePrivacySnapshotAndEnd],
+  ] as const)(
+    'does not reuse the ended account context when a follow change republishes after %s',
+    async (_label, endForTerminal) => {
+      iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+      endForTerminal();
+      await iosSink.waitForNativeTerminal?.();
+
+      const accountB = startableSnapshotForAccount('u2', 'org-b', 1);
+      _setLastGlanceableSnapshotForTests(accountB);
+      republishAggregateCard();
+
+      expect(mockState.started).toHaveLength(1);
+      expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+      expect(delivery.registerTokens).not.toHaveBeenCalledWith(
+        accountB,
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      );
+    }
+  );
+
+  it('does not reuse the account context when a terminal publish clears the card without endImmediate', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    await iosSink.waitForNativeTerminal?.();
+
+    const accountB = startableSnapshotForAccount('u2', 'org-b', 2);
+    _setLastGlanceableSnapshotForTests(accountB);
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reuse the account context after endImmediate', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.endImmediate();
+    await iosSink.waitForNativeTerminal?.();
+
+    const accountB = startableSnapshotForAccount('u2', 'org-b', 1);
+    _setLastGlanceableSnapshotForTests(accountB);
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the same-scope context across endImmediate so a follow republish after switch-off can raise the card', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.endImmediate();
+    await iosSink.waitForNativeTerminal?.();
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 1);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(delivery.registerTokens).toHaveBeenLastCalledWith(
+      sameScope,
+      'org-a',
+      'u1',
+      expect.anything()
+    );
+  });
+
+  it('drops the context on a terminal publish even when updateSnapshot throws', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    // End the card first so a retained context would let the republish raise
+    // a new one.
+    iosSink.publish(snapshotFor([], 1));
+    await iosSink.waitForNativeTerminal?.();
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      expect(() => {
+        iosSink.publish(snapshotFor([], 2, 'privacy'));
+      }).toThrow('UpdatedTimelineWithoutLayout');
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 3);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the current scope context after a non-terminal dismissal for a same-scope republish', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.publish(snapshotFor([], 1));
+    await iosSink.waitForNativeTerminal?.();
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 2);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(delivery.registerTokens).toHaveBeenLastCalledWith(
+      sameScope,
+      'org-a',
+      'u1',
+      expect.anything()
+    );
   });
 
   it('draws the wait and wake times of the sessions it still counts, not the followed ones', () => {
@@ -1157,6 +1666,171 @@ describe('iosSink followed sessions', () => {
       needsInputSince: rows[1]?.statusUpdatedAt,
       scheduledAt: rows[3]?.scheduledAt,
     });
+  });
+
+  it('reconciles followed sessions once per publish that starts the card', () => {
+    const rows = [
+      { id: 'followed', status: 'busy' },
+      { id: 'other', status: 'busy' },
+    ];
+    const ids = vi.fn(() => ['followed']);
+    const counts = vi.fn(() => ({
+      running: 1,
+      needsInput: 0,
+      needsApproval: 0,
+      idle: 0,
+      scheduled: 0,
+    }));
+    setFollowedSessionsSource({ ids, counts });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+
+    iosSink.publish(snapshot, CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.started[0]?.props).toMatchObject({ running: 1 });
+    expect(counts).toHaveBeenCalledTimes(1);
+    expect(ids).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reuse cached rows when a same-count snapshot carries a different wait time', () => {
+    const cachedRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    const deliveredRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 30 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    const cached = buildGlanceableSnapshot({
+      sessions: cachedRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(cached.scopeKey, cachedRows);
+    const delivered = buildGlanceableSnapshot({
+      sessions: deliveredRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: cached.revision,
+    });
+
+    iosSink.startOrUpdate(delivered, CTX);
+
+    expect(mockState.started[0]?.props).toMatchObject({
+      needsInput: 1,
+      needsInputSince: delivered.needsInputSince,
+    });
+  });
+
+  it('does not reuse cached rows when a same-count snapshot carries a different approval count', () => {
+    const cachedRows = [
+      {
+        id: 'followed',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    const deliveredRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    const cached = buildGlanceableSnapshot({
+      sessions: cachedRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(cached.scopeKey, cachedRows);
+    const delivered = buildGlanceableSnapshot({
+      sessions: deliveredRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: cached.revision,
+    });
+
+    iosSink.startOrUpdate(delivered, CTX);
+
+    expect(mockState.started[0]?.props).toMatchObject({
+      needsInput: 1,
+      needsApproval: 2,
+    });
+  });
+
+  it('keeps Home widget action feedback when the followed aggregate card has no needs-input work', () => {
+    const rows = [{ id: 'followed', status: 'permission' }];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_1',
+    });
+    setSurfaceExtras({ newestSessionTitle: null, actionFeedback: 'couldNotApprove' });
+
+    iosSink.publish(snapshot, CTX);
+
+    expect(getSurfaceExtras().actionFeedback).toBe('couldNotApprove');
   });
 });
 
@@ -1318,6 +1992,21 @@ describe('iosSink approve-failed notice', () => {
     });
   });
 
+  it('updates only the Live Activity without republishing Home widget snapshots or timelines', async () => {
+    recordWaitingAsk(recordedAsk());
+    _setLastGlanceableSnapshotForTests(stored());
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    const snapshotsBefore = mockState.snapshots.length;
+    const timelineBefore = mockState.timeline;
+
+    setGlanceableActionNotice('failed');
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
+
+    expect(mockState.updated.at(-1)).toMatchObject({ notice: 'failed', canApprove: true });
+    expect(mockState.snapshots).toHaveLength(snapshotsBefore);
+    expect(mockState.timeline).toBe(timelineBefore);
+  });
+
   it('renders nothing when no snapshot was ever published', async () => {
     recordWaitingAsk(recordedAsk());
     _setLastGlanceableSnapshotForTests(null);
@@ -1410,6 +2099,29 @@ describe('iosSink approve-failed notice', () => {
     expect(mockState.started.at(-1)?.props).not.toHaveProperty('notice');
   });
 
+  it('clears the previous failure notice when a retry starts approving', () => {
+    recordWaitingAsk(recordedAsk());
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    setGlanceableActionNotice('failed');
+
+    setGlanceableActionApproving(true);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 1), CTX);
+
+    const props = mockState.updated.at(-1);
+    expect(props).toMatchObject({ approving: true });
+    expect(props).not.toHaveProperty('notice');
+  });
+
+  it('clears the in-flight approving mark once no work needs input', () => {
+    recordWaitingAsk(recordedAsk());
+    setGlanceableActionApproving(true);
+    iosSink.publish(snapshotFor([], 1));
+
+    iosSink.startOrUpdate(stored(), CTX);
+
+    expect(mockState.started.at(-1)?.props).not.toHaveProperty('approving');
+  });
+
   it('keeps the notice when an older revision is discarded unrendered', () => {
     recordWaitingAsk(recordedAsk());
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
@@ -1468,19 +2180,7 @@ describe('clearActivityKitDeniedIfAvailable', () => {
     expect(getActivityKitDenied()).toBe(false);
   });
 
-  it('clears the denied latch and returns true when ActivityKit is available again', () => {
-    mockState.startError = {
-      code: 'ERR_LIVE_ACTIVITIES_NOT_SUPPORTED',
-      message: 'Live Activities are not supported on this device',
-    };
-    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
-    expect(getActivityKitDenied()).toBe(true);
-
-    expect(clearActivityKitDeniedIfAvailable()).toBe(true);
-    expect(getActivityKitDenied()).toBe(false);
-  });
-
-  it('keeps the denied latch when the probe still reports unavailability', () => {
+  it('clears the denied latch without probing native instances', () => {
     mockState.startError = {
       code: 'ERR_LIVE_ACTIVITIES_NOT_SUPPORTED',
       message: 'Live Activities are not supported on this device',
@@ -1491,10 +2191,27 @@ describe('clearActivityKitDeniedIfAvailable', () => {
     mockState.startError = null;
     mockState.instancesError = {
       code: 'ERR_LIVE_ACTIVITIES_NOT_SUPPORTED',
-      message: 'still unavailable',
+      message: 'a native instance probe must not decide recovery',
     };
+    expect(clearActivityKitDeniedIfAvailable()).toBe(true);
+    expect(getActivityKitDenied()).toBe(false);
+  });
+
+  it('skips starts and keeps the latch while the system switch disallows Live Activities', () => {
+    mockState.systemAllows = false;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(0);
+    expect(getActivityKitDenied()).toBe(true);
     expect(clearActivityKitDeniedIfAvailable()).toBe(false);
     expect(getActivityKitDenied()).toBe(true);
+
+    mockState.systemAllows = true;
+    expect(clearActivityKitDeniedIfAvailable()).toBe(true);
+    expect(getActivityKitDenied()).toBe(false);
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+    expect(mockState.started).toHaveLength(1);
   });
 });
 
@@ -1700,7 +2417,13 @@ describe('buildGlanceableViewProps', () => {
     expect(staleTimelineFrame(happy, translateCopy)[0]?.props.newestTitle).toBe(
       'Newest: Fix the flaky test'
     );
-    expect(buildExpiredWidgetProps(happy, key => key).newestTitle).toBeUndefined();
+    const expired = buildGlanceableViewProps(
+      snapshotFor([{ status: 'busy' }], 0, 'expired'),
+      {},
+      translateCopy
+    );
+    expect(expired.newestTitle).toBeNull();
+    expect('newestTitle' in toWidgetProps(expired)).toBe(false);
   });
 
   it('carries the newest-result fact and the label of its count row', () => {
@@ -2043,6 +2766,18 @@ describe('iosSink stray sweep', () => {
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(2);
     });
+  });
+
+  it('leaves every card alone on foreground while the system switch disallows Live Activities', () => {
+    const cards = [nativeStray(), nativeStray()];
+    _setLastGlanceableSnapshotForTests(null);
+    mockState.systemAllows = false;
+
+    sweepStrayActivities();
+
+    expect(endedCount(cards)).toBe(0);
+    expect(mockState.started).toHaveLength(0);
+    expect(getActivityKitDenied()).toBe(true);
   });
 
   it('gives the surviving card the current counts instead of starting a second one', async () => {

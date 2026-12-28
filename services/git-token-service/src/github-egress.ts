@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   createGitHubEgressFetch,
@@ -5,13 +6,13 @@ import {
   type GitHubEgressTransport,
 } from '@kilocode/github-egress-client';
 import {
-  createWorkerServiceTokens,
+  workerServiceTokensFor,
   type MintBinding,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
 import {
   resolveGitHubEgressInstallationRoute,
-  type GitHubEgressInstallationDb,
+  type GitHubEgressRouteDb,
 } from '@kilocode/worker-utils/github-egress-route';
 
 /** The caller slug the egress path prefix and the STS scope use. */
@@ -26,18 +27,11 @@ export type GitHubEgressRouteFailureCode =
   | 'egress_route_source_unavailable';
 
 /**
- * One STS service-token client per binding, shared by every request in the isolate. The client
- * holds the token cache; the per-request route resolver only adds the request's `waitUntil`.
+ * The bindings the egress client needs. `GITHUB_EGRESS_ORIGIN` is the egress HTTPS origin and is
+ * required for an organization with the GitHub egress admin setting enabled. `STS` mints the
+ * service token; `HYPERDRIVE` reads the organization setting and installation mapping.
  */
-const serviceTokensByBinding = new WeakMap<MintBinding, ServiceTokens>();
-
-/**
- * The bindings the egress client needs. `GITHUB_EGRESS_ORG_IDS` is the enrollment allowlist;
- * `GITHUB_EGRESS_ORIGIN` is the egress HTTPS origin and is required once an organization is
- * enrolled. `STS` mints the service token; `HYPERDRIVE` maps an installation to its organization.
- */
-export type GitHubEgressEnv = {
-  GITHUB_EGRESS_ORG_IDS?: string;
+export type GitHubEgressEnv = StsBrokerEnv & {
   GITHUB_EGRESS_ORIGIN?: string;
   HYPERDRIVE?: { connectionString: string };
   STS?: MintBinding;
@@ -50,11 +44,11 @@ export type GitHubEgressExecutionContext = { waitUntil(promise: Promise<unknown>
 export type GitHubEgressRoutes = {
   /**
    * The `fetch` that sends this installation's GitHub requests through the shared egress, or
-   * `null` to keep the direct path. A call for an enrolled installation with no usable origin or
+   * `null` to keep the direct path. A call for an enabled installation with no usable origin or
    * STS binding fails closed: it throws instead of sending the request direct.
    *
    * `allowAuthenticationRecovery` is set only by an already-authorized recovery mint, which
-   * includes an association marked `auth_invalid_at` in the enrollment lookup.
+   * includes an association marked `auth_invalid_at` in the installation lookup.
    */
   forInstallation(
     installationId: string,
@@ -63,17 +57,13 @@ export type GitHubEgressRoutes = {
 };
 
 export type GitHubEgressRoutesOptions = {
-  /** Reads the installation-to-organization mapping; defaults to Hyperdrive. */
-  db?: GitHubEgressInstallationDb;
+  /** Reads the organization setting and installation mapping; defaults to Hyperdrive. */
+  db?: GitHubEgressRouteDb;
   /** Mints the STS service token; defaults to the `STS` binding. */
   serviceTokens?: ServiceTokens;
   /** The network transport under the client; tests pass a fake. */
   transport?: GitHubEgressTransport;
 };
-
-function isBlank(value: string | undefined): boolean {
-  return value === undefined || value.trim() === '';
-}
 
 /** Stop waiting at the caller's deadline. The database applies its own statement timeout. */
 async function waitForRoute<T>(lookup: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -93,9 +83,9 @@ async function waitForRoute<T>(lookup: Promise<T>, signal?: AbortSignal): Promis
 }
 
 /**
- * Builds the egress route resolver for this isolate. The mapping is read through the shared
- * installation resolver, so the enrollment decision and its cache have one owner. With no
- * allowlist every installation stays direct and neither the database nor STS is touched.
+ * Builds the egress route resolver for this isolate. The organization admin setting is read
+ * through the shared installation resolver, so the route decision has one owner. It defaults to
+ * direct; the shared resolver caches decisions per isolate for up to 60 seconds.
  */
 export function createGitHubEgressRoutes(
   env: GitHubEgressEnv,
@@ -104,10 +94,10 @@ export function createGitHubEgressRoutes(
 ): GitHubEgressRoutes {
   let db = options.db ?? null;
 
-  function database(): GitHubEgressInstallationDb {
+  function database(): GitHubEgressRouteDb {
     if (db !== null) return db;
     if (!env.HYPERDRIVE) {
-      throw new Error('GITHUB_EGRESS_ORG_IDS is set but HYPERDRIVE is not configured');
+      throw new Error('GitHub egress routing requires HYPERDRIVE');
     }
     db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
     return db;
@@ -117,11 +107,7 @@ export function createGitHubEgressRoutes(
     if (options.serviceTokens !== undefined) return options.serviceTokens;
     const binding = env.STS;
     if (!binding) throw new Error('The STS service binding is missing');
-    const existing = serviceTokensByBinding.get(binding);
-    if (existing !== undefined) return existing;
-    const created = createWorkerServiceTokens(binding);
-    serviceTokensByBinding.set(binding, created);
-    return created;
+    return workerServiceTokensFor(binding, { brokerProof: stsBrokerProof(env) });
   }
 
   function logRouteFailure(code: GitHubEgressRouteFailureCode): void {
@@ -137,8 +123,8 @@ export function createGitHubEgressRoutes(
   return {
     async forInstallation(installationId, routeOptions = {}) {
       routeOptions.signal?.throwIfAborted();
-      if (isBlank(env.GITHUB_EGRESS_ORG_IDS)) return null;
-      let databaseHandle: GitHubEgressInstallationDb;
+      if (installationId.trim() === '') return null;
+      let databaseHandle: GitHubEgressRouteDb;
       try {
         databaseHandle = database();
       } catch (error) {
@@ -149,7 +135,6 @@ export function createGitHubEgressRoutes(
       try {
         const lookup = resolveGitHubEgressInstallationRoute({
           installationId,
-          organizationIds: env.GITHUB_EGRESS_ORG_IDS,
           ...(routeOptions.allowAuthenticationRecovery === true
             ? { allowAuthenticationRecovery: true }
             : {}),

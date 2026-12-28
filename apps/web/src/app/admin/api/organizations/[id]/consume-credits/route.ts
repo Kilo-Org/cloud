@@ -41,8 +41,16 @@ export const POST = auditedAdminRoute(
       return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
     }
 
-    const body = await request.json();
-    const amount_usd = body.amount_usd;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    const amount_usd =
+      typeof body === 'object' && body !== null
+        ? (body as { amount_usd?: unknown }).amount_usd
+        : undefined;
     if (typeof amount_usd !== 'number' || !Number.isFinite(amount_usd) || amount_usd <= 0) {
       return NextResponse.json({ error: 'amount_usd must be a positive number' }, { status: 400 });
     }

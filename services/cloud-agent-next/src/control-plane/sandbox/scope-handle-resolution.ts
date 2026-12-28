@@ -25,8 +25,11 @@ export function selectScopeHandleCandidates(input: {
   grant: SessionCredentialGrant;
   routes: readonly ScopeHandleRoute[];
   issuerSessionId: string;
+  now?: number;
 }): ScopeHandleCandidate[] {
   const { grant, routes, issuerSessionId } = input;
+  const now = input.now ?? Date.now();
+  if (grant.expiresAt <= now) return [];
   const candidates: ScopeHandleCandidate[] = [];
   for (const member of grant.members) {
     const route = routes.find(candidate => candidate.sessionId === member.sessionId);
@@ -82,9 +85,11 @@ export function decideRenewedScopeCandidate(input: {
   grant: SessionCredentialGrant | null;
   member: ScopeHandleMember;
   route: ScopeHandleRoute | undefined;
+  now?: number;
 }): RenewedScopeCandidateDecision {
   if (!input.bindingMatches || input.grant === null) return 'deny';
   const { grant, member, route } = input;
+  if (grant.expiresAt <= (input.now ?? Date.now())) return 'deny';
   if (
     !grant.members.some(
       candidate =>

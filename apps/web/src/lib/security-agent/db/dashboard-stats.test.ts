@@ -1,7 +1,8 @@
-import { describe, expect, it } from '@jest/globals';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { describe, expect, it, jest } from '@jest/globals';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings } from '@kilocode/db/schema';
 import type { NewSecurityFinding } from '@kilocode/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getDashboardStats } from './dashboard-stats';
@@ -180,6 +181,152 @@ describe('getDashboardStats', () => {
     });
   });
 
+  it('hoists analysis JSONB extracts into the shared base CTE', async () => {
+    const executeSpy = jest.spyOn(readDb, 'execute').mockResolvedValue({
+      rows: [
+        {
+          data: {
+            sla: [],
+            severity: [],
+            status: [],
+            analysis: {
+              total: 0,
+              analyzed: 0,
+              exploitable: 0,
+              not_exploitable: 0,
+              triage_complete: 0,
+              safe_to_dismiss: 0,
+              needs_review: 0,
+              analyzing: 0,
+              not_analyzed: 0,
+              failed: 0,
+            },
+            mttr: [],
+            overdue: [],
+            priority: [],
+            repo_health: { rows: [], repository_count: 0 },
+          },
+        },
+      ],
+    } as never);
+
+    try {
+      await getDashboardStats({
+        owner: { userId: '00000000-0000-4000-8000-000000000001' },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      const query = executeSpy.mock.calls[0]?.[0];
+      const sqlText = new PgDialect().sqlToQuery(query as never).sql;
+      expect(sqlText).toContain('AS is_exploitable');
+      expect(sqlText).toContain('AS triage_suggested_action');
+      expect(sqlText).toContain('AS suggested_action');
+      expect(sqlText.match(/->>'isExploitable'/g)).toHaveLength(1);
+      expect(sqlText.match(/->>'suggestedAction'/g)).toHaveLength(3);
+      expect(sqlText).toMatch(
+        /COALESCE\(\s*"security_findings"\."analysis"->'sandboxAnalysis'->>'suggestedAction',\s*"security_findings"\."analysis"->'triage'->>'suggestedAction'\s*\)\s+AS suggested_action/
+      );
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('keeps sandbox suggestedAction precedence over triage and triage-specific counts', async () => {
+    const user = await insertTestUser();
+    const analyzedAt = '2026-06-17T00:00:00.000Z';
+
+    await db.insert(security_findings).values([
+      finding(user.id, 'precedence-sandbox-wins', {
+        repo_full_name: 'Kilo-Org/cloud',
+        analysis_status: 'completed',
+        analysis: {
+          analyzedAt,
+          triage: {
+            needsSandboxAnalysis: false,
+            needsSandboxReasoning: 'Test reasoning',
+            suggestedAction: 'manual_review',
+            confidence: 'high',
+            triageAt: analyzedAt,
+          },
+          sandboxAnalysis: {
+            isExploitable: false,
+            exploitabilityReasoning: 'Test reasoning',
+            usageLocations: [],
+            suggestedFix: 'Update dependency',
+            suggestedAction: 'monitor',
+            summary: 'Test analysis',
+            rawMarkdown: 'Test analysis',
+            analysisAt: analyzedAt,
+          },
+        },
+      }),
+      finding(user.id, 'precedence-triage-dismiss', {
+        repo_full_name: 'Kilo-Org/web',
+        analysis_status: 'completed',
+        analysis: {
+          analyzedAt,
+          triage: {
+            needsSandboxAnalysis: false,
+            needsSandboxReasoning: 'Test reasoning',
+            suggestedAction: 'dismiss',
+            confidence: 'high',
+            triageAt: analyzedAt,
+          },
+          sandboxAnalysis: {
+            isExploitable: 'unknown',
+            exploitabilityReasoning: 'Test reasoning',
+            usageLocations: [],
+            suggestedFix: 'Update dependency',
+            suggestedAction: 'monitor',
+            summary: 'Test analysis',
+            rawMarkdown: 'Test analysis',
+            analysisAt: analyzedAt,
+          },
+        },
+      }),
+    ]);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    expect(result.analysis).toMatchObject({
+      total: 2,
+      analyzed: 2,
+      exploitable: 0,
+      notExploitable: 1,
+      triageComplete: 0,
+      safeToDismiss: 1,
+      needsReview: 0,
+    });
+    expect(result.repoHealth.map(repo => [repo.repoFullName, repo.needsAction])).toEqual([
+      ['Kilo-Org/cloud', 0],
+      ['Kilo-Org/web', 0],
+    ]);
+  });
+
+  it('reads dashboard aggregates and lists in a single database round trip', async () => {
+    const user = await insertTestUser();
+    await db.insert(security_findings).values(finding(user.id, 'dashboard-single-query', {}));
+
+    const executeSpy = jest.spyOn(readDb, 'execute');
+    try {
+      const result = await getDashboardStats({
+        owner: { userId: user.id },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      expect(result.analysis.total).toBe(1);
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
   it('returns the same aggregates for a repository filter as the owner-wide view restricted to that repository', async () => {
     const user = await insertTestUser();
     const otherUser = await insertTestUser();
@@ -245,5 +392,55 @@ describe('getDashboardStats', () => {
     expect(repoScoped.overdue.map(o => o.repoFullName)).toEqual(['Kilo-Org/web']);
     expect(repoScoped.mttr.bySeverity.medium).toMatchObject({ count: 1 });
     expect(repoScoped.analysis.total).toBe(1);
+  });
+
+  it('bounds MTTR to the recent fixed-at window and sample cap while keeping fixed status counts', async () => {
+    const user = await insertTestUser();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const rows: NewSecurityFinding[] = [
+      finding(user.id, 'mttr-outside-window', {
+        severity: 'critical',
+        status: 'fixed',
+        fixed_at: new Date(now - 180 * day).toISOString(),
+        first_detected_at: new Date(now - 200 * day).toISOString(),
+      }),
+    ];
+
+    // The 1,001 recent high findings exceed the 1,000-row sample cap. The
+    // oldest one would skew the average if it were included.
+    for (let i = 0; i <= 1000; i++) {
+      const fixedAt = now - (i + 1) * 60 * 1000;
+      const daysToFix = i === 1000 ? 800 : 1;
+      rows.push(
+        finding(user.id, `mttr-sample-${i}`, {
+          severity: 'high',
+          status: 'fixed',
+          fixed_at: new Date(fixedAt).toISOString(),
+          first_detected_at: new Date(fixedAt - daysToFix * day).toISOString(),
+        })
+      );
+    }
+    await db.insert(security_findings).values(rows);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    // Findings outside the rolling window and beyond the sample cap still
+    // appear in status.fixed, but they do not affect MTTR.
+    expect(result.status.fixed).toBe(1002);
+    expect(result.mttr.bySeverity.critical).toMatchObject({
+      count: 0,
+      avgDays: null,
+      medianDays: null,
+    });
+    expect(result.mttr.bySeverity.high).toMatchObject({
+      count: 1000,
+      avgDays: 1,
+      medianDays: 1,
+    });
   });
 });

@@ -5,6 +5,10 @@
 const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz';
 const VALID_KEY = /^[0-9a-z]*[1-9a-z]$/;
 
+export function isValidPositionKey(value: string | null | undefined): value is string {
+  return typeof value === 'string' && VALID_KEY.test(value);
+}
+
 function firstDigit(key: string): number {
   return DIGITS.indexOf(key.charAt(0));
 }
@@ -36,8 +40,8 @@ function midpoint(lower: string, upper: string | null): string {
 
 /** A key strictly between `before` and `after`; `null` means unbounded on that side. */
 export function positionBetween(before: string | null, after: string | null): string {
-  if (before !== null && !VALID_KEY.test(before)) throw new Error('Invalid position key');
-  if (after !== null && !VALID_KEY.test(after)) throw new Error('Invalid position key');
+  if (before !== null && !isValidPositionKey(before)) throw new Error('Invalid position key');
+  if (after !== null && !isValidPositionKey(after)) throw new Error('Invalid position key');
   if (before !== null && after !== null && before >= after) {
     throw new Error('Position keys are out of order');
   }

@@ -13,6 +13,7 @@ import {
   safeToolNames,
   wasChatCompletionAborted,
 } from './kilo-api-fixture';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
 
 test('a browser run keeps streaming while the Agents tab is open', async () => {
   const fixture = await startFixtureServer();
@@ -42,8 +43,7 @@ test('a browser run keeps streaming while the Agents tab is open', async () => {
     await sidePanel.reload();
     await installChatCompletionAbortObserver(sidePanel);
 
-    await sidePanel.getByLabel('Message agent').fill('Background run');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Background run');
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
 
     await sidePanel.getByRole('tab', { name: 'Agents' }).click();
@@ -88,8 +88,7 @@ test('a message queued during a run starts the next turn', async () => {
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('First message');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'First message');
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
 
     await expect(sidePanel.getByLabel('Model')).toBeDisabled();
@@ -144,8 +143,7 @@ test('Stop drops a queued message', async () => {
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('First message');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'First message');
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
 
     await sidePanel.getByLabel('Message agent').fill('Queued message');

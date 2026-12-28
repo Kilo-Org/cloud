@@ -1,3 +1,4 @@
+import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES as SHARED_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud-agent';
 import { describe, expect, it } from 'vitest';
 import {
   CLOUD_AGENT_ADMISSION_FAILURE_CODES,
@@ -6,12 +7,16 @@ import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CLOUD_AGENT_FAILURE_STAGES,
   CLOUD_AGENT_PROVIDER_OWNERSHIPS,
+  CallbackTextTruncationSchema,
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureReasonSchema,
+  ExecutionCallbackPayloadSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentSafeFailureSchema,
+  CloudAgentSessionFailureSchema,
   classifyCloudAgentFailure,
   isWorkspaceFailureSubtype,
+  userVisibleFailureMessage,
   WORKSPACE_FAILURE_SUBTYPES,
   type CloudAgentAdmissionFailureCode,
   type CloudAgentAssistantFailureReason,
@@ -49,6 +54,24 @@ describe('CloudAgentCallbackFailureSchema', () => {
     }
   );
 
+  it('keeps the compute account limit message actionable and free of container guidance', () => {
+    const message = userVisibleFailureMessage('compute_account_limit_reached');
+    expect(message).toBe(
+      'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.'
+    );
+    expect(message).not.toContain('container');
+  });
+
+  it('retains the compute account limit failure on the callback contract', () => {
+    const failure = {
+      stage: 'pre_dispatch',
+      code: 'compute_account_limit_reached',
+      message: userVisibleFailureMessage('compute_account_limit_reached'),
+    };
+
+    expect(CloudAgentCallbackFailureSchema.parse(failure)).toEqual(failure);
+  });
+
   it.each([
     { code: 'future_failure_code', message: 'Future failure' },
     { code: 'workspace_setup_failed', subtype: 'future_workspace_failure' },
@@ -60,6 +83,102 @@ describe('CloudAgentCallbackFailureSchema', () => {
     { message: 'x'.repeat(4_097) },
   ])('discards unsupported or malformed structured failures: %o', failure => {
     expect(CloudAgentCallbackFailureSchema.parse(failure)).toBeUndefined();
+  });
+});
+
+describe('CallbackTextTruncationSchema', () => {
+  it('accepts non-negative integer UTF-8 byte length pairs', () => {
+    const truncation = { originalUtf8ByteLength: 200, retainedUtf8ByteLength: 120 };
+    expect(CallbackTextTruncationSchema.parse(truncation)).toEqual(truncation);
+  });
+
+  it.each([
+    { originalUtf8ByteLength: -1, retainedUtf8ByteLength: 0 },
+    { originalUtf8ByteLength: 10, retainedUtf8ByteLength: 1.5 },
+    { originalUtf8ByteLength: 10 },
+    { originalUtf8ByteLength: 10, retainedUtf8ByteLength: 5, extra: true },
+  ])('rejects malformed truncation metadata: %o', truncation => {
+    expect(CallbackTextTruncationSchema.safeParse(truncation).success).toBe(false);
+  });
+});
+
+describe('ExecutionCallbackPayloadSchema', () => {
+  const canonicalPayload = {
+    sessionId: 'session-1',
+    cloudAgentSessionId: 'agent-1',
+    executionId: 'execution-1',
+    messageId: 'message-1',
+    status: 'failed',
+    errorMessage: 'Repository clone timed out',
+    failure: {
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'git_clone_timeout',
+      attempts: 2,
+      message: 'Repository clone timed out',
+    },
+    modelNotFoundRuntimeDiagnostics: {
+      requestedModel: 'kilo/retired-model',
+      availableModelCount: 0,
+      availableModels: [],
+      suggestedModels: [],
+      suggestionSource: 'none',
+    },
+    failureStage: 'pre_dispatch',
+    clientError: {
+      code: 'WORKSPACE_SETUP_FAILED',
+      message: 'Repository clone timed out',
+      retryable: false,
+    },
+    errorMessageTruncation: { originalUtf8ByteLength: 200, retainedUtf8ByteLength: 100 },
+    lastSeenBranch: 'main',
+    kiloSessionId: 'kilo-session-1',
+    gateResult: 'fail',
+    lastAssistantMessageText: 'Partial analysis',
+    recentActivity: 'Assistant: checking dependencies',
+    lastAssistantMessageTextTruncation: {
+      originalUtf8ByteLength: 400,
+      retainedUtf8ByteLength: 200,
+    },
+    idempotencyKey: 'message-1',
+  };
+
+  it('accepts and preserves every canonical producer field', () => {
+    expect(ExecutionCallbackPayloadSchema.parse(canonicalPayload)).toEqual(canonicalPayload);
+  });
+
+  it('accepts legacy executionId-only payloads without requiring messageId', () => {
+    const legacyPayload = {
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'completed',
+    };
+    expect(ExecutionCallbackPayloadSchema.parse(legacyPayload)).toEqual(legacyPayload);
+  });
+
+  it('discards an incompatible structured failure while retaining the legacy payload', () => {
+    const parsed = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'failed',
+      errorMessage: 'legacy error',
+      failure: { code: 'future_failure_code' },
+    });
+    expect(parsed.errorMessage).toBe('legacy error');
+    expect(parsed.failure).toBeUndefined();
+  });
+
+  it('rejects payloads with an unsupported terminal status', () => {
+    expect(
+      ExecutionCallbackPayloadSchema.safeParse({
+        sessionId: 'session-1',
+        cloudAgentSessionId: 'agent-1',
+        executionId: 'execution-1',
+        status: 'running',
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -101,6 +220,14 @@ describe('classifyCloudAgentFailure', () => {
         workspaceSubtype: 'git_network_failed',
       })
     ).toEqual({ responsibility: 'platform', reason: 'source_control_network' });
+    expect(
+      classifyCloudAgentFailure({
+        source: 'run',
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
+        workspaceSubtype: 'git_remote_server_error',
+      })
+    ).toEqual({ responsibility: 'platform', reason: 'source_control_server_error' });
     expect(
       classifyCloudAgentFailure({
         source: 'run',
@@ -264,6 +391,20 @@ describe('classifyCloudAgentFailure', () => {
     }
   });
 
+  it('keeps a confirmed account quota in the limit bucket regardless of ownership', () => {
+    for (const providerOwnership of [...CLOUD_AGENT_PROVIDER_OWNERSHIPS, undefined]) {
+      expect(
+        classifyCloudAgentFailure({
+          source: 'run',
+          stage: 'agent_activity',
+          code: 'assistant_error',
+          assistantReason: 'account_quota_exceeded',
+          providerOwnership,
+        })
+      ).toEqual({ responsibility: 'provider', reason: 'rate_limited' });
+    }
+  });
+
   it.each(['assistant_error', 'model_missing'] as const)(
     'attributes an unavailable model on %s to the provider regardless of ownership',
     code => {
@@ -404,6 +545,10 @@ const ASSISTANT_FAILURE_CODES = ['assistant_error', 'payment_required', 'model_m
  */
 const NON_ASSISTANT_FAILURE_CLASSIFICATIONS = {
   container_limit_reached: { responsibility: 'user', reason: 'container_limit_reached' },
+  compute_account_limit_reached: {
+    responsibility: 'user',
+    reason: 'compute_account_limit_reached',
+  },
   account_blocked: { responsibility: 'user', reason: 'account_blocked' },
   sandbox_connect_failed: { responsibility: 'platform', reason: 'sandbox_connectivity' },
   workspace_setup_failed: { responsibility: 'unknown', reason: 'workspace_unknown' },
@@ -442,6 +587,7 @@ const WORKSPACE_FAILURE_CLASSIFICATIONS = {
   git_ip_allow_list_blocked: { responsibility: 'user', reason: 'source_control_configuration' },
   git_rate_limited: { responsibility: 'platform', reason: 'rate_limited' },
   git_network_failed: { responsibility: 'platform', reason: 'source_control_network' },
+  git_remote_server_error: { responsibility: 'platform', reason: 'source_control_server_error' },
   git_pack_corrupt: { responsibility: 'platform', reason: 'source_control_repository_corrupt' },
   git_checkout_conflict: { responsibility: 'user', reason: 'source_control_configuration' },
   git_branch_missing: { responsibility: 'user', reason: 'source_control_configuration' },
@@ -577,6 +723,16 @@ const ASSISTANT_FAILURE_CLASSIFICATIONS: ReadonlyArray<{
   },
   {
     match: { code: ['assistant_error'], assistantReason: ['rate_limited'] },
+    expected: { responsibility: 'provider', reason: 'rate_limited' },
+  },
+  {
+    // A confirmed account quota is a limit on the model-serving path, so it
+    // keeps the provider bucket. The Code Review outcome reads the assistant
+    // reason itself to count it as an account limit.
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['account_quota_exceeded'],
+    },
     expected: { responsibility: 'provider', reason: 'rate_limited' },
   },
   {
@@ -919,15 +1075,56 @@ describe('classifyCloudAgentFailure ownership matrix', () => {
   });
 });
 
+describe('CloudAgentSessionFailureSchema', () => {
+  it('accepts the canonical setup failure stage/code pairs', () => {
+    expect(
+      CloudAgentSessionFailureSchema.parse({
+        stage: 'initial_admission',
+        code: 'initial_queue_full',
+        admissionCode: 'PENDING_QUEUE_FULL',
+      })
+    ).toEqual({
+      stage: 'initial_admission',
+      code: 'initial_queue_full',
+      admissionCode: 'PENDING_QUEUE_FULL',
+    });
+    expect(
+      CloudAgentSessionFailureSchema.parse({
+        stage: 'transport',
+        code: 'do_rpc_outcome_unknown',
+      })
+    ).toEqual({ stage: 'transport', code: 'do_rpc_outcome_unknown' });
+  });
+
+  it('requires an admission code on initial_admission failures', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects mismatched stage/code combinations', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'transport',
+        code: 'initial_admission_rejected',
+      }).success
+    ).toBe(false);
+  });
+});
+
 describe('CloudAgentFailureResponsibilitySchema', () => {
   it('accepts provider alongside the existing responsibilities', () => {
-    expect(CLOUD_AGENT_FAILURE_RESPONSIBILITIES).toEqual([
-      'platform',
-      'provider',
-      'user',
-      'unknown',
-    ]);
     expect(CloudAgentFailureResponsibilitySchema.parse('provider')).toBe('provider');
+  });
+
+  it('re-exports the canonical responsibility values without drift', () => {
+    expect([...CLOUD_AGENT_FAILURE_RESPONSIBILITIES]).toEqual([...SHARED_FAILURE_RESPONSIBILITIES]);
+    expect(CloudAgentFailureResponsibilitySchema.options).toEqual([
+      ...SHARED_FAILURE_RESPONSIBILITIES,
+    ]);
   });
 });
 

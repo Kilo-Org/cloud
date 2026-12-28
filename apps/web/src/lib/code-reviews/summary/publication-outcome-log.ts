@@ -13,6 +13,15 @@ export type CodeReviewPublicationProvider = 'github' | 'gitlab' | 'bitbucket';
 
 export type CodeReviewPublicationOutcome = 'published' | 'failed' | 'skipped' | 'unknown';
 
+/**
+ * How the bounded re-read after a summary miss ended. `found` means the re-read
+ * saw a genuine current summary, whether or not it changed the outcome. `empty`
+ * means no genuine summary was visible, `error` means the read rejected, and
+ * `timeout` means it hit the re-read deadline. The field is present only when
+ * the re-read ran.
+ */
+export type CodeReviewPublicationRecheckResult = 'found' | 'empty' | 'error' | 'timeout';
+
 export const CODE_REVIEW_PUBLICATION_REASONS = {
   SummaryMissing: 'summary_missing',
   ProviderPublicationDisabled: 'provider_publication_disabled',
@@ -74,6 +83,9 @@ export type CodeReviewPublicationOutcomeLog = {
   outcome: CodeReviewPublicationOutcome;
   publicationStatus: CodeReviewPublicationStatus;
   reason?: string;
+  /** Set when a bounded re-read after a summary miss decided the outcome. */
+  recheck?: boolean;
+  recheckResult?: CodeReviewPublicationRecheckResult;
   reviewId: string;
   attemptId: string;
 };
@@ -85,6 +97,8 @@ export function codeReviewPublicationOutcomeLog(input: {
   attemptId: string;
   /** Overrides the status default, for a provider-specific unverified reason. */
   reason?: string;
+  recheck?: boolean;
+  recheckResult?: CodeReviewPublicationRecheckResult;
 }): CodeReviewPublicationOutcomeLog {
   const mapping = publicationOutcomeForStatus(input.status);
   const reason = input.reason ?? mapping.reason;
@@ -94,6 +108,8 @@ export function codeReviewPublicationOutcomeLog(input: {
     outcome: mapping.outcome,
     publicationStatus: input.status,
     ...(reason === null ? {} : { reason }),
+    ...(input.recheck === undefined ? {} : { recheck: input.recheck }),
+    ...(input.recheckResult === undefined ? {} : { recheckResult: input.recheckResult }),
     reviewId: input.reviewId,
     attemptId: input.attemptId,
   };
@@ -105,6 +121,8 @@ export function logCodeReviewPublicationOutcome(input: {
   reviewId: string;
   attemptId: string;
   reason?: string;
+  recheck?: boolean;
+  recheckResult?: CodeReviewPublicationRecheckResult;
 }): void {
   const event = codeReviewPublicationOutcomeLog(input);
   logExceptInTest(`[code-review-status] ${event.event}`, {
@@ -113,6 +131,8 @@ export function logCodeReviewPublicationOutcome(input: {
     outcome: event.outcome,
     publicationStatus: event.publicationStatus,
     ...(event.reason === undefined ? {} : { reason: event.reason }),
+    ...(event.recheck === undefined ? {} : { recheck: event.recheck }),
+    ...(event.recheckResult === undefined ? {} : { recheckResult: event.recheckResult }),
     reviewId: event.reviewId,
     attemptId: event.attemptId,
   });

@@ -1,5 +1,6 @@
-import { UTS_OAUTH_PROVIDERS } from '@kilocode/uts-contracts';
+import { UTS_SIGN_IN_PROVIDERS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { uniqueCookie } from './cookies';
 
 /**
  * The method this browser last signed in with, for the sign-in page's "Last used" badge. A
@@ -10,7 +11,7 @@ import { z } from 'zod';
  */
 export const LAST_METHOD_COOKIE = '__Host-uts_last_method';
 
-const LastMethodSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email', 'passkey']);
+const LastMethodSchema = z.enum([...UTS_SIGN_IN_PROVIDERS, 'passkey']);
 export type LastMethod = z.infer<typeof LastMethodSchema>;
 
 const ONE_YEAR_SECONDS = 365 * 24 * 60 * 60;
@@ -21,12 +22,8 @@ export function lastMethodCookie(method: LastMethod): string {
 
 /** The method the request's cookie names, or null: none, an unknown value, or two cookies. */
 export function lastMethodOf(request: Request): LastMethod | null {
-  const values = (request.headers.get('Cookie') ?? '')
-    .split(';')
-    .map(part => part.trim())
-    .filter(part => part.startsWith(`${LAST_METHOD_COOKIE}=`))
-    .map(part => part.slice(LAST_METHOD_COOKIE.length + 1));
-  if (values.length !== 1) return null;
-  const parsed = LastMethodSchema.safeParse(values[0]);
+  const parsed = LastMethodSchema.safeParse(
+    uniqueCookie(request.headers.get('Cookie'), LAST_METHOD_COOKIE)
+  );
   return parsed.success ? parsed.data : null;
 }

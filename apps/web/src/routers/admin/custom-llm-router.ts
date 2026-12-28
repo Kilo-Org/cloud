@@ -1,5 +1,5 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { custom_llm2 } from '@kilocode/db/schema';
 import {
   BYOK_PRIVATE_PROVIDER_ID_PREFIX,
@@ -13,7 +13,18 @@ import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { encryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
-import { DirectUserByokInferenceProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  DirectUserByokInferenceProviderIdSchema,
+  normalizeInferenceProviderIds,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  fetchLatestModelsByProviderSnapshotFromDb,
+  getKiloRouteProviders,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { fromStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
+import { getDirectByokProviderListings } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import { readStoredMetadata } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
+import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isUpstreamUrlPolicyEnforced } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
@@ -21,6 +32,8 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { getPrivateProviderOrigin } from '@/lib/byok/private-provider-origin';
+import { formatZodIssues } from '@/lib/zod/format-zod-error';
 
 const publicIdSchema = z.string().trim().min(1, 'public_id is required');
 
@@ -30,8 +43,15 @@ function badRequest(message: string): never {
 
 /** The gateway treats a model with a free id as free, so Kilo must never charge for one. */
 async function assertPricingMatchesPublicId(publicId: string, definition: CustomLlmDefinition) {
-  if ((await isFreeModel(publicId)) && definition.pricing) {
+  const isFree = await isFreeModel(publicId);
+  if (isFree && definition.pricing) {
     badRequest(`public_id "${publicId}" is a free model id, so pricing must not be set`);
+  }
+  // The consent page tells users the model is free of charge.
+  if (!isFree && definition.public?.require_data_consent) {
+    badRequest(
+      `public_id "${publicId}" is not a free model id, so public.require_data_consent must not be set`
+    );
   }
 }
 
@@ -102,6 +122,28 @@ async function assertPartnerPublicIdIsCatalogModel(publicId: string) {
   }
 }
 
+/** The slugs of the direct BYOK providers the snapshot lists as BYOK-only. */
+function getByokOnlyProviderSlugs(): string[] {
+  return getDirectByokProviderListings().map(({ slug }) => slug);
+}
+
+/**
+ * The snapshot has one provider per slug, so a custom LLM under a BYOK-only provider would replace
+ * its listing, and allow lists naming the provider would admit the Kilo-paid custom LLM too.
+ */
+function assertInferenceProvidersAreNotByokOnly(definition: CustomLlmDefinition) {
+  const byokOnlySlugs = getByokOnlyProviderSlugs();
+  const conflicts = [
+    ...(definition.public?.inference_providers ?? []),
+    ...(definition.partner ? [definition.partner.inference_provider] : []),
+  ].filter(slug => byokOnlySlugs.includes(slug));
+  if (conflicts.length > 0) {
+    badRequest(
+      `A custom LLM must not use a BYOK-only provider as its inference provider: ${conflicts.join(', ')}`
+    );
+  }
+}
+
 const UpsertCustomLlmSchema = z.object({
   public_id: publicIdSchema,
   definition: CustomLlmDefinitionSchema,
@@ -136,6 +178,25 @@ export const adminCustomLlmRouter = createTRPCRouter({
     return { items: rows };
   }),
 
+  /**
+   * The provider slugs the next provider sync finds without creating them, and the BYOK-only ones a
+   * custom LLM must not use. Null before the first sync. OpenRouter's own list adds the providers the snapshot omits because they serve no model.
+   */
+  listProviderSlugs: adminProcedure.query(async () => {
+    const [snapshot, openRouterProviders] = await Promise.all([
+      fetchLatestModelsByProviderSnapshotFromDb(),
+      readStoredMetadata(openRouterProvidersSource, readDb),
+    ]);
+    if (!snapshot) return null;
+    const existing = normalizeInferenceProviderIds(
+      [
+        ...getKiloRouteProviders(fromStoredModelsByProvider(snapshot)),
+        ...(openRouterProviders ?? []),
+      ].map(provider => provider.slug)
+    );
+    return { existing, byokOnly: getByokOnlyProviderSlugs() };
+  }),
+
   upsert: adminProcedure
     .meta({
       adminAudit: {
@@ -148,6 +209,7 @@ export const adminCustomLlmRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       await assertPricingMatchesPublicId(input.public_id, input.definition);
       assertBaseUrlUsesHttps(input.definition);
+      assertInferenceProvidersAreNotByokOnly(input.definition);
       const existing = await db.query.custom_llm2.findFirst({
         where: eq(custom_llm2.public_id, input.public_id),
       });
@@ -169,6 +231,11 @@ export const adminCustomLlmRouter = createTRPCRouter({
           actorUserId: ctx.user.id,
         });
       } else if (existing?.encrypted_api_key) {
+        const storedOrigin = getPrivateProviderOrigin(existing.definition.base_url);
+        const nextOrigin = getPrivateProviderOrigin(input.definition.base_url);
+        if (storedOrigin === null || storedOrigin !== nextOrigin) {
+          badRequest('Credentials are required when changing base_url origin');
+        }
         encrypted_api_key = existing.encrypted_api_key;
       } else {
         throw new TRPCError({
@@ -232,18 +299,24 @@ export const adminCustomLlmRouter = createTRPCRouter({
       if (source.definition.partner) {
         badRequest('A partner custom LLM cannot be copied');
       }
-      await assertPricingMatchesPublicId(input.public_id, source.definition);
+      const parsedDefinition = CustomLlmDefinitionSchema.safeParse({
+        ...source.definition,
+        display_name: input.display_name,
+        internal_id: input.internal_id,
+      });
+      if (!parsedDefinition.success) {
+        badRequest(formatZodIssues(parsedDefinition.error.issues).join('; '));
+      }
+      const definition = parsedDefinition.data;
+      assertInferenceProvidersAreNotByokOnly(definition);
+      await assertPricingMatchesPublicId(input.public_id, definition);
       await assertPublicIdIsClaimable(input.public_id);
 
       const [inserted] = await db
         .insert(custom_llm2)
         .values({
           public_id: input.public_id,
-          definition: {
-            ...source.definition,
-            display_name: input.display_name,
-            internal_id: input.internal_id,
-          },
+          definition,
           encrypted_api_key: source.encrypted_api_key,
         })
         .onConflictDoNothing()

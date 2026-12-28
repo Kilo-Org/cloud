@@ -264,6 +264,42 @@ beforeEach(() => {
 });
 
 describe('PartDetailSheetHost mounted', () => {
+  it('avoids rescanning unchanged messages while the open sheet streams', async () => {
+    const unchangedParts = [makeBashPart('other-1', 'echo other', true)];
+    let unchangedReads = 0;
+    const unchanged = makeMessage('m1', unchangedParts);
+    Object.defineProperty(unchanged, 'parts', {
+      configurable: true,
+      get() {
+        unchangedReads += 1;
+        return unchangedParts;
+      },
+    });
+    const renderer = await mountHost([
+      unchanged,
+      makeMessage('m2', [makeBashPart('bash-2', 'echo tail', false)]),
+    ]);
+
+    await act(async () => {
+      await Promise.resolve();
+      capturedOpener?.('bash-2');
+    });
+    expect(sheetTitle(renderer)).toBe('bash: echo tail');
+    const readsBeforeStreaming = unchangedReads;
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        hostElement([unchanged, makeMessage('m2', [makeBashPart('bash-2', 'echo tail', true)])])
+      );
+    });
+
+    expect(unchangedReads).toBe(readsBeforeStreaming);
+    expect(sheetTitle(renderer)).toBe('bash: echo tail');
+    const refreshedPart = propOf(findByType(renderer.root, 'ToolPartDetailBody')[0], 'part');
+    expect((refreshedPart as ToolPart).state.status).toBe('completed');
+  });
+
   it('opens a tool part and updates content live without close/reopen', async () => {
     const renderer = await mountHost([makeMessage('m1', [makeBashPart('bash-1', 'echo one')])]);
 

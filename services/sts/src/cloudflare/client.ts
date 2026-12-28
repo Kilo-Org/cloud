@@ -1,24 +1,44 @@
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { CLOUDFLARE_FETCH_TIMEOUT_MS, DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX } from '../constants';
+
+/** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
+async function readCappedJson(response: Response, limit: number): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    void response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (response.body === null) return null;
+  const read = await readBoundedBody(response.body, limit).catch(() => null);
+  if (read === null || !read.ok) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 /** https://developers.cloudflare.com/api/ */
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
 
 /**
- * One token policy as Cloudflare takes it: allow these permission groups on these resources.
+ * One token policy as Cloudflare takes it: allow these permission groups on these resources. A
+ * resource value is `*`, or, for a per-Worker group, a nested object keyed by the script's
+ * resource (`com.cloudflare.edge.worker.script.<tag>`).
  * https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/
  */
 export type CloudflareTokenPolicy = {
   effect: 'allow';
   permission_groups: { id: string }[];
-  resources: Record<string, '*'>;
+  resources: Record<string, '*' | Record<string, '*'>>;
 };
 
 /** One policy of a created token as Cloudflare returns it: every group with its name. */
 const ReturnedPolicySchema = z.object({
   effect: z.string(),
   permission_groups: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).min(1),
-  resources: z.record(z.string(), z.string()),
+  resources: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])),
 });
 
 const CreatedTokenSchema = z.object({
@@ -79,7 +99,7 @@ const ListedRoutesSchema = z.object({
 export type ReturnedTokenPolicy = {
   effect: string;
   permissionGroups: { id: string; name: string }[];
-  resources: Record<string, string>;
+  resources: Record<string, string | Record<string, string>>;
 };
 
 /** What Cloudflare says about the token it made; never logged, `value` goes to the caller only. */
@@ -106,7 +126,14 @@ export type TokenCreation =
   /** Cloudflare made the token `tokenId` but its answer cannot be read otherwise: delete it. */
   | { status: 'unverified'; tokenId: string }
   /** A timeout, a transport error, a 5xx or a 200 that names no token: a token may exist. */
-  | { status: 'unknown'; detail: string; retryAfterMs: number | null };
+  | {
+      status: 'unknown';
+      detail: string;
+      retryAfterMs: number | null;
+      httpStatus: number | null;
+      /** True for transient Cloudflare 5xx or timeout/transport failures; false for unreadable 200/3xx. */
+      retryable: boolean;
+    };
 
 /** A call that could not reach Cloudflare, or that Cloudflare refused. */
 export type CloudflareUnreachable = {
@@ -136,13 +163,51 @@ export type ListedRoute = { id: string; pattern: string; script: string | null }
 
 export type RouteList = { status: 'ok'; routes: ListedRoute[] } | CloudflareUnreachable;
 
+export type ListedCustomDomain = { id: string; hostname: string; service: string };
+
+export type CustomDomainList =
+  | { status: 'ok'; domains: ListedCustomDomain[] }
+  | CloudflareUnreachable;
+
+const ListedCustomDomainsSchema = z.object({
+  success: z.literal(true),
+  result: z.array(
+    z.object({
+      id: z.string(),
+      hostname: z.string(),
+      service: z.string(),
+    })
+  ),
+});
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
 const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
+
+/** Upper bound on an upstream `Retry-After` hint parsed on token creation 503 responses. */
+const CREATE_RETRY_AFTER_CAP_MS = 3_600_000;
 
 function retryAfterMs(response: Response): number | null {
   if (response.status !== 429) return null;
   const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMITED_DEFAULT_WAIT_MS;
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000)
+    : RATE_LIMITED_DEFAULT_WAIT_MS;
+}
+
+/** Parses a bounded `Retry-After` header on a 503 create response without affecting other calls. */
+function createRetryAfterMs(response: Response): number | null {
+  if (response.status !== 503) return null;
+  const header = response.headers.get('retry-after');
+  if (header === null) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000);
+  }
+  const at = Date.parse(header);
+  if (Number.isFinite(at)) {
+    const wait = at - Date.now();
+    return wait > 0 ? Math.min(CREATE_RETRY_AFTER_CAP_MS, wait) : null;
+  }
+  return null;
 }
 
 function isCredentialRefused(status: number): boolean {
@@ -165,14 +230,18 @@ async function cloudflareFetch(
   const headers = new Headers({ authorization: `Bearer ${credential}` });
   if (init.body !== undefined) headers.set('content-type', 'application/json');
   try {
-    return await fetch(`${CLOUDFLARE_API_BASE}${path}`, {
-      method: init.method,
-      headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      // A redirected API call is not the call STS signed for: answer it as the response it is.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(CLOUDFLARE_FETCH_TIMEOUT_MS),
-    });
+    return await fetchWithTimeout(
+      fetch,
+      `${CLOUDFLARE_API_BASE}${path}`,
+      {
+        method: init.method,
+        headers,
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        // A redirected API call is not the call STS signed for: answer it as the response it is.
+        redirect: 'manual',
+      },
+      CLOUDFLARE_FETCH_TIMEOUT_MS
+    );
   } catch (error) {
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     throw new CloudflareTransportError(
@@ -196,7 +265,7 @@ export function cloudflareTime(epochMs: number): string {
 export class CloudflareTokens {
   constructor(private readonly accountId: string) {}
 
-  /** `POST /accounts/{account_id}/tokens`. Never retried: a create that timed out may have made one. */
+  /** `POST /accounts/{account_id}/tokens`, one attempt (`DeployTokenDO` owns slot-tracked retries). */
   async create(
     credential: string,
     request: {
@@ -219,7 +288,13 @@ export class CloudflareTokens {
       });
     } catch (error) {
       if (error instanceof CloudflareTransportError) {
-        return { status: 'unknown', detail: error.detail, retryAfterMs: null };
+        return {
+          status: 'unknown',
+          detail: error.detail,
+          retryAfterMs: null,
+          httpStatus: null,
+          retryable: true,
+        };
       }
       throw error;
     }
@@ -233,14 +308,17 @@ export class CloudflareTokens {
       };
     }
     if (!response.ok) {
+      const retry = createRetryAfterMs(response);
       await response.body?.cancel();
       return {
         status: 'unknown',
         detail: `cloudflare token create failed with status ${response.status}`,
-        retryAfterMs: null,
+        retryAfterMs: retry,
+        httpStatus: response.status,
+        retryable: response.status >= 500 && response.status < 600,
       };
     }
-    const body: unknown = await response.json().catch(() => null);
+    const body: unknown = await readCappedJson(response, 1024 * 1024);
     const parsed = CreatedTokenSchema.safeParse(body);
     if (!parsed.success) {
       const named = CreatedTokenIdSchema.safeParse(body);
@@ -249,6 +327,8 @@ export class CloudflareTokens {
         status: 'unknown',
         detail: 'cloudflare token create response did not match',
         retryAfterMs: null,
+        httpStatus: null,
+        retryable: false,
       };
     }
     const { result } = parsed.data;
@@ -314,45 +394,16 @@ export class CloudflareTokens {
    * for (https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/list/).
    */
   async list(credential: string, page: number, perPage: number): Promise<TokenPage> {
-    let response: Response;
-    try {
-      response = await cloudflareFetch(
-        credential,
-        `/accounts/${this.accountId}/tokens?page=${page}&per_page=${perPage}&include_expired=true`,
-        { method: 'GET' }
-      );
-    } catch (error) {
-      if (error instanceof CloudflareTransportError) {
-        return {
-          status: 'unreachable',
-          detail: error.detail,
-          credentialRefused: false,
-          retryAfterMs: null,
-        };
-      }
-      throw error;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return {
-        status: 'unreachable',
-        detail: `cloudflare token list failed with status ${response.status}`,
-        credentialRefused: isCredentialRefused(response.status),
-        retryAfterMs: retryAfterMs(response),
-      };
-    }
-    const parsed = ListedTokensSchema.safeParse(await response.json().catch(() => null));
-    if (!parsed.success) {
-      return {
-        status: 'unreachable',
-        detail: 'cloudflare token list response did not match',
-        credentialRefused: false,
-        retryAfterMs: null,
-      };
-    }
+    const read = await this.getJson(
+      credential,
+      `/accounts/${this.accountId}/tokens?page=${page}&per_page=${perPage}&include_expired=true`,
+      'token list',
+      ListedTokensSchema
+    );
+    if (read.status !== 'ok') return read;
     return {
       status: 'ok',
-      tokens: parsed.data.result.map(token => ({
+      tokens: read.body.result.map(token => ({
         id: token.id,
         name: token.name,
         expiresAt: token.expires_on ? Date.parse(token.expires_on) : null,
@@ -398,7 +449,8 @@ export class CloudflareTokens {
       credential,
       `/zones/${encodeURIComponent(zoneId)}/workers/routes`,
       `route list for zone ${zoneId}`,
-      ListedRoutesSchema
+      ListedRoutesSchema,
+      false
     );
     if (read.status !== 'ok') return read;
     if (read.body.result.length > DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX) {
@@ -419,12 +471,32 @@ export class CloudflareTokens {
     };
   }
 
+  /** `GET /accounts/{account_id}/workers/domains`: Workers Custom Domains attached to the account. */
+  async listCustomDomains(credential: string): Promise<CustomDomainList> {
+    const read = await this.getJson(
+      credential,
+      `/accounts/${encodeURIComponent(this.accountId)}/workers/domains`,
+      'custom domain list',
+      ListedCustomDomainsSchema
+    );
+    if (read.status !== 'ok') return read;
+    return {
+      status: 'ok',
+      domains: read.body.result.map(domain => ({
+        id: domain.id,
+        hostname: domain.hostname,
+        service: domain.service,
+      })),
+    };
+  }
+
   /** One GET whose answer must match `schema`; `what` names it in an error detail. */
   private async getJson<T>(
     credential: string,
     path: string,
     what: string,
-    schema: z.ZodType<T>
+    schema: z.ZodType<T>,
+    refuseOn403 = true
   ): Promise<{ status: 'ok'; body: T } | CloudflareUnreachable> {
     let response: Response;
     try {
@@ -445,11 +517,12 @@ export class CloudflareTokens {
       return {
         status: 'unreachable',
         detail: `cloudflare ${what} failed with status ${response.status}`,
-        credentialRefused: isCredentialRefused(response.status),
+        credentialRefused:
+          response.status === 401 || (refuseOn403 && isCredentialRefused(response.status)),
         retryAfterMs: retryAfterMs(response),
       };
     }
-    const parsed = schema.safeParse(await response.json().catch(() => null));
+    const parsed = schema.safeParse(await readCappedJson(response, 4 * 1024 * 1024));
     if (!parsed.success) {
       return {
         status: 'unreachable',

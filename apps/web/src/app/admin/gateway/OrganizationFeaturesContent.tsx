@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -25,7 +25,6 @@ type FeatureValues = Record<OrganizationFeature, string>;
 function toFeatureValues(features: OrganizationFeatures): FeatureValues {
   return {
     byok_private_providers: features.byok_private_providers.join('\n'),
-    gateway_settings: features.gateway_settings.join('\n'),
     org_permission_policy: features.org_permission_policy.join('\n'),
   };
 }
@@ -47,7 +46,6 @@ function OrganizationFeaturesPreview({
   const trpc = useTRPC();
   const parsed = OrganizationFeaturesInputSchema.safeParse({
     byok_private_providers: parseOrganizationIds(values.byok_private_providers),
-    gateway_settings: parseOrganizationIds(values.gateway_settings),
     org_permission_policy: parseOrganizationIds(values.org_permission_policy),
   });
   const features = parsed.success ? parsed.data : DEFAULT_ORGANIZATION_FEATURES;
@@ -135,21 +133,22 @@ export function OrganizationFeaturesContent() {
     trpc.admin.gatewayConfig.getOrganizationFeatures.queryOptions()
   );
 
-  const [values, setValues] = useState<FeatureValues | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<FeatureValues | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data) {
-      setValues(toFeatureValues(data));
-      setHasChanges(false);
-    }
-  }, [data]);
+  const savedValues = data ? toFeatureValues(data) : null;
+  const values = draft ?? savedValues;
+  const hasChanges = draft !== null;
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.setOrganizationFeatures.mutationOptions({
-      onSuccess: () => {
-        setHasChanges(false);
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(
+          trpc.admin.gatewayConfig.getOrganizationFeatures.queryKey(),
+          savedConfig
+        );
+        setDraft(null);
+        setValidationError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getOrganizationFeatures.queryKey(),
         });
@@ -161,11 +160,11 @@ export function OrganizationFeaturesContent() {
     })
   );
 
-  if (isLoading || (data && !values)) {
+  if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  if (!values) {
+  if (!values || !savedValues) {
     return (
       <div className="flex flex-col items-start gap-2 py-8 text-sm" role="alert">
         <p className="text-destructive">
@@ -182,7 +181,6 @@ export function OrganizationFeaturesContent() {
     if (!values) return;
     const parsed = OrganizationFeaturesInputSchema.safeParse({
       byok_private_providers: parseOrganizationIds(values.byok_private_providers),
-      gateway_settings: parseOrganizationIds(values.gateway_settings),
       org_permission_policy: parseOrganizationIds(values.org_permission_policy),
     });
     if (!parsed.success) {
@@ -197,10 +195,10 @@ export function OrganizationFeaturesContent() {
     <div className="grid w-full gap-6 xl:grid-cols-2 xl:items-start">
       <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>Organization Features</CardTitle>
+          <CardTitle>Organization features</CardTitle>
           <CardDescription>
-            Enable features for specific organizations, one organization ID per line. Changes apply
-            within about a minute.
+            Choose which organizations can use each feature. Enter one organization ID per line.
+            Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-6">
@@ -217,10 +215,15 @@ export function OrganizationFeaturesContent() {
                   aria-describedby={`${id}-description`}
                   placeholder="00000000-0000-0000-0000-000000000000"
                   value={values[feature]}
+                  disabled={mutation.isPending}
                   onChange={e => {
-                    setValues({ ...values, [feature]: e.target.value });
+                    const next = { ...values, [feature]: e.target.value };
+                    setDraft(
+                      ORGANIZATION_FEATURES.every(key => next[key] === savedValues[key])
+                        ? null
+                        : next
+                    );
                     setValidationError(null);
-                    setHasChanges(true);
                   }}
                   rows={4}
                   className="font-mono text-sm"

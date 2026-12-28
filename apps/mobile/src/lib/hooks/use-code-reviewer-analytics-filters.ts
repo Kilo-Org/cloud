@@ -1,3 +1,8 @@
+import {
+  type CodeReviewAnalyticsPeriodDays,
+  type CodeReviewAnalyticsPlatform,
+  DEFAULT_CODE_REVIEW_ANALYTICS_PERIOD_DAYS,
+} from '@kilocode/app-shared/code-review';
 import { useCallback, useSyncExternalStore } from 'react';
 
 /**
@@ -16,9 +21,9 @@ import { useCallback, useSyncExternalStore } from 'react';
  * on the previous account's choice.
  */
 
-export type CodeReviewerAnalyticsPeriod = 7 | 30 | 90;
+export type CodeReviewerAnalyticsPeriod = CodeReviewAnalyticsPeriodDays;
 
-export type CodeReviewerAnalyticsPlatform = 'github' | 'gitlab';
+export type CodeReviewerAnalyticsPlatform = CodeReviewAnalyticsPlatform;
 
 /** One organization's analytics filters, as the screen reads them. */
 export type CodeReviewerAnalyticsSelection = {
@@ -33,7 +38,7 @@ export type CodeReviewerAnalyticsSelection = {
  */
 const DEFAULT_SELECTION: CodeReviewerAnalyticsSelection = Object.freeze({
   platform: 'github',
-  period: 30,
+  period: DEFAULT_CODE_REVIEW_ANALYTICS_PERIOD_DAYS,
 });
 
 /** Organizations whose filters differ from the default. */

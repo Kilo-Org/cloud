@@ -1,5 +1,6 @@
 const mockTryDispatchPendingReviews = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
+const mockGetBotUserStatusesForOrgs = jest.fn();
 
 jest.mock('./dispatch-pending-reviews', () => ({
   tryDispatchPendingReviews: (...args: unknown[]) => mockTryDispatchPendingReviews(...args),
@@ -7,6 +8,7 @@ jest.mock('./dispatch-pending-reviews', () => ({
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   ensureBotUserForOrg: (...args: unknown[]) => mockEnsureBotUserForOrg(...args),
+  getBotUserStatusesForOrgs: (...args: unknown[]) => mockGetBotUserStatusesForOrgs(...args),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -24,7 +26,10 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { listDispatchableCodeReviewOwnerCandidates } from '../db/code-reviews';
-import { cronPendingCodeReviewCreatedAtWindowSql } from './dispatch-constants';
+import {
+  CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS,
+  cronPendingCodeReviewCreatedAtWindowSql,
+} from './dispatch-constants';
 import { dispatchPendingCodeReviewOwners } from './dispatch-pending-code-review-owners';
 
 const REPO = `test-org/dispatch-owner-drain-${Date.now()}`;
@@ -64,6 +69,8 @@ describe('dispatch pending code review owners', () => {
   beforeEach(() => {
     mockTryDispatchPendingReviews.mockReset();
     mockEnsureBotUserForOrg.mockReset();
+    mockGetBotUserStatusesForOrgs.mockReset();
+    mockGetBotUserStatusesForOrgs.mockResolvedValue(new Map());
   });
 
   afterEach(async () => {
@@ -199,10 +206,10 @@ describe('dispatch pending code review owners', () => {
     });
   });
 
-  it('bounds cron pending discovery by created_at while still recovering stale queued work', async () => {
+  it('selects owners with pending work past the cron minimum age while still recovering stale queued work', async () => {
     const tooRecentPendingTimestamp = minutesAgo(30);
     const eligiblePendingTimestamp = minutesAgo(65);
-    const tooOldPendingTimestamp = minutesAgo(90);
+    const oldPendingTimestamp = minutesAgo(90);
     const recentlyUpdatedAt = minutesAgo(5);
     const oldQueuedCreatedAt = minutesAgo(360);
     const staleQueuedUpdatedAt = minutesAgo(10);
@@ -223,7 +230,7 @@ describe('dispatch pending code review owners', () => {
       reviewValues({
         owner: { type: 'org', id: firstOrganizationId },
         status: 'pending',
-        createdAt: tooOldPendingTimestamp,
+        createdAt: oldPendingTimestamp,
         updatedAt: recentlyUpdatedAt,
       }),
       reviewValues({
@@ -242,6 +249,7 @@ describe('dispatch pending code review owners', () => {
     expect(result).toEqual({
       owners: [
         { type: 'org', id: secondOrganizationId },
+        { type: 'org', id: firstOrganizationId },
         { type: 'user', id: secondUser.id },
       ],
       hasMore: false,
@@ -301,7 +309,41 @@ describe('dispatch pending code review owners', () => {
     );
   });
 
-  it('drains owners with pending work inside the cron window and skips outside-window pending owners', async () => {
+  it('stops selecting pending work at the reaper boundary', async () => {
+    const pastReaperTimestamp = new Date(
+      Date.now() - (CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS + 1) * 60 * 60 * 1000
+    ).toISOString();
+    const insideReaperTimestamp = new Date(
+      Date.now() - (CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS - 1) * 60 * 60 * 1000
+    ).toISOString();
+
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'user', id: firstUser.id },
+        status: 'pending',
+        createdAt: pastReaperTimestamp,
+        updatedAt: minutesAgo(5),
+      }),
+      reviewValues({
+        owner: { type: 'user', id: secondUser.id },
+        status: 'pending',
+        createdAt: insideReaperTimestamp,
+        updatedAt: minutesAgo(5),
+      }),
+    ]);
+
+    const result = await listDispatchableCodeReviewOwnerCandidates({
+      limit: 10,
+      pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql(),
+    });
+
+    expect(result).toEqual({
+      owners: [{ type: 'user', id: secondUser.id }],
+      hasMore: false,
+    });
+  });
+
+  it('selects the owner of a 90-minute-old pending review for the scheduled drain', async () => {
     await db.insert(cloud_agent_code_reviews).values([
       reviewValues({
         owner: { type: 'user', id: firstUser.id },
@@ -315,6 +357,12 @@ describe('dispatch pending code review owners', () => {
         createdAt: minutesAgo(65),
         updatedAt: minutesAgo(5),
       }),
+      reviewValues({
+        owner: { type: 'org', id: firstOrganizationId },
+        status: 'pending',
+        createdAt: minutesAgo(30),
+        updatedAt: minutesAgo(1),
+      }),
     ]);
 
     mockTryDispatchPendingReviews.mockResolvedValue({
@@ -326,15 +374,23 @@ describe('dispatch pending code review owners', () => {
     const summary = await dispatchPendingCodeReviewOwners();
 
     expect(summary).toEqual({
-      ownersConsidered: 1,
-      ownersProcessed: 1,
+      ownersConsidered: 2,
+      ownersProcessed: 2,
       ownersWithNoNewDispatch: 0,
       ownersSkippedMissingBotUsers: 0,
       coordinatorFailures: 0,
-      reviewsDispatched: 1,
+      reviewsDispatched: 2,
       hasMoreCandidateOwners: false,
     });
-    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(2);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      {
+        type: 'user',
+        id: firstUser.id,
+        userId: firstUser.id,
+      },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
       {
         type: 'user',
@@ -343,6 +399,163 @@ describe('dispatch pending code review owners', () => {
       },
       expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
     );
+  });
+
+  it('uses preloaded batch bot statuses without per-org lookups and isolates blocked organizations', async () => {
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'org', id: firstOrganizationId },
+        status: 'pending',
+        createdAt: minutesAgo(66),
+      }),
+      reviewValues({
+        owner: { type: 'org', id: secondOrganizationId },
+        status: 'pending',
+        createdAt: minutesAgo(65),
+      }),
+    ]);
+
+    const preloadedBotId = `preloaded-bot-${secondOrganizationId}`;
+    mockGetBotUserStatusesForOrgs.mockResolvedValue(
+      new Map([
+        [
+          firstOrganizationId,
+          { status: 'blocked', botUserId: `code-review-bot-${firstOrganizationId}` },
+        ],
+        [secondOrganizationId, { status: 'ready', botUser: { id: preloadedBotId } as User }],
+      ])
+    );
+    mockTryDispatchPendingReviews.mockResolvedValue({
+      dispatched: 1,
+      notDispatched: 0,
+      activeCount: 1,
+    });
+
+    const summary = await dispatchPendingCodeReviewOwners();
+
+    expect(mockGetBotUserStatusesForOrgs).toHaveBeenCalledTimes(1);
+    expect(mockGetBotUserStatusesForOrgs).toHaveBeenCalledWith(
+      expect.arrayContaining([firstOrganizationId, secondOrganizationId]),
+      'code-review'
+    );
+    expect(mockEnsureBotUserForOrg).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      { type: 'org', id: secondOrganizationId, userId: preloadedBotId },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
+    expect(summary).toEqual({
+      ownersConsidered: 2,
+      ownersProcessed: 1,
+      ownersWithNoNewDispatch: 0,
+      ownersSkippedMissingBotUsers: 0,
+      coordinatorFailures: 1,
+      reviewsDispatched: 1,
+      hasMoreCandidateOwners: false,
+    });
+  });
+
+  it('falls back to ensureBotUserForOrg when an organization is omitted from preloaded statuses', async () => {
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'org', id: firstOrganizationId },
+        status: 'pending',
+        createdAt: minutesAgo(65),
+      }),
+    ]);
+
+    mockEnsureBotUserForOrg.mockResolvedValue({ id: 'provisioned-bot-user' });
+    mockTryDispatchPendingReviews.mockResolvedValue({
+      dispatched: 1,
+      notDispatched: 0,
+      activeCount: 1,
+    });
+
+    const summary = await dispatchPendingCodeReviewOwners();
+
+    expect(mockGetBotUserStatusesForOrgs).toHaveBeenCalledTimes(1);
+    expect(mockEnsureBotUserForOrg).toHaveBeenCalledTimes(1);
+    expect(mockEnsureBotUserForOrg).toHaveBeenCalledWith(firstOrganizationId, 'code-review');
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      { type: 'org', id: firstOrganizationId, userId: 'provisioned-bot-user' },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
+    expect(summary).toEqual({
+      ownersConsidered: 1,
+      ownersProcessed: 1,
+      ownersWithNoNewDispatch: 0,
+      ownersSkippedMissingBotUsers: 0,
+      coordinatorFailures: 0,
+      reviewsDispatched: 1,
+      hasMoreCandidateOwners: false,
+    });
+  });
+
+  it('isolates a batch bot-status lookup failure and falls back to per-owner lookups', async () => {
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'user', id: firstUser.id },
+        status: 'pending',
+        createdAt: minutesAgo(66),
+      }),
+      reviewValues({
+        owner: { type: 'org', id: firstOrganizationId },
+        status: 'pending',
+        createdAt: minutesAgo(65),
+      }),
+    ]);
+
+    mockGetBotUserStatusesForOrgs.mockRejectedValue(new Error('transient bot lookup failure'));
+    mockEnsureBotUserForOrg.mockResolvedValue({ id: 'recovered-bot-user' });
+    mockTryDispatchPendingReviews.mockResolvedValue({
+      dispatched: 1,
+      notDispatched: 0,
+      activeCount: 1,
+    });
+
+    const summary = await dispatchPendingCodeReviewOwners();
+
+    expect(mockGetBotUserStatusesForOrgs).toHaveBeenCalledTimes(1);
+    expect(mockEnsureBotUserForOrg).toHaveBeenCalledTimes(1);
+    expect(mockEnsureBotUserForOrg).toHaveBeenCalledWith(firstOrganizationId, 'code-review');
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      { type: 'user', id: firstUser.id, userId: firstUser.id },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      { type: 'org', id: firstOrganizationId, userId: 'recovered-bot-user' },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
+    expect(summary).toEqual({
+      ownersConsidered: 2,
+      ownersProcessed: 2,
+      ownersWithNoNewDispatch: 0,
+      ownersSkippedMissingBotUsers: 0,
+      coordinatorFailures: 0,
+      reviewsDispatched: 2,
+      hasMoreCandidateOwners: false,
+    });
+  });
+
+  it('does not run the bot-user batch lookup when there are no organization candidates', async () => {
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'user', id: firstUser.id },
+        status: 'pending',
+        createdAt: minutesAgo(65),
+      }),
+    ]);
+
+    mockTryDispatchPendingReviews.mockResolvedValue({
+      dispatched: 1,
+      notDispatched: 0,
+      activeCount: 1,
+    });
+
+    await dispatchPendingCodeReviewOwners();
+
+    expect(mockGetBotUserStatusesForOrgs).not.toHaveBeenCalled();
+    expect(mockEnsureBotUserForOrg).not.toHaveBeenCalled();
   });
 
   it('summarizes dispatch, recovered bot owners, no-op owners, and isolated owner failures', async () => {

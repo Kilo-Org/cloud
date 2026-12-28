@@ -1,3 +1,7 @@
+import {
+  buildUsageDailyPartitionDefinition,
+  buildUsageHourlyPartitionDefinition,
+} from '@kilocode/db';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
 import { format } from 'date-fns';
@@ -170,6 +174,70 @@ export async function provisionEnkryptUsagePartitions(
   return { created, errors };
 }
 
+async function isMicrodollarUsagePartitionAttached(fromDb: UsagePartitionDb, name: string) {
+  const { rows } = await fromDb.execute<{ attached: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_inherits
+      WHERE inhparent = 'public.microdollar_usage_v2'::regclass
+        AND inhrelid = pg_catalog.to_regclass(${`public.${name}`})
+        AND NOT inhdetachpending
+    ) AS attached
+  `);
+  return rows[0]?.attached === true;
+}
+
+/** Keeps the microdollar usage ledger writable through the current and next two UTC months. */
+export async function provisionMicrodollarUsagePartitions(
+  fromDb: Pick<typeof defaultDb, 'execute' | 'transaction'>,
+  now: Date = new Date()
+): Promise<UsagePartitionProvisioningResult> {
+  const created: string[] = [];
+  const errors: UsagePartitionProvisioningResult['errors'] = [];
+
+  for (let offset = 0; offset <= 2; offset++) {
+    const month = now.getUTCMonth() + offset;
+    const start = new Date(Date.UTC(now.getUTCFullYear(), month, 1)).toISOString();
+    const end = new Date(Date.UTC(now.getUTCFullYear(), month + 1, 1)).toISOString();
+    const name = `microdollar_usage_v2_${start.slice(0, 7).replace('-', '_')}`;
+
+    try {
+      if (!(await isMicrodollarUsagePartitionAttached(fromDb, name))) {
+        await fromDb.transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+          // Serialize concurrent provisioners with the same lock ATTACH needs. It permits
+          // ordinary reads and writes, unlike CREATE TABLE ... PARTITION OF.
+          await tx.execute(sql`
+            LOCK TABLE ONLY "public"."microdollar_usage_v2" IN SHARE UPDATE EXCLUSIVE MODE
+          `);
+          if (await isMicrodollarUsagePartitionAttached(tx, name)) return;
+
+          const leaf = sql`"public".${sql.identifier(name)}`;
+          // INCLUDING ALL copies the parent's indexes, which ATTACH then links to the parent.
+          await tx.execute(sql`
+            CREATE TABLE ${leaf} (LIKE "public"."microdollar_usage_v2" INCLUDING ALL)
+            WITH (
+              autovacuum_vacuum_insert_scale_factor = 0,
+              autovacuum_vacuum_insert_threshold = 500000,
+              autovacuum_freeze_min_age = 0,
+              autovacuum_vacuum_cost_delay = 20,
+              autovacuum_analyze_scale_factor = 0.01
+            )
+          `);
+          // Partition bounds are DDL literals; both values are generated UTC ISO strings.
+          await tx.execute(sql`
+            ALTER TABLE "public"."microdollar_usage_v2" ATTACH PARTITION ${leaf}
+            FOR VALUES FROM (${sql.raw(`'${start}'`)}) TO (${sql.raw(`'${end}'`)})
+          `);
+        });
+      }
+      created.push(name);
+    } catch (error) {
+      errors.push({ name, error });
+    }
+  }
+  return { created, errors };
+}
+
 /** Keeps the hourly usage rollup writable through the current and next two months. */
 export async function provisionUsageHourlyPartitions(
   fromDb: UsagePartitionDb,
@@ -180,14 +248,9 @@ export async function provisionUsageHourlyPartitions(
 
   for (let offset = 0; offset <= 2; offset++) {
     const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
-    const nextMonth = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 1));
-    const name = `usage_hourly_${target.toISOString().slice(0, 7).replace('-', '_')}`;
+    const { name, statement } = buildUsageHourlyPartitionDefinition(target);
     try {
-      await fromDb.execute(
-        sql.raw(
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${target.toISOString()}') TO ('${nextMonth.toISOString()}')`
-        )
-      );
+      await fromDb.execute(sql.raw(statement));
       created.push(name);
     } catch (error) {
       errors.push({ name, error });
@@ -206,17 +269,40 @@ export async function provisionUsageDailyPartitions(
 
   for (let offset = 0; offset <= 2; offset++) {
     const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
-    const nextMonth = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 1));
-    const name = `usage_daily_${target.toISOString().slice(0, 7).replace('-', '_')}`;
+    const { name, statement } = buildUsageDailyPartitionDefinition(target);
     try {
-      await fromDb.execute(
-        sql.raw(
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${target.toISOString().slice(0, 10)}') TO ('${nextMonth.toISOString().slice(0, 10)}')`
-        )
-      );
+      await fromDb.execute(sql.raw(statement));
       created.push(name);
     } catch (error) {
       errors.push({ name, error });
+    }
+  }
+  return { created, errors };
+}
+
+/** Both manual label tables route by the UTC month of the original usage id. */
+export async function provisionManualRequestLabelPartitions(
+  fromDb: UsagePartitionDb,
+  now: Date = new Date()
+): Promise<UsagePartitionProvisioningResult> {
+  const created: string[] = [];
+  const errors: UsagePartitionProvisioningResult['errors'] = [];
+  for (let offset = 0; offset <= 2; offset++) {
+    const month = now.getUTCMonth() + offset;
+    const start = new Date(Date.UTC(now.getUTCFullYear(), month, 1)).toISOString();
+    const end = new Date(Date.UTC(now.getUTCFullYear(), month + 1, 1)).toISOString();
+    for (const parent of ['manual_request_labels', 'manual_request_label_attempts']) {
+      const name = `${parent}_${start.slice(0, 7).replace('-', '_')}`;
+      try {
+        await fromDb.execute(
+          sql.raw(
+            `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."${parent}" FOR VALUES FROM ('${start}') TO ('${end}')`
+          )
+        );
+        created.push(name);
+      } catch (error) {
+        errors.push({ name, error });
+      }
     }
   }
   return { created, errors };

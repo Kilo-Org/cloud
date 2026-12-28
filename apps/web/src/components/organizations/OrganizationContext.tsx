@@ -1,12 +1,12 @@
 'use client';
 
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { createContext, useContext } from 'react';
 
 type OrganizationContextType = {
   userRole: OrganizationRole;
   isKiloAdmin?: boolean; // Optional, can be used to indicate if the user is a Kilo admin
-  isAutoTopUpEnabled?: boolean;
 };
 
 const OrganizationContext = createContext<OrganizationContextType>({
@@ -26,7 +26,9 @@ export const useIsKiloAdmin = (): boolean => {
   return context?.isKiloAdmin || false; // Fallback to false if context is not available
 };
 
-export const useIsAutoTopUpEnabled = (): boolean => {
+export const useCanManageOrganizationBilling = (): boolean => {
   const context = useContext(OrganizationContext);
-  return context?.isAutoTopUpEnabled || false;
+  return canManageOrganizationBilling(context?.userRole || 'member', {
+    isKiloAdmin: context?.isKiloAdmin || false,
+  });
 };

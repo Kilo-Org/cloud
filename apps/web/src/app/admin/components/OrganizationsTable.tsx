@@ -6,13 +6,17 @@ import { Table } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { OrganizationTableHeader } from './OrganizationTableHeader';
 import { OrganizationTableBody } from './OrganizationTableBody';
-import { OrganizationTablePagination } from './OrganizationTablePagination';
+import { AdminTablePagination } from './AdminTablePagination';
 import { OrganizationFilters } from './OrganizationFilters';
 import { CreateOrganizationDialog } from './CreateOrganizationDialog';
 import { OrganizationMetricCards } from './OrganizationMetricCards';
 import { useOrganizationsList } from '@/app/admin/api/organizations/hooks';
 import type { OrganizationSortableField } from '@/types/admin';
-import type { PageSize } from '@kilocode/web-shared/types/pagination';
+import {
+  parsePageNumber,
+  parsePageSize,
+  type PageSize,
+} from '@kilocode/web-shared/types/pagination';
 import type { TableVariant } from './OrganizationTableHeader';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { Button } from '@/components/ui/button';
@@ -73,8 +77,8 @@ export function OrganizationsTable({
   const searchParams = useSearchParams();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
 
-  const currentPage = parseInt(searchParams.get('page') || '1');
-  const currentPageSize = parseInt(searchParams.get('limit') || '25') as PageSize;
+  const currentPage = parsePageNumber(searchParams.get('page'));
+  const currentPageSize = parsePageSize(searchParams.get('limit'));
   const currentSortBy = (searchParams.get('sortBy') || 'name') as OrganizationSortableField;
   const currentSortOrder = searchParams.get('sortOrder') || 'desc';
   const currentSearch = searchParams.get('search') || '';
@@ -375,7 +379,7 @@ export function OrganizationsTable({
       </div>
 
       <div className="mt-4">
-        <OrganizationTablePagination
+        <AdminTablePagination
           pagination={
             data?.pagination || {
               page: 1,

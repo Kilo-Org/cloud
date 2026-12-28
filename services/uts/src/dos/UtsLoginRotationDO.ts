@@ -1,12 +1,12 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { randomPostgresPassword } from '@kilocode/worker-utils';
 import { type Env, readConfig, type UtsConfig } from '../env';
 import { rotationManager } from '../manager/key-set';
 import { rotationSettings } from '../rotation/config';
 import { HyperdriveClient } from '../rotation/hyperdrive';
 import { isDue, type RotationStore, type RunResult, runRotation } from '../rotation/job';
 import { alterLoginPassword } from '../rotation/postgres';
-import { newLoginPassword } from '../rotation/scram';
 import { rotationCredentials } from '../rotation/secrets';
 import { INITIAL_ROTATION, StoredRotationSchema } from '../rotation/state';
 import { createVaultKey, StoredVaultKeySchema, Vault } from '../rotation/vault';
@@ -23,8 +23,9 @@ export type LoginRotationRun =
   | RunResult
   /** A run is already in progress in this object; this call did nothing. */
   | { status: 'busy' }
-  /** The switch is off, or the environment lacks a binding the job needs. */
+  /** The `LOGIN_ROTATION` switch is off. */
   | { status: 'off' }
+  /** Missing bindings or manager, or an object id refused by the environment. */
   | { status: 'misconfigured'; reason: string };
 
 /**
@@ -70,10 +71,15 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
       if (!isDue(stored.state, settings.timing, Date.now())) {
         return { status: 'ran', phase: stored.state.job.phase, steps: 0 };
       }
-      const manager = rotationManager(this.env, this.#config);
+      const manager = rotationManager(this.env, this.#config, this.ctx);
       if (manager === null) return { status: 'misconfigured', reason: 'no manager' };
       const vault = await this.#vault();
-      const credentials = rotationCredentials(settings.credentials, this.ctx);
+      const credentials = rotationCredentials(
+        settings.credentials,
+        this.ctx,
+        this.env,
+        this.#config.environment
+      );
       const hyperdrive = new HyperdriveClient({
         baseUrl: settings.cloudflare.baseUrl,
         accountId: settings.cloudflare.accountId,
@@ -91,11 +97,12 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
           alter: alterLoginPassword,
           manager,
           readLoginSeed: credentials.readLoginSeed,
-          newPassword: newLoginPassword,
+          newPassword: randomPostgresPassword,
           seal: (login, password) => vault.seal(login, password),
           open: (login, sealed) => vault.open(login, sealed),
         },
-        settings.timing
+        settings.timing,
+        stored
       );
     } finally {
       this.#running = false;

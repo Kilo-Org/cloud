@@ -14,6 +14,7 @@ import {
   getSlashCommandDescription,
   getSlashCommandSuggestions,
   isCatalogueSlashCommand,
+  LOCAL_SLASH_COMMANDS,
   parseChatComposerSubmission,
 } from '@/components/agents/chat-composer-slash-commands';
 import { i18n } from '@/i18n';
@@ -131,6 +132,88 @@ describe('createMobileSlashCommandList', () => {
       'quit',
       'clear',
     ]);
+  });
+});
+
+describe('local slash command descriptor consistency', () => {
+  it('keeps builder output, suggestion ordering, and parser actions aligned', () => {
+    const expected = [
+      { command: getLocalNewSlashCommand(), parseType: 'create-session', gated: false },
+      { command: getLocalExitSlashCommand(), parseType: 'exit-session', gated: true },
+      {
+        command: { ...getLocalExitSlashCommand(), name: 'quit' },
+        parseType: 'exit-session',
+        gated: true,
+      },
+      { command: getLocalClearSlashCommand(), parseType: 'restart-session', gated: true },
+    ];
+    const supportedState = remoteState({ commands: [], canExitSession: true });
+    expect(createMobileSlashCommandList('remote', [], supportedState)).toEqual(
+      expected.map(entry => entry.command)
+    );
+    expect(
+      LOCAL_SLASH_COMMANDS.map(command => ({
+        name: command.name,
+        parseAction: command.parseAction,
+        requiresExitCapability: command.requiresExitCapability,
+        descriptionKey: command.descriptionKey,
+        capabilityUnavailableKey:
+          'capabilityUnavailableKey' in command ? command.capabilityUnavailableKey : undefined,
+      }))
+    ).toEqual([
+      {
+        name: 'new',
+        parseAction: 'create-session',
+        requiresExitCapability: false,
+        descriptionKey: 'agentChat.slashCommands.startNewSession',
+        capabilityUnavailableKey: undefined,
+      },
+      {
+        name: 'exit',
+        parseAction: 'exit-session',
+        requiresExitCapability: true,
+        descriptionKey: 'agentChat.slashCommands.exitSession',
+        capabilityUnavailableKey: 'agentChat.slashCommands.exitCapabilityUnavailable',
+      },
+      {
+        name: 'quit',
+        parseAction: 'exit-session',
+        requiresExitCapability: true,
+        descriptionKey: 'agentChat.slashCommands.exitSession',
+        capabilityUnavailableKey: 'agentChat.slashCommands.exitCapabilityUnavailable',
+      },
+      {
+        name: 'clear',
+        parseAction: 'restart-session',
+        requiresExitCapability: true,
+        descriptionKey: 'agentChat.slashCommands.clearSession',
+        capabilityUnavailableKey: 'agentChat.slashCommands.clearCapabilityUnavailable',
+      },
+    ]);
+
+    for (const entry of expected) {
+      const commandName = entry.command.name;
+      const supported = parseChatComposerSubmission(`/${commandName}`, [], {
+        hasAttachments: false,
+        sessionType: 'remote',
+        remoteCommandState: supportedState,
+      });
+      expect(supported).toEqual({ type: entry.parseType });
+
+      const unsupported = parseChatComposerSubmission(`/${commandName}`, [], {
+        hasAttachments: false,
+        sessionType: 'remote',
+        remoteCommandState: remoteState({ commands: [], canExitSession: undefined }),
+      });
+      expect(unsupported.type).toBe(entry.gated ? 'upgrade-required' : 'create-session');
+
+      const upgradeRequired = parseChatComposerSubmission(`/${commandName}`, [], {
+        hasAttachments: false,
+        sessionType: 'remote',
+        remoteCommandState: remoteState({ commands: [], refresh: 'upgrade-required' }),
+      });
+      expect(upgradeRequired.type).toBe('upgrade-required');
+    }
   });
 });
 

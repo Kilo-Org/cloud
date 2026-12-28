@@ -36,6 +36,7 @@ import {
 } from '../integration/helpers/fake-credentials.js';
 import { FakeWrapper } from '../integration/helpers/fake-wrapper.js';
 import { waitFor } from '../integration/wait-for.js';
+import { installFakeProvider } from '../integration/helpers/sandbox-seams.js';
 
 export const GRANT_OWNER = 'e2e-c5-do-owner';
 export const BLOCKED_OWNER = 'e2e-c5-do-blocked';
@@ -365,7 +366,6 @@ async function launchThroughSandbox() {
       return 'terminal' as StopResult;
     },
     async ensureLeaseAtLeast() {},
-    async applyContainedCredentials() {},
     async logs() {
       return '';
     },
@@ -382,7 +382,7 @@ async function launchThroughSandbox() {
       KILO_OPENROUTER_BASE: workerUrl,
       KILO_SESSION_INGEST_URL: workerUrl,
     });
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
+    installFakeProvider(instance, provider);
   });
 
   const now = Date.now();
@@ -428,7 +428,11 @@ async function launchThroughSandbox() {
       auth: { kiloSessionId, kilocodeToken: kiloToken },
       agent: { mode: 'code', model: 'test/model' },
       repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
-      workspace: { branchName: 'kilo/test-branch', sandboxId, sandboxProvider: 'vercel' },
+      workspace: {
+        branchName: 'kilo/test-branch',
+        sandboxId,
+        sandboxProvider: 'cloudflare-containers',
+      },
       lifecycle: { version: 1, timestamp: 1 },
     }),
     message: {
@@ -439,10 +443,7 @@ async function launchThroughSandbox() {
       turn: { type: 'prompt', prompt: 'hello' },
       agent: { mode: 'code', model: 'test/model' },
     },
-    sandboxSelection: {
-      provider: 'vercel',
-      byoc: { organizationId: GRANT_ORG, credentialId: '22222222-2222-4222-8222-222222222222' },
-    },
+    sandboxSelection: { provider: 'cloudflare-containers' },
     runtimeAuthorizationSeal: await sealRuntimeAuthorization(authorization, secret),
   });
   await waitFor(() => expect(launchEnvs).toHaveLength(1));

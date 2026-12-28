@@ -15,6 +15,17 @@ enum HomeWidgetUtsPolicy {
     return refreshLimited || expiry - now > replacementMargin ? "reuse" : "exchange"
   }
 
+  /// Whether a renewal's remaining refresh lifetime is inside the replacement
+  /// margin, so the persisted grant marks itself replacement-limited. The
+  /// renewal path and policy share this predicate and one margin constant.
+  static func refreshLimited(
+    refreshExpiresAt: Double,
+    now: Double,
+    replacementMargin: Double
+  ) -> Bool {
+    refreshExpiresAt - now < replacementMargin
+  }
+
   /// A stored widget payload is a UTS child or not a widget credential.
   static func payloadKind(hasUts: Bool) -> String {
     return hasUts ? "uts" : "invalid"
@@ -82,5 +93,121 @@ enum HomeWidgetUtsPolicy {
     renewalMargin: Double
   ) -> Bool {
     accessExpiresAt > now + renewalMargin || refreshExpiresAt > now
+  }
+
+  /// RFC 9449 section 8: the nonce a `DPoP-Nonce` response header names for
+  /// the issuer's next proof. A missing or blank header names none.
+  static func dpopNonce(_ header: String?) -> String? {
+    guard let header, !header.allSatisfy(\.isWhitespace) else { return nil }
+    return header
+  }
+
+  /// The nonce a token response asks the next attempt to prove with, or nil
+  /// when the response is final. Only a 400 `use_dpop_nonce` refusal that
+  /// names a nonce is answered, and only once: a second refusal is final.
+  static func nonceRetry(status: Int, error: String?, nonceHeader: String?, retried: Bool) -> String? {
+    guard !retried, status == 400, error == "use_dpop_nonce" else { return nil }
+    return dpopNonce(nonceHeader)
+  }
+
+  /// The bounded lifetime of a persisted DPoP nonce: the server rotates its
+  /// nonce buckets every five minutes, so two buckets cover any cold wake that
+  /// can still reuse the latest value.
+  static let dpopNonceTTL: Double = 10 * 60 * 1000
+
+  /// The most issuers whose nonces may be persisted at once.
+  static let maxDpopNonceIssuers = 2
+
+  /// The longest server nonce accepted into memory or the App Group store.
+  static let maxDpopNonceLength = 512
+
+  /// The production UTS issuer; callers add any other validated environment
+  /// issuer through `allowed`.
+  static let productionDpopIssuer = "https://uts.kiloapps.io"
+
+  /// Only validated UTS issuers may carry persisted DPoP nonces.
+  static func isValidDpopIssuer(_ issuer: String, allowed: Set<String> = []) -> Bool {
+    issuer == productionDpopIssuer || allowed.contains(issuer)
+  }
+
+  /// A usable nonce is non-blank and inside the length bound.
+  static func validDpopNonce(_ nonce: String?) -> String? {
+    guard let nonce, !nonce.isEmpty, nonce.count <= maxDpopNonceLength,
+          !nonce.allSatisfy(\.isWhitespace) else { return nil }
+    return nonce
+  }
+
+  /// The nonce stored for a validated issuer when it is neither expired nor
+  /// future-skewed. A fresh process loads the same persisted map through this.
+  static func cachedDpopNonce(
+    _ stored: [String: Any]?,
+    issuer: String,
+    now: Double,
+    allowed: Set<String> = []
+  ) -> String? {
+    guard isValidDpopIssuer(issuer, allowed: allowed),
+          let entry = stored?[issuer] as? [String: Any],
+          let nonce = validDpopNonce(entry["nonce"] as? String),
+          let at = entry["at"] as? Double,
+          at <= now,
+          now - at <= dpopNonceTTL else { return nil }
+    return nonce
+  }
+
+  /// Drops entries for unknown issuers, expired or future-skewed timestamps,
+  /// and out-of-bound nonces while keeping the remaining stored shape.
+  static func prunedDpopNonces(
+    _ stored: [String: Any],
+    now: Double,
+    allowed: Set<String> = []
+  ) -> [String: Any] {
+    var result: [String: Any] = [:]
+    for (issuer, raw) in stored {
+      guard isValidDpopIssuer(issuer, allowed: allowed),
+            let entry = raw as? [String: Any],
+            let nonce = validDpopNonce(entry["nonce"] as? String),
+            let at = entry["at"] as? Double,
+            at <= now,
+            now - at <= dpopNonceTTL else { continue }
+      result[issuer] = ["nonce": nonce, "at": at] as [String: Any]
+    }
+    return result
+  }
+
+  /// Applies a server nonce update to the stored map: prunes stale entries,
+  /// removes the issuer when no usable replacement is given, and keeps at most
+  /// `maxDpopNonceIssuers` most recent entries.
+  static func updatedDpopNonces(
+    _ stored: [String: Any],
+    issuer: String,
+    nonce: String?,
+    now: Double,
+    allowed: Set<String> = []
+  ) -> [String: Any] {
+    var result = prunedDpopNonces(stored, now: now, allowed: allowed)
+    guard isValidDpopIssuer(issuer, allowed: allowed) else { return result }
+    if let nonce = validDpopNonce(nonce) {
+      result[issuer] = ["nonce": nonce, "at": now] as [String: Any]
+    } else {
+      result.removeValue(forKey: issuer)
+    }
+    if result.count > maxDpopNonceIssuers {
+      let kept = result.sorted { left, right in
+        let leftAt = (left.value as? [String: Any])?["at"] as? Double ?? 0
+        let rightAt = (right.value as? [String: Any])?["at"] as? Double ?? 0
+        if leftAt != rightAt { return leftAt > rightAt }
+        return left.key < right.key
+      }.prefix(maxDpopNonceIssuers)
+      result = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+    }
+    return result
+  }
+
+  /// The claims of a token-endpoint DPoP proof. Every proof carries its own
+  /// `jti` and `iat`, and names the server nonce only when the issuer gave one.
+  static func proofClaims(htu: String, iat: Int, jti: String, nonce: String?) -> [String: Any] {
+    var claims: [String: Any] = ["htm": "POST", "htu": htu, "iat": iat, "jti": jti]
+    if let nonce = dpopNonce(nonce) { claims["nonce"] = nonce }
+    return claims
   }
 }

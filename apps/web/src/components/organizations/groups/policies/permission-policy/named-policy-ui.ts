@@ -1,15 +1,20 @@
 import {
-  NAMED_POLICY_EXECUTION_OSES,
-  type NamedPolicyDocument,
+  CLIENT_CONFIGURATION_FLAG_KEYS,
+  NamedPolicyKindSchema,
+  type NamedPolicyV2Document,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
+import { createV2ShellBlock } from './permission-policy-json';
+
+export const NAMED_POLICY_KINDS = NamedPolicyKindSchema.options;
+
+export type NamedPolicyKind = (typeof NAMED_POLICY_KINDS)[number];
 
 export const namedPolicyKindLabels = {
   agent_permissions: 'Agent permissions',
   client_configuration: 'Client configuration',
-} as const;
-
-export type NamedPolicyKind = keyof typeof namedPolicyKindLabels;
-export type NamedPolicyEditorValue = NamedPolicyDocument & {
+} as const satisfies Record<NamedPolicyKind, string>;
+export type NamedPolicyEditorValue = NamedPolicyV2Document & {
+  schema_version: 2;
   name: string;
   restrictToOrganization?: boolean;
 };
@@ -20,33 +25,49 @@ export function newNamedPolicy(
 ): NamedPolicyEditorValue {
   const name = nextPolicyName(kind, policies);
   return kind === 'agent_permissions'
-    ? { kind, name, document: namedPolicyDefaults.agent_permissions }
-    : { kind, name, document: namedPolicyDefaults.client_configuration };
+    ? {
+        kind,
+        name,
+        schema_version: 2,
+        document: {
+          shell: createV2ShellBlock(),
+        },
+      }
+    : {
+        kind,
+        name,
+        schema_version: 2,
+        document: {},
+      };
 }
 
-export const clientConfigurationFields = [
-  {
-    key: 'disable_auto_approve',
+const clientConfigurationFlagCopy = {
+  disable_auto_approve: {
     label: 'Disable auto-approve',
     description:
       'Members can still turn auto-approve on locally, but it cannot loosen the enforced permission settings.',
   },
-  {
-    key: 'disable_telemetry',
+  disable_telemetry: {
     label: 'Disable telemetry',
     description: 'Stop the client from sending usage and diagnostic telemetry.',
   },
-  {
-    key: 'hide_session_dollar_values',
+  hide_session_dollar_values: {
     label: 'Hide session costs',
     description: 'Hide dollar amounts in sessions.',
   },
-  {
-    key: 'disable_client_byok',
+  disable_client_byok: {
     label: 'Disable client BYOK',
     description: 'Disallow bring-your-own-key (BYOK) use in Kilo clients.',
   },
-] as const;
+} satisfies Record<
+  (typeof CLIENT_CONFIGURATION_FLAG_KEYS)[number],
+  { label: string; description: string }
+>;
+
+export const clientConfigurationFields = CLIENT_CONFIGURATION_FLAG_KEYS.map(key => ({
+  key,
+  ...clientConfigurationFlagCopy[key],
+}));
 
 export const organizationLockField = {
   key: 'restrictToOrganization',
@@ -72,11 +93,3 @@ function nextPolicyName(kind: NamedPolicyKind, policies: readonly { name: string
   while (names.has(`${normalizedBase} ${index}`)) index += 1;
   return `${base} ${index}`;
 }
-
-const namedPolicyDefaults = {
-  agent_permissions: {
-    tools: {},
-    by_os: Object.fromEntries(NAMED_POLICY_EXECUTION_OSES.map(os => [os, { tools: {} }])),
-  },
-  client_configuration: {},
-} satisfies Record<NamedPolicyKind, NamedPolicyDocument['document']>;

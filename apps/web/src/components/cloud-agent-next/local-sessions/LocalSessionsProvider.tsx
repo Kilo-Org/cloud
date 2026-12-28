@@ -13,13 +13,16 @@ import {
 } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { formatSessionError, parseCustomerBillingFailure } from '@kilocode/cloud-agent-sdk';
+import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
 import {
   isAmbiguousCloudSessionCreationError,
   isCloudSessionCreationInProgressError,
 } from '../types';
 import {
+  localSessionFailureReason,
   reconcileLocalSessions,
+  renewLocalSessionInitialMessage,
   type LocalComposerSettings,
   type LocalSession,
   type LocalSessionAttempt,
@@ -86,16 +89,16 @@ function newAttempt(): LocalSessionAttempt {
 
 function failedSync(error: unknown, canReleaseUploads: boolean): LocalSessionSync {
   const retrySameAttempt = isAmbiguousCloudSessionCreationError(error);
+  const reason = localSessionFailureReason(error);
   return {
     state: 'failed',
     message: formatSessionError(error),
+    ...(reason === undefined ? {} : { reason }),
     retrySameAttempt,
     canReleaseUploads: canReleaseUploads && !retrySameAttempt,
     billingFailure: parseCustomerBillingFailure(error),
   };
 }
-
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export function LocalSessionsProvider({
   storageKey,
@@ -115,7 +118,34 @@ export function LocalSessionsProvider({
   const [restored, setRestored] = useState(false);
   const [discardedPrompt, setDiscardedPrompt] = useState<string | null>(null);
   const localSessionsRef = useRef(localSessions);
-  localSessionsRef.current = localSessions;
+  const updateLocalSessions = useCallback(
+    (update: (sessions: readonly LocalSession[]) => readonly LocalSession[]) => {
+      const next = update(localSessionsRef.current);
+      localSessionsRef.current = next;
+      setLocalSessions(next);
+    },
+    []
+  );
+  const mountedRef = useRef(true);
+  const pendingRetriesRef = useRef(new Set<() => void>());
+  // Resolves false when cleanup cancels the wait, so the caller stops retrying.
+  const waitForRetry = useCallback(
+    (ms: number) =>
+      new Promise<boolean>(resolve => {
+        let cancel = () => {};
+        const timer = setTimeout(() => {
+          pendingRetriesRef.current.delete(cancel);
+          resolve(true);
+        }, ms);
+        cancel = () => {
+          clearTimeout(timer);
+          pendingRetriesRef.current.delete(cancel);
+          resolve(false);
+        };
+        pendingRetriesRef.current.add(cancel);
+      }),
+    []
+  );
   const sendRef = useRef(send);
   sendRef.current = send;
   const onAdoptedRef = useRef(onAdopted);
@@ -128,32 +158,34 @@ export function LocalSessionsProvider({
       const isCurrent = (item: LocalSession) =>
         item.kiloSessionId === attempt.kiloSessionId && item.operationKey === attempt.operationKey;
       const settle = (next: LocalSessionSync) =>
-        setLocalSessions(previous =>
+        updateLocalSessions(previous =>
           previous.map(item => (isCurrent(item) ? { ...item, sync: next } : item))
         );
       for (let tries = 0; ; tries++) {
         try {
           const serverId = await sendRef.current(session, attempt);
+          if (!mountedRef.current) return;
           if (serverId === attempt.kiloSessionId) {
             settle({ state: 'synced' });
           } else {
-            setLocalSessions(previous => previous.filter(item => !isCurrent(item)));
+            updateLocalSessions(previous => previous.filter(item => !isCurrent(item)));
             onAdoptedRef.current(attempt.kiloSessionId, serverId);
           }
           return;
         } catch (error) {
+          if (!mountedRef.current) return;
           const delay = IN_PROGRESS_RETRY_DELAYS_MS[tries];
           if (delay === undefined || !isCloudSessionCreationInProgressError(error)) {
             settle(failedSync(error, canReleaseUploads));
             return;
           }
           canReleaseUploads = false;
-          await wait(delay);
-          if (!localSessionsRef.current.some(isCurrent)) return;
+          if (!(await waitForRetry(delay))) return;
+          if (!mountedRef.current || !localSessionsRef.current.some(isCurrent)) return;
         }
       }
     },
-    []
+    [updateLocalSessions, waitForRetry]
   );
 
   // Runs before the page's next layout effects, so a reloaded page sees its local
@@ -162,17 +194,25 @@ export function LocalSessionsProvider({
     const stored = readStoredLocalSessions(storageKey).filter(
       session => session.sync.state !== 'synced'
     );
-    localSessionsRef.current = stored;
-    setLocalSessions(stored);
+    updateLocalSessions(() => stored);
     setRestored(true);
     for (const session of stored) {
       if (session.sync.state === 'syncing') void run(session, attemptOf(session));
     }
-  }, [run, storageKey]);
+  }, [run, storageKey, updateLocalSessions]);
 
   useEffect(() => {
     if (restored) writeStoredLocalSessions(storageKey, localSessions);
   }, [localSessions, restored, storageKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const cancel of [...pendingRetriesRef.current]) cancel();
+      pendingRetriesRef.current.clear();
+    };
+  }, []);
 
   const createLocalSession = useCallback(
     (draft: LocalSessionDraft) => {
@@ -183,12 +223,11 @@ export function LocalSessionsProvider({
         createdAt: new Date().toISOString(),
         sync: { state: 'syncing' },
       };
-      localSessionsRef.current = [...localSessionsRef.current, session];
-      setLocalSessions(previous => [...previous, session]);
+      updateLocalSessions(previous => [...previous, session]);
       void run(session, attempt, true);
       return attempt.kiloSessionId;
     },
-    [run]
+    [run, updateLocalSessions]
   );
 
   const retryLocalSession = useCallback(
@@ -196,20 +235,21 @@ export function LocalSessionsProvider({
       const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
       if (!session || session.sync.state !== 'failed') return null;
 
-      const attempt = session.sync.retrySameAttempt
+      const retrySameAttempt = session.sync.retrySameAttempt;
+      const attempt = retrySameAttempt
         ? { kiloSessionId, operationKey: session.operationKey }
         : newAttempt();
-      const retried: LocalSession = { ...session, ...attempt, sync: { state: 'syncing' } };
-      localSessionsRef.current = localSessionsRef.current.map(item =>
-        item.kiloSessionId === kiloSessionId ? retried : item
-      );
-      setLocalSessions(previous =>
+      const base = retrySameAttempt
+        ? session
+        : renewLocalSessionInitialMessage(session, generateMessageId());
+      const retried: LocalSession = { ...base, ...attempt, sync: { state: 'syncing' } };
+      updateLocalSessions(previous =>
         previous.map(item => (item.kiloSessionId === kiloSessionId ? retried : item))
       );
       void run(retried, attempt, session.sync.canReleaseUploads === true);
       return attempt.kiloSessionId;
     },
-    [run]
+    [run, updateLocalSessions]
   );
 
   const setLocalComposer = useCallback(
@@ -218,33 +258,34 @@ export function LocalSessionsProvider({
         sessions.map(session =>
           session.kiloSessionId === kiloSessionId ? { ...session, composer } : session
         );
-      localSessionsRef.current = update(localSessionsRef.current);
-      setLocalSessions(update);
+      updateLocalSessions(update);
     },
-    []
+    [updateLocalSessions]
   );
 
-  const discardLocalSession = useCallback((kiloSessionId: string) => {
-    const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
-    if (!session) return;
-    localSessionsRef.current = localSessionsRef.current.filter(
-      item => item.kiloSessionId !== kiloSessionId
-    );
-    if (session.firstMessage) setDiscardedPrompt(session.firstMessage.prompt);
-    setLocalSessions(previous => previous.filter(item => item.kiloSessionId !== kiloSessionId));
-    // An earlier ambiguous or restored attempt may still be linking uploads.
-    if (session.sync.state === 'failed' && session.sync.canReleaseUploads === true) {
-      onDiscardRef.current(session);
-    }
-  }, []);
+  const discardLocalSession = useCallback(
+    (kiloSessionId: string) => {
+      const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
+      if (!session) return;
+      updateLocalSessions(previous =>
+        previous.filter(item => item.kiloSessionId !== kiloSessionId)
+      );
+      if (session.firstMessage) setDiscardedPrompt(session.firstMessage.prompt);
+      // An earlier ambiguous or restored attempt may still be linking uploads.
+      if (session.sync.state === 'failed' && session.sync.canReleaseUploads === true) {
+        onDiscardRef.current(session);
+      }
+    },
+    [updateLocalSessions]
+  );
 
   const clearDiscardedPrompt = useCallback(() => setDiscardedPrompt(null), []);
 
   const settleLocalSessions = useCallback(
     (listedIds: ReadonlySet<string>, openSessionId: string | null) => {
-      setLocalSessions(previous => reconcileLocalSessions(previous, listedIds, openSessionId));
+      updateLocalSessions(previous => reconcileLocalSessions(previous, listedIds, openSessionId));
     },
-    []
+    [updateLocalSessions]
   );
 
   const value = useMemo(

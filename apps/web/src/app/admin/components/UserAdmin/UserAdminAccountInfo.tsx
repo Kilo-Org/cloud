@@ -8,36 +8,36 @@ import { CopyTextButton } from '@/components/admin/CopyEmailButton';
 import { AnthropicUserProfileStatus } from '@/components/admin/AnthropicUserProfileStatus';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDate } from '@/lib/admin-utils';
+import { stripeCustomerDashboardUrl } from '@/lib/stripe/dashboard-urls';
 import type { UserDetailProps } from '@/types/admin';
 import ResetAPIKeyButton from './ResetAPIKeyButton';
 import ResetToMagicLinkLoginButton from './ResetToMagicLinkLoginButton';
+import ClearUtsRecoveryButton from './ClearUtsRecoveryButton';
+import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import SignOutBrowserSessionsButton from './SignOutBrowserSessionsButton';
 import PersonalAccountDisabledToggle from './PersonalAccountDisabledToggle';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import Link from 'next/link';
 import { AlertTriangle, Info, SquareArrowOutUpRight, Webhook } from 'lucide-react';
-import { createHash } from 'crypto';
+import { getGravatarUrl } from '@/lib/gravatar';
 import { getProviderById } from '@/lib/auth/provider-metadata';
 import { Badge } from '@/components/ui/badge';
-
-function getGravatarUrl(email: string, size: number = 80): string {
-  const hash = createHash('md5').update(email.toLowerCase().trim()).digest('hex');
-  return `https://www.gravatar.com/avatar/${hash}?s=${size}&d=mp`;
-}
 
 type UserAdminAccountInfoProps = UserDetailProps;
 
 export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
   const trpc = useTRPC();
+  const recoveryState = user.uts_recovery_state;
+  const { isPermissionResolved, isSuperadmin } = useAdminPermissions(recoveryState !== 'none');
   const anthropicStatus = useQuery(
     trpc.admin.users.pullAnthropicUserProfileStatus.queryOptions(
       { userId: user.id },
       { enabled: false, retry: false }
     )
   );
-  const gravatarUrl = getGravatarUrl(user.google_user_email);
-  const stripeUrl = `https://dashboard.stripe.com/${process.env.NODE_ENV === 'development' ? 'test/' : ''}customers/${user.stripe_customer_id}`;
+  const gravatarUrl = getGravatarUrl(user.google_user_email, 'mp');
+  const stripeUrl = stripeCustomerDashboardUrl(user.stripe_customer_id);
   const hibpUrl = `https://haveibeenpwned.com/account/${encodeURIComponent(user.google_user_email)}`;
 
   return (
@@ -75,9 +75,7 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
             <ResetAPIKeyButton userId={user.id} />
             {!user.is_sso_protected_domain && <ResetToMagicLinkLoginButton userId={user.id} />}
             <Button variant="outline" size="sm" asChild>
-              <Link href={`/admin/users/${encodeURIComponent(user.id)}/heuristic-abuse`}>
-                View usage + abuse
-              </Link>
+              <Link href={`/admin/users/${encodeURIComponent(user.id)}/usage`}>View usage</Link>
             </Button>
             <Button variant="outline" size="sm" asChild>
               <Link href={`/admin/users/${encodeURIComponent(user.id)}/webhooks`}>
@@ -112,6 +110,51 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
             />
           </div>
         </div>
+
+        {recoveryState !== 'none' && (
+          <div
+            role="status"
+            className={
+              recoveryState === 'quarantined'
+                ? 'mt-4 flex flex-wrap items-start justify-between gap-3 rounded-md border border-red-500/50 bg-red-950/40 p-3'
+                : 'mt-4 flex flex-wrap items-start justify-between gap-3 rounded-md border border-amber-500/50 bg-amber-950/30 p-3'
+            }
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle
+                className={
+                  recoveryState === 'quarantined'
+                    ? 'mt-0.5 h-4 w-4 shrink-0 text-red-400'
+                    : 'mt-0.5 h-4 w-4 shrink-0 text-amber-400'
+                }
+              />
+              <div className="text-sm">
+                {recoveryState === 'quarantined' ? (
+                  <>
+                    <Badge variant="destructive">Sign-in quarantined in UTS</Badge>
+                    <p className="text-muted-foreground mt-1">
+                      UTS refuses every sign-in for this account until its credential-recovery
+                      quarantine is cleared.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Badge variant="outline">UTS import refused</Badge>
+                    <p className="text-muted-foreground mt-1">
+                      UTS refused this account&apos;s latest copy for credential recovery. The
+                      account may be quarantined; clearing answers that no clear is needed if it is
+                      not.
+                    </p>
+                  </>
+                )}
+                <p className="text-muted-foreground">
+                  {isPermissionResolved && !isSuperadmin && 'A superadmin must clear it.'}
+                </p>
+              </div>
+            </div>
+            {isSuperadmin && <ClearUtsRecoveryButton userId={user.id} />}
+          </div>
+        )}
 
         {/* Metadata grid */}
         <div className="border-border mt-6 grid grid-cols-2 gap-x-8 gap-y-5 border-t pt-6 sm:grid-cols-3 lg:grid-cols-4">

@@ -1,20 +1,28 @@
 import {
   assistantReportsNoActionableOutput,
+  classifyBitbucketPublicationToolPart,
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
   isVerifiedPublicationSignal,
   messageInfoReportsAssistantError,
+  observeBitbucketSummaryWrite,
   observesPublicationToolCall,
   publicationSignalClass,
+  summaryWriteErrorClass,
+  summaryWriteStopSignal,
+  type BitbucketSummaryWriteAttempt,
   type PublicationRecoveryDecision,
   type PublicationRecoverySignal,
 } from '../publication-recovery.js';
+import type { BitbucketReviewTarget } from '../../../src/shared/bitbucket-review-target.js';
 import type { GitHubReviewTarget } from '../../../src/shared/github-review-target.js';
 import type {
   CodeReviewPublicationResult,
   ControlPlaneReviewPublicationTarget,
   GitLabReviewRecoveryWarning,
+  ReviewPublicationSummaryWrite,
+  ReviewPublicationSummaryWriteErrorClass,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ActivityMessage, HarnessActivity } from './harness-activity.js';
 
@@ -24,9 +32,19 @@ export function createReviewPublication(input: {
   target?: GitHubReviewTarget;
   /** The trusted GitLab publication target; only a GitLab code review carries it. */
   reviewPublicationTarget?: ControlPlaneReviewPublicationTarget;
+  /**
+   * The trusted Bitbucket review target, read from the released credential
+   * repository. The provider CLI enforces the same value on every write.
+   */
+  bitbucketReviewTarget?: BitbucketReviewTarget;
   submit: (signal: AbortSignal) => Promise<void>;
   abortAndResume: () => void;
-  warn: (message: string, gitLabReason?: GitLabReviewRecoveryWarning) => void;
+  warn: (
+    message: string,
+    recoveryReason?: GitLabReviewRecoveryWarning,
+    summaryWrite?: ReviewPublicationSummaryWrite,
+    summaryWriteErrorClass?: ReviewPublicationSummaryWriteErrorClass
+  ) => void;
   /** Emits the countable GitHub publication decision; unused without a GitHub target. */
   report: (result: CodeReviewPublicationResult) => void;
   /** V2 completion must also confirm the recovery submission's response and drain. */
@@ -37,13 +55,20 @@ export function createReviewPublication(input: {
   };
 }) {
   const gitlabTarget = input.reviewPublicationTarget;
+  const bitbucketTarget = input.bitbucketReviewTarget;
+  /** A provider that posts its own summary, so the wrapper can classify the write itself. */
+  const directTarget = gitlabTarget !== undefined || bitbucketTarget !== undefined;
   let state: 'unused' | 'submitted' | 'running' | 'spent' | 'abandoned' = 'unused';
+  /** A newer accepted prompt owns the turn, so a recovery failure no longer settles it. */
+  let recoverySuperseded = false;
   let signal: PublicationRecoverySignal | null = null;
   let failure: unknown;
   let unverifiedWarned = false;
   let reported: CodeReviewPublicationResult | undefined;
   /** The publish tool was seen in any status; only then can a null signal mean a failed call. */
   let observedCall = false;
+  /** The last Bitbucket summary write the turn ran, whatever its outcome. */
+  let bitbucketSummaryWrite: BitbucketSummaryWriteAttempt | null = null;
   /** The event feed was interrupted, so a hidden publish call cannot be ruled out. */
   let incompleteObservation = false;
   let assistantMessage: { id: string; created?: number } | undefined;
@@ -99,9 +124,31 @@ export function createReviewPublication(input: {
     reportDecision('seal');
   }
 
+  /**
+   * The Bitbucket summary write stop signal for a review with no verified
+   * summary, or undefined when the summary is verified or the review has no
+   * Bitbucket target. Telemetry only: it reads the same observation the warning
+   * uses and changes no recovery state. A nonzero write always carries its
+   * bounded error class.
+   */
+  function summaryWriteTelemetry():
+    | {
+        summaryWrite: ReviewPublicationSummaryWrite;
+        errorClass?: ReviewPublicationSummaryWriteErrorClass;
+      }
+    | undefined {
+    if (bitbucketTarget === undefined) return undefined;
+    if (isVerifiedPublicationSignal(signal)) return undefined;
+    const summaryWrite = summaryWriteStopSignal(bitbucketSummaryWrite);
+    const errorClass = summaryWriteErrorClass(bitbucketSummaryWrite);
+    return errorClass === undefined ? { summaryWrite } : { summaryWrite, errorClass };
+  }
+
   return {
     /** Reports the final sealed result; recovery behavior is unchanged. */
     finalizeResult,
+    /** The bounded Bitbucket write telemetry; undefined for a verified summary. */
+    summaryWriteTelemetry,
     /**
      * Marks the observation incomplete after an event-feed interruption. A
      * hidden publish call can no longer be ruled out, so telemetry reports
@@ -151,13 +198,18 @@ export function createReviewPublication(input: {
       const messageId = activity.type === 'part' ? activity.part.messageId : activity.messageId;
       if (messages.get(messageId)?.role !== 'assistant') return;
       if (activity.type === 'part' && activity.part.tool) {
-        if (gitlabTarget === undefined && observesPublicationToolCall(activity.part.tool))
-          observedCall = true;
+        if (!directTarget && observesPublicationToolCall(activity.part.tool)) observedCall = true;
+        if (bitbucketTarget !== undefined) {
+          const write = observeBitbucketSummaryWrite(activity.part.tool, bitbucketTarget);
+          if (write !== null) bitbucketSummaryWrite = write;
+        }
         if (!isVerifiedPublicationSignal(signal)) {
           const result =
-            gitlabTarget === undefined
-              ? classifyPublicationToolPart(activity.part.tool)
-              : classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget);
+            gitlabTarget !== undefined
+              ? classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget)
+              : bitbucketTarget !== undefined
+                ? classifyBitbucketPublicationToolPart(activity.part.tool, bitbucketTarget)
+                : classifyPublicationToolPart(activity.part.tool);
           if (result) signal = result;
         }
       }
@@ -183,7 +235,7 @@ export function createReviewPublication(input: {
     recover(): boolean {
       if (state === 'submitted' || state === 'running') return true;
       const decision = decidePublicationRecovery({
-        configured: input.target !== undefined || gitlabTarget !== undefined,
+        configured: input.target !== undefined || directTarget,
         turnFailed: failure !== undefined,
         signal,
         budgetUsed: state === 'spent' || state === 'abandoned',
@@ -191,14 +243,20 @@ export function createReviewPublication(input: {
       reportDecision(decision);
       if (decision === 'seal') {
         if (
-          gitlabTarget !== undefined &&
+          directTarget &&
           state === 'spent' &&
           !unverifiedWarned &&
           failure === undefined &&
           signal === null
         ) {
           unverifiedWarned = true;
-          input.warn('Review summary was not verified as published', 'unverified');
+          const telemetry = summaryWriteTelemetry();
+          input.warn(
+            'Review summary was not verified as published',
+            'unverified',
+            telemetry?.summaryWrite,
+            telemetry?.errorClass
+          );
         }
         return false;
       }
@@ -208,7 +266,7 @@ export function createReviewPublication(input: {
         abort.abort(new Error('Review publication recovery submission timed out'));
         input.warn(
           'Review publication recovery submission timed out',
-          gitlabTarget === undefined ? undefined : 'submission_timeout'
+          directTarget ? 'submission_timeout' : undefined
         );
         input.abortAndResume();
       }, REVIEW_PUBLICATION_RECOVERY_SUBMIT_TIMEOUT_MS);
@@ -221,7 +279,7 @@ export function createReviewPublication(input: {
           clearTimer();
           input.warn(
             'Review publication recovery submission failed',
-            gitlabTarget === undefined ? undefined : 'submission_rejected'
+            directTarget ? 'submission_rejected' : undefined
           );
           input.abortAndResume();
         });
@@ -231,6 +289,30 @@ export function createReviewPublication(input: {
       if (input.awaitSubmissionResponse) state = 'abandoned';
       clearTimer();
       abort.abort();
+    },
+    /**
+     * Ends the recovery prompt's ownership of this turn. A newly accepted prompt
+     * runs on the same live turn, so a failure after it must fail the review
+     * normally rather than keep the earlier completion. A prompt accepted before
+     * any recovery was prompted does not end anything.
+     */
+    releaseRecoveryOwnership(): void {
+      if (state !== 'unused') recoverySuperseded = true;
+    },
+    /**
+     * Whether the current turn is the Bitbucket recovery prompt rather than the
+     * review's own turn. The review's turn completed before that prompt was
+     * submitted, so its failure must not fail the completed review. `spent` is
+     * the recovery turn's own close, which decides before the seal, and
+     * `abandoned` is a recovery submission that could not be completed. A newer
+     * accepted prompt releases the ownership in memory.
+     */
+    bitbucketRecoveryOwnsTurn(): boolean {
+      return (
+        bitbucketTarget !== undefined &&
+        !recoverySuperseded &&
+        (state === 'submitted' || state === 'running' || state === 'spent' || state === 'abandoned')
+      );
     },
     failure: () => failure,
   };

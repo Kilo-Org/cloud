@@ -1,7 +1,9 @@
 import { env } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { issueCloudAgentGitHubSessionCapability } from '../../src/services/git-token-service-client.js';
-import type { GitTokenService } from '../../src/types.js';
+import type { Env, GitTokenService } from '../../src/types.js';
+import type { V1Auth } from '../../src/v1/auth.js';
+import { gitCredential } from '../../src/v1/workspaces.js';
 
 const RPC_STUB_BINDING = 'GIT_TOKEN_SERVICE_RPC_TEST';
 
@@ -44,5 +46,29 @@ describe('git-token-service RPC failure diagnostics', () => {
         errorCode: 403,
       }),
     ]);
+  });
+});
+
+describe('v1 repository authorization over a real binding', () => {
+  const auth = { principal: { userId: 'user-1', orgId: null } } as V1Auth;
+  const authorize = (fullName: string) =>
+    gitCredential({ GIT_TOKEN_SERVICE: rpcStub() } as unknown as Env, auth, {
+      platform: 'github',
+      fullName,
+    });
+
+  it('refuses a repository the exact owner cannot access', async () => {
+    await expect(authorize('o/r')).rejects.toMatchObject({
+      status: 403,
+      code: 'repository_not_authorized',
+    });
+  });
+
+  it('answers a retryable failure when more than one installation is eligible', async () => {
+    await expect(authorize('o/ambiguous')).rejects.toMatchObject({
+      status: 503,
+      code: 'git_credential_unavailable',
+      options: { retryable: true },
+    });
   });
 });

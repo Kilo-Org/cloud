@@ -3,28 +3,37 @@
 import { Box } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { computePriceNote, kiloContainersInstance } from '@/lib/cloud-agent/compute-price';
-import { usePersonalComputeBillingMode } from '@/hooks/usePersonalComputeBillingMode';
+import {
+  kiloContainersInstance,
+  resolveComputeRatePresentation,
+} from '@/lib/cloud-agent/compute-price';
+import { useComputePolicy } from '@/hooks/useComputePolicy';
 import type { EnvironmentRepository, EnvironmentSummary } from '@/hooks/useCloudAgentEnvironments';
 import { repositoryName } from './environment-repositories';
 import { formatSandboxCapacity } from './sandbox-selection';
 import { newSessionSandboxDestination } from './new-session-sandbox';
 
-/** The compute price of a personal session's sandbox. Hidden until the price and billing mode are known. */
+/** The compute price of a session's sandbox. Hidden until the price and billing mode are known. */
 export function NewSessionComputePrice({
+  organizationId,
   repository,
   environment,
 }: {
+  organizationId?: string;
   repository: EnvironmentRepository | undefined;
   environment: EnvironmentSummary | null | undefined;
 }) {
   const trpc = useTRPC();
+  const input = repository
+    ? { repositoryType: repository.platform, repositoryFullName: repositoryName(repository) }
+    : {};
   const selection = useQuery({
-    ...trpc.cloudAgentNext.getSandboxSelectionOptions.queryOptions(
-      repository
-        ? { repositoryType: repository.platform, repositoryFullName: repositoryName(repository) }
-        : {}
-    ),
+    ...(organizationId
+      ? trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
+          organizationId,
+          ...input,
+        })
+      : trpc.cloudAgentNext.getSandboxSelectionOptions.queryOptions(input)),
     retry: false,
   });
   const destination = newSessionSandboxDestination(environment?.sandboxAllocation, selection.data);
@@ -32,11 +41,19 @@ export function NewSessionComputePrice({
   const rates = useQuery(
     trpc.computeBilling.rates.queryOptions(undefined, { enabled: instance !== null })
   );
-  const billingMode = usePersonalComputeBillingMode(instance);
-  const note = computePriceNote(
-    billingMode,
-    rates.data?.find(rate => rate.instance === instance)
-  );
+  const status = useComputePolicy(instance, organizationId);
+  const presentation = status
+    ? resolveComputeRatePresentation(
+        status,
+        rates.data?.find(rate => rate.instance === instance)
+      )
+    : undefined;
+  const note =
+    presentation?.kind === 'policy'
+      ? { label: 'Compute', price: presentation.label }
+      : presentation?.kind === 'price'
+        ? { label: presentation.label, price: presentation.price }
+        : null;
   if (!note || !destination) return null;
 
   return (

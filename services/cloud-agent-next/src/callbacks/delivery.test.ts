@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
-import { classifyCallbackError, deliverCallbackJob } from './delivery.js';
+import {
+  CALLBACK_DELIVERY_MAX_ATTEMPTS,
+  classifyCallbackDelivery,
+  classifyCallbackError,
+  deliverCallbackJob,
+} from './delivery.js';
 import { logger } from '../logger.js';
 import type { CallbackTarget, ExecutionCallbackPayload } from './types.js';
 
@@ -30,6 +35,40 @@ describe('classifyCallbackError', () => {
     expect(
       classifyCallbackError(new Error('transport'), mockPayload, 1, 'Callback unavailable')
     ).toMatchObject({ type: 'retry' });
+  });
+});
+
+describe('classifyCallbackDelivery', () => {
+  it('marks retryable failures that exhausted retries for the dead-letter queue', () => {
+    for (const result of [
+      { ok: false, status: 500 },
+      { ok: false, status: 429 },
+      { ok: false, status: 401, retryable: true },
+      { ok: false, error: 'network failure' },
+    ]) {
+      expect(
+        classifyCallbackDelivery(result, mockPayload, CALLBACK_DELIVERY_MAX_ATTEMPTS)
+      ).toMatchObject({ type: 'failed', deadLetter: true });
+    }
+  });
+
+  it('does not dead-letter permanent failures', () => {
+    for (const result of [
+      { ok: false, status: 400 },
+      { ok: false, status: 403 },
+      { ok: false, status: 302 },
+      { ok: false, status: 400, error: 'invalid target' },
+    ]) {
+      const classified = classifyCallbackDelivery(
+        result,
+        mockPayload,
+        CALLBACK_DELIVERY_MAX_ATTEMPTS
+      );
+      expect(classified).toMatchObject({ type: 'failed' });
+      if (classified.type === 'failed') {
+        expect(classified.deadLetter).toBeUndefined();
+      }
+    }
   });
 });
 
@@ -91,6 +130,7 @@ describe('deliverCallbackJob', () => {
       expect(result.type).toBe('failed');
       if (result.type === 'failed') {
         expect(result.error).toContain('5 attempts');
+        expect(result.deadLetter).toBe(true);
       }
     });
 
@@ -302,6 +342,66 @@ describe('deliverCallbackJob', () => {
           }) as unknown,
         })
       );
+    });
+
+    it('names the delivery attempt and the sender limit on every request', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+      await deliverCallbackJob(target, mockPayload, 4, SENDER);
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://example.com/callback',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-kilo-callback-delivery-attempt': '4',
+            'x-kilo-callback-delivery-attempt-limit': '5',
+          }) as unknown,
+        })
+      );
+    });
+  });
+
+  describe('response body cleanup', () => {
+    const trackedResponse = (status: number, headers?: HeadersInit) => {
+      const cancel = vi.fn(async () => undefined);
+      const response = new Response(new ReadableStream({ cancel }), { status, headers });
+      return { response, cancel };
+    };
+
+    const cases: [number, HeadersInit | undefined][] = [
+      [200, undefined],
+      [302, { Location: 'https://elsewhere.test/' }],
+      [400, undefined],
+      [401, { 'www-authenticate': 'Bearer' }],
+      [500, undefined],
+    ];
+    it.each(cases)('cancels an unread response body for status %s', async (status, headers) => {
+      const { response, cancel } = trackedResponse(status, headers);
+      globalThis.fetch = vi.fn().mockResolvedValue(response);
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+      await deliverCallbackJob(target, mockPayload, 1, SENDER);
+
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+
+    it('ignores missing and rejected response bodies without changing delivery', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+      await expect(deliverCallbackJob(target, mockPayload, 1, SENDER)).resolves.toEqual({
+        type: 'success',
+      });
+
+      const cancel = vi.fn(() => Promise.reject(new Error('stream already locked')));
+      globalThis.fetch = vi
+        .fn()
+        .mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 400 }));
+      await expect(deliverCallbackJob(target, mockPayload, 1, SENDER)).resolves.toMatchObject({
+        type: 'failed',
+      });
+      expect(cancel).toHaveBeenCalledOnce();
     });
   });
 

@@ -1,17 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import {
   _setScopeStoreForTests,
+  classifySessionRestoreScope,
   getActiveUserId,
   getSelectedOrganizationId,
   readSignedInScope,
+  readStoredSessionRestoreScope,
 } from './scope';
 
-const mocks = vi.hoisted(() => ({ getItemAsync: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  getItemAsync: vi.fn(),
+  hasStoredMobileGrant: vi.fn<() => Promise<boolean | undefined>>(),
+}));
+
+vi.mock('@/lib/auth/uts-session', () => ({
+  hasStoredMobileGrant: mocks.hasStoredMobileGrant,
+}));
 
 // The store the hints are read through. Only the read is exercised here.
 const keychain = { getItemAsync: mocks.getItemAsync };
@@ -36,6 +46,8 @@ function answers(
 
 beforeEach(() => {
   mocks.getItemAsync.mockReset();
+  mocks.hasStoredMobileGrant.mockReset();
+  mocks.hasStoredMobileGrant.mockResolvedValue(true);
   _setScopeStoreForTests(keychain);
 });
 
@@ -60,6 +72,12 @@ describe('glanceable scope reads', () => {
     expect(mocks.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
   });
 
+  it('decodes the Personal sentinel as no organization scope', async () => {
+    answers({ [ORGANIZATION_STORAGE_KEY]: PERSONAL_ORGANIZATION_SELECTION_MARKER });
+
+    await expect(getSelectedOrganizationId()).resolves.toBeNull();
+  });
+
   it.each([
     ['organization', getSelectedOrganizationId, ORGANIZATION_STORAGE_KEY],
     ['user', getActiveUserId, ACTIVE_USER_ID_KEY],
@@ -81,6 +99,47 @@ describe('glanceable scope reads', () => {
 });
 
 describe('readSignedInScope', () => {
+  it('defaults to the shared widget scope store when no keychain is passed', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'u1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+
+    await expect(readSignedInScope()).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-9',
+    });
+  });
+
+  it('reads the user and organization hints concurrently', async () => {
+    const keys = new Set([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY]);
+    const started = new Set<string>();
+    let releaseReads: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseReads = resolve;
+    });
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (keys.has(key)) {
+        started.add(key);
+        await gate;
+      }
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return key === ACTIVE_USER_ID_KEY ? 'u1' : 'org-9';
+    });
+
+    const scope = readSignedInScope(keychain);
+    // Both hints are requested before either one can resolve.
+    const startedBeforeRelease = [...started].sort();
+    releaseReads();
+
+    await expect(scope).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-9',
+    });
+    expect(startedBeforeRelease).toEqual([...keys].sort());
+  });
+
   it('reads both hints with the screen locked', async () => {
     setProtectedDataAvailable(false);
     answers({ [ACTIVE_USER_ID_KEY]: 'u1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
@@ -95,6 +154,20 @@ describe('readSignedInScope', () => {
   it('keeps a personal scope once the class upgrade has run', async () => {
     setProtectedDataAvailable(false);
     answers({ [ACTIVE_USER_ID_KEY]: 'u1' });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: null,
+    });
+  });
+
+  it('reads the Personal sentinel as a personal scope, not an organization id', async () => {
+    setProtectedDataAvailable(false);
+    answers({
+      [ACTIVE_USER_ID_KEY]: 'u1',
+      [ORGANIZATION_STORAGE_KEY]: PERSONAL_ORGANIZATION_SELECTION_MARKER,
+    });
 
     await expect(readSignedInScope(keychain)).resolves.toEqual({
       status: 'known',
@@ -128,5 +201,113 @@ describe('readSignedInScope', () => {
     answers();
 
     await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'absent' });
+  });
+
+  it('reads the class marker at most once when both hints are null', async () => {
+    answers();
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'absent' });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(1);
+  });
+
+  it('reads the class marker at most once when both hints are unproven', async () => {
+    answers({}, { upgraded: false });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'unavailable' });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(1);
+  });
+
+  it('does not read the class marker when both hints are present', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'u1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-9',
+    });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(0);
+  });
+});
+
+describe('classifySessionRestoreScope', () => {
+  it('keeps a signed-in account when the grant is stored', () => {
+    expect(
+      classifySessionRestoreScope({ status: 'known', userId: 'u1', organizationId: 'org-9' }, true)
+    ).toEqual({ kind: 'account', ctx: { userId: 'u1', organizationId: 'org-9' } });
+  });
+
+  it('treats a missing grant as a sign-out for both an absent and a readable hint', () => {
+    expect(classifySessionRestoreScope({ status: 'absent' }, false)).toEqual({ kind: 'signedOut' });
+    expect(
+      classifySessionRestoreScope({ status: 'known', userId: 'u1', organizationId: null }, false)
+    ).toEqual({ kind: 'signedOut' });
+  });
+
+  it('keeps an absent hint with a stored or unknown grant as unreadable', () => {
+    expect(classifySessionRestoreScope({ status: 'absent' }, true)).toEqual({ kind: 'unreadable' });
+    expect(classifySessionRestoreScope({ status: 'absent' }, undefined)).toEqual({
+      kind: 'unreadable',
+    });
+  });
+
+  it('keeps a signed-in hint with an unknown grant as unreadable while protected data is available', () => {
+    expect(
+      classifySessionRestoreScope(
+        { status: 'known', userId: 'u1', organizationId: null },
+        undefined
+      )
+    ).toEqual({ kind: 'unreadable' });
+  });
+
+  it('keeps a signed-in hint with an unknown grant as an account on a locked device', () => {
+    setProtectedDataAvailable(false);
+    expect(
+      classifySessionRestoreScope(
+        { status: 'known', userId: 'u1', organizationId: 'org-9' },
+        undefined
+      )
+    ).toEqual({ kind: 'account', ctx: { userId: 'u1', organizationId: 'org-9' } });
+  });
+
+  it('reads an unreadable identity hint as unreadable regardless of the grant', () => {
+    expect(classifySessionRestoreScope({ status: 'unavailable' }, false)).toEqual({
+      kind: 'unreadable',
+    });
+    expect(classifySessionRestoreScope({ status: 'unavailable' }, true)).toEqual({
+      kind: 'unreadable',
+    });
+  });
+});
+
+describe('readStoredSessionRestoreScope', () => {
+  it('reads the identity hints and stored grant in parallel and classifies them', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'u1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+
+    await expect(readStoredSessionRestoreScope()).resolves.toEqual({
+      kind: 'account',
+      ctx: { userId: 'u1', organizationId: 'org-9' },
+    });
+    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies a signed-out device once the stored grant is gone', async () => {
+    answers();
+    mocks.hasStoredMobileGrant.mockResolvedValue(false);
+
+    await expect(readStoredSessionRestoreScope()).resolves.toEqual({ kind: 'signedOut' });
+  });
+
+  it('reports unreadable when the grant read rejects', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'u1' });
+    mocks.hasStoredMobileGrant.mockRejectedValue(new Error('grant read failed'));
+
+    await expect(readStoredSessionRestoreScope()).resolves.toEqual({ kind: 'unreadable' });
   });
 });

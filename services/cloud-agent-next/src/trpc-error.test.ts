@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
-import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 import { buildTrpcErrorResponse, createClientError, projectTrpcErrorData } from './trpc-error.js';
 
@@ -100,6 +103,25 @@ describe('createClientError', () => {
     });
   });
 
+  it('projects the self-target refusal code as a non-retryable client error', () => {
+    expect(
+      projectTrpcErrorData(
+        { code: 'FORBIDDEN', httpStatus: 403 },
+        'Cloud Agent target cannot be the parent session',
+        { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false }
+      )
+    ).toMatchObject({
+      code: 'FORBIDDEN',
+      error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+      retryable: false,
+      clientError: {
+        code: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+        message: 'Cloud Agent target cannot be the parent session',
+        retryable: false,
+      },
+    });
+  });
+
   it('keeps known non-retryable codes non-retryable despite an inconsistent cause', () => {
     expect(
       projectTrpcErrorData({ code: 'BAD_REQUEST', httpStatus: 400 }, 'Invalid request', {
@@ -146,6 +168,11 @@ describe('createClientError', () => {
 
 describe('buildTrpcErrorResponse', () => {
   it.each([
+    [400, 'BAD_REQUEST', false],
+    [401, 'UNAUTHORIZED', false],
+    [402, 'PAYMENT_REQUIRED', false],
+    [403, 'FORBIDDEN', false],
+    [404, 'NOT_FOUND', false],
     [405, 'METHOD_NOT_SUPPORTED', false],
     [408, 'TIMEOUT', true],
     [409, 'CONFLICT', false],
@@ -155,8 +182,11 @@ describe('buildTrpcErrorResponse', () => {
     [422, 'UNPROCESSABLE_CONTENT', false],
     [429, 'TOO_MANY_REQUESTS', true],
     [499, 'CLIENT_CLOSED_REQUEST', true],
+    [500, 'INTERNAL_SERVER_ERROR', true],
     [501, 'NOT_IMPLEMENTED', false],
+    [502, 'BAD_GATEWAY', true],
     [503, 'SERVICE_UNAVAILABLE', true],
+    [504, 'GATEWAY_TIMEOUT', true],
   ] as const)(
     'maps HTTP %i to %s without changing envelope metadata',
     async (status, code, retryable) => {
@@ -182,4 +212,14 @@ describe('buildTrpcErrorResponse', () => {
       });
     }
   );
+
+  it('falls back to INTERNAL_SERVER_ERROR for an unmapped status', async () => {
+    const response = buildTrpcErrorResponse(418, 'Teapot', 'send');
+    const body = await response.json();
+
+    expect(response.status).toBe(418);
+    expect(body).toMatchObject({
+      error: { data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 418 } },
+    });
+  });
 });

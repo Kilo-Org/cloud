@@ -277,11 +277,11 @@ describe('postMessageAsUser (cloud → kilo-chat internal HTTP)', () => {
   });
 });
 
-describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
+describe('postMessageAsUser in confirmed production', () => {
   const originalEnv = { ...process.env };
   const mint = jest.fn();
 
-  // Import the client only after setting the switch read at module load.
+  // Import the client after setting the deployment labels.
   beforeEach(() => {
     jest.resetModules();
     mint.mockReset().mockResolvedValue('chat-token');
@@ -289,7 +289,6 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
       ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
       stsCallerToken: mint,
     }));
-    process.env.KILO_CHAT_SENDER_AUTH = 'sts';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     delete process.env.KILO_STS_WORKLOAD;
@@ -300,6 +299,7 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     jest.useRealTimers();
     process.env = { ...originalEnv };
     jest.dontMock('@kilocode/web-shared/lib/sts-service-tokens');
+    jest.dontMock('@kilocode/web-shared/lib/internal-api-secret');
     jest.restoreAllMocks();
   });
 
@@ -343,11 +343,8 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['KILO_STS_WORKLOAD', 'ai-gateway'],
-    ['VERCEL_TARGET_ENV', 'staging'],
-  ])('refuses %s=%s before mint or fetch', async (name, value) => {
-    process.env[name] = value;
+  it('refuses a non-Web workload in production before mint or fetch', async () => {
+    process.env.KILO_STS_WORKLOAD = 'ai-gateway';
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
     const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 
@@ -371,6 +368,8 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   });
 
   it('mints from the loopback STS in local development', async () => {
+    delete process.env.VERCEL;
+    process.env.STS_URL = 'http://localhost:8825';
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     process.env.KILO_CHAT_INTERNAL_URL = 'http://localhost:8801';
@@ -387,21 +386,35 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     expect(headers.get('authorization')).toBe('Bearer chat-token');
   });
 
-  it('refuses STS with only the public URL, without minting or fetching', async () => {
-    delete process.env.KILO_CHAT_INTERNAL_URL;
-    process.env.NEXT_PUBLIC_KILO_CHAT_URL = 'https://chat.kiloapps.io';
-    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
-    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  it.each(['production', 'development'])(
+    'refuses a public-only URL in %s STS before reading credentials or fetching',
+    async environment => {
+      if (environment === 'development') {
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_ENV;
+        delete process.env.VERCEL_TARGET_ENV;
+        process.env.STS_URL = 'http://localhost:8825';
+      }
+      delete process.env.KILO_CHAT_INTERNAL_URL;
+      process.env.NEXT_PUBLIC_KILO_CHAT_URL = 'https://chat.kiloapps.io';
+      const legacyRead = jest.fn(async () => 'legacy-fixture');
+      jest.doMock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+        readInternalApiSecret: legacyRead,
+      }));
+      const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+      const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 
-    await expect(send(VALID_PARAMS)).resolves.toMatchObject({
-      ok: false,
-      delivery: 'refused',
-      code: 'configuration',
-      error: 'KILO_CHAT_INTERNAL_URL is not configured',
-    });
-    expect(mint).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
+      await expect(send(VALID_PARAMS)).resolves.toMatchObject({
+        ok: false,
+        delivery: 'refused',
+        code: 'configuration',
+        error: 'KILO_CHAT_INTERNAL_URL is not configured',
+      });
+      expect(mint).not.toHaveBeenCalled();
+      expect(legacyRead).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
 
   it('classifies a credential deadline as a retryable pre-send failure', async () => {
     jest.useFakeTimers();
@@ -526,31 +539,9 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  for (const auth of [undefined, 'legacy'] as const) {
-    it(`production pins STS even when the switch is ${auth ?? 'unset'}`, async () => {
-      if (auth === undefined) delete process.env.KILO_CHAT_SENDER_AUTH;
-      else process.env.KILO_CHAT_SENDER_AUTH = auth;
-      const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
-
-      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(jsonResponse(SUCCESS_BODY));
-
-      await expect(send(VALID_PARAMS)).resolves.toMatchObject({ ok: true });
-
-      expect(mint).toHaveBeenCalledTimes(1);
-      expect(mint).toHaveBeenCalledWith('production', {
-        audience: 'kilo-chat',
-        scope: 'kilo-chat:messages.post-as-user',
-      });
-      const headers = fetchSpy.mock.calls[0]?.[1]?.headers as Record<string, string>;
-      expect(headers.Authorization).toBe('Bearer chat-token');
-      expect(headers['x-internal-api-key']).toBeUndefined();
-    });
-  }
-
-  it('outside production an unset switch keeps the internal secret', async () => {
+  it('outside production the sender keeps the internal secret', async () => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    delete process.env.KILO_CHAT_SENDER_AUTH;
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
 
     const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(jsonResponse(SUCCESS_BODY));
@@ -588,7 +579,6 @@ describe('postMessageAsUser legacy secret reads', () => {
     }));
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    delete process.env.KILO_CHAT_SENDER_AUTH;
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
     return send;
   }

@@ -22,9 +22,25 @@ const CROSS_REQUEST_WARNING = /different request context/;
 let workers: LocalWorker[] = [];
 let directories: string[] = [];
 
-async function start(persist: string | false, logs: string[] = []): Promise<LocalWorker> {
+async function start(
+  persist: string | false,
+  logs: string[] = [],
+  profile: 'development' | 'production' = 'development'
+): Promise<LocalWorker> {
   const worker = await unstable_startWorker({
     config: CONFIG,
+    ...(profile === 'production'
+      ? {
+          bindings: {
+            STS_ENVIRONMENT: { type: 'plain_text', value: 'production' },
+            STS_ISSUER: { type: 'plain_text', value: 'https://sts.kilo-sts.dev' },
+            STS_DO_CAPABILITY_KEY: {
+              type: 'plain_text',
+              value: 'test-runtime-do-capability-key-0123456789',
+            },
+          },
+        }
+      : {}),
     dev: {
       persist,
       server: { port: 0 },
@@ -117,7 +133,8 @@ it('does not let a bound caller read the mint authority over RPC', async () => {
 
 it('bounds the Vercel provider path at the real token route and fails closed', async () => {
   const logs: string[] = [];
-  const worker = await start(false, logs);
+  // Vercel deployments are served in production only.
+  const worker = await start(false, logs, 'production');
   type MintObservation = {
     status: number;
     retryAfter: string | null;

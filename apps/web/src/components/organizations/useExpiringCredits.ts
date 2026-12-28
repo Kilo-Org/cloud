@@ -1,12 +1,18 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { getExpiringCreditGroups } from '@/lib/getExpiringCreditGroups';
 
-export function useExpiringCredits(organizationId: string) {
+export function useExpiringCredits(
+  organizationId: string,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
   const trpc = useTRPC();
-  const { data: creditBlocksData } = useQuery(
-    trpc.organizations.getCreditBlocks.queryOptions({ organizationId })
+  const { data } = useQuery(
+    trpc.organizations.getExpiringCredits.queryOptions({ organizationId }, { enabled })
   );
 
-  return getExpiringCreditGroups(creditBlocksData?.creditBlocks ?? []);
+  if (!enabled) {
+    return [];
+  }
+
+  return data?.expiringCreditGroups ?? [];
 }

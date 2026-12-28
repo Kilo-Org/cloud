@@ -91,6 +91,7 @@ let member: User;
 const organizationId = crypto.randomUUID();
 let beforeReply: (input: Record<string, unknown>) => Promise<void>;
 let remoteFailure: string | undefined;
+let prepareRelease: Record<string, unknown>;
 let requests: Record<string, unknown>[];
 
 beforeAll(async () => {
@@ -119,6 +120,7 @@ beforeEach(async () => {
   wrongEngineReply = false;
   validationWaiting = false;
   revalidatedEgressIp = '192.0.2.10';
+  prepareRelease = ec2Release;
   requests = [];
   remoteFailure = undefined;
   beforeReply = async () => {};
@@ -131,13 +133,13 @@ beforeEach(async () => {
     if (input.action === 'prepare')
       return Response.json({
         format: 1,
-        accountId,
+        accountId: String(input.accountId),
         stackName: `kilo-${String(input.credentialId).replaceAll('-', '')}`,
         externalId: ec2Configuration.externalId,
         kiloRoleArn: 'arn:aws:iam::123456789012:role/kilo',
         installation: input.generation,
         provider: 'aws-ec2',
-        release: ec2Release,
+        release: prepareRelease,
       });
     if (input.action === 'validate')
       return Response.json(
@@ -151,6 +153,29 @@ beforeEach(async () => {
       );
     if (input.action === 'revalidate')
       return Response.json({ verified: true, egressIp: revalidatedEgressIp });
+    if (input.action === 'update_instructions')
+      return Response.json({
+        stackName: `kilo-${String(input.credentialId).replaceAll('-', '')}`,
+        stackId: ec2Configuration.stackId,
+        region: 'us-east-1',
+        accountId,
+        stackStatus: 'CREATE_COMPLETE',
+        rolledBack: false,
+        updateAvailable: true,
+        requiresStagedMigration: false,
+        currentTemplateVersion: 2,
+        latestTemplateVersion: 2,
+        currentHostAmiId: ec2Configuration.imageId,
+        latestHostAmiId: 'ami-fedcba98765432100',
+        tierSupport: 'supported',
+        egressAllocationId: 'eipalloc-0123456789abcdef0',
+        egressIp: '192.0.2.10',
+        proxy: { connected: true, proxyVersion: 'baked', protocolVersion: 2 },
+        templateUrl: `https://kilo-releases.s3.us-east-1.amazonaws.com/${hash}/template.json`,
+        changeSetCommand: 'aws cloudformation create-change-set --stack-name test',
+        consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+      });
+    if (input.action === 'disconnect') return Response.json({ disconnected: true });
     return Response.json({
       launchUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
       accountId,
@@ -237,6 +262,15 @@ describe('EC2 owner and persistence contracts', () => {
       'state',
       'templateVersion',
     ]);
+    // The deployed web app parses the stored config with a strict legacy schema.
+    expect(Object.keys(stored.config).sort()).toEqual([
+      'accountId',
+      'egressIp',
+      'region',
+      'roleArn',
+      'stackId',
+      'templateVersion',
+    ]);
     expect(status).toMatchObject({ egressIp: '192.0.2.10' });
     expect(JSON.stringify(status)).not.toContain(configuration.externalId);
   });
@@ -263,7 +297,35 @@ describe('EC2 owner and persistence contracts', () => {
     await caller.validate();
     revalidatedEgressIp = '192.0.2.11';
     await expect(caller.validate()).resolves.toMatchObject({ egressIp: '192.0.2.11' });
-    expect(requests.at(-1)).toMatchObject({ action: 'revalidate', roleArn });
+    // The deployed Worker parses this request strictly, so the check sends no newer field.
+    expect(requests.at(-1)).toMatchObject({
+      action: 'revalidate',
+      roleArn,
+      envelope: expect.anything(),
+      provider: 'aws-ec2',
+    });
+    expect(requests.at(-1)).not.toHaveProperty('expectedEgressIp');
+    expect(Object.keys((await row()).config).sort()).toEqual([
+      'accountId',
+      'egressIp',
+      'region',
+      'roleArn',
+      'stackId',
+      'templateVersion',
+    ]);
+  });
+  it('loads Change Set update instructions and cleanly disconnects a ready AWS connection', async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+    await caller.validate();
+    const instructions = await caller.updateInstructions();
+    expect(instructions.updateAvailable).toBe(true);
+    expect(instructions.latestTemplateVersion).toBe(2);
+    expect(requests.at(-1)).toMatchObject({ action: 'update_instructions', roleArn });
+
+    await expect(caller.disconnect()).resolves.toEqual({ disconnected: true });
+    expect(requests.at(-1)).toMatchObject({ action: 'disconnect', roleArn });
+    expect(await caller.getStatus()).toBeNull();
   });
   it('failed validation preserves the draft and returns fixed recovery text', async () => {
     const caller = personalCaller({ user });
@@ -370,6 +432,23 @@ describe('EC2 owner and persistence contracts', () => {
     expect(orgRow?.user_id).toBeNull();
     expect((await row()).organization_id).toBeNull();
   });
+  it('creates an organization draft when the release omits legacy customerAccounts', async () => {
+    const { customerAccounts: _legacy, ...release } = ec2Release;
+    prepareRelease = release;
+    const nextAccountId = '888877776666';
+    const status = await orgCaller({ user: admin }).prepare({
+      organizationId,
+      accountId: nextAccountId,
+    });
+    expect(status).toMatchObject({ state: 'pending', accountId: nextAccountId });
+    const row = await db.query.byoc_connections.findFirst({
+      where: and(
+        eq(byoc_connections.provider, 'aws-ec2'),
+        eq(byoc_connections.organization_id, organizationId)
+      ),
+    });
+    expect(row?.setup_status).toBe('pending');
+  });
   it('rejects a successful reply containing another engine configuration', async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
@@ -379,6 +458,34 @@ describe('EC2 owner and persistence contracts', () => {
     expect((await row()).credentials_encrypted).toEqual(previous.credentials_encrypted);
     expect((await row()).setup_status).toBe('pending');
   });
+  it("marks Kilo's own setup outage as retryable in the pending-draft check", async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+    remoteFailure = 'byoc_aws_setup_unavailable';
+    await expect(caller.validate()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'AWS setup is unavailable. Try again later.',
+      cause: expect.objectContaining({ upstreamCode: 'byoc_aws_setup_unavailable' }),
+    });
+  });
+  it('keeps the base status for the same outage outside the pending-draft check', async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+
+    remoteFailure = 'byoc_aws_setup_unavailable';
+    await expect(caller.instructions()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'AWS setup is unavailable. Try again later.',
+    });
+
+    remoteFailure = undefined;
+    await expect(caller.validate()).resolves.toMatchObject({ state: 'ready' });
+    remoteFailure = 'byoc_aws_setup_unavailable';
+    await expect(caller.validate()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'AWS setup is unavailable. Try again later.',
+    });
+  });
   it('sanitizes an unknown upstream error body', async () => {
     remoteFailure = 'private-provider-error-must-not-return';
     await expect(personalCaller({ user }).prepare({ accountId })).rejects.toMatchObject({
@@ -386,6 +493,51 @@ describe('EC2 owner and persistence contracts', () => {
       message: 'AWS setup is unavailable. Try again later.',
     });
   });
+});
+
+it('rejects organization-bound credentials on every personal AWS compute procedure', async () => {
+  const generation = crypto.randomUUID();
+  const invocations: Array<[string, unknown]> = [
+    ['getEnrollment', undefined],
+    ['getStatus', undefined],
+    ['prepare', { accountId }],
+    ['instructions', undefined],
+    ['validate', undefined],
+    ['updateInstructions', undefined],
+    ['disconnect', undefined],
+    ['discardDraft', { generation }],
+  ];
+
+  for (const scope of [
+    { signedOrganizationId: organizationId },
+    { utsSignedOrganizationId: organizationId },
+  ]) {
+    const caller = personalCaller({ user, ...scope }) as unknown as Record<
+      string,
+      (input?: unknown) => Promise<unknown>
+    >;
+    for (const [name, input] of invocations) {
+      const invoke = caller[name];
+      if (!invoke) throw new Error(`Missing personal procedure ${name}`);
+      await expect(invoke(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+  }
+
+  expect(requests).toHaveLength(0);
+  expect(
+    await db.query.byoc_connections.findFirst({
+      where: and(eq(byoc_connections.provider, 'aws-ec2'), eq(byoc_connections.user_id, user.id)),
+    })
+  ).toBeUndefined();
+});
+
+it('allows personal-only credentials on personal AWS compute procedures', async () => {
+  const caller = personalCaller({ user, utsPersonalScopeOnly: true });
+  await expect(caller.getStatus()).resolves.toBeNull();
+  await expect(caller.prepare({ accountId })).resolves.toMatchObject({ state: 'pending' });
 });
 
 it('sends only EC2 setup requests and rejects a browser-selected ECS provider', async () => {

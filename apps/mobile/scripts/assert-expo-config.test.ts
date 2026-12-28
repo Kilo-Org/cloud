@@ -28,7 +28,15 @@ afterEach(() => {
 type AppExtension = { targetName: string; entitlements: Record<string, unknown> };
 type MutableFixture = {
   scheme: string | string[];
-  ios: { entitlements: Record<string, unknown> };
+  ios: { entitlements: Record<string, unknown>; infoPlist: Record<string, unknown> };
+  android: {
+    intentFilters?: Array<{
+      action?: string;
+      autoVerify?: boolean;
+      category?: string[];
+      data?: Array<{ scheme?: string; host?: string; pathPattern?: string }>;
+    }>;
+  };
   extra: {
     [key: string]: unknown;
     eas: { build: { experimental: { ios: { appExtensions: AppExtension[] } } } };
@@ -87,6 +95,12 @@ describe('assert-expo-config', () => {
     expect(output).toContain('profile: production');
   });
 
+  it('passes the committed fixture when no profile is specified', () => {
+    const { status, output } = run(['--config', fixturePath]);
+    expect(status).toBe(0);
+    expect(output).toContain('profile: none');
+  });
+
   it('passes the committed fixture under the development profile', () => {
     const { status, output } = run(['--config', fixturePath, '--profile', 'development']);
     expect(status).toBe(0);
@@ -133,6 +147,89 @@ describe('assert-expo-config', () => {
   it('allows the File Provider testing-mode extension entitlement under development', () => {
     const { status } = run(['--config', withExtensionTestingMode(), '--profile', 'development']);
     expect(status).toBe(0);
+  });
+
+  it('fails when an Android App Link host drifts from the canonical host', () => {
+    const path = writeVariant(config => {
+      const data = config.android.intentFilters?.[0]?.data?.[0];
+      if (data === undefined) throw new Error('the fixture must carry an Android App Link');
+      data.host = 'drifted.kilo.example';
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('android.intentFilters');
+  });
+
+  it('fails when Android intentFilters is unverified or missing required categories', () => {
+    const unverified = writeVariant(config => {
+      const filter = config.android.intentFilters?.[0];
+      if (filter === undefined) throw new Error('the fixture must carry an Android App Link');
+      filter.autoVerify = false;
+    });
+    const missingCategory = writeVariant(config => {
+      const filter = config.android.intentFilters?.[0];
+      if (filter === undefined) throw new Error('the fixture must carry an Android App Link');
+      filter.category = ['BROWSABLE'];
+    });
+    const missing = writeVariant(config => {
+      delete config.android.intentFilters;
+    });
+    for (const path of [unverified, missingCategory, missing]) {
+      const { status, output } = run(['--config', path]);
+      expect(status).toBe(1);
+      expect(output).toContain('android.intentFilters');
+    }
+  });
+
+  it('fails when ITSAppUsesNonExemptEncryption is false', () => {
+    const path = writeVariant(config => {
+      config.ios.infoPlist.ITSAppUsesNonExemptEncryption = false;
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('ITSAppUsesNonExemptEncryption');
+  });
+
+  it('fails when ITSAppUsesNonExemptEncryption is missing', () => {
+    const path = writeVariant(config => {
+      delete config.ios.infoPlist.ITSAppUsesNonExemptEncryption;
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('ITSAppUsesNonExemptEncryption');
+  });
+
+  it('fails when ITSAppUsesNonExemptEncryption is not strictly true', () => {
+    const path = writeVariant(config => {
+      config.ios.infoPlist.ITSAppUsesNonExemptEncryption = 'true';
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('ITSAppUsesNonExemptEncryption');
+  });
+
+  it.each(['UIFileSharingEnabled', 'LSSupportsOpeningDocumentsInPlace'])(
+    'rejects an enabled %s key',
+    key => {
+      for (const value of [true, 'true', 1]) {
+        const path = writeVariant(config => {
+          config.ios.infoPlist[key] = value;
+        });
+        for (const profile of ['production', 'development']) {
+          const { status, output } = run(['--config', path, '--profile', profile]);
+          expect(status).toBe(1);
+          expect(output).toContain(key);
+        }
+      }
+    }
+  );
+
+  it('allows both Documents sharing keys explicitly set to false', () => {
+    const path = writeVariant(config => {
+      config.ios.infoPlist.UIFileSharingEnabled = false;
+      config.ios.infoPlist.LSSupportsOpeningDocumentsInPlace = false;
+    });
+    expect(run(['--config', path, '--profile', 'production']).status).toBe(0);
   });
 
   it('fails a renamed File Provider extension target under production', () => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertCircle, Play, RefreshCw, Save, Settings2, ShieldCheck } from 'lucide-react';
@@ -25,12 +25,14 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import type { StoredCodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { useTRPC } from '@/lib/trpc/utils';
 import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { FOCUS_AREAS, REVIEW_STYLES } from './ReviewConfigForm';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
+import { CodeReviewComputeField } from './CodeReviewComputeField';
 import { GlobalSkipBranchesEditor, type BranchExclusionRepositoryEntry } from './BranchExclusions';
 import {
   buildRepositoryOverrideCards,
@@ -66,6 +68,8 @@ type BitbucketReviewConfig = {
   repositoryModelOverrides: StoredRepositoryModelOverride[];
   excludedBaseBranches: string[];
   repositoryExcludedBaseBranches: BranchExclusionRepositoryEntry[];
+  /** Organization compute choice; null keeps the dedicated Kilo review container. */
+  sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
 };
 
 type BitbucketReviewConfigFormProps = {
@@ -82,7 +86,10 @@ const DEFAULT_CONFIG: BitbucketReviewConfig = {
   repositoryModelOverrides: [],
   excludedBaseBranches: [],
   repositoryExcludedBaseBranches: [],
+  sandboxAllocation: null,
 };
+
+const noopCouncilChange = () => undefined;
 
 function configFingerprint(config: BitbucketReviewConfig): string {
   return JSON.stringify({
@@ -129,41 +136,77 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
   // surfaced to configs that already have something stored in it, and stays
   // visible for the rest of the session even if the user clears it.
   const [showCustomInstructions, setShowCustomInstructions] = useState(false);
+  // Fingerprint of the last server configuration applied to draft/baseline.
+  // Refetches that leave every configuration field unchanged (such as toggling
+  // isEnabled) return a fresh object identity but must not discard draft edits.
+  const syncedConfigFingerprint = useRef<string | null>(null);
+  // The organization whose configuration is currently in draft/baseline. The
+  // fingerprint alone cannot distinguish two organizations whose saved configs
+  // happen to match, so a change resets staged state before applying the new
+  // organization's config.
+  const syncedOrganizationId = useRef(organizationId);
 
-  useEffect(() => {
-    if (!configQuery.data) return;
-    if (configQuery.data.customInstructions?.trim()) {
-      setShowCustomInstructions(true);
-    }
-    const nextConfig: BitbucketReviewConfig = {
-      reviewStyle: configQuery.data.reviewStyle,
-      focusAreas: configQuery.data.focusAreas,
-      customInstructions: configQuery.data.customInstructions ?? '',
-      modelSlug: configQuery.data.modelSlug,
-      thinkingEffort: configQuery.data.thinkingEffort,
-      selectedRepositoryIds: configQuery.data.selectedRepositoryIds.filter(
+  const toFormConfig = useCallback(
+    (data: NonNullable<typeof configQuery.data>): BitbucketReviewConfig => ({
+      reviewStyle: data.reviewStyle,
+      focusAreas: data.focusAreas,
+      customInstructions: data.customInstructions ?? '',
+      modelSlug: data.modelSlug,
+      thinkingEffort: data.thinkingEffort,
+      selectedRepositoryIds: data.selectedRepositoryIds.filter(
         (repositoryId): repositoryId is string => typeof repositoryId === 'string'
       ),
-      repositoryModelOverrides: (configQuery.data.repositoryModelOverrides ?? []).flatMap(
-        override =>
-          typeof override.repositoryId === 'string'
-            ? [
-                {
-                  repositoryId: override.repositoryId,
-                  repoFullName: override.repoFullName,
-                  modelSlug: override.modelSlug,
-                  thinkingEffort: override.thinkingEffort ?? null,
-                },
-              ]
-            : []
+      repositoryModelOverrides: (data.repositoryModelOverrides ?? []).flatMap(override =>
+        typeof override.repositoryId === 'string'
+          ? [
+              {
+                repositoryId: override.repositoryId,
+                repoFullName: override.repoFullName,
+                modelSlug: override.modelSlug,
+                thinkingEffort: override.thinkingEffort ?? null,
+              },
+            ]
+          : []
       ),
-      excludedBaseBranches: configQuery.data.excludedBaseBranches ?? [],
-      repositoryExcludedBaseBranches: configQuery.data.repositoryExcludedBaseBranches ?? [],
-    };
-    setDraft(nextConfig);
-    setBaseline(nextConfig);
-    setDraftRepositories(new Map());
-  }, [configQuery.data]);
+      excludedBaseBranches: data.excludedBaseBranches ?? [],
+      repositoryExcludedBaseBranches: data.repositoryExcludedBaseBranches ?? [],
+      sandboxAllocation: data.sandboxAllocation ?? null,
+    }),
+    []
+  );
+
+  const applyServerConfig = useCallback(
+    (data: NonNullable<typeof configQuery.data>) => {
+      if (data.customInstructions?.trim()) {
+        setShowCustomInstructions(true);
+      }
+      const nextConfig = toFormConfig(data);
+      syncedConfigFingerprint.current = configFingerprint(nextConfig);
+      setDraft(nextConfig);
+      setBaseline(nextConfig);
+      setDraftRepositories(new Map());
+    },
+    [toFormConfig]
+  );
+
+  useEffect(() => {
+    if (syncedOrganizationId.current !== organizationId) {
+      syncedOrganizationId.current = organizationId;
+      syncedConfigFingerprint.current = null;
+      setDraft(DEFAULT_CONFIG);
+      setBaseline(DEFAULT_CONFIG);
+      setDraftRepositories(new Map());
+      setShowCustomInstructions(false);
+      setValidationError(null);
+      setMutationError(null);
+      setManualReviewUrl('');
+      setManualReviewError(null);
+    }
+    if (!configQuery.data) return;
+    const nextFingerprint = configFingerprint(toFormConfig(configQuery.data));
+    if (syncedConfigFingerprint.current === nextFingerprint) return;
+    applyServerConfig(configQuery.data);
+  }, [applyServerConfig, configQuery.data, organizationId, toFormConfig]);
 
   // A stored repository selection or reasoning level that the current cache or
   // model does not offer is surfaced as a notice. The draft keeps the stored
@@ -204,6 +247,33 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
         full_name: repository.fullName,
       })),
     [readinessQuery.data?.repositoryCache.repositories]
+  );
+
+  const repositories = useMemo(
+    () =>
+      (readinessQuery.data?.repositoryCache.repositories ?? []).map(repository => ({
+        id: repository.id,
+        name: repository.name,
+        full_name: repository.fullName,
+        private: repository.private,
+      })),
+    [readinessQuery.data?.repositoryCache.repositories]
+  );
+
+  const handleRepositorySelectionChange = useCallback(
+    (selectedRepositoryIds: string[]) => {
+      setValidationError(null);
+      setDraft(current => ({
+        ...current,
+        selectedRepositoryIds: [
+          ...selectedRepositoryIds,
+          ...current.selectedRepositoryIds.filter(
+            repositoryId => !listedRepositoryIds.has(repositoryId)
+          ),
+        ],
+      }));
+    },
+    [listedRepositoryIds]
   );
 
   // Cards come from the saved per-repository settings plus the repositories added in
@@ -266,18 +336,21 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     [draft.repositoryExcludedBaseBranches]
   );
 
-  const handleAddOverrideRepository = (repository: { id: RepositoryId; full_name: string }) => {
-    const repositoryId = repository.id;
-    if (typeof repositoryId !== 'string') return;
-    setDraftRepositories(prev =>
-      new Map(prev).set(repositoryIdKey(repositoryId), {
-        id: repositoryId,
-        full_name: repository.full_name,
-      })
-    );
-  };
+  const handleAddOverrideRepository = useCallback(
+    (repository: { id: RepositoryId; full_name: string }) => {
+      const repositoryId = repository.id;
+      if (typeof repositoryId !== 'string') return;
+      setDraftRepositories(prev =>
+        new Map(prev).set(repositoryIdKey(repositoryId), {
+          id: repositoryId,
+          full_name: repository.full_name,
+        })
+      );
+    },
+    []
+  );
 
-  const handleRemoveOverrideRepository = (repositoryId: RepositoryId) => {
+  const handleRemoveOverrideRepository = useCallback((repositoryId: RepositoryId) => {
     if (typeof repositoryId !== 'string') return;
     setDraft(current => ({
       ...current,
@@ -293,39 +366,48 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       next.delete(repositoryIdKey(repositoryId));
       return next;
     });
-  };
+  }, []);
 
-  const handleOverrideChange = (
-    repositoryId: RepositoryId,
-    value: RepositoryModelOverrideValue | null
-  ) => {
-    if (typeof repositoryId !== 'string') return;
-    setDraft(current => {
-      const rest = current.repositoryModelOverrides.filter(
-        override => repositoryIdKey(override.repositoryId) !== repositoryIdKey(repositoryId)
-      );
-      return {
-        ...current,
-        repositoryModelOverrides: value ? [...rest, { repositoryId, ...value }] : rest,
-      };
-    });
-  };
+  const handleOverrideChange = useCallback(
+    (repositoryId: RepositoryId, value: RepositoryModelOverrideValue | null) => {
+      if (typeof repositoryId !== 'string') return;
+      setDraft(current => {
+        const rest = current.repositoryModelOverrides.filter(
+          override => repositoryIdKey(override.repositoryId) !== repositoryIdKey(repositoryId)
+        );
+        return {
+          ...current,
+          repositoryModelOverrides: value ? [...rest, { repositoryId, ...value }] : rest,
+        };
+      });
+    },
+    []
+  );
 
-  const handleRepositoryBranchesChange = (
-    repositoryId: RepositoryId,
-    repoFullName: string,
-    branches: string[]
-  ) => {
-    setDraft(current => {
-      const rest = current.repositoryExcludedBaseBranches.filter(
-        entry => repositoryIdKey(entry.repositoryId) !== repositoryIdKey(repositoryId)
-      );
-      return {
-        ...current,
-        repositoryExcludedBaseBranches:
-          branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }],
-      };
-    });
+  const handleRepositoryBranchesChange = useCallback(
+    (repositoryId: RepositoryId, repoFullName: string, branches: string[]) => {
+      setDraft(current => {
+        const rest = current.repositoryExcludedBaseBranches.filter(
+          entry => repositoryIdKey(entry.repositoryId) !== repositoryIdKey(repositoryId)
+        );
+        return {
+          ...current,
+          repositoryExcludedBaseBranches:
+            branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }],
+        };
+      });
+    },
+    []
+  );
+
+  // A save can normalize the submitted values (for example trimming custom
+  // instructions) back to the stored config. Apply the refetched config instead
+  // of relying on the fingerprint guard, which would keep the unnormalized draft
+  // dirty when the server value matches the previous baseline.
+  const syncConfigAfterSave = async () => {
+    const result = await configQuery.refetch();
+    if (result.isError || !result.data) return;
+    applyServerConfig(result.data);
   };
 
   const invalidateBitbucketQueries = async () => {
@@ -352,7 +434,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
         setMutationError(null);
         setValidationError(null);
         toast.success('Bitbucket Code Reviewer settings saved');
-        await configQuery.refetch();
+        await syncConfigAfterSave();
       },
       onError: error => {
         setMutationError(error.message);
@@ -368,7 +450,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
         setMutationError(null);
         setValidationError(null);
         toast.success('Bitbucket Code Reviewer settings saved');
-        await configQuery.refetch();
+        await syncConfigAfterSave();
       },
       onError: error => {
         setMutationError(error.message);
@@ -474,12 +556,6 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     !hasUnavailableRepositories &&
     !isDirty;
   const repositoryCache = readiness.repositoryCache;
-  const repositories = repositoryCache.repositories.map(repository => ({
-    id: repository.id,
-    name: repository.name,
-    full_name: repository.fullName,
-    private: repository.private,
-  }));
 
   let enableHint = 'Code Reviewer is ready to enable.';
   if (!readiness.canManage) {
@@ -538,6 +614,9 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       repositoryModelOverrides: overridePayload.repositoryModelOverrides,
       repositoryExcludedBaseBranches: overridePayload.repositoryExcludedBaseBranches,
       disableReviewMd: true,
+      ...(draft.sandboxAllocation !== baseline.sandboxAllocation
+        ? { sandboxAllocation: draft.sandboxAllocation }
+        : {}),
     };
 
     if (selectionChanged) {
@@ -601,7 +680,20 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             handleSave();
           }}
         >
-          <CodeReviewComputeNotice organizationId={organizationId} />
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            repositoryType="bitbucket"
+            allocation={draft.sandboxAllocation}
+          />
+          <CodeReviewComputeField
+            organizationId={organizationId}
+            repositoryType="bitbucket"
+            savedAllocation={configQuery.data?.sandboxAllocation ?? null}
+            value={draft.sandboxAllocation}
+            onChange={allocation =>
+              setDraft(current => ({ ...current, sandboxAllocation: allocation }))
+            }
+          />
           <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <Label htmlFor="bitbucket-code-reviewer-enabled" className="type-body-lg font-medium">
@@ -717,18 +809,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
               <RepositoryMultiSelect<string>
                 repositories={repositories}
                 selectedIds={listedSelectedRepositoryIds}
-                onSelectionChange={selectedRepositoryIds => {
-                  setValidationError(null);
-                  setDraft(current => ({
-                    ...current,
-                    selectedRepositoryIds: [
-                      ...selectedRepositoryIds,
-                      ...current.selectedRepositoryIds.filter(
-                        repositoryId => !listedRepositoryIds.has(repositoryId)
-                      ),
-                    ],
-                  }));
-                }}
+                onSelectionChange={handleRepositorySelectionChange}
               />
             ) : (
               <Alert>
@@ -933,7 +1014,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             onRemoveRepository={handleRemoveOverrideRepository}
             onOverrideChange={handleOverrideChange}
             onBranchesChange={handleRepositoryBranchesChange}
-            onCouncilChange={() => undefined}
+            onCouncilChange={noopCouncilChange}
           />
 
           <div className="flex flex-col gap-3 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">

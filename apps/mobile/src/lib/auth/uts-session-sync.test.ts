@@ -70,10 +70,7 @@ describe('the Session Sync credential', () => {
     expect(token).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['staging', 'https://staging-app.kilo.ai', 'https://uts-staging.kiloapps.io'],
-    ['production', 'https://app.kilo.ai', 'https://uts.kiloapps.io'],
-  ])(
+  it.each([['production', 'https://app.kilo.ai', 'https://uts.kiloapps.io']])(
     'keeps %s sign-in available from the issuer URN scope set',
     async (environment, webBaseUrl, issuer) => {
       await load({ dev: false, webBaseUrl, sessionSyncUrl: undefined });
@@ -87,15 +84,15 @@ describe('the Session Sync credential', () => {
     }
   );
 
-  it('is unavailable for an environment that registers no Session Sync origin', async () => {
-    const { mobileSessionSyncCredential, MobileUtsError } = await load({
+  it('refuses the retired staging environment before requesting a token', async () => {
+    const { mobileSessionSyncCredential } = await load({
       dev: false,
       webBaseUrl: 'https://staging-app.kilo.ai',
       sessionSyncUrl: 'https://staging-app.kilo.ai',
     });
-    const refusal = await mobileSessionSyncCredential(EPOCH).catch((error: unknown) => error);
-    expect(refusal).toBeInstanceOf(MobileUtsError);
-    expect((refusal as InstanceType<typeof MobileUtsError>).code).toBe('resource_not_available');
+    await expect(mobileSessionSyncCredential(EPOCH)).rejects.toThrow(
+      'Mobile sign-in is unavailable for this API environment or scope set'
+    );
     expect(token).not.toHaveBeenCalled();
   });
 });

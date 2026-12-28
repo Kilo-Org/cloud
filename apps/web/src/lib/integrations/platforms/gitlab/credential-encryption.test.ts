@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { decryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
@@ -13,8 +13,9 @@ import {
   encryptGitLabOAuthCredentials,
   encryptGitLabPersonalAccessToken,
   encryptGitLabProjectAccessToken,
-  getGitLabCredentialEncryptionPublicKeyInfo,
 } from './credential-encryption';
+import { createWebKmsEncrypter } from '@/lib/gcp/kms-envelope';
+import { fakeGcpKms, fakeScmOauthReader } from '@/lib/gcp/kms-test-fake';
 
 const testKeyPair = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -36,6 +37,7 @@ const mockCredentialEncryptionConfig: {
 };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   get BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID() {
     return mockCredentialEncryptionConfig.keyId;
   },
@@ -61,14 +63,14 @@ describe('GitLab credential encryption', () => {
     );
   });
 
-  it('encrypts every OAuth secret kind with its bound AAD', () => {
+  it('encrypts every OAuth secret kind with its bound AAD', async () => {
     const plaintext = {
       accessToken: 'gitlab-access-token',
       refreshToken: 'gitlab-refresh-token',
       oauthClientSecret: 'self-hosted-client-secret',
     };
 
-    const encrypted = encryptGitLabOAuthCredentials({ ...oauthContext, ...plaintext });
+    const encrypted = await encryptGitLabOAuthCredentials({ ...oauthContext, ...plaintext });
     const privateKeys = {
       active: {
         keyId: TEST_KEY_ID,
@@ -96,20 +98,8 @@ describe('GitLab credential encryption', () => {
     expect(JSON.stringify(encrypted)).not.toContain(plaintext.oauthClientSecret);
   });
 
-  it('reports only the configured key ID and canonical public-key fingerprint', () => {
-    const publicKeyDer = createPublicKey(testKeyPair.publicKey).export({
-      type: 'spki',
-      format: 'der',
-    });
-
-    expect(getGitLabCredentialEncryptionPublicKeyInfo()).toEqual({
-      keyId: TEST_KEY_ID,
-      publicKeySha256: createHash('sha256').update(publicKeyDer).digest('hex'),
-    });
-  });
-
-  it('leaves the optional custom client-secret ciphertext null when none is supplied', () => {
-    const encrypted = encryptGitLabOAuthCredentials({
+  it('leaves the optional custom client-secret ciphertext null when none is supplied', async () => {
+    const encrypted = await encryptGitLabOAuthCredentials({
       ...oauthContext,
       accessToken: 'gitlab-access-token',
       refreshToken: 'gitlab-refresh-token',
@@ -121,7 +111,7 @@ describe('GitLab credential encryption', () => {
     expect(encrypted.refreshTokenEncrypted).toEqual(expect.any(String));
   });
 
-  it('encrypts a personal access token with supplier-bound AAD', () => {
+  it('encrypts a personal access token with supplier-bound AAD', async () => {
     const input = {
       credentialId: 'credential-2',
       integrationId: 'integration-2',
@@ -132,7 +122,7 @@ describe('GitLab credential encryption', () => {
       token: 'glpat-secret-value-123',
     };
 
-    const encrypted = encryptGitLabPersonalAccessToken(input);
+    const encrypted = await encryptGitLabPersonalAccessToken(input);
 
     expect(
       decryptKeyedEnvelope(
@@ -150,7 +140,7 @@ describe('GitLab credential encryption', () => {
     expect(encrypted).not.toContain(input.token);
   });
 
-  it('encrypts a project access token with resource-bound AAD', () => {
+  it('encrypts a project access token with resource-bound AAD', async () => {
     const input = {
       credentialId: 'credential-3',
       integrationId: 'integration-3',
@@ -161,7 +151,7 @@ describe('GitLab credential encryption', () => {
       token: 'glpat-project-secret-456',
     };
 
-    const encrypted = encryptGitLabProjectAccessToken(input);
+    const encrypted = await encryptGitLabProjectAccessToken(input);
 
     expect(
       decryptKeyedEnvelope(
@@ -186,11 +176,11 @@ describe('GitLab credential encryption', () => {
     ['malformed public key', 'key-v1', Buffer.from('not a public key').toString('base64')],
     ['private key material', 'key-v1', Buffer.from(testKeyPair.privateKey).toString('base64')],
     ['non-RSA public key', 'key-v1', Buffer.from(nonRsaPublicKey).toString('base64')],
-  ])('rejects %s before producing ciphertext', (_label, keyId, publicKey) => {
+  ])('rejects %s before producing ciphertext', async (_label, keyId, publicKey) => {
     mockCredentialEncryptionConfig.keyId = keyId;
     mockCredentialEncryptionConfig.publicKey = publicKey;
 
-    expect(() =>
+    await expect(
       encryptGitLabPersonalAccessToken({
         credentialId: 'credential-invalid',
         integrationId: 'integration-invalid',
@@ -200,6 +190,93 @@ describe('GitLab credential encryption', () => {
         credentialVersion: 1,
         token: 'must-not-be-encrypted',
       })
-    ).toThrow('GitLab credential encryption is not configured');
+    ).rejects.toThrow('GitLab credential encryption is not configured');
+  });
+});
+
+describe('GitLab credential KMS writer', () => {
+  const patInput = {
+    credentialId: 'credential-kms-2',
+    integrationId: 'integration-kms-2',
+    providerBaseUrl: 'https://gitlab.example.com',
+    owner: { type: 'user', id: 'user-kms' } as const,
+    authorizedByUserId: 'user-kms',
+    credentialVersion: 4,
+    token: 'glpat-kms-secret',
+  };
+  const projectInput = {
+    credentialId: 'credential-kms-3',
+    integrationId: 'integration-kms-3',
+    providerBaseUrl: 'https://gitlab.example.com/root',
+    owner: { type: 'org', id: 'organization-kms' } as const,
+    providerResourceId: '77',
+    credentialVersion: 2,
+    token: 'glpat-project-kms-secret',
+  };
+
+  beforeEach(() => {
+    // No RSA key: any write that reaches the RSA path throws "not configured".
+    mockCredentialEncryptionConfig.keyId = undefined;
+    mockCredentialEncryptionConfig.publicKey = undefined;
+  });
+
+  it('seals every GitLab credential kind under scm-oauth so the reader opens it with no RSA key', async () => {
+    const kms = fakeGcpKms();
+    const kmsEncrypter = createWebKmsEncrypter('scm-oauth', kms.options);
+    const reader = fakeScmOauthReader(kms);
+
+    const oauth = await encryptGitLabOAuthCredentials(
+      {
+        ...oauthContext,
+        accessToken: 'gitlab-access-kms',
+        refreshToken: 'gitlab-refresh-kms',
+        oauthClientSecret: 'gitlab-client-secret-kms',
+      },
+      kmsEncrypter
+    );
+    const pat = await encryptGitLabPersonalAccessToken(patInput, kmsEncrypter);
+    const project = await encryptGitLabProjectAccessToken(projectInput, kmsEncrypter);
+    if (!oauth.oauthClientSecretEncrypted) throw new Error('Expected a client-secret envelope');
+
+    expect(JSON.parse(pat)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+    const oauthAad = (kind: 'access' | 'refresh' | 'oauth-client-secret') =>
+      buildGitLabOAuthCredentialAad({ ...oauthContext, kind });
+    await expect(reader.decrypt(oauth.accessTokenEncrypted, oauthAad('access'))).resolves.toBe(
+      'gitlab-access-kms'
+    );
+    await expect(reader.decrypt(oauth.refreshTokenEncrypted, oauthAad('refresh'))).resolves.toBe(
+      'gitlab-refresh-kms'
+    );
+    await expect(
+      reader.decrypt(oauth.oauthClientSecretEncrypted, oauthAad('oauth-client-secret'))
+    ).resolves.toBe('gitlab-client-secret-kms');
+    await expect(reader.decrypt(pat, buildGitLabPersonalAccessTokenAad(patInput))).resolves.toBe(
+      patInput.token
+    );
+    await expect(
+      reader.decrypt(project, buildGitLabProjectAccessTokenAad(projectInput))
+    ).resolves.toBe(projectInput.token);
+    await expect(
+      reader.decrypt(pat, buildGitLabPersonalAccessTokenAad({ ...patInput, credentialVersion: 5 }))
+    ).rejects.toThrow();
+  });
+
+  it('fails closed on a KMS failure and never falls back to RSA', async () => {
+    mockCredentialEncryptionConfig.keyId = TEST_KEY_ID;
+    mockCredentialEncryptionConfig.publicKey = Buffer.from(testKeyPair.publicKey).toString(
+      'base64'
+    );
+    const kms = fakeGcpKms();
+    kms.failWith(503);
+    const kmsEncrypter = createWebKmsEncrypter('scm-oauth', kms.options);
+
+    await expect(encryptGitLabPersonalAccessToken(patInput, kmsEncrypter)).rejects.toThrow();
+    await expect(encryptGitLabProjectAccessToken(projectInput, kmsEncrypter)).rejects.toThrow();
+    await expect(
+      encryptGitLabOAuthCredentials(
+        { ...oauthContext, accessToken: 'a', refreshToken: 'r', oauthClientSecret: null },
+        kmsEncrypter
+      )
+    ).rejects.toThrow();
   });
 });

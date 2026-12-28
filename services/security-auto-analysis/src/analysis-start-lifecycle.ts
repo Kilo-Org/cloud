@@ -1,22 +1,25 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import {
-  security_analysis_queue,
-  security_findings,
-  type SecurityFinding,
-} from '@kilocode/db/schema';
-import {
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
+  type SecurityAnalysisQueueStatus,
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
-  type SecurityFindingAuditOwner,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { and, eq, inArray, isNull, like, not, or, sql } from 'drizzle-orm';
-import type { AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
+import { sql, type SQL } from 'drizzle-orm';
+import type {
+  AutoAnalysisFailureCode,
+  SecurityFindingAnalysis,
+  SecurityFindingSandboxAnalysis,
+} from './types.js';
 
 export type AnalysisStartLifecycleClaim =
   | {
@@ -44,7 +47,7 @@ export type AnalysisStartLifecycleOutcome =
   | {
       type: 'start-failed';
       errorMessage: string;
-      queueStatus: 'queued' | 'failed';
+      queueStatus: Exclude<AnalysisQueueStatus, 'pending' | 'running' | 'completed'>;
       failureCode: AutoAnalysisFailureCode;
       incrementAttempt: boolean;
       nextRetryAt: string | null;
@@ -62,65 +65,106 @@ export type AnalysisCallbackLifecycleOutcome =
     }
   | {
       type: 'superseded';
-    }
-  | {
-      type: 'already-terminal';
-      findingStatus: 'completed' | 'failed';
-      failureCode: AutoAnalysisFailureCode | null;
-      errorMessage: string | null;
     };
 
-type AnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'completed' | 'failed';
+export type AnalysisQueueStatus = SecurityAnalysisQueueStatus;
+
+/**
+ * Derives the backward-compatible `security_findings.analysis_status` projection from the
+ * canonical `security_analysis_queue.queue_status` lifecycle state.
+ */
+export function projectFindingAnalysisStatus(
+  queueStatus: AnalysisQueueStatus,
+  failureCode?: string | null
+): 'pending' | 'running' | 'completed' | 'failed' | null {
+  switch (queueStatus) {
+    case 'queued':
+      return null;
+    case 'pending':
+      return 'pending';
+    case 'running':
+      return 'running';
+    case 'completed':
+      return failureCode === 'SKIPPED_NO_LONGER_ELIGIBLE' ? null : 'completed';
+    case 'failed':
+      return 'failed';
+  }
+}
 
 /** The database column is text; normalize it to the states the queue actually uses. */
 function analysisQueueStatus(value: string): AnalysisQueueStatus {
-  return value === 'queued' ||
-    value === 'pending' ||
-    value === 'running' ||
-    value === 'completed' ||
-    value === 'failed'
-    ? value
+  return SECURITY_ANALYSIS_QUEUE_STATUSES.includes(value as AnalysisQueueStatus)
+    ? (value as AnalysisQueueStatus)
     : 'pending';
-}
-
-class AnalysisStartQueueTransitionRejected extends Error {
-  constructor() {
-    super('Analysis start queue transition rejected');
-    this.name = 'AnalysisStartQueueTransitionRejected';
-  }
 }
 
 type TerminalAnalysisAuditOutcome =
   | { type: 'completed'; analysis: SecurityFindingAnalysis }
   | { type: 'failed'; failureCode: AutoAnalysisFailureCode };
 
-function toAnalysisAuditOwner(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): SecurityFindingAuditOwner {
-  if (finding.owned_by_organization_id) {
-    return { type: 'organization', organizationId: finding.owned_by_organization_id };
-  }
-  if (finding.owned_by_user_id) {
-    return { type: 'user', userId: finding.owned_by_user_id };
-  }
-  throw new Error('Security analysis finding has no audit owner');
-}
+/**
+ * Columns needed to build the terminal audit event and its finding snapshot.
+ * The analysis and raw_data JSONB payloads are written but never read back.
+ */
+type TerminalAuditFinding = {
+  id: string;
+  owned_by_user_id: string | null;
+  owned_by_organization_id: string | null;
+  repo_full_name: string;
+  source: string;
+  source_id: string;
+  title: string;
+  severity: string;
+  status: string;
+  package_name: string | null;
+  package_ecosystem: string | null;
+  manifest_path: string | null;
+  patched_version: string | null;
+  ghsa_id: string | null;
+  cve_id: string | null;
+  cwe_ids: string[] | null;
+  cvss_score: string | null;
+  dependabot_html_url: string | null;
+  first_detected_at: string;
+  fixed_at: string | null;
+  sla_due_at: string | null;
+  session_id: string | null;
+  analysis_completed_at: string | null;
+};
 
-function analysisAuditOwnerKey(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): string {
-  if (finding.owned_by_organization_id) {
-    return `organization:${finding.owned_by_organization_id}`;
-  }
-  if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
-  throw new Error('Security analysis finding has no audit owner');
-}
+const terminalAuditFindingColumns = sql`
+  id,
+  owned_by_user_id,
+  owned_by_organization_id,
+  repo_full_name,
+  source,
+  source_id,
+  title,
+  severity,
+  status,
+  package_name,
+  package_ecosystem,
+  manifest_path,
+  patched_version,
+  ghsa_id,
+  cve_id,
+  cwe_ids,
+  cvss_score,
+  dependabot_html_url,
+  first_detected_at::text AS first_detected_at,
+  fixed_at::text AS fixed_at,
+  sla_due_at::text AS sla_due_at,
+  session_id,
+  analysis_completed_at::text AS analysis_completed_at
+`;
+
+export const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN})`;
 
 async function insertTerminalAnalysisAuditEvent(
   db: SecurityFindingAuditWriterDb,
   params: {
     previousAnalysisStatus: string | null;
-    finding: SecurityFinding;
+    finding: TerminalAuditFinding;
     attemptToken: string;
     outcome: TerminalAnalysisAuditOutcome;
   }
@@ -143,13 +187,13 @@ async function insertTerminalAnalysisAuditEvent(
   const suggestedAction = sandboxAnalysis?.suggestedAction ?? analysis?.triage?.suggestedAction;
 
   await insertSecurityFindingAuditEvent(db, {
-    owner: toAnalysisAuditOwner(finding),
+    owner: toSecurityFindingAuditOwner(finding),
     finding,
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
     action,
     occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      analysisAuditOwnerKey(finding),
+      securityFindingAuditOwnerKeyPart(finding),
       finding.id,
       action,
       params.attemptToken,
@@ -196,156 +240,192 @@ export async function transitionAnalysisCallbackLifecycle(
     outcome: AnalysisCallbackLifecycleOutcome;
   }
 ): Promise<{
-  status: 'completed' | 'failed' | 'superseded' | 'already-terminal' | 'stale-attempt';
+  status: 'completed' | 'failed' | 'superseded' | 'stale-attempt';
 }> {
+  if (params.outcome.type === 'superseded') {
+    const supersededProjection = projectFindingAnalysisStatus(
+      'completed',
+      'SKIPPED_NO_LONGER_ELIGIBLE'
+    );
+    const result = await db.execute<{ updated_count: number }>(sql`
+      WITH queue_update AS (
+        UPDATE security_analysis_queue
+        SET queue_status = 'completed',
+            failure_code = 'SKIPPED_NO_LONGER_ELIGIBLE',
+            last_error_redacted = NULL,
+            updated_at = now()
+        WHERE finding_id = ${params.findingId}::uuid
+          AND claim_token = ${params.attemptToken}
+          AND queue_status IN ('pending', 'running')
+        RETURNING id
+      ),
+      finding_update AS (
+        UPDATE security_findings
+        SET analysis_status = ${supersededProjection},
+            updated_at = now()
+        WHERE id = ${params.findingId}::uuid
+          AND EXISTS (SELECT 1 FROM queue_update)
+        RETURNING id
+      )
+      SELECT (SELECT count(*)::int FROM queue_update) AS updated_count
+    `);
+    return (result.rows[0]?.updated_count ?? 0) > 0
+      ? { status: 'superseded' }
+      : { status: 'stale-attempt' };
+  }
+
+  const outcome = params.outcome;
   return db.transaction(async tx => {
-    const activeAttemptRows = await tx.execute<{ id: string }>(sql`
+    const queueStatus = outcome.type === 'completed' ? 'completed' : 'failed';
+    const queueFailureCode = outcome.type === 'completed' ? null : outcome.failureCode;
+    const queueErrorMessage = outcome.type === 'completed' ? null : outcome.errorMessage;
+    const findingProjection = projectFindingAnalysisStatus(queueStatus, queueFailureCode);
+    const supersededProjection = projectFindingAnalysisStatus(
+      'completed',
+      'SKIPPED_NO_LONGER_ELIGIBLE'
+    );
+    const findingSet =
+      outcome.type === 'completed'
+        ? sql`
+            analysis_status = ${findingProjection},
+            analysis = ${JSON.stringify(outcome.analysis)}::jsonb,
+            analysis_error = NULL,
+            analysis_completed_at = now(),
+            updated_at = now()
+          `
+        : sql`
+            analysis_status = ${findingProjection},
+            analysis_error = ${outcome.errorMessage},
+            analysis_completed_at = now(),
+            updated_at = now()
+          `;
+
+    const result = await tx.execute<
+      TerminalAuditFinding & {
+        active_count: number;
+        eligible_count: number;
+        previous_queue_status: string | null;
+      }
+    >(sql`
+      WITH active_queue AS MATERIALIZED (
+        SELECT id, queue_status
+        FROM security_analysis_queue
+        WHERE finding_id = ${params.findingId}::uuid
+          AND claim_token = ${params.attemptToken}
+          AND queue_status IN ('pending', 'running')
+        FOR UPDATE
+      ),
+      previous_finding AS MATERIALIZED (
+        SELECT id
+        FROM security_findings
+        WHERE id = ${params.findingId}::uuid
+          AND EXISTS (SELECT 1 FROM active_queue)
+        FOR UPDATE
+      ),
+      eligible_update AS (
+        UPDATE security_findings
+        SET ${findingSet}
+        WHERE id = ${params.findingId}::uuid
+          AND EXISTS (SELECT 1 FROM previous_finding)
+          AND ${ignoredReasonGuard}
+        RETURNING ${terminalAuditFindingColumns}
+      ),
+      superseded_clear AS (
+        UPDATE security_findings
+        SET analysis_status = ${supersededProjection},
+            updated_at = now()
+        WHERE id = ${params.findingId}::uuid
+          AND EXISTS (SELECT 1 FROM active_queue)
+          AND NOT EXISTS (SELECT 1 FROM eligible_update)
+        RETURNING id
+      ),
+      queue_update AS (
+        UPDATE security_analysis_queue
+        SET queue_status = CASE
+              WHEN EXISTS (SELECT 1 FROM eligible_update) THEN ${queueStatus}::text
+              ELSE 'completed'
+            END,
+            failure_code = CASE
+              WHEN EXISTS (SELECT 1 FROM eligible_update) THEN ${queueFailureCode}::text
+              ELSE 'SKIPPED_NO_LONGER_ELIGIBLE'
+            END,
+            last_error_redacted = CASE
+              WHEN EXISTS (SELECT 1 FROM eligible_update) THEN ${queueErrorMessage}::text
+              ELSE NULL
+            END,
+            updated_at = now()
+        WHERE id IN (SELECT id FROM active_queue)
+        RETURNING id
+      )
+      SELECT
+        (SELECT count(*)::int FROM active_queue) AS active_count,
+        (SELECT count(*)::int FROM eligible_update) AS eligible_count,
+        (SELECT queue_status FROM active_queue) AS previous_queue_status,
+        ef.*
+      FROM (SELECT 1) AS anchor
+      LEFT JOIN eligible_update ef ON true
+    `);
+
+    const row = result.rows[0];
+    if (!row || row.active_count === 0) {
+      return { status: 'stale-attempt' as const };
+    }
+    if (row.eligible_count === 0) {
+      return { status: 'superseded' as const };
+    }
+
+    await insertTerminalAnalysisAuditEvent(tx, {
+      previousAnalysisStatus: projectFindingAnalysisStatus(
+        analysisQueueStatus(row.previous_queue_status ?? 'pending')
+      ),
+      finding: row,
+      attemptToken: params.attemptToken,
+      outcome:
+        outcome.type === 'completed'
+          ? outcome
+          : { type: 'failed', failureCode: outcome.failureCode },
+    });
+
+    return { status: outcome.type };
+  });
+}
+
+export async function persistSandboxAnalysisForAttempt(
+  db: WorkerDb,
+  params: {
+    findingId: string;
+    attemptToken: string;
+    extractionAttempt: string;
+    sandboxAnalysis: SecurityFindingSandboxAnalysis;
+    rawMarkdown: string;
+  }
+): Promise<{ status: 'persisted' | 'stale' }> {
+  const checkpoint = JSON.stringify({
+    sandboxAnalysis: params.sandboxAnalysis,
+    rawMarkdown: params.rawMarkdown,
+    extractionAttempt: params.extractionAttempt,
+  });
+  const result = await db.execute<{ updated_count: number }>(sql`
+    WITH active_queue AS MATERIALIZED (
       SELECT id
       FROM security_analysis_queue
       WHERE finding_id = ${params.findingId}::uuid
         AND claim_token = ${params.attemptToken}
         AND queue_status IN ('pending', 'running')
       FOR UPDATE
-    `);
-    const activeAttemptId = activeAttemptRows.rows[0]?.id;
-    if (!activeAttemptId) {
-      return { status: 'stale-attempt' };
-    }
-
-    if (params.outcome.type === 'already-terminal') {
-      await tx
-        .update(security_analysis_queue)
-        .set({
-          queue_status: params.outcome.findingStatus,
-          failure_code:
-            params.outcome.findingStatus === 'completed' ? null : params.outcome.failureCode,
-          last_error_redacted:
-            params.outcome.findingStatus === 'completed' ? null : params.outcome.errorMessage,
-          updated_at: sql`now()`.mapWith(String),
-        })
-        .where(
-          and(
-            eq(security_analysis_queue.id, activeAttemptId),
-            eq(security_analysis_queue.claim_token, params.attemptToken)
-          )
-        );
-      return { status: 'already-terminal' };
-    }
-
-    if (params.outcome.type === 'superseded') {
-      await tx
-        .update(security_findings)
-        .set({
-          analysis_status: null,
-          updated_at: sql`now()`.mapWith(String),
-        })
-        .where(eq(security_findings.id, params.findingId));
-      await tx
-        .update(security_analysis_queue)
-        .set({
-          queue_status: 'completed',
-          failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
-          last_error_redacted: null,
-          updated_at: sql`now()`.mapWith(String),
-        })
-        .where(
-          and(
-            eq(security_analysis_queue.id, activeAttemptId),
-            eq(security_analysis_queue.claim_token, params.attemptToken)
-          )
-        );
-      return { status: 'superseded' };
-    }
-
-    const [previousFinding] = await tx
-      .select()
-      .from(security_findings)
-      .where(eq(security_findings.id, params.findingId))
-      .for('update')
-      .limit(1);
-
-    const [updatedFinding] = await tx
-      .update(security_findings)
-      .set(
-        params.outcome.type === 'completed'
-          ? {
-              analysis_status: 'completed',
-              analysis: sql`${JSON.stringify(params.outcome.analysis)}::jsonb`,
-              analysis_error: null,
-              analysis_completed_at: sql`now()`.mapWith(String),
-              updated_at: sql`now()`.mapWith(String),
-            }
-          : {
-              analysis_status: 'failed',
-              analysis_error: params.outcome.errorMessage,
-              analysis_completed_at: sql`now()`.mapWith(String),
-              updated_at: sql`now()`.mapWith(String),
-            }
-      )
-      .where(
-        and(
-          eq(security_findings.id, params.findingId),
-          or(
-            isNull(security_findings.ignored_reason),
-            not(like(security_findings.ignored_reason, 'superseded:%'))
-          )
-        )
-      )
-      .returning();
-
-    if (!updatedFinding) {
-      await tx
-        .update(security_findings)
-        .set({
-          analysis_status: null,
-          updated_at: sql`now()`.mapWith(String),
-        })
-        .where(eq(security_findings.id, params.findingId));
-      await tx
-        .update(security_analysis_queue)
-        .set({
-          queue_status: 'completed',
-          failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
-          last_error_redacted: null,
-          updated_at: sql`now()`.mapWith(String),
-        })
-        .where(
-          and(
-            eq(security_analysis_queue.id, activeAttemptId),
-            eq(security_analysis_queue.claim_token, params.attemptToken)
-          )
-        );
-      return { status: 'superseded' };
-    }
-
-    await tx
-      .update(security_analysis_queue)
-      .set({
-        queue_status: params.outcome.type === 'completed' ? 'completed' : 'failed',
-        failure_code: params.outcome.type === 'completed' ? null : params.outcome.failureCode,
-        last_error_redacted:
-          params.outcome.type === 'completed' ? null : params.outcome.errorMessage,
-        updated_at: sql`now()`.mapWith(String),
-      })
-      .where(
-        and(
-          eq(security_analysis_queue.id, activeAttemptId),
-          eq(security_analysis_queue.claim_token, params.attemptToken)
-        )
-      );
-
-    await insertTerminalAnalysisAuditEvent(tx, {
-      previousAnalysisStatus: previousFinding?.analysis_status ?? null,
-      finding: updatedFinding,
-      attemptToken: params.attemptToken,
-      outcome:
-        params.outcome.type === 'completed'
-          ? params.outcome
-          : { type: 'failed', failureCode: params.outcome.failureCode },
-    });
-
-    return { status: params.outcome.type };
-  });
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET analysis = coalesce(analysis, '{}'::jsonb) || ${checkpoint}::jsonb,
+          updated_at = now()
+      WHERE id = ${params.findingId}::uuid
+        AND EXISTS (SELECT 1 FROM active_queue)
+        AND ${ignoredReasonGuard}
+      RETURNING id
+    )
+    SELECT (SELECT count(*)::int FROM finding_update) AS updated_count
+  `);
+  return (result.rows[0]?.updated_count ?? 0) > 0 ? { status: 'persisted' } : { status: 'stale' };
 }
 
 export async function transitionAnalysisStartLifecycle(
@@ -357,114 +437,173 @@ export async function transitionAnalysisStartLifecycle(
 ): Promise<{
   transitioned: boolean;
   /** Row state before the fenced write; absent when the guard rejected the transition. */
-  fromState?: 'queued' | 'pending' | 'running' | 'completed' | 'failed' | null;
+  fromState?: AnalysisQueueStatus | null;
   /** Persisted attempt count after the write; absent when rejected. */
   attemptCount?: number | null;
 }> {
-  try {
-    return await db.transaction(async tx => {
-      const transitionWhere = and(
-        params.claim.source === 'scheduled'
-          ? eq(security_analysis_queue.id, params.claim.queueRowId)
-          : eq(security_analysis_queue.finding_id, params.claim.findingId),
-        eq(security_analysis_queue.claim_token, params.claim.claimToken),
-        params.outcome.type === 'start-failed'
-          ? inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-          : eq(security_analysis_queue.queue_status, 'pending')
-      );
-      const [previousQueue] = await tx
-        .select({
-          queueStatus: security_analysis_queue.queue_status,
-          attemptCount: security_analysis_queue.attempt_count,
-        })
-        .from(security_analysis_queue)
-        .where(transitionWhere)
-        .for('update')
-        .limit(1);
-      if (!previousQueue) {
-        throw new AnalysisStartQueueTransitionRejected();
-      }
-      const queueRows = await tx
-        .update(security_analysis_queue)
-        .set({
-          queue_status: queueStatusForOutcome(params.outcome),
-          attempt_count: shouldIncrementAttempt(params.claim, params.outcome)
-            ? sql`${security_analysis_queue.attempt_count} + 1`
-            : security_analysis_queue.attempt_count,
-          failure_code: params.outcome.type === 'start-failed' ? params.outcome.failureCode : null,
-          last_error_redacted:
-            params.outcome.type === 'start-failed' ? params.outcome.errorMessage : null,
-          next_retry_at: params.outcome.type === 'start-failed' ? params.outcome.nextRetryAt : null,
-          claimed_at:
-            params.outcome.type === 'start-failed' && params.outcome.queueStatus === 'queued'
-              ? null
-              : security_analysis_queue.claimed_at,
-          claimed_by_job_id:
-            params.outcome.type === 'start-failed' && params.outcome.queueStatus === 'queued'
-              ? null
-              : security_analysis_queue.claimed_by_job_id,
-          claim_token:
-            params.outcome.type === 'start-failed' && params.outcome.queueStatus === 'queued'
-              ? null
-              : security_analysis_queue.claim_token,
-          updated_at: sql`now()`.mapWith(String),
-        })
-        .where(transitionWhere)
-        .returning({
-          id: security_analysis_queue.id,
-          attemptCount: security_analysis_queue.attempt_count,
-        });
+  const { claim, outcome } = params;
+  const isStartFailed = outcome.type === 'start-failed';
+  const isTerminal =
+    outcome.type === 'triage-only-completed' || (isStartFailed && outcome.queueStatus === 'failed');
 
-      if (queueRows.length === 0) {
-        throw new AnalysisStartQueueTransitionRejected();
-      }
-      const [previousFinding] = await tx
-        .select()
-        .from(security_findings)
-        .where(eq(security_findings.id, params.claim.findingId))
-        .for('update')
-        .limit(1);
-      const [updatedFinding] = await transitionFinding(tx, params.claim, params.outcome);
-      if (!updatedFinding) {
-        throw new AnalysisStartQueueTransitionRejected();
-      }
+  const claimGuard =
+    claim.source === 'scheduled'
+      ? sql`id = ${claim.queueRowId}::uuid`
+      : sql`finding_id = ${claim.findingId}::uuid`;
+  const statusGuard = isStartFailed
+    ? sql`queue_status IN ('pending', 'running')`
+    : sql`queue_status = 'pending'`;
+  const transitionGuard = sql`${claimGuard}
+    AND claim_token = ${claim.claimToken}
+    AND ${statusGuard}`;
 
-      if (params.outcome.type === 'triage-only-completed') {
-        await insertTerminalAnalysisAuditEvent(tx, {
-          previousAnalysisStatus: previousFinding?.analysis_status ?? null,
-          finding: updatedFinding,
-          attemptToken: params.claim.claimToken,
-          outcome: { type: 'completed', analysis: params.outcome.analysis },
-        });
-      } else if (
-        params.outcome.type === 'start-failed' &&
-        params.outcome.queueStatus === 'failed'
-      ) {
-        await insertTerminalAnalysisAuditEvent(tx, {
-          previousAnalysisStatus: previousFinding?.analysis_status ?? null,
-          finding: updatedFinding,
-          attemptToken: params.claim.claimToken,
-          outcome: { type: 'failed', failureCode: params.outcome.failureCode },
-        });
-      }
+  const clearClaim = isStartFailed && outcome.queueStatus === 'queued';
+  const attemptCountSet = shouldIncrementAttempt(claim, outcome)
+    ? sql`attempt_count + 1`
+    : sql`attempt_count`;
+  const queueSet = sql`
+    queue_status = ${queueStatusForOutcome(outcome)},
+    attempt_count = ${attemptCountSet},
+    failure_code = ${isStartFailed ? outcome.failureCode : null},
+    last_error_redacted = ${isStartFailed ? outcome.errorMessage : null},
+    next_retry_at = ${isStartFailed ? outcome.nextRetryAt : null}::timestamptz,
+    ${
+      clearClaim
+        ? sql`claimed_at = NULL,
+            claimed_by_job_id = NULL,
+            claim_token = NULL`
+        : sql`claimed_at = claimed_at,
+            claimed_by_job_id = claimed_by_job_id,
+            claim_token = claim_token`
+    },
+    updated_at = now()
+  `;
+  const findingSet = startFindingSet(outcome);
 
-      return {
-        transitioned: true,
-        fromState: analysisQueueStatus(previousQueue.queueStatus),
-        attemptCount: queueRows[0]?.attemptCount ?? null,
-      };
-    });
-  } catch (error) {
-    if (error instanceof AnalysisStartQueueTransitionRejected) {
+  if (!isTerminal) {
+    const result = await db.execute<{
+      from_state: string | null;
+      attempt_count: number | null;
+      updated_count: number;
+    }>(sql`
+      WITH queue_lock AS MATERIALIZED (
+        SELECT id, queue_status, attempt_count
+        FROM security_analysis_queue
+        WHERE ${transitionGuard}
+        FOR UPDATE
+      ),
+      finding_update AS (
+        UPDATE security_findings
+        SET ${findingSet}
+        WHERE id = ${claim.findingId}::uuid
+          AND EXISTS (SELECT 1 FROM queue_lock)
+          AND ${ignoredReasonGuard}
+        RETURNING id
+      ),
+      queue_update AS (
+        UPDATE security_analysis_queue
+        SET ${queueSet}
+        WHERE id IN (SELECT id FROM queue_lock)
+          AND EXISTS (SELECT 1 FROM finding_update)
+        RETURNING attempt_count
+      )
+      SELECT
+        (SELECT queue_status FROM queue_lock) AS from_state,
+        (SELECT attempt_count FROM queue_update) AS attempt_count,
+        (SELECT count(*)::int FROM queue_update) AS updated_count
+    `);
+
+    const row = result.rows[0];
+    if (!row || row.updated_count === 0 || row.from_state === null) {
       return { transitioned: false };
     }
-    throw error;
+    return {
+      transitioned: true,
+      fromState: analysisQueueStatus(row.from_state),
+      attemptCount: row.attempt_count ?? null,
+    };
   }
+
+  return db.transaction(async tx => {
+    const result = await tx.execute<
+      TerminalAuditFinding & {
+        from_state: string | null;
+        attempt_count: number | null;
+        updated_count: number;
+      }
+    >(sql`
+      WITH queue_lock AS MATERIALIZED (
+        SELECT id, queue_status, attempt_count
+        FROM security_analysis_queue
+        WHERE ${transitionGuard}
+        FOR UPDATE
+      ),
+      previous_finding AS MATERIALIZED (
+        SELECT id
+        FROM security_findings
+        WHERE id = ${claim.findingId}::uuid
+          AND EXISTS (SELECT 1 FROM queue_lock)
+        FOR UPDATE
+      ),
+      finding_update AS (
+        UPDATE security_findings
+        SET ${findingSet}
+        WHERE id = ${claim.findingId}::uuid
+          AND EXISTS (SELECT 1 FROM previous_finding)
+          AND ${ignoredReasonGuard}
+        RETURNING ${terminalAuditFindingColumns}
+      ),
+      queue_update AS (
+        UPDATE security_analysis_queue
+        SET ${queueSet}
+        WHERE id IN (SELECT id FROM queue_lock)
+          AND EXISTS (SELECT 1 FROM finding_update)
+        RETURNING attempt_count
+      )
+      SELECT
+        (SELECT queue_status FROM queue_lock) AS from_state,
+        (SELECT attempt_count FROM queue_update) AS attempt_count,
+        (SELECT count(*)::int FROM queue_update) AS updated_count,
+        ef.*
+      FROM (SELECT 1) AS anchor
+      LEFT JOIN finding_update ef ON true
+    `);
+
+    const row = result.rows[0];
+    if (!row || row.updated_count === 0 || row.from_state === null) {
+      return { transitioned: false };
+    }
+
+    const previousAnalysisStatus = projectFindingAnalysisStatus(
+      analysisQueueStatus(row.from_state)
+    );
+    if (outcome.type === 'triage-only-completed') {
+      await insertTerminalAnalysisAuditEvent(tx, {
+        previousAnalysisStatus,
+        finding: row,
+        attemptToken: claim.claimToken,
+        outcome: { type: 'completed', analysis: outcome.analysis },
+      });
+    } else if (outcome.type === 'start-failed') {
+      await insertTerminalAnalysisAuditEvent(tx, {
+        previousAnalysisStatus,
+        finding: row,
+        attemptToken: claim.claimToken,
+        outcome: { type: 'failed', failureCode: outcome.failureCode },
+      });
+    }
+
+    return {
+      transitioned: true,
+      fromState: analysisQueueStatus(row.from_state),
+      attemptCount: row.attempt_count ?? null,
+    };
+  });
 }
 
 function queueStatusForOutcome(
   outcome: AnalysisStartLifecycleOutcome
-): 'queued' | 'running' | 'completed' | 'failed' {
+): Exclude<AnalysisQueueStatus, 'pending'> {
   if (outcome.type === 'triage-only-completed') return 'completed';
   if (outcome.type === 'sandbox-running') return 'running';
   return outcome.queueStatus;
@@ -478,63 +617,41 @@ function shouldIncrementAttempt(
   return claim.source === 'scheduled';
 }
 
-function transitionFinding(
-  tx: Parameters<Parameters<WorkerDb['transaction']>[0]>[0],
-  claim: AnalysisStartLifecycleClaim,
-  outcome: AnalysisStartLifecycleOutcome
-) {
-  const ignoredReasonGuard = or(
-    isNull(security_findings.ignored_reason),
-    not(like(security_findings.ignored_reason, 'superseded:%'))
-  );
+function startFindingSet(outcome: AnalysisStartLifecycleOutcome): SQL {
+  const queueStatus = queueStatusForOutcome(outcome);
+  const failureCode = outcome.type === 'start-failed' ? outcome.failureCode : null;
+  const projectedStatus = projectFindingAnalysisStatus(queueStatus, failureCode);
 
   if (outcome.type === 'triage-only-completed') {
-    return tx
-      .update(security_findings)
-      .set({
-        analysis_status: 'completed',
-        analysis: sql`${JSON.stringify(outcome.analysis)}::jsonb`,
-        analysis_error: null,
-        analysis_completed_at: sql`now()`.mapWith(String),
-        updated_at: sql`now()`.mapWith(String),
-      })
-      .where(and(eq(security_findings.id, claim.findingId), ignoredReasonGuard))
-      .returning();
+    return sql`
+      analysis_status = ${projectedStatus},
+      analysis = ${JSON.stringify(outcome.analysis)}::jsonb,
+      analysis_error = NULL,
+      analysis_completed_at = now(),
+      updated_at = now()
+    `;
   }
 
   if (outcome.type === 'start-failed') {
-    return tx
-      .update(security_findings)
-      .set(
-        outcome.queueStatus === 'failed'
-          ? {
-              analysis_status: 'failed',
-              analysis_error: outcome.errorMessage,
-              analysis_completed_at: sql`now()`.mapWith(String),
-              updated_at: sql`now()`.mapWith(String),
-            }
-          : {
-              analysis_status: null,
-              analysis_error: null,
-              analysis_completed_at: null,
-              updated_at: sql`now()`.mapWith(String),
-            }
-      )
-      .where(and(eq(security_findings.id, claim.findingId), ignoredReasonGuard))
-      .returning();
+    return outcome.queueStatus === 'failed'
+      ? sql`
+          analysis_status = ${projectedStatus},
+          analysis_error = ${outcome.errorMessage},
+          analysis_completed_at = now(),
+          updated_at = now()
+        `
+      : sql`
+          analysis_status = ${projectedStatus},
+          analysis_error = NULL,
+          updated_at = now()
+        `;
   }
 
-  return tx
-    .update(security_findings)
-    .set({
-      analysis_status: 'running',
-      session_id: outcome.cloudAgentSessionId,
-      cli_session_id: outcome.kiloSessionId,
-      analysis_started_at: sql`coalesce(${security_findings.analysis_started_at}, now())`.mapWith(
-        String
-      ),
-      updated_at: sql`now()`.mapWith(String),
-    })
-    .where(and(eq(security_findings.id, claim.findingId), ignoredReasonGuard))
-    .returning();
+  return sql`
+    analysis_status = ${projectedStatus},
+    session_id = ${outcome.cloudAgentSessionId},
+    cli_session_id = ${outcome.kiloSessionId},
+    analysis_started_at = coalesce(analysis_started_at, now()),
+    updated_at = now()
+  `;
 }

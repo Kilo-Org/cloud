@@ -9,7 +9,11 @@ import type { AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import type { Env } from '../types.js';
 import type * as AwsEc2BuildTarget from './aws-ec2-build-target.js';
 import { createAwsEc2BuilderLifecycle } from './aws-ec2-builder.js';
-import { BuilderRetryableError, BuilderStateInvalidError } from './builder-errors.js';
+import {
+  BuilderRetryableError,
+  BuilderStateInvalidError,
+  BuilderTargetMismatchError,
+} from './builder-errors.js';
 import type { BuilderLaunch } from './builder-provider.js';
 import { createBuilderLifecycleState } from './builder-state.js';
 import { mintRunnerCredential } from './runner-credential.js';
@@ -24,6 +28,15 @@ vi.mock('./aws-ec2-build-target.js', async () => {
   const actual = await vi.importActual<typeof AwsEc2BuildTarget>('./aws-ec2-build-target.js');
   return { ...actual, resolveAwsEc2BuildConfiguration: target.configuration };
 });
+
+const startup = vi.hoisted(() => ({
+  downloadedStartup: vi.fn<(input: { ctx?: unknown }) => Promise<{ argv: string[] }>>(async () => ({
+    argv: ['echo'],
+  })),
+}));
+vi.mock('../sandbox-control/downloaded-startup.js', () => ({
+  downloadedStartup: startup.downloadedStartup,
+}));
 
 const ETAG = '"0123456789abcdef"';
 
@@ -154,6 +167,7 @@ function fixture(clean: boolean, secrets: { bundleSecret?: string; legacySecret?
   const env = {
     AWS_STACK_PROXY: { getByName: () => ({ revoke }) },
     RUNTIME_RELEASE_DESCRIPTOR: 'test-release',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     ...(secrets.bundleSecret === undefined
       ? {}
       : { ENVIRONMENT: 'production', STS: stsBinding(secrets.bundleSecret) }),
@@ -172,6 +186,7 @@ function fixture(clean: boolean, secrets: { bundleSecret?: string; legacySecret?
   return {
     allocation,
     captureId,
+    config,
     state,
     ec2,
     snapshotId,
@@ -218,6 +233,53 @@ describe('EC2 environment builder snapshot lifecycle', () => {
       reason: 'snapshot_failed',
     });
     expect(f.ec2.createImage).not.toHaveBeenCalled();
+  });
+
+  it('reissues CreateImage on the next capture tick after a retryable AWS rejection', async () => {
+    const f = fixture(true);
+    const rejection = new AwsRequestError(429, 'RequestLimitExceeded');
+    f.ec2.createImage.mockRejectedValueOnce(rejection);
+    await expect(f.restart().capture(f.allocation, f.captureId, f.state)).rejects.toBe(rejection);
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toEqual({
+      status: 'in_progress',
+    });
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(2);
+    f.complete();
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toMatchObject({
+      status: 'stored',
+      snapshotId: f.snapshotId,
+    });
+  });
+
+  it('destroys the builder without waiting to reconcile an image after a retryable capture rejection', async () => {
+    const f = fixture(true);
+    f.ec2.findImage = vi.fn(async () => null);
+    f.ec2.createImage.mockRejectedValueOnce(new AwsRequestError(429, 'RequestLimitExceeded'));
+    await expect(f.restart().capture(f.allocation, f.captureId, f.state)).rejects.toMatchObject({
+      status: 429,
+    });
+    // The first stop tick only awaits VM termination; the capture reservation is already gone.
+    expect(await f.restart().stop(f.allocation, f.state, false)).toBe('retryable');
+    expect(await f.restart().stop(f.allocation, f.state, false)).toBe('terminal');
+    expect(f.ec2.findImage).not.toHaveBeenCalled();
+  });
+
+  it('does not reissue CreateImage on the next capture tick after a permanent AWS rejection', async () => {
+    const f = fixture(true);
+    f.ec2.findImage = vi.fn(async () => null);
+    const rejection = new AwsRequestError(403, 'UnauthorizedOperation');
+    f.ec2.createImage.mockRejectedValueOnce(rejection);
+    await expect(f.restart().capture(f.allocation, f.captureId, f.state)).rejects.toBe(rejection);
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toEqual({
+      status: 'in_progress',
+    });
+    f.afterReconciliationWindow();
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toEqual({
+      status: 'failed',
+      reason: 'uncertain',
+    });
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -284,8 +346,9 @@ describe('EC2 environment builder launch signing secret', () => {
         bundleSecret: BUNDLE_SECRET,
         ...(legacy === undefined ? {} : { legacySecret: legacy }),
       });
-      const verifyLaunch = failingVerifyLaunch();
-      runtime.mockResolvedValueOnce({ verifyLaunch });
+      runtime.mockClear();
+      target.configuration.mockClear();
+      startup.downloadedStartup.mockClear();
 
       await expect(
         f
@@ -298,7 +361,9 @@ describe('EC2 environment builder launch signing secret', () => {
             { audit: false }
           )
       ).rejects.toBeInstanceOf(BuilderStateInvalidError);
-      expect(verifyLaunch).not.toHaveBeenCalled();
+      expect(runtime).not.toHaveBeenCalled();
+      expect(target.configuration).not.toHaveBeenCalled();
+      expect(startup.downloadedStartup).not.toHaveBeenCalled();
     }
   );
 
@@ -318,6 +383,29 @@ describe('EC2 environment builder launch signing secret', () => {
           { audit: false }
         )
     ).rejects.toBeInstanceOf(BuilderRetryableError);
+  });
+
+  it('refuses a launch when the live host AMI changed since the build target was pinned', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => ({
+        config: { ...f.config, imageId: 'ami-fedcba98765432100' },
+        approvedImages: 'ami-fedcba98765432100',
+      })),
+    });
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderTargetMismatchError);
   });
 
   it('retries a launch while the secret broker cannot serve a bundle', async () => {
@@ -341,5 +429,96 @@ describe('EC2 environment builder launch signing secret', () => {
           { audit: false }
         )
     ).rejects.toBeInstanceOf(BuilderRetryableError);
+  });
+
+  it('overlaps runtime startup preparation with BYOC launch verification and forwards ctx', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    startup.downloadedStartup.mockClear();
+    const ctx: SecretsExecutionContext = { waitUntil: vi.fn() };
+    let startupStarted = false;
+    let startupInput: { ctx?: unknown } | undefined;
+    startup.downloadedStartup.mockImplementationOnce(async input => {
+      startupStarted = true;
+      startupInput = input;
+      throw new Error('startup preparation failed');
+    });
+    target.configuration.mockImplementationOnce(async () => {
+      if (!startupStarted) throw new Error('startup did not overlap configuration');
+      return f.config;
+    });
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => {
+        if (!startupStarted) throw new Error('startup did not overlap verification');
+        throw new AwsRequestError(503, 'ServiceUnavailable');
+      }),
+    });
+
+    await expect(
+      f
+        .restart(ctx)
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+    expect(startupInput?.ctx).toBe(ctx);
+    expect(startup.downloadedStartup).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a host AMI mismatch error when concurrent startup preparation also fails', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    startup.downloadedStartup.mockClear();
+    startup.downloadedStartup.mockRejectedValueOnce(new Error('startup preparation failed'));
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => ({
+        config: { ...f.config, imageId: 'ami-fedcba98765432100' },
+        approvedImages: 'ami-fedcba98765432100',
+      })),
+    });
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderTargetMismatchError);
+    expect(startup.downloadedStartup).toHaveBeenCalledOnce();
+  });
+
+  it('propagates startup preparation failures before reserving or launching a host', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    startup.downloadedStartup.mockClear();
+    startup.downloadedStartup.mockRejectedValueOnce(new AwsRequestError(503, 'ServiceUnavailable'));
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => ({
+        config: f.config,
+        approvedImages: f.config.imageId,
+      })),
+    });
+    const assertActive = vi.fn();
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          assertActive,
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+    expect(assertActive).not.toHaveBeenCalled();
   });
 });

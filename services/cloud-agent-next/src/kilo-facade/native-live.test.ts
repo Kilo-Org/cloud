@@ -12,13 +12,22 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-const { getSandboxSessionStubMock } = vi.hoisted(() => ({
+const { getSandboxSessionStubMock, loggerWithFieldsMock, loggerWarnMock } = vi.hoisted(() => ({
   getSandboxSessionStubMock: vi.fn(),
+  loggerWithFieldsMock: vi.fn(),
+  loggerWarnMock: vi.fn(),
 }));
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: getSandboxSessionStubMock,
   resolveLegacySessionStub: vi.fn(),
+}));
+
+vi.mock('../logger.js', () => ({
+  logger: {
+    withFields: loggerWithFieldsMock.mockReturnValue({ warn: loggerWarnMock }),
+    warn: loggerWarnMock,
+  },
 }));
 
 import type { ControlPlaneNativeOperation } from '../shared/control-plane-protocol.js';
@@ -43,6 +52,10 @@ function readParams(operation: ControlPlaneNativeOperation, read: NativeLiveRead
   };
 }
 
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
 describe('readNativeLiveOperation', () => {
   it('returns the native todo list without exposing sandbox paths', async () => {
     const outcome = await readNativeLiveOperation(
@@ -54,6 +67,7 @@ describe('readNativeLiveOperation', () => {
     expect(outcome).toEqual({
       kind: 'ok',
       body: [{ content: 'Ship it', status: 'in_progress', priority: 'high' }],
+      encodedBody: expect.any(Uint8Array),
     });
   });
 
@@ -77,7 +91,43 @@ describe('readNativeLiveOperation', () => {
         },
       }))
     );
-    expect(outcome).toEqual({ kind: 'ok', body: { [kiloSessionId]: { type: 'busy' } } });
+    expect(outcome).toEqual({
+      kind: 'ok',
+      body: { [kiloSessionId]: { type: 'busy' } },
+      encodedBody: expect.any(Uint8Array),
+    });
+  });
+
+  it('drops every nested canonical path key from a status read', async () => {
+    const outcome = await readNativeLiveOperation(
+      readParams({ name: 'session.status' }, async () => ({
+        ok: true,
+        result: {
+          [kiloSessionId]: {
+            type: 'busy',
+            filePath: '/workspace/private/a.ts',
+            nested: {
+              workdir: '/workspace/private',
+              files: ['/workspace/private/a.ts'],
+              activeFile: '/workspace/private/a.ts',
+              keep: 'visible',
+            },
+            items: [{ absolutePath: '/workspace/private/b.ts', label: 'b' }],
+          },
+        },
+      }))
+    );
+    expect(outcome).toEqual({
+      kind: 'ok',
+      body: {
+        [kiloSessionId]: {
+          type: 'busy',
+          nested: { keep: 'visible' },
+          items: [{ label: 'b' }],
+        },
+      },
+      encodedBody: expect.any(Uint8Array),
+    });
   });
 
   it('answers an empty status read when the runtime reports no entry for the session', async () => {
@@ -87,7 +137,7 @@ describe('readNativeLiveOperation', () => {
         result: { ses_ffffffffffffffffffffffffff: { type: 'busy' } },
       }))
     );
-    expect(outcome).toEqual({ kind: 'ok', body: {} });
+    expect(outcome).toEqual({ kind: 'ok', body: {}, encodedBody: expect.any(Uint8Array) });
   });
 
   it('returns only the board owned by the requested session', async () => {
@@ -96,7 +146,7 @@ describe('readNativeLiveOperation', () => {
       readNativeLiveOperation(
         readParams({ name: 'session.board' }, async () => ({ ok: true, result: board }))
       )
-    ).resolves.toEqual({ kind: 'ok', body: board });
+    ).resolves.toEqual({ kind: 'ok', body: board, encodedBody: expect.any(Uint8Array) });
     await expect(
       readNativeLiveOperation(
         readParams({ name: 'session.board' }, async () => ({
@@ -164,6 +214,7 @@ describe('readNativeLiveOperation', () => {
     );
     expect(outcome).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           ...permission,
@@ -219,6 +270,7 @@ describe('readNativeLiveOperation', () => {
       )
     ).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           info: { ...messages[0].info, path: { cwd: publicDirectory, root: publicDirectory } },
@@ -262,6 +314,7 @@ describe('readNativeLiveOperation', () => {
     ).toEqual({
       kind: 'ok',
       body: [{ ...question, directory: publicCloudAgentDirectory(kiloSessionId) }],
+      encodedBody: expect.any(Uint8Array),
     });
   });
 
@@ -276,7 +329,7 @@ describe('readNativeLiveOperation', () => {
         result: messages,
       }))
     );
-    expect(outcome).toMatchObject({ kind: 'ok' });
+    expect(outcome.kind).toBe('ok');
     if (outcome.kind !== 'ok') throw new Error('expected ok');
     expect((outcome.body as Array<{ info: { id: string } }>).map(item => item.info.id)).toEqual([
       'msg_3',
@@ -307,6 +360,7 @@ describe('readNativeLiveOperation', () => {
     const publicDirectory = publicCloudAgentDirectory(kiloSessionId);
     expect(outcome).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           info: { ...own.info, path: { cwd: publicDirectory, root: publicDirectory } },
@@ -325,7 +379,7 @@ describe('readNativeLiveOperation', () => {
         ],
       }))
     );
-    expect(outcome).toEqual({ kind: 'ok', body: [] });
+    expect(outcome).toEqual({ kind: 'ok', body: [], encodedBody: expect.any(Uint8Array) });
   });
 
   it('refuses a transcript row that carries no session identity', async () => {
@@ -365,7 +419,7 @@ describe('readNativeLiveOperation', () => {
         ],
       }))
     );
-    expect(outcome).toEqual({ kind: 'ok', body: [] });
+    expect(outcome).toEqual({ kind: 'ok', body: [], encodedBody: expect.any(Uint8Array) });
   });
 
   it('drops a transcript row whose parts belong to another session', async () => {
@@ -383,7 +437,7 @@ describe('readNativeLiveOperation', () => {
         ],
       }))
     );
-    expect(outcome).toEqual({ kind: 'ok', body: [] });
+    expect(outcome).toEqual({ kind: 'ok', body: [], encodedBody: expect.any(Uint8Array) });
   });
 
   it('reports a too-large native response as too_large', async () => {
@@ -391,6 +445,29 @@ describe('readNativeLiveOperation', () => {
       readParams({ name: 'session.diff' }, async () => ({
         ok: false as const,
         error: { code: 'too_large', message: 'too large', retryable: false },
+      }))
+    );
+    expect(outcome).toEqual({ kind: 'too_large' });
+  });
+
+  it('returns the encoded UTF-8 bytes it budgeted for a native payload', async () => {
+    const result = [{ content: 'Ship € it', status: 'pending', priority: 'low' }];
+    const outcome = await readNativeLiveOperation(
+      readParams({ name: 'session.todo' }, async () => ({ ok: true, result }))
+    );
+    expect(outcome.kind).toBe('ok');
+    if (outcome.kind !== 'ok') return;
+    expect(outcome.encodedBody).toEqual(new TextEncoder().encode(JSON.stringify(outcome.body)));
+    expect(new TextDecoder().decode(outcome.encodedBody)).toBe(
+      '[{"content":"Ship € it","status":"pending","priority":"low"}]'
+    );
+  });
+
+  it('refuses a payload whose UTF-8 byte length exceeds the budget', async () => {
+    const outcome = await readNativeLiveOperation(
+      readParams({ name: 'session.diff' }, async () => ({
+        ok: true,
+        result: [{ patch: '€'.repeat(3 * 1024 * 1024) }],
       }))
     );
     expect(outcome).toEqual({ kind: 'too_large' });
@@ -409,6 +486,106 @@ describe('readNativeLiveOperation', () => {
       retryable: true,
     });
   });
+
+  it('reports a rejected production read with classified reset diagnostics and the unchanged outcome', async () => {
+    const kiloRequest = vi.fn(async () => {
+      throw new Error('Durable Object reset because its code was updated.');
+    });
+    getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
+
+    const outcome = await readNativeLiveOperation({
+      env: {} as never,
+      userId: 'usr_1',
+      cloudAgentSessionId,
+      kiloSessionId,
+      operation: { name: 'session.todo' },
+    });
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      code: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+      message: 'Cloud Agent Kilo runtime is not live',
+      retryable: true,
+    });
+    expect(kiloRequest).toHaveBeenCalledTimes(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledTimes(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      logTag: 'native_live_read_failed',
+      operation: 'session.todo',
+      reason: 'reset',
+      error: 'Durable Object reset because its code was updated.',
+      stack: expect.any(String),
+    });
+    expect(loggerWarnMock).toHaveBeenCalledTimes(1);
+    expect(loggerWarnMock).toHaveBeenCalledWith('Native live read RPC failed');
+  });
+
+  it('reports an unexpected rejection with bounded redacted diagnostics and no request payload', async () => {
+    const secretValue = 'abc.def';
+    const secretField = ['pass', 'word'].join('');
+    const rejection = [
+      'Unexpected failure',
+      `${secretField}=${secretValue}`,
+      'x'.repeat(5000),
+    ].join(' ');
+    const kiloRequest = vi.fn(async () => {
+      throw new Error(rejection);
+    });
+    getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
+
+    const outcome = await readNativeLiveOperation({
+      env: {} as never,
+      userId: 'usr_1',
+      cloudAgentSessionId,
+      kiloSessionId,
+      operation: { name: 'session.messages', limit: 7 },
+    });
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      code: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+      message: 'Cloud Agent Kilo runtime is not live',
+      retryable: true,
+    });
+    expect(kiloRequest).toHaveBeenCalledTimes(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledTimes(1);
+    const diagnostic = loggerWithFieldsMock.mock.calls[0]?.[0];
+    expect(diagnostic).toMatchObject({
+      logTag: 'native_live_read_failed',
+      operation: 'session.messages',
+      reason: 'unexpected',
+    });
+    expect(diagnostic).not.toHaveProperty('limit');
+    expect(diagnostic?.error).not.toContain(secretValue);
+    expect(new TextEncoder().encode(diagnostic?.error).byteLength).toBeLessThanOrEqual(4096);
+    expect(new TextEncoder().encode(diagnostic?.stack).byteLength).toBeLessThanOrEqual(16 * 1024);
+    expect(JSON.stringify(loggerWithFieldsMock.mock.calls)).not.toContain(secretValue);
+    expect(loggerWarnMock).toHaveBeenCalledWith('Native live read RPC failed');
+  });
+
+  it.each(['not_ready', 'not_found', 'runtime_offline'] as const)(
+    'does not log exception diagnostics for an expected %s result',
+    async code => {
+      const kiloRequest = vi.fn(async () => ({
+        ok: false as const,
+        error: { code, message: 'Live runtime is not ready', retryable: true },
+      }));
+      getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
+
+      const outcome = await readNativeLiveOperation({
+        env: {} as never,
+        userId: 'usr_1',
+        cloudAgentSessionId,
+        kiloSessionId,
+        operation: { name: 'session.status' },
+      });
+
+      expect(outcome).toEqual({ kind: 'not_ready', message: 'Live runtime is not ready' });
+      expect(kiloRequest).toHaveBeenCalledTimes(1);
+      expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+      expect(loggerWarnMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('reads through the Session DO and never prepares a sandbox', async () => {
     const kiloRequest = vi.fn(async (operation: ControlPlaneNativeOperation) => ({
@@ -462,6 +639,7 @@ describe('native todo and diff shapes', () => {
     );
     expect(outcome).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           file: 'src/app.ts',
@@ -493,6 +671,7 @@ describe('native todo and diff shapes', () => {
       )
     ).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           additions: 1,

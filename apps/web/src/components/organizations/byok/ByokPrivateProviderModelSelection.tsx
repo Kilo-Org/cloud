@@ -1,34 +1,20 @@
 'use client';
 
 import { useState } from 'react';
-import type { ByokPrivateModel } from '@kilocode/db/schema-types';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import {
-  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
-  addToImportSelection,
-  countNewModels,
-} from '@/lib/byok/private-provider-form';
-import { API_KIND_LABELS } from '@/lib/api-kind-labels';
+import { addToImportSelection, countNewModels } from '@/lib/byok/private-provider-form';
+import { PRIVATE_PROVIDER_ENDPOINT_LABELS } from '@/lib/byok/private-provider-kind';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 
-function matchesSearch(model: ByokPrivateModel, search: string) {
+function matchesSearch(model: ImportedByokPrivateModel, search: string) {
   const query = search.trim().toLowerCase();
   if (!query) return true;
   return [model.id, model.internal_id, model.name ?? ''].some(value =>
     value.toLowerCase().includes(query)
   );
-}
-
-/** What a model sets itself, for the list: its own base URL and APIs. */
-function describeOverrides(model: ByokPrivateModel): string | null {
-  const parts = [
-    model.base_url,
-    model.request_format && PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS[model.request_format],
-    model.api_kinds?.map(kind => API_KIND_LABELS[kind]).join(', '),
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 /**
@@ -43,7 +29,7 @@ export function ByokPrivateProviderModelSelection({
   onSelectedChange,
   listClassName,
 }: {
-  models: ByokPrivateModel[];
+  models: ImportedByokPrivateModel[];
   /** Upstream ids the private provider already has; selecting one updates that model. */
   listedInternalIds: ReadonlySet<string>;
   /** How many more new models the private provider can take. */
@@ -115,7 +101,7 @@ export function ByokPrivateProviderModelSelection({
         ) : (
           visible.map(model => {
             const listed = listedInternalIds.has(model.internal_id);
-            const overrides = describeOverrides(model);
+            const route = model.endpoint && PRIVATE_PROVIDER_ENDPOINT_LABELS[model.endpoint];
             return (
               <li key={model.internal_id} className="border-b last:border-0">
                 <label className="flex items-center gap-3 py-2 text-sm">
@@ -131,10 +117,8 @@ export function ByokPrivateProviderModelSelection({
                         ? model.id
                         : `${model.id} · upstream ${model.internal_id}`}
                     </span>
-                    {overrides ? (
-                      <span className="text-muted-foreground block truncate font-mono text-xs">
-                        {overrides}
-                      </span>
+                    {route ? (
+                      <span className="text-muted-foreground block truncate text-xs">{route}</span>
                     ) : null}
                   </span>
                   {listed ? <Badge variant="secondary">Update</Badge> : null}

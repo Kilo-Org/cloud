@@ -18,7 +18,10 @@ import {
   taggedWriterAdmission,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import { MICRODOLLARS_PER_ENKRYPT_CREDIT } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
-import { recordEnkryptUsageInPrimaryRegion } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
+import {
+  recordEnkryptUsageBatchInPrimaryRegion,
+  recordEnkryptUsageInPrimaryRegion,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { MAX_ENKRYPT_CREDITS_PER_CALL, type EnkryptUsageWrite } from '@kilocode/usage-contracts';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -257,6 +260,47 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
     expect(await microdollarsUsed(usageWrite.organizationId)).toBe(
       7 * MICRODOLLARS_PER_ENKRYPT_CREDIT
     );
+  });
+
+  test('records a batch in one write, aggregates the debit, and reports redeliveries as duplicates', async () => {
+    const first = await usageWriteForNewOrganization();
+    const second = { ...first, id: randomUUID(), microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const batch = { records: [first, second] };
+
+    const response = await post(batch);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      results: [
+        { status: 'recorded', usageId: first.id },
+        { status: 'recorded', usageId: second.id },
+      ],
+    });
+    expect(await ledgerRows(first.organizationId)).toHaveLength(2);
+    expect(await microdollarsUsed(first.organizationId)).toBe(
+      (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+
+    const replay = await post(batch);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({
+      results: [
+        { status: 'duplicate', usageId: first.id },
+        { status: 'duplicate', usageId: second.id },
+      ],
+    });
+    expect(await ledgerRows(first.organizationId)).toHaveLength(2);
+    expect(await microdollarsUsed(first.organizationId)).toBe(
+      (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  test('accepts a batch handoff from recordEnkryptUsageBatchInPrimaryRegion', async () => {
+    const first = await usageWriteForNewOrganization();
+    const second = { ...first, id: randomUUID(), microdollarUsageId: randomUUID() };
+    globalThis.fetch = async (input, init) => POST(new NextRequest(new Request(input, init)));
+
+    expect(await recordEnkryptUsageBatchInPrimaryRegion([first, second])).toBe('recorded');
+    expect(await ledgerRows(first.organizationId)).toHaveLength(2);
   });
 
   test('records a call from a gateway that predates the requested model, project and guardrail', async () => {

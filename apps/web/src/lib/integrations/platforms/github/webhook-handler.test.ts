@@ -25,15 +25,18 @@ const mockUpdateWebhookEvent = jest.fn();
 const STORED_WEBHOOK_EVENT = { id: 'we_1', createdAt: '2026-11-19T10:00:00.000Z' };
 const mockHandlePullRequest = jest.fn();
 const mockUpsertCliSessionPullRequestsFromWebhook = jest.fn();
+const mockUpsertCliSessionPullRequestReviewFromWebhook = jest.fn();
 const mockLinkStackedPullRequestsFromWebhook = jest.fn();
 const mockHandleGitHubReviewCommentReply = jest.fn();
 const mockHandleInstallationTargetRenamed = jest.fn();
+const mockHandleRepositoryRenamed = jest.fn();
 const mockRevokeStoredGitHubUserAuthorization = jest.fn();
 const mockHandleInstallationDeleted = jest.fn();
 const mockHandleInstallationSuspend = jest.fn();
 const mockHandleInstallationUnsuspend = jest.fn();
 const mockHandleInstallationRepositories = jest.fn();
 const mockAssertGitHubInstallationRuntimeAuthorized = jest.fn();
+const mockRevalidateGitHubInstallationRuntimeAuthorized = jest.fn();
 const mockIsSharedGitHubInstallation = jest.fn();
 const mockClaimSharedGitHubInstallationDelivery = jest.fn();
 const mockCompleteSharedGitHubInstallationDelivery = jest.fn();
@@ -60,8 +63,12 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   findIntegrationByInstallationId: (
     platform: string,
     installationId: string | undefined,
-    githubAppType?: string
-  ) => mockFindIntegrationByInstallationId(platform, installationId, githubAppType),
+    githubAppType?: string,
+    options?: unknown
+  ) =>
+    options === undefined
+      ? mockFindIntegrationByInstallationId(platform, installationId, githubAppType)
+      : mockFindIntegrationByInstallationId(platform, installationId, githubAppType, options),
   findConnectedIntegrationByInstallationId: (
     platform: string,
     installationId: string | undefined,
@@ -112,6 +119,20 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
       purpose,
       repositoryId
     ),
+  revalidateGitHubInstallationRuntimeAuthorized: (
+    installationId: string,
+    appType: string,
+    expectedIntegrationId?: string,
+    purpose?: string,
+    repositoryId?: number
+  ) =>
+    mockRevalidateGitHubInstallationRuntimeAuthorized(
+      installationId,
+      appType,
+      expectedIntegrationId,
+      purpose,
+      repositoryId
+    ),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/webhook-handlers', () => ({
@@ -126,11 +147,14 @@ jest.mock('@/lib/integrations/platforms/github/webhook-handlers', () => ({
     mockHandleInstallationUnsuspend(payload, appType),
   handleInstallationTargetRenamed: (payload: unknown, appType: string) =>
     mockHandleInstallationTargetRenamed(payload, appType),
+  handleRepositoryRenamed: (payload: unknown, appType: string) =>
+    mockHandleRepositoryRenamed(payload, appType),
   handlePullRequest: (payload: unknown, platformIntegration: unknown) =>
     mockHandlePullRequest(payload, platformIntegration),
   upsertCliSessionPullRequestsFromWebhook: (payload: unknown, owner: unknown) =>
     mockUpsertCliSessionPullRequestsFromWebhook(payload, owner),
-  upsertCliSessionPullRequestReviewFromWebhook: jest.fn(),
+  upsertCliSessionPullRequestReviewFromWebhook: (payload: unknown, owner: unknown) =>
+    mockUpsertCliSessionPullRequestReviewFromWebhook(payload, owner),
   linkStackedPullRequestsFromWebhook: (input: unknown) =>
     mockLinkStackedPullRequestsFromWebhook(input),
 }));
@@ -160,8 +184,14 @@ jest.mock('next/server', () => {
   };
 });
 
-import { handleGitHubWebhook } from './webhook-handler';
+import { handleGitHubWebhook, handleGitHubWebhookWithContext } from './webhook-handler';
+import { PULL_REQUEST_UPSERT_ACTIONS } from './webhook-handlers/upsert-cli-session-pull-requests';
+import { PULL_REQUEST_CODE_REVIEW_ACTIONS } from './webhook-handlers/pull-request-handler';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
+import {
+  getGitHubRuntimeAuthorizationScope,
+  type GitHubRuntimeAuthorizationScope,
+} from '@/lib/integrations/github/runtime-authorization-scope';
 import { normalizeWatchPrEvent } from '@/lib/cloud-agent/watch-pr-events';
 
 const integration = {
@@ -232,6 +262,7 @@ function reviewCommentPayload(overrides: Record<string, unknown> = {}) {
       line: 10,
       diff_hunk: '@@ -1 +1 @@',
       author_association: 'MEMBER',
+      in_reply_to_id: 123,
     },
     pull_request: {
       number: 42,
@@ -240,6 +271,36 @@ function reviewCommentPayload(overrides: Record<string, unknown> = {}) {
       user: { login: 'bob' },
       head: { sha: 'abc123', ref: 'feature/widgets' },
       base: { ref: 'main' },
+    },
+    ...overrides,
+  };
+}
+
+function pullRequestReviewPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    action: 'submitted',
+    installation: { id: 98765 },
+    review: { id: 9001, state: 'approved', user: { login: 'alice' } },
+    pull_request: {
+      number: 42,
+      state: 'open',
+      html_url: 'https://github.com/acme/widgets/pull/42',
+      title: 'Add widgets',
+      head: {
+        sha: 'abc123',
+        ref: 'feature/widgets',
+        repo: {
+          full_name: 'acme/widgets',
+          clone_url: 'https://github.com/acme/widgets.git',
+          html_url: 'https://github.com/acme/widgets',
+        },
+      },
+    },
+    repository: {
+      id: 123,
+      name: 'widgets',
+      full_name: 'acme/widgets',
+      owner: { login: 'acme' },
     },
     ...overrides,
   };
@@ -282,6 +343,12 @@ describe('handleGitHubWebhook', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(after).mockImplementation(task => {
+      if (typeof task === 'function') void task();
+    });
+    mockAssertGitHubInstallationRuntimeAuthorized.mockReset();
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockReset();
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
     // Each test starts a fresh alarm window for the missing-secret report.
     now += 60_000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
@@ -300,6 +367,7 @@ describe('handleGitHubWebhook', () => {
     mockUpdateWebhookEvent.mockResolvedValue(undefined);
     mockHandlePullRequest.mockResolvedValue(Response.json({ message: 'review queued' }));
     mockUpsertCliSessionPullRequestsFromWebhook.mockResolvedValue(1);
+    mockUpsertCliSessionPullRequestReviewFromWebhook.mockResolvedValue(undefined);
     mockLinkStackedPullRequestsFromWebhook.mockResolvedValue(undefined);
     mockHandleGitHubReviewCommentReply.mockResolvedValue({
       recorded: false,
@@ -324,56 +392,116 @@ describe('handleGitHubWebhook', () => {
     mockResolveReviewRoutingIntegration.mockResolvedValue({ status: 'workflow' });
   });
 
-  it('awaits watch projection before secondary installation suppression and legacy deduplication', async () => {
-    const calls: string[] = [];
-    mockObserveWatchPrWebhook.mockImplementationOnce(async () => {
-      await Promise.resolve();
-      calls.push('watch-durable');
+  it('defers passive observations off the response path for secondary-installation suppression', async () => {
+    const payload = pullRequestReviewPayload();
+    const watchStarted = Promise.withResolvers<void>();
+    const watchDone = Promise.withResolvers<void>();
+    const prStarted = Promise.withResolvers<void>();
+    const prDone = Promise.withResolvers<void>();
+    mockObserveWatchPrWebhook.mockImplementationOnce(() => {
+      watchStarted.resolve();
+      return watchDone.promise;
     });
-    mockFindIntegrationByInstallationId.mockImplementationOnce(async () => {
-      calls.push('legacy-route');
-      return integration;
+    mockObservePrWebhook.mockImplementationOnce(() => {
+      prStarted.resolve();
+      return prDone.promise;
     });
     mockGetIntegrationForOrganization.mockResolvedValue({ ...integration, id: 'primary' });
-    const response = await handleGitHubWebhook(
-      signedGitHubRequest('check_run', { installation: { id: 98765 } }),
+    let settled = false;
+    const pending = handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review', payload),
       'standard'
-    );
-    expect(response.status).toBe(200);
-    expect(calls).toEqual(['watch-durable', 'legacy-route']);
+    ).then(response => {
+      settled = true;
+      return response;
+    });
+    await Promise.all([watchStarted.promise, prStarted.promise]);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toBe(true);
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org_1', 'github');
     expect(mockObserveWatchPrWebhook).toHaveBeenCalledWith({
-      eventType: 'check_run',
-      payload: { installation: { id: 98765 } },
-      deliveryId: 'delivery-check_run',
+      eventType: 'pull_request_review',
+      payload,
+      deliveryId: 'delivery-pull_request_review',
       appType: 'standard',
     });
-    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-    expect(after).not.toHaveBeenCalled();
-  });
-
-  it('persists passive observations before secondary-installation suppression', async () => {
-    const calls: string[] = [];
-    mockObservePrWebhook.mockImplementationOnce(async () => {
-      await Promise.resolve();
-      calls.push('observations');
-    });
-    mockFindIntegrationByInstallationId.mockImplementationOnce(async () => {
-      calls.push('legacy');
-      return integration;
-    });
-    mockGetIntegrationForOrganization.mockResolvedValue({ ...integration, id: 'primary' });
-    const payload = { installation: { id: 98765 } };
-    const response = await handleGitHubWebhook(
-      signedGitHubRequest('check_run', payload),
-      'standard'
-    );
-    expect(response.status).toBe(200);
-    expect(calls).toEqual(['observations', 'legacy']);
     expect(mockObservePrWebhook).toHaveBeenCalledWith({
-      eventType: 'check_run',
+      eventType: 'pull_request_review',
       payload,
       appType: 'standard',
     });
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
+    watchDone.resolve();
+    prDone.resolve();
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Event received' });
+  });
+
+  it('runs both observers and the integration lookup concurrently', async () => {
+    const watchStarted = Promise.withResolvers<void>();
+    const watchDone = Promise.withResolvers<void>();
+    const prStarted = Promise.withResolvers<void>();
+    const prDone = Promise.withResolvers<void>();
+    const integrationStarted = Promise.withResolvers<void>();
+    const integrationDone = Promise.withResolvers<typeof integration>();
+    mockObserveWatchPrWebhook.mockImplementationOnce(() => {
+      watchStarted.resolve();
+      return watchDone.promise;
+    });
+    mockObservePrWebhook.mockImplementationOnce(() => {
+      prStarted.resolve();
+      return prDone.promise;
+    });
+    mockFindIntegrationByInstallationId.mockImplementationOnce(() => {
+      integrationStarted.resolve();
+      return integrationDone.promise;
+    });
+    const pending = handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
+      'standard'
+    );
+    await Promise.all([watchStarted.promise, prStarted.promise, integrationStarted.promise]);
+    watchDone.resolve();
+    prDone.resolve();
+    integrationDone.resolve(integration);
+    const response = await pending;
+    expect(response.status).toBe(200);
+  });
+
+  it('keeps observers running after a rejected integration lookup without blocking the 500 response', async () => {
+    const observerError = new Error('pr observation failed');
+    const observerStarted = Promise.withResolvers<void>();
+    const observerDone = Promise.withResolvers<void>();
+    mockObservePrWebhook.mockImplementationOnce(() => {
+      observerStarted.resolve();
+      return observerDone.promise;
+    });
+    mockFindIntegrationByInstallationId.mockRejectedValueOnce(
+      new Error('integration lookup failed')
+    );
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
+      'standard'
+    );
+    await observerStarted.promise;
+    expect(response.status).toBe(500);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'integration lookup failed' }),
+      expect.objectContaining({
+        tags: expect.objectContaining({ source: 'github_webhook_handler' }),
+      })
+    );
+    expect(captureException).not.toHaveBeenCalledWith(observerError, expect.anything());
+    observerDone.reject(observerError);
+    await waitForAfterTask();
+    expect(captureException).toHaveBeenCalledWith(
+      observerError,
+      expect.objectContaining({
+        tags: expect.objectContaining({ source: 'github_pr_observation' }),
+      })
+    );
   });
 
   it.each(['standard', 'lite'] as const)(
@@ -541,6 +669,7 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     await waitForAfterTask();
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
     expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
       '98765',
       'standard',
@@ -548,7 +677,171 @@ describe('handleGitHubWebhook', () => {
       'workflow',
       undefined
     );
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+      '98765',
+      'standard',
+      'pi_github',
+      'workflow',
+      undefined
+    );
   });
+
+  it('revalidates deferred PR upserts and skips them when the association disconnects after receipt', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new GitHubRuntimeAuthorizationError()
+    );
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    await waitForAfterTask();
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+      '98765',
+      'standard',
+      'pi_github',
+      'workflow',
+      undefined
+    );
+    expect(mockUpsertCliSessionPullRequestsFromWebhook).not.toHaveBeenCalled();
+    expect(mockLinkStackedPullRequestsFromWebhook).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: 'code-review pull_request',
+      request: () => signedGitHubRequest('pull_request', pullRequestPayload()),
+      expectedAfterCallbacks: 3,
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'upsertPullRequests',
+        'linkStackedPullRequests',
+        'revalidateRuntimeAuthorized',
+      ],
+      syncProbes: ['assertRuntimeAuthorized', 'handlePullRequest'],
+    },
+    {
+      name: 'upsert-only pull_request',
+      request: () => signedGitHubRequest('pull_request', pullRequestPayload({ action: 'edited' })),
+      expectedAfterCallbacks: 2,
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'upsertPullRequests',
+        'linkStackedPullRequests',
+        'revalidateRuntimeAuthorized',
+      ],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+    {
+      name: 'pull_request_review',
+      request: () => signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
+      expectedAfterCallbacks: 2,
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'upsertPullRequestReview',
+        'revalidateRuntimeAuthorized',
+      ],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+    {
+      name: 'pull_request_review_comment reply',
+      request: () => signedGitHubRequest('pull_request_review_comment', reviewCommentPayload()),
+      expectedAfterCallbacks: 2,
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'handleReviewCommentReply',
+        'revalidateRuntimeAuthorized',
+      ],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+    {
+      name: 'push',
+      request: () =>
+        signedGitHubRequest('push', {
+          installation: { id: 98765 },
+          ref: 'refs/heads/main',
+          deleted: false,
+          repository: { full_name: 'acme/widgets' },
+        }),
+      expectedAfterCallbacks: 1,
+      deferredProbes: ['observeWatchPrWebhook', 'observePrWebhook'],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+  ])(
+    'executes deferred $name callbacks inside the request authorization scope after the response settles',
+    async ({ request, expectedAfterCallbacks, deferredProbes, syncProbes }) => {
+      mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+      const requestScopeRef: { current?: GitHubRuntimeAuthorizationScope } = {};
+      const probes: Record<string, jest.Mock> = {
+        observeWatchPrWebhook: mockObserveWatchPrWebhook,
+        observePrWebhook: mockObservePrWebhook,
+        handlePullRequest: mockHandlePullRequest,
+        upsertPullRequests: mockUpsertCliSessionPullRequestsFromWebhook,
+        linkStackedPullRequests: mockLinkStackedPullRequestsFromWebhook,
+        upsertPullRequestReview: mockUpsertCliSessionPullRequestReviewFromWebhook,
+        handleReviewCommentReply: mockHandleGitHubReviewCommentReply,
+        assertRuntimeAuthorized: mockAssertGitHubInstallationRuntimeAuthorized,
+        revalidateRuntimeAuthorized: mockRevalidateGitHubInstallationRuntimeAuthorized,
+      };
+
+      const originalFindIntegration = mockFindIntegrationByInstallationId.getMockImplementation();
+      mockFindIntegrationByInstallationId.mockImplementation((...args: unknown[]) => {
+        requestScopeRef.current = getGitHubRuntimeAuthorizationScope();
+        return originalFindIntegration?.(...args);
+      });
+      const scopeCalls: Record<string, Array<GitHubRuntimeAuthorizationScope | undefined>> = {};
+      for (const [name, mock] of Object.entries(probes)) {
+        const original = mock.getMockImplementation();
+        mock.mockImplementation((...args: unknown[]) => {
+          (scopeCalls[name] ??= []).push(getGitHubRuntimeAuthorizationScope());
+          return original?.(...args);
+        });
+      }
+
+      const afterCallbacks: Array<() => unknown> = [];
+      jest.mocked(after).mockImplementation(task => {
+        afterCallbacks.push(typeof task === 'function' ? task : () => task);
+      });
+
+      const response = await handleGitHubWebhook(request(), 'standard');
+      expect(response.status).toBe(200);
+      expect(requestScopeRef.current).toBeDefined();
+      expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
+      expect(afterCallbacks).toHaveLength(expectedAfterCallbacks);
+
+      for (const probe of syncProbes) {
+        expect(scopeCalls[probe]?.length ?? 0).toBeGreaterThan(0);
+      }
+      for (const scope of Object.values(scopeCalls).flat()) {
+        expect(scope).toBe(requestScopeRef.current);
+      }
+
+      const callsBeforeCallbacks = Object.fromEntries(
+        Object.entries(probes).map(([name, mock]) => [name, mock.mock.calls.length])
+      );
+      for (const callback of afterCallbacks) {
+        await callback();
+      }
+
+      for (const scope of Object.values(scopeCalls).flat()) {
+        expect(scope).toBe(requestScopeRef.current);
+      }
+      for (const probe of deferredProbes) {
+        expect(probes[probe].mock.calls.length).toBeGreaterThan(callsBeforeCallbacks[probe]);
+      }
+      expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
+    }
+  );
 
   it('runs the PR cache upsert and stack linking after a stacked delivery', async () => {
     const payload = pullRequestPayload({
@@ -726,6 +1019,135 @@ describe('handleGitHubWebhook', () => {
     expect(mockHandlePullRequest).not.toHaveBeenCalled();
   });
 
+  it.each(['labeled', 'unlabeled', 'review_requested', 'assigned'])(
+    'skips no-op pull_request %s deliveries without logging or dispatching',
+    async action => {
+      const payload = pullRequestPayload({ action });
+
+      const response = await handleGitHubWebhook(
+        signedGitHubRequest('pull_request', payload),
+        'standard'
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Event received' });
+      expect(mockObserveWatchPrWebhook).toHaveBeenCalledWith({
+        eventType: 'pull_request',
+        payload,
+        deliveryId: 'delivery-pull_request',
+        appType: 'standard',
+      });
+      expect(mockObservePrWebhook).toHaveBeenCalledWith({
+        eventType: 'pull_request',
+        payload,
+        appType: 'standard',
+      });
+      expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandlePullRequest).not.toHaveBeenCalled();
+      expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still rejects malformed pull_request payloads without logging or dispatching', async () => {
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload({ pull_request: { number: 42 } })),
+      'standard'
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid payload' });
+    expect(mockObserveWatchPrWebhook).toHaveBeenCalledTimes(1);
+    expect(mockObservePrWebhook).toHaveBeenCalledTimes(1);
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+    expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+    expect(mockHandlePullRequest).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    expect(captureMessage).toHaveBeenCalledWith(
+      'Invalid GitHub webhook payload structure',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'github_webhook_validation', event: 'pull_request' },
+      })
+    );
+  });
+
+  it.each([
+    { action: 'edited', linksStack: true },
+    { action: 'converted_to_draft', linksStack: true },
+    { action: 'stacked', linksStack: true },
+    { action: 'closed', linksStack: false },
+  ])(
+    'runs only the deferred upsert for handled non-review pull_request $action',
+    async ({ action, linksStack }) => {
+      const payload = pullRequestPayload({
+        action,
+        ...(action === 'stacked' ? { stack: { number: 3, position: 2, size: 2 } } : {}),
+      });
+
+      const response = await handleGitHubWebhook(
+        signedGitHubRequest('pull_request', payload),
+        'standard'
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Event received' });
+      await waitForAfterTask();
+      expect(mockLogWebhookEvent).toHaveBeenCalledTimes(1);
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandlePullRequest).not.toHaveBeenCalled();
+      expect(mockUpsertCliSessionPullRequestsFromWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({ action }),
+        { kind: 'organization', organizationId: 'org_1' }
+      );
+      if (linksStack) {
+        expect(mockLinkStackedPullRequestsFromWebhook).toHaveBeenCalledWith({
+          payload: expect.objectContaining({ action }),
+          owner: { kind: 'organization', organizationId: 'org_1' },
+          installationId: '98765',
+          appType: 'standard',
+        });
+      } else {
+        expect(mockLinkStackedPullRequestsFromWebhook).not.toHaveBeenCalled();
+      }
+      expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
+        STORED_WEBHOOK_EVENT,
+        expect.objectContaining({
+          processed: true,
+          handlers_triggered: ['cli_session_pr_upsert'],
+          errors: null,
+        })
+      );
+    }
+  );
+
+  it.each(['edited', 'closed'])(
+    'skips logging and deferred dispatch for a secondary installation on pull_request %s',
+    async action => {
+      mockGetIntegrationForOrganization.mockResolvedValue({ ...integration, id: 'primary' });
+
+      const response = await handleGitHubWebhook(
+        signedGitHubRequest('pull_request', pullRequestPayload({ action })),
+        'standard'
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Event received' });
+      await waitForAfterTask();
+      expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(mockUpsertCliSessionPullRequestsFromWebhook).not.toHaveBeenCalled();
+      expect(mockLinkStackedPullRequestsFromWebhook).not.toHaveBeenCalled();
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandlePullRequest).not.toHaveBeenCalled();
+      expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps pull_request webhooks on the code review path', async () => {
     const payload = pullRequestPayload();
     const response = await handleGitHubWebhook(
@@ -738,10 +1160,67 @@ describe('handleGitHubWebhook', () => {
       expect.objectContaining(payload),
       integration
     );
+    await waitForAfterTask();
     expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
       STORED_WEBHOOK_EVENT,
       expect.objectContaining({ handlers_triggered: ['code_review', 'cli_session_pr_upsert'] })
     );
+  });
+
+  it('defers marking a code-review pull_request webhook processed until after the response', async () => {
+    const payload = pullRequestPayload();
+    const afterCallbacks: Array<() => unknown> = [];
+    jest.mocked(after).mockImplementation(task => {
+      afterCallbacks.push(typeof task === 'function' ? task : () => task);
+    });
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', payload),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'review queued' });
+    expect(mockHandlePullRequest).toHaveBeenCalledTimes(1);
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    expect(afterCallbacks).toHaveLength(3);
+
+    for (const callback of afterCallbacks) {
+      await callback();
+    }
+
+    expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
+      STORED_WEBHOOK_EVENT,
+      expect.objectContaining({
+        processed: true,
+        handlers_triggered: ['code_review', 'cli_session_pr_upsert'],
+        errors: null,
+      })
+    );
+  });
+
+  it('looks up the primary organization integration while runtime authorization is pending for review events', async () => {
+    const authorization = Promise.withResolvers<void>();
+    const lookupStarted = Promise.withResolvers<void>();
+    mockAssertGitHubInstallationRuntimeAuthorized.mockImplementationOnce(
+      () => authorization.promise
+    );
+    mockGetIntegrationForOrganization.mockImplementationOnce(() => {
+      lookupStarted.resolve();
+      return Promise.resolve(integration);
+    });
+
+    const pending = handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
+      'standard'
+    );
+    await lookupStarted.promise;
+    authorization.resolve();
+
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org_1', 'github');
+    await waitForAfterTask();
   });
 
   it.each([
@@ -761,7 +1240,7 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ message: 'Event received' });
-    expect(after).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
     expect(mockHandlePullRequest).not.toHaveBeenCalled();
   });
 
@@ -773,7 +1252,7 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'Invalid push event payload' });
-    expect(after).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
   });
 
   it('still rejects unauthenticated pushes without scheduling work', async () => {
@@ -791,6 +1270,170 @@ describe('handleGitHubWebhook', () => {
     expect(response.status).toBe(401);
     expect(after).not.toHaveBeenCalled();
     expect(mockFindIntegrationByInstallationId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: 'branch push',
+      eventType: 'push',
+      payload: {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      },
+    },
+    {
+      name: 'tag push',
+      eventType: 'push',
+      payload: {
+        installation: { id: 98765 },
+        ref: 'refs/tags/v1',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      },
+    },
+    {
+      name: 'deleted push',
+      eventType: 'push',
+      payload: {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: true,
+        repository: { full_name: 'acme/widgets' },
+      },
+    },
+    { name: 'issue_comment', eventType: 'issue_comment', payload: issueCommentPayload() },
+  ])(
+    'acknowledges $name without a primary organization lookup after runtime authorization',
+    async ({ eventType, payload }) => {
+      mockGetIntegrationForOrganization.mockRejectedValue(
+        new Error('primary organization lookup must not run')
+      );
+
+      const result = await handleGitHubWebhookWithContext(
+        signedGitHubRequest(eventType, payload),
+        'standard'
+      );
+
+      expect(result.response.status).toBe(200);
+      expect(await result.response.json()).toEqual({ message: 'Event received' });
+      expect(result.runtimeAuthorization).toBe('authorized');
+      expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+      expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+        '98765',
+        'standard',
+        'pi_github',
+        'workflow',
+        undefined
+      );
+      expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+      expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith(
+        'github',
+        '98765',
+        'standard'
+      );
+    }
+  );
+
+  it.each([
+    { name: 'check_run', eventType: 'check_run', payload: { installation: { id: 98765 } } },
+    { name: 'status', eventType: 'status', payload: { installation: { id: 98765 } } },
+    {
+      name: 'pull_request_review_thread',
+      eventType: 'pull_request_review_thread',
+      payload: { installation: { id: 98765 } },
+    },
+    {
+      name: 'deployment_status',
+      eventType: 'deployment_status',
+      payload: { installation: { id: 98765 } },
+    },
+  ])(
+    'acknowledges non-dispatching $name without runtime authorization or a primary organization lookup',
+    async ({ eventType, payload }) => {
+      mockGetIntegrationForOrganization.mockRejectedValue(
+        new Error('primary organization lookup must not run')
+      );
+
+      const result = await handleGitHubWebhookWithContext(
+        signedGitHubRequest(eventType, payload),
+        'standard'
+      );
+
+      expect(result.response.status).toBe(200);
+      expect(await result.response.json()).toEqual({ message: 'Event received' });
+      expect(result.runtimeAuthorization).toBe('unchecked');
+      expect(mockAssertGitHubInstallationRuntimeAuthorized).not.toHaveBeenCalled();
+      expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+      expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith(
+        'github',
+        '98765',
+        'standard'
+      );
+    }
+  );
+
+  it('rejects a malformed push for a primary installation and suppresses one for a secondary', async () => {
+    const payload = { installation: { id: 98765 }, ref: 'refs/heads/main' };
+
+    const primary = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', payload),
+      'standard'
+    );
+    expect(primary.response.status).toBe(400);
+    expect(await primary.response.json()).toEqual({ error: 'Invalid push event payload' });
+    expect(primary.runtimeAuthorization).toBe('authorized');
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+
+    mockGetIntegrationForOrganization.mockClear();
+    mockGetIntegrationForOrganization.mockResolvedValue({ ...integration, id: 'primary' });
+    const secondary = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', payload),
+      'standard'
+    );
+    expect(secondary.response.status).toBe(200);
+    expect(await secondary.response.json()).toEqual({ message: 'Event received' });
+    expect(secondary.runtimeAuthorization).toBe('authorized');
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not acknowledge a valid push before runtime authorization is denied', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new GitHubRuntimeAuthorizationError('disconnected')
+    );
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      }),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(200);
+    expect(result.runtimeAuthorization).toBe('unauthorized');
+    expect(await result.response.json()).toEqual({ message: 'Integration unavailable' });
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 when runtime authorization errors for a valid push', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new Error('database unavailable')
+    );
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      }),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(500);
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
   });
 
   it('refuses every delivery and reports the configuration error when the app secret is absent', async () => {
@@ -874,6 +1517,56 @@ describe('handleGitHubWebhook', () => {
     });
   });
 
+  it.each([
+    { name: 'top-level comment', in_reply_to_id: null },
+    { name: 'comment with no reply target', in_reply_to_id: undefined },
+  ])(
+    'skips logging and dispatch for a non-reply pull_request_review_comment ($name)',
+    async ({ in_reply_to_id }) => {
+      const base = reviewCommentPayload();
+      const payload = {
+        ...base,
+        comment: { ...base.comment, in_reply_to_id },
+      };
+
+      const result = await handleGitHubWebhookWithContext(
+        signedGitHubRequest('pull_request_review_comment', payload),
+        'standard'
+      );
+
+      expect(result.response.status).toBe(200);
+      expect(await result.response.json()).toEqual({ message: 'Event received' });
+      expect(result.runtimeAuthorization).toBe('authorized');
+      expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
+      expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    }
+  );
+
+  it('skips logging and dispatch for a Kilo bot pull_request_review_comment reply', async () => {
+    const base = reviewCommentPayload();
+    const payload = {
+      ...base,
+      comment: { ...base.comment, user: { login: 'kilo-code-bot[bot]' } },
+    };
+
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('pull_request_review_comment', payload),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(200);
+    expect(await result.response.json()).toEqual({ message: 'Event received' });
+    expect(result.runtimeAuthorization).toBe('authorized');
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+    expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+  });
+
   it('routes pull_request_review_comment created events to review memory feedback', async () => {
     const response = await handleGitHubWebhook(
       signedGitHubRequest('pull_request_review_comment', reviewCommentPayload()),
@@ -896,7 +1589,8 @@ describe('handleGitHubWebhook', () => {
   });
 
   it('skips deferred GitHub work when the association disconnects after receipt', async () => {
-    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
       new GitHubRuntimeAuthorizationError()
     );
 
@@ -907,6 +1601,10 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     await waitForAfterTask();
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('returns 500 when the runtime availability query fails unexpectedly', async () => {
@@ -1420,5 +2118,165 @@ describe('handleGitHubWebhook', () => {
       expect.objectContaining(payload),
       'standard'
     );
+  });
+
+  it('routes repository.renamed webhooks to handleRepositoryRenamed', async () => {
+    mockHandleRepositoryRenamed.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Repository renamed' }), { status: 200 })
+    );
+    const payload = {
+      action: 'renamed',
+      installation: { id: 98765 },
+      repository: {
+        id: 1250230415,
+        name: 'hq',
+        full_name: 'acme/hq',
+        private: true,
+      },
+    };
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', payload),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith(
+      'github',
+      '98765',
+      'standard',
+      {
+        includeEligibleRolelessOrganizationWorkflow: true,
+      }
+    );
+    expect(mockHandleRepositoryRenamed).toHaveBeenCalledWith(
+      expect.objectContaining(payload),
+      'standard'
+    );
+  });
+
+  it('returns 400 for malformed repository.renamed webhook payloads', async () => {
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', {
+        action: 'renamed',
+        installation: { id: 98765 },
+        repository: { id: 'not-a-number' },
+      }),
+      'standard'
+    );
+
+    expect(response.status).toBe(400);
+    expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
+  });
+
+  it('ignores non-renamed repository webhook actions', async () => {
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', {
+        action: 'edited',
+        installation: { id: 98765 },
+        repository: { id: 1250230415, name: 'hq', full_name: 'acme/hq' },
+      }),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates repository.renamed redeliveries before mutating cached repository names', async () => {
+    mockLogWebhookEvent.mockResolvedValueOnce({ webhookEvent: null, isDuplicate: true });
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', {
+        action: 'renamed',
+        installation: { id: 98765 },
+        repository: { id: 1250230415, name: 'old-name', full_name: 'acme/old-name', private: true },
+      }),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
+  });
+
+  it('handleGitHubWebhookWithContext reads the body once and reports the synchronous runtime authorization', async () => {
+    const payload = pullRequestPayload();
+    const rawBody = JSON.stringify(payload);
+    const request = signedGitHubRequest('pull_request', payload);
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+    try {
+      const result = await handleGitHubWebhookWithContext(request, 'standard');
+
+      expect(result.response.status).toBe(200);
+      expect(result.rawBody).toBe(rawBody);
+      expect(result.installationId).toBe('98765');
+      expect(result.runtimeAuthorization).toBe('authorized');
+      expect(parseSpy.mock.calls.filter(([value]) => value === rawBody)).toHaveLength(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('refuses an oversized body with 413 before the signature check', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulled = 0;
+    const request = new Request('https://app.example.com/api/webhooks/github', {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          controller.enqueue(chunk);
+        },
+      }),
+      // @ts-expect-error duplex is required by the stream body type in Node's fetch
+      duplex: 'half',
+    }) as NextRequest;
+    mockVerifyGitHubWebhookSignature.mockClear();
+
+    const result = await handleGitHubWebhookWithContext(request, 'standard');
+
+    expect(result.response.status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+    expect(mockVerifyGitHubWebhookSignature).not.toHaveBeenCalled();
+  });
+
+  it('handleGitHubWebhookWithContext rejects an invalid signature before parsing the body', async () => {
+    mockVerifyGitHubWebhookSignature.mockReturnValueOnce('invalid');
+    const payload = { installation: { id: 98765 } };
+    const rawBody = JSON.stringify(payload);
+    const request = signedGitHubRequest('push', payload);
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    try {
+      const result = await handleGitHubWebhookWithContext(request, 'standard');
+
+      expect(result.response.status).toBe(401);
+      expect(result.rawBody).toBe(rawBody);
+      expect(result.installationId).toBeNull();
+      expect(result.runtimeAuthorization).toBe('unchecked');
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('handleGitHubWebhookWithContext reports unauthorized when runtime authorization rejects', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new GitHubRuntimeAuthorizationError('disconnected')
+    );
+
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(200);
+    expect(result.installationId).toBe('98765');
+    expect(result.runtimeAuthorization).toBe('unauthorized');
+  });
+
+  it('treats every code review action as a pull request upsert action', () => {
+    for (const action of PULL_REQUEST_CODE_REVIEW_ACTIONS) {
+      expect(PULL_REQUEST_UPSERT_ACTIONS.has(action)).toBe(true);
+    }
   });
 });

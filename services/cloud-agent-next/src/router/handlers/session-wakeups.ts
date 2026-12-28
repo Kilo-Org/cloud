@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { cloudWakeupReplySchema, cloudWakeupSchema } from '../../shared/cloud-wakeup.js';
 import type { SessionId } from '../../types.js';
@@ -14,6 +15,7 @@ const wakeupProcedure = protectedProcedure.input(inputSchema).use(async ({ input
     kiloUserId: ctx.userId,
     cloudAgentSessionId: sessionId,
     validatedSessionAccess: ctx.validatedSessionAccess,
+    expectedOrganizationId: expectedSessionOrganizationId(ctx),
   });
   return next({
     ctx: { wakeupSession: () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId) },

@@ -82,7 +82,7 @@ describe('terminal refresh failure against a real database', () => {
     );
   });
 
-  it('disables and clears the connection whose refresh token OpenAI rejected', async () => {
+  it('clears the connection whose refresh token OpenAI rejected and leaves it enabled', async () => {
     await saveOpenAiChatGptConnection(owner, connection(), owner.kiloUserId as string);
     fetchMock.mockResolvedValue(TERMINAL_REFRESH_RESPONSE);
 
@@ -94,21 +94,21 @@ describe('terminal refresh failure against a real database', () => {
     expect(new URLSearchParams(body).get('refresh_token')).toBe('stale-refresh-token');
 
     const stored = await getOpenAiChatGptStoredConnection(owner);
-    expect(stored?.isEnabled).toBe(false);
+    expect(stored?.isEnabled).toBe(true);
     expect(stored?.connection.access_token).toBe('');
     expect(stored?.connection.refresh_token).toBeUndefined();
     expect(stored?.connection.status).toBe('error');
     expect(stored?.connection.error_message).toBe(OPENAI_CHATGPT_RECONNECT_MESSAGE);
   });
 
-  it('does not erase a connection reconnected while the failing refresh held the row lock', async () => {
+  it('does not erase a connection reconnected while the failing refresh is in flight', async () => {
     await saveOpenAiChatGptConnection(owner, connection(), owner.kiloUserId as string);
 
     const fetchGate = Promise.withResolvers<void>();
     const fetchCalled = Promise.withResolvers<void>();
 
-    // The token exchange runs inside the transaction that holds the row lock.
-    // Parking it there keeps the lock held while the reconnect below is issued.
+    // The token exchange runs outside any transaction. Parking it here must
+    // leave the row unlocked for the reconnect below.
     fetchMock.mockImplementation(async () => {
       fetchCalled.resolve();
       await fetchGate.promise;
@@ -118,7 +118,6 @@ describe('terminal refresh failure against a real database', () => {
     const refresh = resolveOpenAiChatGptAccessToken(owner);
     await fetchCalled.promise;
 
-    let reconnected = false;
     const reconnect = saveOpenAiChatGptConnection(
       owner,
       connection({
@@ -127,21 +126,32 @@ describe('terminal refresh failure against a real database', () => {
         expires_at: nowSeconds() + 3600,
       }),
       owner.kiloUserId as string
-    ).then(() => {
-      reconnected = true;
+    );
+
+    let reconnectBlocked = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        reconnect,
+        new Promise<void>(resolve => {
+          timer = setTimeout(() => {
+            reconnectBlocked = true;
+            resolve();
+          }, 2_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      fetchGate.resolve();
+    }
+
+    await expect(refresh).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'reconnected-access-token',
+      credentialKeyId: expect.any(String),
     });
-
-    // A blocked row-lock wait exposes no promise to await, and deterministic
-    // time control cannot apply to a real Postgres lock, so this one bounded
-    // wait observes the wait state directly. The lock holds it well past this.
-    await new Promise(resolve => setTimeout(resolve, 250));
-    // The row lock keeps the reconnect from landing between the failing request
-    // and the terminal write, so the write cannot erase it.
-    expect(reconnected).toBe(false);
-
-    fetchGate.resolve();
-    await expect(refresh).resolves.toEqual({ kind: 'terminal' });
     await reconnect;
+    expect(reconnectBlocked).toBe(false);
 
     const stored = await getOpenAiChatGptStoredConnection(owner);
     expect(stored?.isEnabled).toBe(true);
@@ -283,10 +293,10 @@ describe('refresh with KMS envelopes against a real database', () => {
     await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'terminal' });
 
     const row = await readRow();
-    expect(row.isEnabled).toBe(false);
+    expect(row.isEnabled).toBe(true);
     expect(JSON.stringify(row.envelope)).not.toContain('stale-refresh-token');
     await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toMatchObject({
-      isEnabled: false,
+      isEnabled: true,
       connection: { status: 'error', access_token: '' },
     });
   });

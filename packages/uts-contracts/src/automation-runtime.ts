@@ -1,19 +1,29 @@
+import { STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import { BotRuntimeSessionIdSchema, UtsWorkGrantTargetSchema } from './work-grants';
+import { webhookBotUserId } from './bot-identities';
+import { utsWorkGrantActorForScope } from './scopes';
+import {
+  BotRuntimeSessionIdSchema,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UtsReviewAttemptTargetSchema,
+  UtsWorkGrantTargetSchema,
+  SecurityAttemptTargetSchema,
+} from './work-grants';
 
 export const UTS_AUTOMATION_RUNTIME_ADMISSION_PATH =
   '/api/internal/work-grants/authorize-cloud-agent-automation';
-export const UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE = 'web:cloud-agent-automation.authorize';
+export const UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE =
+  STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE.scope;
 export const UTS_AUTOMATION_REQUEST_HEADER = 'x-kilo-automation-request-id';
 
 const targetSlug = /^[A-Za-z0-9_-]+$/;
-const findingAttempt = /^finding:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[0-9a-f]{64}$/;
-const reviewAttempt = z.templateLiteral(['review-attempt:', z.uuid()]);
 const subject = z.string().min(1).max(255);
 const scope = z.enum([
-  'cloud-agent-next:security-analysis.control',
-  'cloud-agent-next:review-session.start',
-  'cloud-agent-next:review-session.resume',
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
   'cloud-agent-next:webhook.personal.execute',
   'cloud-agent-next:webhook.creator.execute',
   'cloud-agent-next:webhook.org-bot.execute',
@@ -24,17 +34,17 @@ const webhookBinding = binding.extend({ requestId: z.uuid(), target: UtsWorkGran
 export const AutomationRuntimeSourceSchema = z
   .discriminatedUnion('scope', [
     binding.extend({
-      scope: z.literal(scope.enum['cloud-agent-next:security-analysis.control']),
+      scope: z.literal(scope.enum[UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]),
       rootGrantId: z.uuid(),
-      target: z.string().regex(findingAttempt),
+      target: z.string().refine(value => SecurityAttemptTargetSchema.safeParse(value).success),
     }),
     binding.extend({
       scope: z.enum([
-        scope.enum['cloud-agent-next:review-session.start'],
-        scope.enum['cloud-agent-next:review-session.resume'],
+        scope.enum[UTS_REVIEW_SESSION_START_SCOPE],
+        scope.enum[UTS_REVIEW_SESSION_RESUME_SCOPE],
       ]),
       rootGrantId: z.uuid(),
-      target: reviewAttempt,
+      target: UtsReviewAttemptTargetSchema,
     }),
     webhookBinding.extend({
       scope: z.literal(scope.enum['cloud-agent-next:webhook.personal.execute']),
@@ -56,7 +66,7 @@ export const AutomationRuntimeSourceSchema = z
       source.target.startsWith(prefix) &&
       targetSlug.test(source.target.slice(prefix.length)) &&
       (source.scope !== 'cloud-agent-next:webhook.org-bot.execute' ||
-        source.subject === `bot-webhook-${source.organizationId}`)
+        source.subject === webhookBotUserId(source.organizationId))
     );
   });
 export type AutomationRuntimeSource = z.infer<typeof AutomationRuntimeSourceSchema>;
@@ -78,7 +88,7 @@ export const AutomationRuntimeAdmissionSchema = z.strictObject({
 
 export type AutomationRuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 export type WebhookRuntimeAdmissionBinding = {
-  authorizeDispatch(input: AutomationRuntimeAdmission): Promise<boolean>;
+  authorizeDispatch(input: AutomationRuntimeAdmission, auth?: unknown): Promise<boolean>;
 };
 
 const workflowClaims = z.object({
@@ -101,14 +111,9 @@ export function readAutomationRuntimeSource(claims: unknown, requestId: string |
   const parsed = workflowClaims.safeParse(claims);
   if (!parsed.success) return null;
   const token = parsed.data;
-  const actor =
-    token.scope === 'cloud-agent-next:security-analysis.control'
-      ? 'security-auto-analysis'
-      : token.scope === 'cloud-agent-next:review-session.start' ||
-          token.scope === 'cloud-agent-next:review-session.resume'
-        ? 'kilo-code-review-worker'
-        : 'cloudflare-webhook-agent-ingest';
+  const actor = utsWorkGrantActorForScope(token.scope);
   if (
+    actor === null ||
     token.act.sub !== actor ||
     token.req !== actor ||
     (token.bot_user === true) !== (token.scope === 'cloud-agent-next:webhook.org-bot.execute')

@@ -1,12 +1,13 @@
 import {
   ORGANIZATION_BOT_ID,
   organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
-import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
@@ -22,7 +23,6 @@ import {
   paidUsageRejection,
   readGatewayBalance,
   resolveGatewayCaller,
-  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
@@ -32,8 +32,6 @@ import {
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import {
   NO_ORGANIZATION_GATEWAY_SETTINGS,
   type OrganizationGatewaySettings,
@@ -64,12 +62,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
     '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit'
   ),
   isFreeModelRateLimited: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/ai-gateway/organization-features'
-  ),
-  getRuntimeOrganizationFeatures: jest.fn(),
 }));
 
 const user = { id: 'user-1', google_user_email: 'user@example.com', microdollars_used: 5 } as User;
@@ -144,9 +136,14 @@ describe('resolveGatewayCaller', () => {
       if (caller.kind !== 'rejected') return;
       expect(caller.response.status).toBe(401);
       expect(caller.response.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"');
-      await expect(caller.response.json()).resolves.toMatchObject({
+      const body = await caller.response.json();
+      expect(body).toMatchObject({
         error: { code: INVALID_TOKEN_CODE },
+        error_type: 'authentication_required',
       });
+      expect(body.error.message).toContain('Please sign in again');
+      expect(body.error.message).toContain('API key');
+      expect(body.error.message).toContain('CLI token');
     }
   );
 
@@ -384,7 +381,7 @@ describe('dataCollectionPolicyRejection', () => {
   ])('rejects a model the provider privacy rules out under %j', async provider => {
     jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
 
-    const response = await dataCollectionPolicyRejection(model, provider);
+    const response = await dataCollectionPolicyRejection(model, provider, 'openrouter');
 
     expect(isDeniedByProviderPrivacy).toHaveBeenCalledWith(model, provider);
     expect(response?.status).toBe(400);
@@ -398,7 +395,7 @@ describe('dataCollectionPolicyRejection', () => {
     jest.mocked(isCustomLlm).mockResolvedValue(true);
     jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
 
-    const response = await dataCollectionPolicyRejection(model, { zdr: true });
+    const response = await dataCollectionPolicyRejection(model, { zdr: true }, 'custom');
 
     expect(response?.status).toBe(400);
     await expect(response?.json()).resolves.toMatchObject({
@@ -413,11 +410,23 @@ describe('dataCollectionPolicyRejection', () => {
       jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
 
       await expect(
-        dataCollectionPolicyRejection('private-a1b2c3d4e5/acme/coder-free', provider)
+        dataCollectionPolicyRejection('private-a1b2c3d4e5/acme/coder-free', provider, 'direct-byok')
       ).resolves.toBeNull();
       expect(isDeniedByProviderPrivacy).not.toHaveBeenCalled();
     }
   );
+
+  it('applies the policy to an owner-key model id that a Kilo gateway serves', async () => {
+    jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
+
+    const response = await dataCollectionPolicyRejection(
+      'private-a1b2c3d4e5/acme/coder-free',
+      { data_collection: 'deny' },
+      'openrouter'
+    );
+
+    expect(response?.status).toBe(400);
+  });
 
   it.each<OpenRouterProviderConfig | undefined>([
     undefined,
@@ -428,7 +437,7 @@ describe('dataCollectionPolicyRejection', () => {
   ])('admits a model the provider privacy does not rule out under %j', async provider => {
     jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(false);
 
-    await expect(dataCollectionPolicyRejection(model, provider)).resolves.toBeNull();
+    await expect(dataCollectionPolicyRejection(model, provider, 'openrouter')).resolves.toBeNull();
   });
 });
 
@@ -465,8 +474,8 @@ describe('gatewayUsageContextBase', () => {
       posthog_distinct_id: 'user@example.com',
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
-      custom_llm_pricing: null,
-      max_tokens: null,
+      pricing: null,
+      promptInfo: { system_prompt_kind: null },
       reasoning_setting: null,
       inference_region: null,
       status_code: null,
@@ -507,6 +516,25 @@ describe('gatewayUsageContextBase', () => {
       mode: null,
       editor_name: null,
     });
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    [
+      'x-kilo-session over x-session-id',
+      { 'x-kilo-session': 'kilo-session-1', 'x-session-id': 'session-1' },
+      'kilo-session-1',
+    ],
+    ['x-session-id without a Kilo session header', { 'x-session-id': 'session-1' }, 'session-1'],
+  ])('records session_id from %s', (_, headerValues, expected) => {
+    const anonymous = createAnonymousContext('192.0.2.1');
+
+    const { context } = gatewayUsageContextBase(
+      request(headerValues),
+      { kind: 'anonymous', user: anonymous },
+      { requestStartedAt: 0 }
+    );
+
+    expect(context.session_id).toBe(expected);
   });
 
   it.each<{ headers: Record<string, string>; clientAttributed: boolean }>([
@@ -609,6 +637,36 @@ describe('gatewayAccountRateLimitRejection', () => {
     });
   });
 
+  it('answers a firewall failure with 503 instead of throwing', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+
+    const response = await gatewayAccountRateLimitRejection(request, '192.0.2.1');
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
+
+  it('answers a firewall failure on the validated bot path with 503 instead of throwing', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+    const bot = {
+      kind: 'uts-bot',
+      subject: 'linked-user',
+      purpose: 'github-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    } as const;
+
+    const response = await gatewayValidatedBotRateLimitRejection(request, bot);
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
+
   it('caps a bot bearer by source address before validation and by account only after it', async () => {
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
     const bot = {
@@ -707,6 +765,17 @@ describe('freeModelRateLimitRejection', () => {
     ).resolves.toBeNull();
     expect(isFreeModelRateLimited).not.toHaveBeenCalled();
   });
+
+  it('answers a firewall failure with 503 instead of throwing', async () => {
+    jest.mocked(isFreeModelRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+
+    const response = await reject(signedIn);
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
 });
 
 describe('gatewaySettingsRejection', () => {
@@ -724,7 +793,7 @@ describe('gatewaySettingsRejection', () => {
   ] as const)('rejects a $type provider at $apiUrl when OpenRouter is disabled', async provider => {
     const response = gatewaySettingsRejection(openRouterDisabled, { provider, userByok: null });
 
-    expect(response?.status).toBe(403);
+    expect(response?.status).toBe(404);
     await expect(response?.json()).resolves.toMatchObject({
       error:
         'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -738,7 +807,7 @@ describe('gatewaySettingsRejection', () => {
   ] as const)('rejects a $type provider under an inference region', async provider => {
     const response = gatewaySettingsRejection(euRegion, { provider, userByok: null });
 
-    expect(response?.status).toBe(403);
+    expect(response?.status).toBe(404);
     await expect(response?.json()).resolves.toMatchObject({
       error:
         'Your organization requires inference in the European Union region, which this request cannot use.',
@@ -771,59 +840,6 @@ describe('gatewaySettingsRejection', () => {
     },
   ] as const)('admits a $provider.type route', ({ settings, provider, userByok }) => {
     expect(gatewaySettingsRejection(settings, { provider, userByok })).toBeNull();
-  });
-});
-
-describe('resolveOrganizationGatewaySettings', () => {
-  const settings = { disable_openrouter: true, data_region: 'eu' } as const;
-
-  beforeEach(() => {
-    jest
-      .mocked(getRuntimeOrganizationFeatures)
-      .mockReset()
-      .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-1'] });
-  });
-
-  it('returns the settings of an enterprise organization with the organization feature', async () => {
-    await expect(
-      resolveOrganizationGatewaySettings({
-        organizationId: 'org-1',
-        plan: 'enterprise',
-        settings,
-      })
-    ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
-  });
-
-  it.each([
-    { name: 'a teams plan', organizationId: 'org-1', plan: 'teams', settings },
-    { name: 'an unknown plan', organizationId: 'org-1', plan: undefined, settings },
-    {
-      name: 'an organization outside the feature',
-      organizationId: 'org-2',
-      plan: 'enterprise',
-      settings,
-    },
-    { name: 'no organization', organizationId: undefined, plan: 'enterprise', settings },
-    { name: 'no settings', organizationId: 'org-1', plan: 'enterprise', settings: undefined },
-  ] as const)('applies no settings for $name', async ({ organizationId, plan, settings }) => {
-    await expect(
-      resolveOrganizationGatewaySettings({ organizationId, plan, settings })
-    ).resolves.toEqual(NO_ORGANIZATION_GATEWAY_SETTINGS);
-  });
-
-  it('skips the feature lookup without an organization or settings', async () => {
-    await resolveOrganizationGatewaySettings({
-      organizationId: undefined,
-      plan: 'enterprise',
-      settings,
-    });
-    await resolveOrganizationGatewaySettings({
-      organizationId: 'org-1',
-      plan: 'enterprise',
-      settings: undefined,
-    });
-
-    expect(getRuntimeOrganizationFeatures).not.toHaveBeenCalled();
   });
 });
 
@@ -861,5 +877,29 @@ describe('the organization bot principal', () => {
       kind: 'account',
       kiloUserId: organizationBotUsageUserId('org-1'),
     });
+  });
+
+  it('resolves the principal user id from the bot and organization state', () => {
+    expect(
+      resolveGatewayPrincipalUserId({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        botId: ORGANIZATION_BOT_ID,
+      })
+    ).toBe(organizationBotUsageUserId('org-1'));
+    expect(
+      resolveGatewayPrincipalUserId({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        botId: undefined,
+      })
+    ).toBe('user-1');
+    expect(
+      resolveGatewayPrincipalUserId({
+        userId: 'user-1',
+        organizationId: undefined,
+        botId: ORGANIZATION_BOT_ID,
+      })
+    ).toBe('user-1');
   });
 });

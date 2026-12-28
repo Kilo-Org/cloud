@@ -1,9 +1,8 @@
+import {
+  GITHUB_APP_JWT_BACKDATE_SECONDS,
+  GITHUB_APP_JWT_LIFETIME_SECONDS,
+} from '@kilocode/sts-contracts';
 import { SignJWT } from 'jose';
-
-/** GitHub rejects an App JWT whose `iat` is in the future; back-date it one minute anyway. */
-const BACKDATE_SECONDS = 60;
-/** GitHub's maximum App JWT lifetime is 10 minutes. */
-const LIFETIME_SECONDS = 9 * 60;
 
 function derLength(length: number): number[] {
   if (length < 0x80) return [length];
@@ -64,11 +63,11 @@ export async function importAppPrivateKey(pem: string): Promise<CryptoKey | null
 
 /** Signs the RS256 App JWT GitHub's installation endpoints take; `iss` is the App's client id. */
 export async function signAppJwt(key: CryptoKey, clientId: string, now: number): Promise<string> {
-  const issuedAt = Math.floor(now / 1000) - BACKDATE_SECONDS;
+  const issuedAt = Math.floor(now / 1000) - GITHUB_APP_JWT_BACKDATE_SECONDS;
   return await new SignJWT({})
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
     .setIssuer(clientId)
     .setIssuedAt(issuedAt)
-    .setExpirationTime(issuedAt + BACKDATE_SECONDS + LIFETIME_SECONDS)
+    .setExpirationTime(issuedAt + GITHUB_APP_JWT_BACKDATE_SECONDS + GITHUB_APP_JWT_LIFETIME_SECONDS)
     .sign(key);
 }

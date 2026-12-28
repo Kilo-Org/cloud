@@ -1,6 +1,8 @@
 /* eslint-disable import/max-dependencies, max-lines, typescript-eslint/consistent-type-definitions -- One coordinator owns the settings watch, pairing watcher, transports, registry, and status; splitting it would spread a single state machine across modules. AGENTS.md prefers type over interface. */
-import { z } from 'zod';
 import { storage as extensionStorage } from '#imports';
+import { resolveExtensionApi } from '../extension-global-api';
+import { isTrustedExtensionSender } from '../extension-sender';
+import { createSerialAsyncChain } from '../serial-async-chain';
 import {
   LOCAL_AGENTS_WATCHDOG_ALARM,
   STOP_ALL_LOCAL_AGENTS_COMMAND,
@@ -21,11 +23,7 @@ import {
 } from './endpoints';
 import { createLocalAgentHello } from './environment';
 import type { LocalAgentApiAvailability } from './environment';
-import type {
-  LocalAgentExtensionHello,
-  LocalAgentIncomingEnvelope,
-  LocalAgentTransport,
-} from './envelope';
+import type { LocalAgentExtensionHello, LocalAgentIncomingEnvelope } from './envelope';
 import {
   LOCAL_AGENT_ERROR_CODES,
   LocalAgentRpcError,
@@ -33,12 +31,12 @@ import {
   buildNotification,
   buildResultMessage,
 } from './jsonrpc';
-import type { JsonRpcMessage } from './jsonrpc';
+import type { JsonRpcId, JsonRpcMessage } from './jsonrpc';
 import { createLoopbackDial } from './loopback-transport';
 import type { LoopbackSocketConnect } from './loopback-transport';
 import { createNativeDial } from './native-transport';
 import type { NativeMessagingRuntime } from './native-transport';
-import { isBrokenPairingUrl, parsePairingUrl } from './pairing';
+import { PAIRING_PATH, isBrokenPairingUrl, parsePairingUrl } from './pairing';
 import { savePairingNotice } from './pairing-notice';
 import { redeemPairingKey } from './redeem';
 import type { LocalAgentFetch } from './redeem';
@@ -46,8 +44,8 @@ import { createPairingConsumption } from './pairing-consumption';
 import type { LocalAgentPairingConsumption } from './pairing-consumption';
 import type { LocalAgentPairingEndpoint } from './pairing';
 import { createLocalAgentControllerRegistry } from './registry';
+import type { LocalAgentControllerRegistry } from './registry';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY, loadLocalAgentSettings } from './settings';
-import { createSerialTaskQueue } from './storage';
 import type { LocalAgentStorageArea, LocalAgentStorageWatch } from './storage';
 import { saveLocalAgentStatus } from './status';
 import type { LocalAgentEndpointStatus } from './status';
@@ -66,7 +64,25 @@ import { connectLoopbackSocket } from './websocket';
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;
 const NATIVE_ENDPOINT_ID = 'native';
-const sessionHandleParamSchema = z.string().min(1);
+const ABOUT_BLANK_URL = 'about:blank';
+const MAX_FRESH_PAIRING_TABS = 256;
+/* A URL parser turns backslashes into separators, so match the path without its leading slash. */
+const PAIRING_PATH_MARKER = PAIRING_PATH.slice(1);
+type PendingControllerRegistration = { stale: boolean; promise: Promise<void> };
+type PairingTab = { id: number; windowId: number | undefined };
+type FreshPairingTab = { observed: boolean; windowId: number | undefined };
+type NavigationTargetDetails = {
+  tabId?: number;
+  sourceTabId?: number;
+  sourceFrameId?: number;
+};
+
+const isPairingCandidateUrl = (url: string): boolean =>
+  url.includes(PAIRING_PATH_MARKER) && url.includes('#');
+
+/* A fresh pairing tab starts blank, at the pairing link, or by the browser without a URL yet. */
+const isAdmissibleFreshTabUrl = (url: string | undefined): boolean =>
+  url === undefined || url === '' || url === ABOUT_BLANK_URL || isPairingCandidateUrl(url);
 
 export type LocalAgentAlarmsApi = {
   create(name: string, info: { periodInMinutes: number }): void;
@@ -75,17 +91,51 @@ export type LocalAgentAlarmsApi = {
 };
 
 export type LocalAgentTabsApi = {
+  onCreated?: {
+    addListener(
+      listener: (tab: {
+        id?: number;
+        openerTabId?: number;
+        pendingUrl?: string;
+        url?: string;
+        windowId?: number;
+      }) => void
+    ): void;
+  };
+  onRemoved?: {
+    addListener(listener: (tabId: number) => void): void;
+  };
   onUpdated: {
     addListener(
       listener: (
         tabId: number,
         changeInfo: { url?: string },
-        tab: { openerTabId?: number; url?: string }
+        tab: { openerTabId?: number; url?: string; windowId?: number }
       ) => void
     ): void;
   };
   get(tabId: number): Promise<{ url?: string }>;
   remove(tabId: number): Promise<void> | void;
+};
+
+export type LocalAgentWindowsApi = {
+  get(windowId: number): Promise<{ type?: string } | undefined>;
+};
+
+export type LocalAgentWebNavigationApi = {
+  onCreatedNavigationTarget?: {
+    addListener(listener: (details: NavigationTargetDetails) => void): void;
+    removeListener?(listener: (details: NavigationTargetDetails) => void): void;
+  };
+};
+
+export type LocalAgentPermissionsApi = {
+  onAdded?: {
+    addListener(listener: (added: { permissions?: string[] }) => void): void;
+  };
+  onRemoved?: {
+    addListener(listener: (removed: { permissions?: string[] }) => void): void;
+  };
 };
 
 export type LocalAgentRuntimeApi = NativeMessagingRuntime & {
@@ -116,12 +166,19 @@ export type LocalAgentsHostApis = {
   createSocket?: LoopbackSocketConnect;
   fetch?: LocalAgentFetch;
   now?: () => number;
+  permissions?: LocalAgentPermissionsApi;
+  /** Shared with the browser runtime so both halves mutate one serialized canonical store. */
+  registry?: LocalAgentControllerRegistry;
+  /** Resolved per call: the optional `webNavigation` permission may be granted after startup. */
+  resolveWebNavigation?: () => LocalAgentWebNavigationApi | undefined;
   runtime?: LocalAgentRuntimeApi;
   storage: LocalAgentStorageArea;
   tabs?: LocalAgentTabsApi;
   timers?: LocalAgentTimers;
   userAgent: string;
   watch?: LocalAgentStorageWatch;
+  webNavigation?: LocalAgentWebNavigationApi;
+  windows?: LocalAgentWindowsApi;
 };
 
 export type LocalAgentsHost = {
@@ -134,25 +191,14 @@ export type LocalAgentGlobalScope = {
   alarms?: LocalAgentAlarmsApi;
   commands?: LocalAgentCommandsApi;
   debugger?: unknown;
+  permissions?: LocalAgentPermissionsApi;
   runtime?: LocalAgentRuntimeApi;
   scripting?: unknown;
   tabGroups?: unknown;
   tabs?: LocalAgentTabsApi;
+  webNavigation?: LocalAgentWebNavigationApi;
   webRequest?: unknown;
-};
-
-const senderSchema = z.object({ id: z.string().optional(), url: z.string().optional() });
-
-const isTrustedPanelSender = (sender: unknown, runtimeId: string | undefined): boolean => {
-  const parsed = senderSchema.safeParse(sender);
-
-  if (!parsed.success || runtimeId === undefined || parsed.data.id !== runtimeId) {
-    return false;
-  }
-
-  const url = parsed.data.url ?? '';
-
-  return url.startsWith('chrome-extension://') || url.startsWith('moz-extension://');
+  windows?: LocalAgentWindowsApi;
 };
 
 /** Enough of an unexpected error's own text to say what failed, without a page's worth of it. */
@@ -164,7 +210,7 @@ const UNEXPECTED_DETAIL_LIMIT = 300;
  */
 const PAGE_STEP_METHOD = 'tools.call';
 
-const errorResponse = (id: string | number, error: unknown, method: string) => {
+const errorResponse = (id: JsonRpcId, error: unknown, method: string) => {
   if (error instanceof LocalAgentRpcError) {
     const frame = buildErrorMessage({
       code: error.code,
@@ -203,7 +249,15 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
     chrome?: LocalAgentGlobalScope;
     navigator?: { userAgent?: string };
   };
-  const apis = scope.browser ?? scope.chrome ?? {};
+  const alarms = resolveExtensionApi(scope, 'alarms');
+  const commands = resolveExtensionApi(scope, 'commands');
+  const permissions = resolveExtensionApi(scope, 'permissions');
+  const resolveWebNavigation = (): LocalAgentWebNavigationApi | undefined =>
+    resolveExtensionApi(scope, 'webNavigation');
+  const runtime = resolveExtensionApi(scope, 'runtime');
+  const tabs = resolveExtensionApi(scope, 'tabs');
+  const webNavigation = resolveWebNavigation();
+  const windows = resolveExtensionApi(scope, 'windows');
   const storage: LocalAgentStorageArea = {
     getItem: key => extensionStorage.getItem(key),
     removeItem: key => extensionStorage.removeItem(key),
@@ -216,17 +270,21 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
 
   return {
     availability: {
-      hasDebugger: apis.debugger !== undefined,
-      hasScripting: apis.scripting !== undefined,
-      hasTabGroups: apis.tabGroups !== undefined,
-      hasWebRequest: apis.webRequest !== undefined,
+      hasDebugger: resolveExtensionApi(scope, 'debugger') !== undefined,
+      hasScripting: resolveExtensionApi(scope, 'scripting') !== undefined,
+      hasTabGroups: resolveExtensionApi(scope, 'tabGroups') !== undefined,
+      hasWebRequest: resolveExtensionApi(scope, 'webRequest') !== undefined,
     },
     storage,
     userAgent: scope.navigator?.userAgent ?? '',
-    ...(apis.alarms === undefined ? {} : { alarms: apis.alarms }),
-    ...(apis.commands === undefined ? {} : { commands: apis.commands }),
-    ...(apis.runtime === undefined ? {} : { runtime: apis.runtime }),
-    ...(apis.tabs === undefined ? {} : { tabs: apis.tabs }),
+    ...(alarms === undefined ? {} : { alarms }),
+    ...(commands === undefined ? {} : { commands }),
+    ...(permissions === undefined ? {} : { permissions }),
+    ...(runtime === undefined ? {} : { runtime }),
+    ...(tabs === undefined ? {} : { tabs }),
+    ...(webNavigation === undefined ? {} : { webNavigation }),
+    ...(windows === undefined ? {} : { windows }),
+    resolveWebNavigation,
     watch: storageWatch,
   };
 };
@@ -265,13 +323,28 @@ const statusOf = (
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
 ): LocalAgentsHost => {
-  const { alarms, availability, commands, runtime, storage, tabs, userAgent, watch } = options;
+  const {
+    alarms,
+    availability,
+    commands,
+    permissions,
+    runtime,
+    storage,
+    tabs,
+    userAgent,
+    watch,
+    webNavigation,
+    windows,
+  } = options;
+  const resolveWebNavigation = options.resolveWebNavigation ?? (() => webNavigation);
   const now = options.now ?? (() => Date.now());
   const createId = options.createId ?? (() => crypto.randomUUID());
   const timers = options.timers ?? localAgentTimers;
   const connectSocket = options.createSocket ?? connectLoopbackSocket;
   const fetchImpl: LocalAgentFetch = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
-  const registry = createLocalAgentControllerRegistry({ createHandle: createId, now, storage });
+  const registry =
+    options.registry ??
+    createLocalAgentControllerRegistry({ createHandle: createId, now, storage });
   const bridge = options.bridge ?? createUnavailableBrowserBridge();
   const dispatcher = createLocalAgentDispatcher({ bridge, registry });
   const hello = createLocalAgentHello({
@@ -282,26 +355,48 @@ export const startLocalAgentsHost = (
 
   const connections = new Map<string, LocalAgentConnection>();
   const controllerConnections = new Map<string, LocalAgentConnection>();
+  const pendingControllerRegistrations = new Map<
+    LocalAgentConnection,
+    Map<string, PendingControllerRegistration>
+  >();
   /* Per loopback hub, the last time it was reachable, for the settings section's reconnecting/unreachable split. */
   const lastConnectedAt = new Map<string, number>();
   const cleanup: (() => void)[] = [];
-  const publish = createSerialTaskQueue();
+  const publish = createSerialAsyncChain();
   /* Pairing navigations can arrive before the first settings read answers. */
-  const pendingPairings: { endpoint: LocalAgentPairingEndpoint; tabId: number }[] = [];
+  const pendingPairings: { endpoint: LocalAgentPairingEndpoint; tab: PairingTab }[] = [];
   /* One fragment pairs once, and only once its handshake succeeded. */
   const consumedPairings: LocalAgentPairingConsumption = createPairingConsumption({ now });
   /* Fragments being processed now: the second navigation must not duplicate it. */
   const inFlightPairings = new Set<string>();
+  /* Fresh tabs with no opener; only these may pair or show a broken-link notice. */
+  const freshPairingTabs = new Map<number, FreshPairingTab>();
+  /* Tabs a page opened in a new view; noopener removes openerTabId but the browser still reports this. */
+  const pageOpenedTabs = new Set<number>();
+  let tracksPageOpenedTabs = false;
+  let pageOpenedTrackingInstalled = false;
+  let pageOpenedNavigationTarget:
+    | NonNullable<LocalAgentWebNavigationApi['onCreatedNavigationTarget']>
+    | undefined = undefined;
   /* Fragment key per connection attempt, so only the connection that proved it can consume it. */
   const pairingKeysByConnection = new WeakMap<LocalAgentConnection, string>();
   const ready = Promise.withResolvers<void>();
   let enabled = false;
   let settingsLoaded = false;
   let stopped = false;
+  let publishedStatus = '';
 
   const publishStatus = (): Promise<void> =>
-    publish(async () => {
-      await saveLocalAgentStatus(storage, statusOf(connections, lastConnectedAt));
+    publish.enqueue(async () => {
+      const endpoints = statusOf(connections, lastConnectedAt);
+      const serialized = JSON.stringify(endpoints);
+
+      if (serialized === publishedStatus) {
+        return;
+      }
+
+      await saveLocalAgentStatus(storage, endpoints);
+      publishedStatus = serialized;
     });
 
   /** Connection-driven bookkeeping must never surface as an unhandled rejection. */
@@ -309,14 +404,86 @@ export const startLocalAgentsHost = (
     void (async (): Promise<void> => {
       try {
         await task();
-        await publishStatus();
       } catch {
-        // Transient bookkeeping and status failures surface through the connection state.
+        // Transient bookkeeping failures surface through the connection state.
       }
     })();
   };
 
-  /** A controller the user disconnected stays out of the registry; its `session.open` answers `user_stopped`. */
+  const removePendingRegistration = (
+    connection: LocalAgentConnection,
+    controllerId: string
+  ): void => {
+    const pending = pendingControllerRegistrations.get(connection);
+    const entry = pending?.get(controllerId);
+
+    if (pending === undefined || entry === undefined) {
+      return;
+    }
+
+    entry.stale = true;
+    pending.delete(controllerId);
+
+    if (pending.size === 0) {
+      pendingControllerRegistrations.delete(connection);
+    }
+  };
+
+  const removePendingForController = (controllerId: string): void => {
+    for (const [connection, pending] of pendingControllerRegistrations) {
+      const entry = pending.get(controllerId);
+
+      if (entry !== undefined) {
+        entry.stale = true;
+        pending.delete(controllerId);
+      }
+
+      if (pending.size === 0) {
+        pendingControllerRegistrations.delete(connection);
+      }
+    }
+  };
+
+  const removePendingForConnection = (connection: LocalAgentConnection): string[] => {
+    const pending = pendingControllerRegistrations.get(connection);
+
+    if (pending === undefined) {
+      return [];
+    }
+
+    for (const entry of pending.values()) {
+      entry.stale = true;
+    }
+
+    pendingControllerRegistrations.delete(connection);
+
+    return [...pending.keys()];
+  };
+
+  const removeAllPendingRegistrations = (): void => {
+    for (const pending of pendingControllerRegistrations.values()) {
+      for (const entry of pending.values()) {
+        entry.stale = true;
+      }
+    }
+
+    pendingControllerRegistrations.clear();
+  };
+
+  const hasPendingRegistrationOnOtherConnection = (
+    controllerId: string,
+    connection: LocalAgentConnection
+  ): boolean => {
+    for (const [other, pending] of pendingControllerRegistrations) {
+      if (other !== connection && pending.get(controllerId)?.stale === false) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  /** A controller the user disconnected stays out of the registry for good; its `session.open` answers `user_stopped`. */
   const ensureController = async (
     connection: LocalAgentConnection,
     controllerId: string
@@ -325,16 +492,52 @@ export const startLocalAgentsHost = (
       return;
     }
 
-    const transport: LocalAgentTransport = connection.endpoint.transport;
-    const registered = await registry.registerController({
-      controllerId,
-      transport,
-      ...(connection.endpoint.transport === 'loopback' ? { hubId: connection.endpoint.hubId } : {}),
-    });
+    const existing = pendingControllerRegistrations.get(connection)?.get(controllerId);
 
-    if (registered) {
-      controllerConnections.set(controllerId, connection);
+    if (existing !== undefined && !existing.stale) {
+      await existing.promise;
+
+      return;
     }
+
+    const entry: PendingControllerRegistration = { promise: Promise.resolve(), stale: false };
+    let pending = pendingControllerRegistrations.get(connection);
+
+    if (pending === undefined) {
+      pending = new Map();
+      pendingControllerRegistrations.set(connection, pending);
+    }
+
+    pending.set(controllerId, entry);
+
+    const registration = (async (): Promise<void> => {
+      try {
+        const { endpoint } = connection;
+        const registered = await registry.registerController({
+          controllerId,
+          transport: endpoint.transport,
+          ...(endpoint.transport === 'loopback' ? { hubId: endpoint.hubId } : {}),
+        });
+
+        if (registered && !entry.stale) {
+          controllerConnections.set(controllerId, connection);
+        }
+      } finally {
+        const current = pendingControllerRegistrations.get(connection);
+
+        if (current !== undefined && current.get(controllerId) === entry) {
+          current.delete(controllerId);
+
+          if (current.size === 0) {
+            pendingControllerRegistrations.delete(connection);
+          }
+        }
+      }
+    })();
+
+    entry.promise = registration;
+
+    await registration;
   };
 
   const handleRpc = async (
@@ -348,16 +551,6 @@ export const startLocalAgentsHost = (
     }
 
     try {
-      // A handle the user stopped answers `user_stopped` even before the dispatcher looks for its row, and after a worker restart.
-      const stoppedParam = sessionHandleParamSchema.safeParse(message.params['sessionHandle']);
-
-      if (stoppedParam.success && (await registry.wasStopped(stoppedParam.data))) {
-        throw new LocalAgentRpcError(
-          LOCAL_AGENT_ERROR_CODES.userStopped,
-          'The user stopped this agent session.'
-        );
-      }
-
       const result = await dispatcher.handle(controllerId, message.method, message.params);
 
       connection.send(controllerId, buildResultMessage(message.id, result));
@@ -384,9 +577,30 @@ export const startLocalAgentsHost = (
     }
 
     if (envelope.type === 'controller.disconnected') {
+      const owner = controllerConnections.get(envelope.controllerId);
+
+      // A stale disconnect from a former owner must not drop the controller another connection took over.
+      if (owner !== undefined && owner !== connection) {
+        removePendingRegistration(connection, envelope.controllerId);
+
+        return;
+      }
+
       controllerConnections.delete(envelope.controllerId);
+      removePendingForController(envelope.controllerId);
       runTask(async () => {
-        await registry.removeController(envelope.controllerId);
+        const removed = await registry.removeController(envelope.controllerId);
+        const sessions = removed?.sessions ?? [];
+
+        // A controller the CLI ended still has browser sessions to release (groups, leases, refs).
+        if (sessions.length > 0) {
+          await bridge.endSessions(
+            sessions.map(session => ({
+              controllerId: envelope.controllerId,
+              sessionHandle: session.sessionHandle,
+            }))
+          );
+        }
       });
 
       return;
@@ -404,16 +618,38 @@ export const startLocalAgentsHost = (
    * is still there gets `session_lost` for the old handle and opens a new session.
    */
   const forgetControllersOf = async (connection: LocalAgentConnection): Promise<void> => {
-    const controllerIds: string[] = [];
+    const controllerIds = new Set<string>();
 
     for (const [controllerId, mapped] of controllerConnections) {
       if (mapped === connection) {
-        controllerIds.push(controllerId);
+        controllerIds.add(controllerId);
       }
     }
 
+    for (const controllerId of removePendingForConnection(connection)) {
+      const mapped = controllerConnections.get(controllerId);
+
+      // Another connection may have taken the controller over while this one's registration was in flight.
+      if (mapped === undefined || mapped === connection) {
+        controllerIds.add(controllerId);
+      }
+    }
+
+    const removals = [...controllerIds].filter(controllerId => {
+      // Another connection has a registration in flight: let it take the controller over instead of removing its row.
+      if (hasPendingRegistrationOnOtherConnection(controllerId, connection)) {
+        if (controllerConnections.get(controllerId) === connection) {
+          controllerConnections.delete(controllerId);
+        }
+
+        return false;
+      }
+
+      return true;
+    });
+
     await Promise.all(
-      controllerIds.map(async controllerId => {
+      removals.map(async controllerId => {
         controllerConnections.delete(controllerId);
         const removed = await registry.removeController(controllerId);
 
@@ -426,10 +662,6 @@ export const startLocalAgentsHost = (
         );
       })
     );
-
-    if (controllerIds.length > 0) {
-      await publishStatus();
-    }
   };
 
   const addConnection = (
@@ -495,6 +727,7 @@ export const startLocalAgentsHost = (
   };
 
   const revokeAll = async (reason: 'switch_off' | 'user_stop'): Promise<void> => {
+    removeAllPendingRegistrations();
     const revoked = await registry.takeAllSessions();
 
     // Every stopped session ends in the runtime too: its group turns grey (D12) and its leases are released.
@@ -515,6 +748,7 @@ export const startLocalAgentsHost = (
   const disconnectController = async (controllerId: string): Promise<void> => {
     const connection = controllerConnections.get(controllerId);
 
+    removePendingForController(controllerId);
     // Unmapped before the registry write: a call racing the click asks the registry, which refuses it.
     controllerConnections.delete(controllerId);
     // The registry remembers the ended handles as stopped by the user: a late call answers `user_stopped`, also after a restart.
@@ -663,16 +897,46 @@ export const startLocalAgentsHost = (
     void savePairingNotice(storage, null);
   };
 
+  const isNormalPairingWindow = async (
+    windowsApi: LocalAgentWindowsApi,
+    windowId: number
+  ): Promise<boolean> => {
+    try {
+      const target = await windowsApi.get(windowId);
+
+      return target?.type === 'normal';
+    } catch {
+      return false;
+    }
+  };
+
   const acceptPairing = async (
     endpoint: LocalAgentPairingEndpoint,
-    tabId: number,
+    tab: PairingTab,
     fragmentKey: string
   ): Promise<void> => {
     try {
+      if (!tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
+        return;
+      }
+
+      // Only a normal window can host a pairing tab; popup windows and failed lookups are refused.
+      if (
+        windows !== undefined &&
+        tab.windowId !== undefined &&
+        !(await isNormalPairingWindow(windows, tab.windowId))
+      ) {
+        return;
+      }
+
+      if (!tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
+        return;
+      }
+
       // The fragment is single-use: close the tab before redeeming.
       // The token then never lingers in the address bar.
       try {
-        await tabs?.remove(tabId);
+        await tabs?.remove(tab.id);
       } catch {
         // Already gone (the user closed it) — nothing to do.
       }
@@ -715,11 +979,15 @@ export const startLocalAgentsHost = (
     }
   };
 
-  const startPairing = (endpoint: LocalAgentPairingEndpoint, tabId: number, key: string): void => {
+  const startPairing = (
+    endpoint: LocalAgentPairingEndpoint,
+    tab: PairingTab,
+    key: string
+  ): void => {
     inFlightPairings.add(key);
     void (async (): Promise<void> => {
       try {
-        await acceptPairing(endpoint, tabId, key);
+        await acceptPairing(endpoint, tab, key);
       } catch {
         inFlightPairings.delete(key);
       }
@@ -727,21 +995,33 @@ export const startLocalAgentsHost = (
   };
 
   /** A pairing link this extension cannot read: its tab closes and the notice says the link is invalid. */
-  const rejectBrokenPairing = (tabId: number, url: string): void => {
+  const rejectBrokenPairing = (tab: PairingTab, url: string): void => {
     void (async (): Promise<void> => {
       // The switch value is unknown until the first settings read answers.
       await ready.promise;
 
-      if (!enabled || stopped) {
+      if (!enabled || stopped || !tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
+        return;
+      }
+
+      if (
+        windows !== undefined &&
+        tab.windowId !== undefined &&
+        !(await isNormalPairingWindow(windows, tab.windowId))
+      ) {
+        return;
+      }
+
+      if (!tracksPageOpenedTabs || pageOpenedTabs.has(tab.id)) {
         return;
       }
 
       try {
         // The tab may have moved on while the settings read was pending; only the broken page is closed.
-        const current = await tabs?.get(tabId);
+        const current = await tabs?.get(tab.id);
 
         if (current?.url === url) {
-          await tabs?.remove(tabId);
+          await tabs?.remove(tab.id);
         }
       } catch {
         // Already gone (the user closed it) — nothing to do.
@@ -755,12 +1035,29 @@ export const startLocalAgentsHost = (
     })();
   };
 
+  const notePairingLinkPermission = (): void => {
+    void (async (): Promise<void> => {
+      await ready.promise;
+
+      // Once tracking is active the permission prompt is hidden, so only report while it is missing.
+      if (!enabled || stopped || tracksPageOpenedTabs) {
+        return;
+      }
+
+      try {
+        await savePairingNotice(storage, 'permission_required');
+      } catch {
+        // The next pairing attempt writes its own notice.
+      }
+    })();
+  };
+
   const flushPendingPairings = (): void => {
-    for (const { endpoint, tabId } of pendingPairings.splice(0)) {
+    for (const { endpoint, tab } of pendingPairings.splice(0)) {
       const key = pairingKey(endpoint);
 
       if (enabled && !stopped && !consumedPairings.has(key) && !inFlightPairings.has(key)) {
-        startPairing(endpoint, tabId, key);
+        startPairing(endpoint, tab, key);
       }
     }
   };
@@ -794,7 +1091,6 @@ export const startLocalAgentsHost = (
 
   const stopAll = async (): Promise<void> => {
     await revokeAll('user_stop');
-    await publishStatus();
   };
 
   const handlePanelCommand = (command: LocalAgentPanelCommand): Promise<void> =>
@@ -806,23 +1102,180 @@ export const startLocalAgentsHost = (
     }
   });
 
+  const rememberPageOpenedTab = (tabId: number): void => {
+    freshPairingTabs.delete(tabId);
+    pageOpenedTabs.delete(tabId);
+
+    if (pageOpenedTabs.size >= MAX_FRESH_PAIRING_TABS) {
+      const oldest = pageOpenedTabs.values().next();
+
+      if (oldest.done !== true) {
+        pageOpenedTabs.delete(oldest.value);
+      }
+    }
+
+    pageOpenedTabs.add(tabId);
+  };
+
+  const onCreatedNavigationTarget = (details: NavigationTargetDetails): void => {
+    if (stopped || details.tabId === undefined) {
+      return;
+    }
+
+    rememberPageOpenedTab(details.tabId);
+  };
+
+  const installPageOpenedTracking = (): void => {
+    if (stopped || pageOpenedTrackingInstalled) {
+      return;
+    }
+
+    const navigationTarget = resolveWebNavigation()?.onCreatedNavigationTarget;
+
+    if (navigationTarget === undefined) {
+      tracksPageOpenedTabs = false;
+      return;
+    }
+
+    try {
+      navigationTarget.addListener(onCreatedNavigationTarget);
+      pageOpenedNavigationTarget = navigationTarget;
+      pageOpenedTrackingInstalled = true;
+      tracksPageOpenedTabs = true;
+    } catch {
+      // Optional permission not granted yet; the grant listener below retries.
+      tracksPageOpenedTabs = false;
+    }
+  };
+
+  const uninstallPageOpenedTracking = (): void => {
+    const navigationTarget = pageOpenedNavigationTarget;
+    pageOpenedNavigationTarget = undefined;
+    pageOpenedTrackingInstalled = false;
+    tracksPageOpenedTabs = false;
+    freshPairingTabs.clear();
+    pendingPairings.splice(0);
+
+    try {
+      navigationTarget?.removeListener?.(onCreatedNavigationTarget);
+    } catch {
+      // The API is already unavailable once the permission is gone.
+    }
+  };
+
+  installPageOpenedTracking();
+
+  try {
+    permissions?.onAdded?.addListener(added => {
+      if (added.permissions?.includes('webNavigation') === true) {
+        installPageOpenedTracking();
+      }
+    });
+    permissions?.onRemoved?.addListener(removed => {
+      if (removed.permissions?.includes('webNavigation') === true) {
+        uninstallPageOpenedTracking();
+      }
+    });
+  } catch {
+    // Without a permission listener, tracking stays at whatever the startup attempt established.
+  }
+
+  tabs?.onCreated?.addListener(tab => {
+    const { id } = tab;
+
+    if (stopped || id === undefined) {
+      return;
+    }
+
+    // A refused startup registration has no later grant event when the permission was already held.
+    // The next tab edge retries it. This tab is still marked unobserved because it predates the retry.
+    const observed = tracksPageOpenedTabs;
+
+    if (!pageOpenedTrackingInstalled) {
+      installPageOpenedTracking();
+    }
+
+    if (tab.openerTabId !== undefined || pageOpenedTabs.has(id)) {
+      return;
+    }
+
+    if (!isAdmissibleFreshTabUrl(tab.pendingUrl) || !isAdmissibleFreshTabUrl(tab.url)) {
+      return;
+    }
+
+    freshPairingTabs.delete(id);
+
+    if (freshPairingTabs.size >= MAX_FRESH_PAIRING_TABS) {
+      const oldest = freshPairingTabs.keys().next();
+
+      if (oldest.done !== true) {
+        freshPairingTabs.delete(oldest.value);
+      }
+    }
+
+    freshPairingTabs.set(id, { observed, windowId: tab.windowId });
+  });
+
+  tabs?.onRemoved?.addListener(tabId => {
+    freshPairingTabs.delete(tabId);
+    pageOpenedTabs.delete(tabId);
+  });
+
   tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (stopped) {
       return;
     }
 
-    // Only a committed navigation counts; a tab carrying an older fragment does not pair.
-    const url = changeInfo.url ?? '';
-    const endpoint = parsePairingUrl(url);
+    // Only a committed navigation to a pairing page can pair; skip everything else before parsing.
+    const { url } = changeInfo;
+
+    if (url === undefined || url === '') {
+      return;
+    }
+
+    const freshTab = freshPairingTabs.get(tabId);
+
+    if (freshTab === undefined || pageOpenedTabs.has(tabId)) {
+      return;
+    }
+
+    // The first real URL spends the tab's fresh status, whether or not it can pair.
+    if (url === ABOUT_BLANK_URL) {
+      return;
+    }
+
+    freshPairingTabs.delete(tabId);
 
     // A page can open this URL itself; the CLI opens a fresh tab without an opener.
     if (tab.openerTabId !== undefined) {
       return;
     }
 
+    if (settingsLoaded && !enabled) {
+      return;
+    }
+
+    if (!isPairingCandidateUrl(url)) {
+      return;
+    }
+
+    const endpoint = parsePairingUrl(url);
+
+    // Without navigation-target observation active for the whole tab lifetime, a fresh tab
+    // Cannot be attributed to the CLI; ask for permission only while it is still missing.
+    if (!freshTab.observed || !tracksPageOpenedTabs) {
+      if (endpoint !== null || isBrokenPairingUrl(url)) {
+        notePairingLinkPermission();
+      }
+
+      return;
+    }
+
+    const pairingTab: PairingTab = { id: tabId, windowId: tab.windowId ?? freshTab.windowId };
+
     if (endpoint === null) {
       if (isBrokenPairingUrl(url)) {
-        rejectBrokenPairing(tabId, url);
+        rejectBrokenPairing(pairingTab, url);
       }
 
       return;
@@ -837,17 +1290,13 @@ export const startLocalAgentsHost = (
     // Before the first settings read the switch value is unknown, so buffer the pairing.
     if (!settingsLoaded) {
       if (!pendingPairings.some(item => pairingKey(item.endpoint) === key)) {
-        pendingPairings.push({ endpoint, tabId });
+        pendingPairings.push({ endpoint, tab: pairingTab });
       }
 
       return;
     }
 
-    if (!enabled) {
-      return;
-    }
-
-    startPairing(endpoint, tabId, key);
+    startPairing(endpoint, pairingTab, key);
   });
 
   commands?.onCommand.addListener(command => {
@@ -857,7 +1306,7 @@ export const startLocalAgentsHost = (
   });
 
   runtime?.onMessage?.addListener((message, sender, sendResponse) => {
-    if (!isTrustedPanelSender(sender, runtime?.id)) {
+    if (!isTrustedExtensionSender(sender, runtime?.id)) {
       return;
     }
 
@@ -893,14 +1342,21 @@ export const startLocalAgentsHost = (
     ready: ready.promise,
     stop: () => {
       stopped = true;
+      uninstallPageOpenedTracking();
+      freshPairingTabs.clear();
+      pageOpenedTabs.clear();
+      registry.invalidate();
 
       for (const remove of cleanup) {
         remove();
       }
 
+      // Closing first lets each connection's teardown queue removals behind its in-flight registrations.
       for (const connection of connections.values()) {
         closeConnection(connection);
       }
+
+      removeAllPendingRegistrations();
     },
   };
 };

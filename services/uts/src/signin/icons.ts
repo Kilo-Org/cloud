@@ -3,7 +3,7 @@ import type { UtsOAuthProvider } from '@kilocode/uts-contracts';
 /**
  * The marks of the sign-in page's tiles, as inline SVG: the provider brand marks Web's sign-in
  * shows (apps/web/src/components/auth/*Logo.tsx), and Lucide's key, mail, square-user and
- * chevron-down outlines for the passkey, email, SSO and the "Other sign-in options" disclosure.
+ * chevron-down outlines for the passkey, email, SSO and the "Other sign-in options" switcher.
  * They use presentation attributes only, because the pages' `style-src 'self'` blocks a `style`
  * attribute, and load nothing. Every mark is hidden from screen readers: the tile's text names
  * the method.

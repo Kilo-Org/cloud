@@ -15,6 +15,7 @@ import {
   getPaidBenchmarkProgress,
   lookupCustomRouterBlockedModels,
   pausePaidBenchmark,
+  pausePoolBenchmark,
   requestPaidBenchmarkQuote,
   startPaidBenchmark,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
@@ -27,10 +28,22 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { customRouterBenchmarksRouter } from './custom-router-benchmarks-router';
-import { lockOwner } from '@/lib/auto-routing-custom-routers';
+import {
+  lockAliasPromotionExclusive,
+  lockOwner,
+  withRouterBenchmarkFence,
+} from '@/lib/auto-routing-custom-routers';
+
+const mockRedis = { eval: jest.fn<Promise<number>, [string, string[], string[]]>() };
+const mockGetRedisClient = jest.fn<Promise<typeof mockRedis>, []>();
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () => mockGetRedisClient(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
   getCustomRouterStatus: jest.fn(),
+  getCustomRouterStatusesBatch: jest.fn(),
   getCustomRouterTable: jest.fn(),
   getPaidBenchmarkProgress: jest.fn(),
   getPlatformMeasurements: jest.fn(),
@@ -95,10 +108,31 @@ async function createBearerCallerForUser(userId: string) {
   });
 }
 
+async function createScopedCallerForUser(
+  userId: string,
+  scope: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  }
+) {
+  const user = await findUserById(userId);
+  if (!user) throw new Error(`Test user not found: ${userId}`);
+  return createCaller({
+    user,
+    authViaToken: true,
+    credential: 'human_bearer',
+    tokenSource: null,
+    headersList: new Headers(),
+    ...scope,
+  });
+}
+
 const mockedQuote = jest.mocked(requestPaidBenchmarkQuote);
 const mockedStart = jest.mocked(startPaidBenchmark);
 const mockedProgress = jest.mocked(getPaidBenchmarkProgress);
 const mockedPause = jest.mocked(pausePaidBenchmark);
+const mockedPoolPause = jest.mocked(pausePoolBenchmark);
 const mockedTable = jest.mocked(getCustomRouterTable);
 const mockedBlocked = jest.mocked(lookupCustomRouterBlockedModels);
 
@@ -129,6 +163,32 @@ function progress(status: ProgressStatus): PaidBenchmarkProgress {
       return { status, ...fields };
     case 'paused':
       return { status, ...fields, reason: null };
+  }
+}
+
+async function probeOwnerLock(
+  userId: string
+): Promise<{ free: true } | { free: false; error: string }> {
+  try {
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
+      await lockOwner(tx, { type: 'user', id: userId });
+    });
+    return { free: true };
+  } catch (error) {
+    return { free: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function probeAliasPromotionLock(): Promise<{ free: true } | { free: false; error: string }> {
+  try {
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
+      await lockAliasPromotionExclusive(tx);
+    });
+    return { free: true };
+  } catch (error) {
+    return { free: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -163,12 +223,14 @@ describe('customRouterBenchmarks', () => {
   beforeEach(async () => {
     jest.resetAllMocks();
     user = await insertTestUser();
+    mockGetRedisClient.mockRejectedValue(new Error('Redis is unavailable in tests'));
     mockedQuote.mockResolvedValue({ ok: true, body: { status: 'empty' } });
     mockedProgress.mockResolvedValue({ ok: true, body: { status: 'empty' } });
     mockedTable.mockResolvedValue({ status: 200, body: { table: null } });
   });
 
   afterEach(async () => {
+    jest.useRealTimers();
     await cleanupDbForTest();
   });
 
@@ -378,6 +440,17 @@ describe('customRouterBenchmarks', () => {
     expect(afterModelChange?.poolVersion).not.toBe(before.poolVersion);
   });
 
+  test('rejects a stored pool that fails context validation as a bad request', async () => {
+    await createRouter({ userId: user.id, entries: [entries()[0]!, entries()[0]!] });
+    const caller = await createCallerForUser(user.id);
+
+    await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('Duplicate entry'),
+    });
+    expect(mockedQuote).not.toHaveBeenCalled();
+  });
+
   test('does not read another user’s pool', async () => {
     await createRouter({ userId: user.id });
     const other = await insertTestUser();
@@ -473,6 +546,131 @@ describe('customRouterBenchmarks', () => {
       quoteId: REQUEST_ID,
       actorUserId: user.id,
     });
+  });
+
+  test('requires a signed organization credential to match the requested scope', async () => {
+    const organization = await createTestOrganization('Signed Scope Org', user.id, 0);
+    const otherOrganization = await createTestOrganization('Other Scope Org', user.id, 0);
+    const personalRow = await createRouter({ userId: user.id, slug: 'coding' });
+    const organizationRow = await createRouter({ organizationId: organization.id, slug: 'team' });
+    const otherRow = await createRouter({
+      organizationId: otherOrganization.id,
+      slug: 'other-team',
+    });
+    mockedProgress.mockResolvedValue({ ok: true, body: progress('preparing') });
+    mockedPause.mockResolvedValue({ ok: true, body: progress('paused') });
+    mockedTable.mockResolvedValue({ status: 200, body: { table: null } });
+
+    const scopedCaller = await createScopedCallerForUser(user.id, {
+      signedOrganizationId: organization.id,
+    });
+    await expect(
+      scopedCaller.customRouterBenchmarks.quote({ slug: 'coding' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      scopedCaller.customRouterBenchmarks.progress({ slug: 'coding' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      scopedCaller.customRouterBenchmarks.pause({ slug: 'coding', requestId: REQUEST_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      scopedCaller.customRouterBenchmarks.table({ slug: 'coding' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      scopedCaller.customRouterBenchmarks.blockedModels({
+        models: [SONNET],
+        baseRouter: 'efficient',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      scopedCaller.customRouterBenchmarks.table({
+        slug: 'other-team',
+        organizationId: otherOrganization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockedQuote).not.toHaveBeenCalled();
+    expect(mockedProgress).not.toHaveBeenCalled();
+    expect(mockedPause).not.toHaveBeenCalled();
+    expect(mockedTable).not.toHaveBeenCalled();
+    expect(mockedBlocked).not.toHaveBeenCalled();
+
+    await expect(
+      scopedCaller.customRouterBenchmarks.table({
+        slug: 'team',
+        organizationId: organization.id.toUpperCase(),
+      })
+    ).resolves.toEqual({ table: null });
+    expect(mockedTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ownerType: 'org',
+        ownerId: organization.id,
+        entries: expect.any(Array),
+      })
+    );
+    expect(personalRow.owned_by_user_id).toBe(user.id);
+    expect(organizationRow.owned_by_organization_id).toBe(organization.id);
+    expect(otherRow.owned_by_organization_id).toBe(otherOrganization.id);
+  });
+
+  test('rejects organization scope for a personal-only credential and keeps personal calls', async () => {
+    const organization = await createTestOrganization('Personal Scope Org', user.id, 0);
+    await createRouter({ userId: user.id, slug: 'coding' });
+    await createRouter({ organizationId: organization.id, slug: 'team' });
+
+    const personalOnlyCaller = await createScopedCallerForUser(user.id, {
+      utsPersonalScopeOnly: true,
+    });
+    await expect(
+      personalOnlyCaller.customRouterBenchmarks.table({
+        slug: 'team',
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockedTable).not.toHaveBeenCalled();
+
+    mockedTable.mockResolvedValue({ status: 200, body: { table: null } });
+    await expect(
+      personalOnlyCaller.customRouterBenchmarks.table({ slug: 'coding' })
+    ).resolves.toEqual({ table: null });
+    expect(mockedTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ownerType: 'user', ownerId: user.id })
+    );
+  });
+
+  test('requires a UTS-signed organization credential to match the requested scope', async () => {
+    const organization = await createTestOrganization('UTS Signed Org', user.id, 0);
+    const otherOrganization = await createTestOrganization('UTS Other Org', user.id, 0);
+    await createRouter({ userId: user.id, slug: 'coding' });
+    await createRouter({ organizationId: organization.id, slug: 'team' });
+    await createRouter({ organizationId: otherOrganization.id, slug: 'other-team' });
+
+    const utsCaller = await createScopedCallerForUser(user.id, {
+      utsSignedOrganizationId: organization.id,
+    });
+    await expect(utsCaller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      utsCaller.customRouterBenchmarks.table({
+        slug: 'other-team',
+        organizationId: otherOrganization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockedQuote).not.toHaveBeenCalled();
+    expect(mockedTable).not.toHaveBeenCalled();
+
+    mockedTable.mockResolvedValue({ status: 200, body: { table: null } });
+    await expect(
+      utsCaller.customRouterBenchmarks.table({
+        slug: 'team',
+        organizationId: organization.id.toUpperCase(),
+      })
+    ).resolves.toEqual({ table: null });
   });
 
   test('surfaces a second start as the already-running request, not an error', async () => {
@@ -572,20 +770,15 @@ describe('customRouterBenchmarks', () => {
     expect(mockedStart).not.toHaveBeenCalled();
   });
 
-  test('serializes a start against a pool edit instead of admitting a stale pool', async () => {
+  test('holds no database locks while a paid start awaits the worker', async () => {
     const row = await createRouter({ userId: user.id });
-    let editBlocked = false;
+    let ownerLock: Awaited<ReturnType<typeof probeOwnerLock>> | undefined;
+    let aliasLock: Awaited<ReturnType<typeof probeAliasPromotionLock>> | undefined;
     mockedStart.mockImplementation(async () => {
-      // A start holds the owner advisory lock for its Worker call, so an edit or delete cannot
-      // commit between the authorized read and the Worker's durable admission.
-      try {
-        await db.transaction(async tx => {
-          await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
-          await lockOwner(tx, { type: 'user', id: user.id });
-        });
-      } catch {
-        editBlocked = true;
-      }
+      // The start fence is not a database lock: edits and alias promotion stay unblocked while
+      // the Worker call is in flight.
+      ownerLock = await probeOwnerLock(user.id);
+      aliasLock = await probeAliasPromotionLock();
       return { ok: true, body: { status: 'started', request: progress('active') } };
     });
     mockedPause.mockResolvedValue({ ok: true, body: progress('paused') });
@@ -595,12 +788,262 @@ describe('customRouterBenchmarks', () => {
       caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
     ).resolves.toMatchObject({ status: 'started' });
 
-    expect(editBlocked).toBe(true);
+    expect(ownerLock).toEqual({ free: true });
+    expect(aliasLock).toEqual({ free: true });
     // The save path never admits, quotes, or starts a benchmark on its own.
     expect(mockedStart).toHaveBeenCalledTimes(1);
     expect(mockedQuote).not.toHaveBeenCalled();
     expect(mockedPause).not.toHaveBeenCalled();
     expect(row.id).toBeDefined();
+  });
+
+  test('pauses and refuses a start when the pool changes while the worker admits it', async () => {
+    const row = await createRouter({ userId: user.id });
+    mockedStart.mockImplementation(async () => {
+      await db
+        .update(auto_routing_custom_routers)
+        .set({ base_router: 'frontier' })
+        .where(eq(auto_routing_custom_routers.id, row.id));
+      return { ok: true, body: { status: 'started', request: progress('active') } };
+    });
+    mockedPoolPause.mockResolvedValue({ ok: true, body: progress('paused') });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('pool changed'),
+    });
+
+    expect(mockedPoolPause).toHaveBeenCalledWith({
+      ownerType: 'user',
+      ownerId: user.id,
+      routerId: row.id,
+    });
+  });
+
+  test('pauses a changed pool when the worker call fails after admission may have happened', async () => {
+    const row = await createRouter({ userId: user.id });
+    mockedStart.mockImplementation(async () => {
+      await db
+        .update(auto_routing_custom_routers)
+        .set({ base_router: 'frontier' })
+        .where(eq(auto_routing_custom_routers.id, row.id));
+      return {
+        ok: false,
+        status: 504,
+        error: { code: 'timeout', message: 'The benchmark worker did not answer in time' },
+      };
+    });
+    mockedPoolPause.mockResolvedValue({ ok: true, body: progress('paused') });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('pool changed'),
+    });
+
+    expect(mockedPoolPause).toHaveBeenCalledWith({
+      ownerType: 'user',
+      ownerId: user.id,
+      routerId: row.id,
+    });
+  });
+
+  test('pauses and reports the missing router when a start loses it in flight', async () => {
+    const row = await createRouter({ userId: user.id });
+    mockedStart.mockImplementation(async () => {
+      await db
+        .delete(auto_routing_custom_routers)
+        .where(eq(auto_routing_custom_routers.id, row.id));
+      return { ok: true, body: { status: 'started', request: progress('active') } };
+    });
+    mockedPoolPause.mockResolvedValue({ ok: true, body: progress('paused') });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(mockedPoolPause).toHaveBeenCalledWith({
+      ownerType: 'user',
+      ownerId: user.id,
+      routerId: row.id,
+    });
+  });
+
+  test('requires a confirmed recovery pause rather than accepting a 404 as stopped', async () => {
+    const row = await createRouter({ userId: user.id });
+    mockedStart.mockImplementation(async () => {
+      await db
+        .update(auto_routing_custom_routers)
+        .set({ base_router: 'frontier' })
+        .where(eq(auto_routing_custom_routers.id, row.id));
+      return { ok: true, body: { status: 'started', request: progress('active') } };
+    });
+    mockedPoolPause.mockResolvedValue({
+      ok: false,
+      status: 404,
+      error: { code: null, message: 'Request failed: 404' },
+    });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
+    ).rejects.toMatchObject({
+      code: 'BAD_GATEWAY',
+      message: expect.stringContaining('could not be stopped'),
+    });
+
+    expect(mockedPoolPause).toHaveBeenCalledTimes(1);
+  });
+
+  test('reports a failed recovery pause instead of claiming the run was stopped', async () => {
+    const row = await createRouter({ userId: user.id });
+    mockedStart.mockImplementation(async () => {
+      await db
+        .update(auto_routing_custom_routers)
+        .set({ base_router: 'frontier' })
+        .where(eq(auto_routing_custom_routers.id, row.id));
+      return { ok: true, body: { status: 'started', request: progress('active') } };
+    });
+    mockedPoolPause.mockResolvedValue({
+      ok: false,
+      status: 502,
+      error: {
+        code: 'invalid_response',
+        message: 'The benchmark worker returned an invalid response',
+      },
+    });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
+    ).rejects.toMatchObject({
+      code: 'BAD_GATEWAY',
+      message: expect.stringContaining('could not be stopped'),
+    });
+
+    expect(mockedPoolPause).toHaveBeenCalledTimes(1);
+  });
+
+  test('retries a transient Redis error after contention before acquiring the fence', async () => {
+    let acquireAttempts = 0;
+    mockRedis.eval.mockImplementation(async script => {
+      if (!script.includes("'SET'")) return 0;
+      acquireAttempts++;
+      if (acquireAttempts === 1) return 0;
+      if (acquireAttempts === 2) throw new Error('Redis connection dropped');
+      return 1;
+    });
+    mockGetRedisClient.mockResolvedValue(mockRedis);
+
+    let ran = false;
+    await withRouterBenchmarkFence('router-1', async () => {
+      ran = true;
+    });
+
+    expect(ran).toBe(true);
+    expect(acquireAttempts).toBe(3);
+  });
+
+  test('retries a single transient acquire error instead of bypassing the Redis fence', async () => {
+    let acquireAttempts = 0;
+    mockRedis.eval.mockImplementation(async script => {
+      if (!script.includes("'SET'")) return 0;
+      acquireAttempts++;
+      if (acquireAttempts === 1) throw new Error('Upstash command timed out');
+      return 1;
+    });
+    mockGetRedisClient.mockResolvedValue(mockRedis);
+
+    let ran = false;
+    await withRouterBenchmarkFence('router-2', async () => {
+      ran = true;
+    });
+
+    expect(ran).toBe(true);
+    expect(acquireAttempts).toBe(2);
+  });
+
+  test('fails closed with the busy error when Redis stays unavailable after contention', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    let acquireAttempts = 0;
+    mockRedis.eval.mockImplementation(async script => {
+      if (!script.includes("'SET'")) return 0;
+      acquireAttempts++;
+      if (acquireAttempts === 1) return 0;
+      throw new Error('Redis connection dropped');
+    });
+    mockGetRedisClient.mockResolvedValue(mockRedis);
+
+    let ran = false;
+    const pending = withRouterBenchmarkFence('router-3', async () => {
+      ran = true;
+    });
+    const caught = expect(pending).rejects.toMatchObject({
+      message: expect.stringContaining('busy with a running benchmark'),
+    });
+    await jest.advanceTimersByTimeAsync(70_000);
+    await caught;
+
+    expect(ran).toBe(false);
+    expect(acquireAttempts).toBeGreaterThan(2);
+  });
+
+  test('renews the Redis lease while a fenced operation outlasts the initial TTL', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    mockRedis.eval.mockResolvedValue(1);
+    mockGetRedisClient.mockResolvedValue(mockRedis);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    const pending = withRouterBenchmarkFence('router-4', async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+
+    const acquireCall = mockRedis.eval.mock.calls.find(([script]) => script.includes("'SET'"));
+    expect(Number(acquireCall?.[2]?.[1])).toBeGreaterThan(60_000);
+    expect(mockRedis.eval.mock.calls.some(([script]) => script.includes("'PEXPIRE'"))).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(mockRedis.eval.mock.calls.some(([script]) => script.includes("'PEXPIRE'"))).toBe(true);
+
+    release.resolve();
+    await pending;
+  });
+
+  test('bounds the local queue wait by the same fence deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    mockRedis.eval.mockResolvedValue(1);
+    mockGetRedisClient.mockResolvedValue(mockRedis);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    const first = withRouterBenchmarkFence('router-5', async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+
+    let secondRan = false;
+    const second = withRouterBenchmarkFence('router-5', async () => {
+      secondRan = true;
+    });
+    const caught = expect(second).rejects.toMatchObject({
+      message: expect.stringContaining('busy with a running benchmark'),
+    });
+    await jest.advanceTimersByTimeAsync(70_000);
+    await caught;
+
+    expect(secondRan).toBe(false);
+    release.resolve();
+    await first;
   });
 
   test('passes the request and cursor through progress', async () => {

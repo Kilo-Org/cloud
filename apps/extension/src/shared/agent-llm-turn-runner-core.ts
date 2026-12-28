@@ -9,7 +9,7 @@ import type { AgentConversationEvent } from './agent-conversation';
 import { createTurnErrorEvent } from './agent-turn-error';
 import { runToolCalls } from './agent-tool-results';
 import type { FetchLike } from './kilo-api-url';
-import { buildGatewayMessagesFromEvents } from './agent-llm-harness';
+import { createGatewayMessageBuilder } from './agent-llm-harness';
 import type { KiloGatewayToolCallRequest, KiloGatewayToolDefinition } from './kilo-api-client';
 import {
   fetchKiloGatewayChatCompletionStream,
@@ -34,6 +34,7 @@ interface RunLlmTurnOptions<ToolCall extends ToolCallEvent> {
   readonly conversationEvents: AgentConversationEvent[];
   readonly executeToolCall: (toolCall: ToolCall) => Promise<EvalTabResult>;
   readonly fetch: FetchLike;
+  readonly isReadOnlyToolCall?: ((toolCall: ToolCall) => boolean) | undefined;
   readonly maxToolRounds: number;
   readonly model: string;
   readonly noResponseMessage: string;
@@ -91,6 +92,8 @@ const turnStoppedMessage = (signal: AbortSignal | undefined): string =>
 // One transparent retry tier for failures the user cannot act on: a stalled stream, a transient network failure, or a retriable gateway status.
 const MAX_STREAM_ATTEMPTS = 3;
 const STREAM_RETRY_DELAYS_MS = [1000, 4000];
+// Coalesce intermediate streaming deltas so a fast SSE stream updates conversation state at a bounded rate instead of cloning store arrays and persisting on every token.
+const STREAM_UPDATE_FLUSH_INTERVAL_MS = 50;
 
 const isRetriableStreamError = (error: unknown): boolean => {
   if (error instanceof KiloGatewayStreamStalledError || error instanceof TruncatedCompletionError) {
@@ -200,6 +203,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
   conversationEvents,
   executeToolCall,
   fetch,
+  isReadOnlyToolCall,
   maxToolRounds,
   model,
   noResponseMessage,
@@ -256,26 +260,30 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       ok: false,
     };
   };
+  const gatewayMessageBuilder = createGatewayMessageBuilder({ supportsImages });
   const getGatewayChatCompletion = async (
-    nextEvents: AgentConversationEvent[],
+    messages: Awaited<ReturnType<typeof gatewayMessageBuilder.getMessages>>,
     onContentDelta: (delta: string) => void,
     onReasoningDelta: (delta: string) => void
   ) => {
-    const requestTools = prepareTools === undefined ? tools : await prepareTools();
+    const [requestTools, token] =
+      prepareTools === undefined
+        ? ([tools, await getToken()] as const)
+        : await Promise.all([prepareTools(), getToken()]);
 
     return fetchKiloGatewayChatCompletionStream({
       apiBaseUrl,
       // A high-effort model legitimately streams for minutes; anything else past two minutes is a pathological trickle worth cutting and retrying.
       completionTimeoutMs: isHighEffort(thinkingEffort) ? 300_000 : 120_000,
       fetch,
-      messages: buildGatewayMessagesFromEvents(nextEvents, { supportsImages }),
+      messages,
       model,
       onContentDelta,
       onReasoningDelta,
       organizationId,
       signal,
       thinkingEffort,
-      token: await getToken(),
+      token,
       tools: requestTools,
     });
   };
@@ -297,11 +305,44 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
     // A retry replaces the streamed text only when its own first delta arrives; a retry that fails outright leaves the previous text in place instead of a permanently empty bubble.
     let resetStreamedTextOnNextDelta = false;
     let resetThinkingTextOnNextDelta = false;
+    let pendingContentUpdate = false;
+    let pendingThinkingUpdate = false;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+    gatewayMessageBuilder.sync(nextEvents, { supportsImages });
+    // Build the round's snapshot once so stream retries replay the same messages without rebuilding history.
+    const gatewayMessages = gatewayMessageBuilder.getMessages();
+
+    const flushPendingUpdates = (): void => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      if (pendingContentUpdate && streamedAssistantEventId !== undefined) {
+        pendingContentUpdate = false;
+        updateAssistantMessage(streamedAssistantEventId, streamedText);
+      }
+      if (pendingThinkingUpdate && streamedThinkingEventId !== undefined) {
+        pendingThinkingUpdate = false;
+        updateThinkingBlock(streamedThinkingEventId, streamedThinkingText);
+      }
+    };
+
+    const scheduleStreamFlush = (): void => {
+      if (flushTimer !== undefined) {
+        return;
+      }
+      // Fixed interval, not debounced: deltas keep accumulating while the timer runs and a long continuous stream still flushes progressively.
+      flushTimer = setTimeout(() => {
+        flushTimer = undefined;
+        flushPendingUpdates();
+      }, STREAM_UPDATE_FLUSH_INTERVAL_MS);
+    };
 
     try {
       const streamOnce = (): Promise<Awaited<ReturnType<typeof getGatewayChatCompletion>>> =>
         getGatewayChatCompletion(
-          nextEvents,
+          gatewayMessages,
           delta => {
             if (resetStreamedTextOnNextDelta) {
               resetStreamedTextOnNextDelta = false;
@@ -320,7 +361,8 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
               return;
             }
 
-            updateAssistantMessage(streamedAssistantEventId, streamedText);
+            pendingContentUpdate = true;
+            scheduleStreamFlush();
           },
           delta => {
             if (resetThinkingTextOnNextDelta) {
@@ -338,7 +380,8 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
               return;
             }
 
-            updateThinkingBlock(streamedThinkingEventId, streamedThinkingText);
+            pendingThinkingUpdate = true;
+            scheduleStreamFlush();
           }
         );
 
@@ -376,6 +419,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
             }
             throw error;
           }
+          flushPendingUpdates();
           resetStreamedTextOnNextDelta = true;
           resetThinkingTextOnNextDelta = true;
           await abortableDelay(STREAM_RETRY_DELAYS_MS[streamAttempt - 1] ?? 4000, signal);
@@ -388,6 +432,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
         }
       };
       const completion = await streamWithRetries(1);
+      flushPendingUpdates();
 
       if (completion.usage !== undefined) {
         onUsage?.(completion.usage);
@@ -424,6 +469,9 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
         }
       }
 
+      // The streamed events were already appended as they arrived and form the prefix of completionEvents, so only the suffix added below is new to the store.
+      const streamedEventCount = completionEvents.length;
+
       // Non-streamed completion.content path: no onAssistantStreaming start/end.
       if (completion.content !== undefined && streamedAssistantEventId === undefined) {
         completionEvents.push(createAssistantMessage(completion.content));
@@ -448,11 +496,9 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       // Calls first, then resolved results: an interleaved refusal would split the assistant tool_calls message and leave a call unanswered.
       completionEvents.push(...turnToolCallEvents, ...resolvedToolResultEvents);
 
-      appendEvents(
-        completionEvents.filter(
-          event => event.id !== streamedAssistantEventId && event.id !== streamedThinkingEventId
-        )
-      );
+      if (completionEvents.length > streamedEventCount) {
+        appendEvents(completionEvents.slice(streamedEventCount));
+      }
 
       return {
         completionEvents,
@@ -461,6 +507,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
         toolCallEvents,
       };
     } finally {
+      flushPendingUpdates();
       if (didStartAssistantStreaming) {
         // Explicit clear: callers key collapse chrome off this id being undefined.
         const cleared: string | undefined = undefined;
@@ -525,23 +572,24 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       const executedResultEvents = await runToolCalls(
         toolCallEvents,
         guardedExecuteToolCall,
-        signal
+        signal,
+        isReadOnlyToolCall
       );
 
       // Every call needs a result: a stopped turn leaves the rest unanswered, and a provider rejects a replayed call that never got one.
-      const answeredToolCallIds = new Set(executedResultEvents.map(event => event.toolCallId));
-      const toolResultEvents: AgentConversationEvent[] = [
-        ...executedResultEvents,
-        ...toolCallEvents
-          .filter(toolCall => !answeredToolCallIds.has(toolCall.id))
-          .map(toolCall =>
-            createToolResult({
-              error: 'Stopped before this tool ran.',
-              ok: false,
-              toolCallId: toolCall.id,
-            })
-          ),
-      ];
+      // Emit results in the model's call order even when concurrent reads finished out of order or an abort left a gap.
+      const resultsByToolCallId = new Map(
+        executedResultEvents.map(event => [event.toolCallId, event] as const)
+      );
+      const toolResultEvents: AgentConversationEvent[] = toolCallEvents.map(
+        toolCall =>
+          resultsByToolCallId.get(toolCall.id) ??
+          createToolResult({
+            error: 'Stopped before this tool ran.',
+            ok: false,
+            toolCallId: toolCall.id,
+          })
+      );
 
       if (toolResultEvents.length > 0) {
         appendEvents(toolResultEvents);

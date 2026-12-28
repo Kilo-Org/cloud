@@ -12,11 +12,19 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { z } from 'zod';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts';
 import { renderLocalWorker } from '../../../dev/local/auth/worker';
 import { localIdentityFiles } from '../../../dev/local/auth/state';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry';
-import { localDatabaseUrl } from './e2e-store';
+import {
+  E2E_HYPERDRIVE_LOGINS,
+  E2E_HYPERDRIVE_ROLES,
+  e2eHyperdriveEnv,
+  loginUrl,
+  type E2eHyperdriveUrls,
+  localDatabaseUrl,
+} from './e2e-store';
 
 // Run only in an isolated checkout with network egress blocked outside loopback. Provision the
 // Web database with `pnpm test:db` and the identity store with `bash dev/local/auth/identity-db.sh`.
@@ -26,7 +34,7 @@ const service = resolve(root, 'services/uts');
 const app = resolve(root, 'apps/web');
 const web = 'http://localhost:3000';
 const uts = UTS_ENDPOINTS.development.issuer;
-const sts = 'http://localhost:8825';
+const sts = LOCAL_STS_ISSUER;
 const gateway = 'http://localhost:3010';
 const protectedPath = '/organizations/new';
 assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.VERCEL_TARGET_ENV);
@@ -193,6 +201,24 @@ async function seed(identity: Identity): Promise<string> {
   return id;
 }
 
+let windowStart = 0;
+let windowStarts = 0;
+/**
+ * Every browser shares one loopback address, and the issuer allows that address 10 provider or
+ * email sign-in starts in a fixed minute (`shared` in src/signin/limits.ts), so a start past that
+ * waits. The issuer's window opens when the first start arrives, a little after this count, so a
+ * window here lasts 65 seconds.
+ */
+async function signInStart() {
+  if (Date.now() - windowStart >= 65_000) windowStarts = 0;
+  if (windowStarts >= 10) await sleep(windowStart + 65_000 - Date.now());
+  if (windowStarts === 0 || windowStarts >= 10) {
+    windowStart = Date.now();
+    windowStarts = 0;
+  }
+  windowStarts += 1;
+}
+
 async function open(page: Page, identity: Identity) {
   selected = identity;
   const prior = tokenExchanges;
@@ -201,10 +227,11 @@ async function open(page: Page, identity: Identity) {
     timeout: 60_000,
   });
   const name = identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn';
-  // LinkedIn sits under the page's "Other sign-in options" disclosure.
+  // LinkedIn sits under the page's "Other sign-in options" view.
   if (identity.provider !== 'google') {
-    await page.locator('summary', { hasText: 'Other sign-in options' }).click();
+    await page.getByRole('button', { name: 'Other sign-in options' }).click();
   }
+  await signInStart();
   const [callback] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
@@ -291,6 +318,47 @@ async function noLink(
   assert.equal(utsLinks.rowCount, 0, 'new subject did not attach in UTS');
 }
 
+/** Clicks the step-up page's tile for `identity`'s provider and answers as that identity. */
+async function stepUp(page: Page, identity: Identity) {
+  await signInStart();
+  selected = identity;
+  const prior = tokenExchanges;
+  const name = identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn';
+  const [callback] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === uts && url.pathname === `/signin/oauth/${identity.provider}/callback`;
+    }),
+    page.getByRole('link', { name }).click({ noWaitAfter: true }),
+  ]);
+  assert.equal(tokenExchanges, prior + 1, 'real Worker exchanged the fixture provider code');
+  return callback.status();
+}
+
+async function stepUpPage(page: Page) {
+  await page.getByRole('status').filter({ hasText: 'Your email address is confirmed.' }).waitFor();
+  await page.getByRole('link', { name: 'Continue with LinkedIn' }).waitFor();
+  assert.equal(await page.locator('details').count(), 0, 'no tile hides under a disclosure');
+  assert.equal(await page.locator('form').count(), 0, 'the step-up page posts nothing');
+}
+
+async function methodsOf(id: string) {
+  const methods = await webDb.query(
+    `SELECT provider FROM user_auth_provider WHERE kilo_user_id = $1 ORDER BY provider`,
+    [id]
+  );
+  return methods.rows.map(row => z.object({ provider: z.string() }).parse(row).provider);
+}
+
+async function emailCodes() {
+  const rows = await utsDb.query(`SELECT count(*)::int AS count FROM uts.email_codes`);
+  return z.object({ count: z.number() }).parse(rows.rows[0]).count;
+}
+
+async function hasMailboxProof(context: BrowserContext) {
+  return (await context.cookies(uts)).some(cookie => cookie.name === '__Host-uts_mailbox_proof');
+}
+
 async function existingAccountPrompt(page: Page, identity: Identity) {
   const alert = page
     .getByRole('alert')
@@ -333,12 +401,12 @@ try {
       },
     })
   );
-  const database = (role: 'app' | 'import' | 'pat' | 'reader') => {
-    const url = new URL(utsDatabase);
-    url.username = role === 'import' ? 'uts_import' : `uts_${role}_a`;
-    url.password = `uts-local-${role}`;
-    return url.href;
-  };
+  const databaseUrls = Object.fromEntries(
+    E2E_HYPERDRIVE_ROLES.map(role => [
+      role,
+      loginUrl(utsDatabase, E2E_HYPERDRIVE_LOGINS[role], `uts-local-${role}`),
+    ])
+  ) as E2eHyperdriveUrls;
   const mailFixtureKey = randomBytes(32).toString('base64url');
   const workerEnvFile = join(scratch, '.dev.vars');
   await writeFile(workerEnvFile, `UTS_DEV_FIXTURE_HANDOFF=${mailFixtureKey}\n`, { mode: 0o600 });
@@ -360,10 +428,7 @@ try {
     ],
     {
       WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: database('app'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: database('import'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: database('pat'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: database('reader'),
+      ...e2eHyperdriveEnv(databaseUrls),
     }
   );
   await ready('UTS', `${uts}/.well-known/oauth-authorization-server`);
@@ -399,9 +464,6 @@ try {
       NEXTAUTH_URL: web,
       POSTGRES_URL: webDatabase.href,
       POSTGRES_SCRIPT_URL: webDatabase.href,
-      // Web still gates browserSessionSetup() on its own switch; UTS itself no longer reads it.
-      UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_ACCOUNT_COPY: 'on',
       UTS_ACCOUNT_IMPORT_DRAIN: 'all',
       KILO_API_BASE: web,
       KILO_API_BASE_URL: web,
@@ -424,7 +486,12 @@ try {
     redirect: 'manual',
     signal: AbortSignal.timeout(60_000),
   });
-  assert.equal(start.status, 403, 'the local sign-in entry refuses an unapproved origin');
+  assert.equal(start.status, 200, 'a cross-site arrival must wait for confirmation');
+  assert.equal(start.headers.get('location'), null);
+  assert.deepEqual(start.headers.getSetCookie(), []);
+  const confirmation = await start.text();
+  assert(confirmation.includes('<form method="post"'));
+  assert(confirmation.includes(`action="${web}/api/auth/uts/start`));
   await Promise.all([
     fetch(`${web}/users/sign_in?signup=true`, { signal: AbortSignal.timeout(90_000) }).then(
       response => assert.equal(response.status, 200)
@@ -523,31 +590,230 @@ try {
       await existingAccountPrompt(page, identity);
       await noLink(context, identity, 1);
     });
+    async function requestEmail(page: Page, to: string, button = 'Email me a sign-in link') {
+      await signInStart();
+      await page.getByLabel('Email address').fill(to);
+      await page.getByRole('button', { name: button }).click();
+      await page.getByRole('heading', { name: 'Check your email' }).waitFor();
+      const query = new URLSearchParams({ to }).toString();
+      const outbox = await fetch(`${uts}/__dev/mail?${query}`, {
+        headers: { authorization: `Bearer ${mailFixtureKey}` },
+      });
+      assert.equal(outbox.status, 200);
+      const message = z
+        .object({ link: z.url(), code: z.string().nullable() })
+        .parse(await outbox.json());
+      assert.equal(new URL(message.link).origin, uts);
+      return message;
+    }
+    async function emailFirst(page: Page, account: Identity, method: 'code' | 'link') {
+      await page.goto(`${web}/users/sign_in?callbackPath=${encodeURIComponent(protectedPath)}`);
+      const message = await requestEmail(page, account.email, 'Continue with email');
+      const [answer] = await Promise.all([
+        page.waitForResponse(response => {
+          const url = new URL(response.url());
+          return (
+            url.origin === uts &&
+            url.pathname === `/signin/email/${method}` &&
+            response.request().method() === 'POST'
+          );
+        }),
+        method === 'link'
+          ? page.goto(message.link, { waitUntil: 'commit' })
+          : (async () => {
+              assert(message.code);
+              await page.getByLabel('Code', { exact: true }).fill(message.code);
+              await page
+                .locator('#email-code-form')
+                .getByRole('button', { name: 'Sign in' })
+                .click();
+            })(),
+      ]);
+      assert.equal(answer.status(), 200);
+      await stepUpPage(page);
+    }
     await scenario(
-      'LinkedIn-only account signs in as the same user by fresh email link',
+      'unsolicited email offers the account providers and enrolls nothing',
       async (page, context) => {
-        assert.equal(await open(page, linkedin), 409);
-        await existingAccountPrompt(page, linkedin);
+        await emailFirst(page, linkedin, 'link');
+        assert(await hasMailboxProof(context));
         await noLink(context, linkedin, 1, 1);
-        await page.getByRole('link', { name: 'Back' }).click();
-        await page.getByLabel('Email address').fill(linkedin.email);
-        await page.getByRole('button', { name: 'Continue with email' }).click();
-        await page.getByRole('heading', { name: 'Check your email' }).waitFor();
-        const outbox = await fetch(
-          `${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email }).toString()}`,
-          {
-            headers: { authorization: `Bearer ${mailFixtureKey}` },
-          }
-        );
-        assert.equal(outbox.status, 200);
-        const message = z.object({ link: z.url() }).parse(await outbox.json());
-        assert.equal(new URL(message.link).origin, uts);
-        await page.goto(message.link);
-        await openProtectedPage(page, context, linkedinId, () =>
-          page.getByRole('button', { name: /^Sign in as / }).click({ noWaitAfter: true })
-        );
+        assert.deepEqual(await methodsOf(linkedinId), ['linkedin']);
       }
     );
+    for (const method of ['code', 'link'] as const) {
+      await scenario(
+        `email ${method} then the LinkedIn tile signs in to the original account with one email`,
+        async (page, context) => {
+          const account = {
+            ...linkedin,
+            subject: randomUUID(),
+            email: email(`reverse-${method}`),
+          };
+          const id = await seed(account);
+          const codes = await emailCodes();
+          await emailFirst(page, account, method);
+          await openProtectedPage(page, context, id, async () => {
+            assert.equal(await stepUp(page, account), 303);
+          });
+          assert.deepEqual(await methodsOf(id), ['email', 'linkedin']);
+          assert.equal(await emailCodes(), codes + 1, 'the sign-in sent one email');
+          assert(!(await hasMailboxProof(context)), 'the settled proof is cleared');
+        }
+      );
+    }
+    await scenario(
+      'a cleared mailbox proof falls back to the bound email recovery',
+      async (page, context) => {
+        const account = { ...linkedin, subject: randomUUID(), email: email('cleared-proof') };
+        const id = await seed(account);
+        await emailFirst(page, account, 'code');
+        await context.clearCookies({ name: '__Host-uts_mailbox_proof' });
+        assert.equal(await stepUp(page, account), 409);
+        const notice = await page.getByRole('alert').innerText();
+        assert(notice.includes('in this browser'));
+        assert.equal((await context.request.get(`${web}/api/auth/uts/session`)).status(), 401);
+        assert.deepEqual(await methodsOf(id), ['linkedin']);
+      }
+    );
+    await scenario(
+      'a mailbox proof of another account falls back to the bound email recovery',
+      async (page, context) => {
+        const proved = { ...linkedin, subject: randomUUID(), email: email('proof-owner') };
+        const other = { ...linkedin, subject: randomUUID(), email: email('proof-other') };
+        const provedId = await seed(proved);
+        const otherId = await seed(other);
+        await emailFirst(page, proved, 'link');
+        assert.equal(await stepUp(page, other), 409);
+        const notice = await page.getByRole('alert').innerText();
+        assert(notice.includes('in this browser'));
+        assert.equal((await context.request.get(`${web}/api/auth/uts/session`)).status(), 401);
+        assert.deepEqual(await methodsOf(provedId), ['linkedin']);
+        assert.deepEqual(await methodsOf(otherId), ['linkedin']);
+      }
+    );
+    await scenario(
+      'an email link confirmed in another browser seals no proof for the account providers',
+      async (page, context) => {
+        const account = { ...linkedin, subject: randomUUID(), email: email('other-browser') };
+        const id = await seed(account);
+        await page.goto(`${web}/users/sign_in?callbackPath=${encodeURIComponent(protectedPath)}`);
+        const { link } = await requestEmail(page, account.email, 'Continue with email');
+        const other = await browser.newContext({ serviceWorkers: 'block' });
+        try {
+          await other.route('**/*', route => {
+            const url = new URL(route.request().url());
+            return [web, uts, providerOrigin].includes(url.origin)
+              ? route.continue()
+              : route.abort();
+          });
+          const otherPage = await other.newPage();
+          otherPage.setDefaultTimeout(20_000);
+          await otherPage.goto(link, { waitUntil: 'commit' });
+          const [confirmed] = await Promise.all([
+            otherPage.waitForResponse(response => {
+              const url = new URL(response.url());
+              return (
+                url.origin === uts &&
+                url.pathname === '/signin/email/link' &&
+                response.request().method() === 'POST' &&
+                response.request().postData()?.includes('other_browser=confirmed') === true
+              );
+            }),
+            otherPage.locator('#email-link-form').getByRole('button').click(),
+          ]);
+          assert.equal(confirmed.status(), 409);
+          assert.equal(await otherPage.locator('a[href^="/signin/oauth/"]').count(), 0);
+          assert(!(await hasMailboxProof(other)), 'another browser holds no mailbox proof');
+          assert.equal(await open(otherPage, account), 409);
+          const notice = await otherPage.getByRole('alert').innerText();
+          assert(notice.includes('in this browser'));
+          assert.equal((await other.request.get(`${web}/api/auth/uts/session`)).status(), 401);
+        } finally {
+          await other.close();
+        }
+        assert(!(await hasMailboxProof(context)), 'the starting browser redeemed nothing');
+        assert.deepEqual(await methodsOf(id), ['linkedin']);
+      }
+    );
+    await scenario(
+      'a Google collision with a LinkedIn account offers LinkedIn, then bound email recovery',
+      async (page, context) => {
+        const account = { ...linkedin, subject: randomUUID(), email: email('collision') };
+        const id = await seed(account);
+        const identity = { ...google, subject: randomUUID(), email: account.email };
+        assert.equal(await open(page, identity), 409);
+        await existingAccountPrompt(page, identity);
+        assert.equal(await page.locator('#email-recovery-form').count(), 0);
+        assert.equal(await page.locator('details').count(), 0);
+        assert.equal(await stepUp(page, account), 409);
+        const notice = await page.getByRole('alert').innerText();
+        assert(notice.includes('in this browser'));
+        const message = await requestEmail(page, account.email);
+        await openProtectedPage(page, context, id, async () => {
+          assert(message.code);
+          await page.getByLabel('Code', { exact: true }).fill(message.code);
+          await page.locator('#email-code-form').getByRole('button', { name: 'Sign in' }).click();
+        });
+        assert.deepEqual(await methodsOf(id), ['email', 'linkedin']);
+        const googleLinks = await webDb.query(
+          `SELECT kilo_user_id FROM user_auth_provider WHERE provider = 'google' AND provider_account_id = $1`,
+          [identity.subject]
+        );
+        assert.equal(googleLinks.rowCount, 0, 'the Google subject did not attach');
+      }
+    );
+    for (const method of ['code', 'link']) {
+      await scenario(
+        `bound LinkedIn recovery through ${method} signs in to the original account`,
+        async (page, context) => {
+          const account = {
+            ...linkedin,
+            subject: randomUUID(),
+            email: email(`linkedin-${method}`),
+          };
+          const id = await seed(account);
+          assert.equal(await open(page, account), 409);
+          const notice = await page.getByRole('alert').innerText();
+          assert(notice.includes('in this browser'));
+          assert(!notice.includes(account.email));
+          assert.equal(await page.getByLabel('Email address').inputValue(), '');
+          const message = await requestEmail(page, account.email);
+          await openProtectedPage(page, context, id, async () => {
+            if (method === 'link') {
+              await page.goto(message.link, { waitUntil: 'commit' });
+            } else {
+              assert(message.code);
+              await page.getByLabel('Code', { exact: true }).fill(message.code);
+              await page
+                .locator('#email-code-form')
+                .getByRole('button', { name: 'Sign in' })
+                .click();
+            }
+          });
+          const methods = await webDb.query(
+            `SELECT provider, provider_account_id FROM user_auth_provider WHERE kilo_user_id = $1 ORDER BY provider`,
+            [id]
+          );
+          assert.deepEqual(methods.rows, [
+            { provider: 'email', provider_account_id: account.email },
+            { provider: 'linkedin', provider_account_id: account.subject },
+          ]);
+        }
+      );
+    }
+    await scenario('a verified mailbox signs in to the original account', async (page, context) => {
+      const account = { ...google, subject: randomUUID(), email: email('verified') };
+      const id = await seed(account);
+      const identity = { ...account, subject: randomUUID() };
+      assert.equal(await open(page, identity), 409);
+      await existingAccountPrompt(page, identity);
+      await noLink(context, identity, 1);
+      const { link } = await requestEmail(page, identity.email);
+      await openProtectedPage(page, context, id, async () => {
+        await page.goto(link, { waitUntil: 'commit' });
+      });
+    });
     assert.equal(failed, 0, 'all browser scenarios passed');
   } finally {
     await browser.close();

@@ -6,17 +6,19 @@ import {
   grantCreditForCategory,
 } from '@kilocode/web-shared/lib/promotionalCredits';
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
-import type { AddCreditRequest } from '@/types/admin';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
 import { credit_transactions, kilocode_users, type User } from '@kilocode/db/schema';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { lockCreditOwners, retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import {
   addAdminAuditMetadata,
   adminActionContextFromHeaders,
   auditedAdminRoute,
+  redactEmailAddressesInAuditText,
   recordAdminAction,
   setAdminAuditActor,
   setAdminAuditFailureAction,
@@ -57,15 +59,14 @@ export const POST = auditedAdminRoute(
     if (!lookup.ok) throw lookup.error;
     const requestData = lookup.requestData;
     const force200 = request.nextUrl.searchParams.get('force_200_response') === 'true';
-    const auditAction =
-      (requestData.amount_usd ?? requestData.creditAmount ?? 0) < 0
-        ? 'user.credit.debit'
-        : 'user.credit.grant';
+    const rawAmount = requestData?.amount_usd ?? requestData?.creditAmount;
+    const amount_usd = typeof rawAmount === 'number' ? rawAmount : undefined;
+    const auditAction = (amount_usd ?? 0) < 0 ? 'user.credit.debit' : 'user.credit.grant';
     addAdminAuditMetadata({ adjustment: auditAction });
     setAdminAuditFailureAction(auditAction);
     let auditTarget: AdminActionTarget | null = null;
     async function warnAndCreateErrorResponse(message: string) {
-      console.warn(message);
+      console.warn(redactEmailAddressesInAuditText(message));
       if (force200) {
         await recordAdminAction(auditContext, {
           action: auditAction,
@@ -78,7 +79,7 @@ export const POST = auditedAdminRoute(
       }
       return NextResponse.json({ error: message }, { status: force200 ? 200 : 400 });
     }
-    const { email } = requestData;
+    const email = requestData?.email;
 
     if (typeof email !== 'string') {
       return warnAndCreateErrorResponse('Invalid email parameter');
@@ -88,18 +89,21 @@ export const POST = auditedAdminRoute(
     if (!user) return warnAndCreateErrorResponse(`User with email ${email} not found in database`);
     auditTarget = userActionTarget(user.id);
     setAdminAuditTarget(auditTarget);
-    if (user.blocked_reason)
+    if (isBlockedAccount(user))
       return warnAndCreateErrorResponse(`User with email ${email} is blocked`);
-    const credit_category = requestData.credit_category ?? requestData.idempotencyKey;
+    const rawCreditCategory = requestData?.credit_category ?? requestData?.idempotencyKey;
+    const credit_category = typeof rawCreditCategory === 'string' ? rawCreditCategory : undefined;
     if (!credit_category) {
       return warnAndCreateErrorResponse('Credit category is required');
     }
-    const creditKind = requestData.creditKind ?? 'promotional';
-    if (creditKind !== 'paid' && creditKind !== 'promotional') {
+    const rawCreditKind = requestData?.creditKind ?? 'promotional';
+    if (rawCreditKind !== 'paid' && rawCreditKind !== 'promotional') {
       return warnAndCreateErrorResponse('Invalid credit kind');
     }
-    const credit_expiry_date = requestData.credit_expiry_date ?? requestData.creditExpiryDate;
-    const amount_usd = requestData.amount_usd ?? requestData.creditAmount;
+    const creditKind: 'paid' | 'promotional' = rawCreditKind;
+    const rawCreditExpiryDate = requestData?.credit_expiry_date ?? requestData?.creditExpiryDate;
+    const credit_expiry_date =
+      typeof rawCreditExpiryDate === 'string' ? rawCreditExpiryDate : undefined;
     if (creditKind === 'promotional' && credit_expiry_date) {
       const expiryTime = new Date(credit_expiry_date).getTime();
       if (Number.isNaN(expiryTime)) {
@@ -134,7 +138,7 @@ export const POST = auditedAdminRoute(
         }
       }
     }
-    const requested_expiry_hours = requestData.expiry_hours ?? requestData.creditExpiryHours;
+    const requested_expiry_hours = requestData?.expiry_hours ?? requestData?.creditExpiryHours;
     // A negative hour count would store an expiry before the current instant,
     // and the ledger must not show an expiry in the past. A debit does not store
     // the supplied expiry, so its supplied hours have no effect here.
@@ -153,17 +157,19 @@ export const POST = auditedAdminRoute(
         return warnAndCreateErrorResponse('Expiry hours must not be negative');
       }
     }
+    const rawDescription = requestData?.description ?? requestData?.creditDescription;
+    const description = typeof rawDescription === 'string' ? rawDescription : undefined;
     const options = {
-      amount_usd: requestData.amount_usd ?? requestData.creditAmount ?? undefined,
+      amount_usd,
       creditKind,
-      description: requestData.description ?? requestData.creditDescription ?? undefined,
+      description,
       credit_expiry_date:
         creditKind === 'promotional' && credit_expiry_date
           ? new Date(credit_expiry_date)
           : undefined,
       expiry_hours:
-        creditKind === 'promotional'
-          ? (requestData.expiry_hours ?? requestData.creditExpiryHours ?? undefined)
+        creditKind === 'promotional' && typeof requested_expiry_hours === 'number'
+          ? requested_expiry_hours
           : undefined,
       credit_category: credit_category,
       counts_as_selfservice: false,
@@ -206,10 +212,14 @@ export const POST = auditedAdminRoute(
         return true;
       });
       if (!applied) {
+        // lockCreditOwners reconciles overdue credit lots into credits_expired
+        // before the idempotent replay check refuses the debit.
+        invalidateCreditCategoryStatsCache('credits_expired');
         return warnAndCreateErrorResponse(
           `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${email}.`
         );
       }
+      invalidateCreditCategoryStatsCache(credit_category);
       await recordAdminAction(auditContext, {
         action: 'user.credit.debit',
         target: auditTarget,
@@ -224,20 +234,27 @@ export const POST = auditedAdminRoute(
     const result = await grantCreditForCategory(user, options);
 
     console.log(
-      [
-        result.success ? '[SUCCESS]' : '[FAILURE]',
-        `Processing single email: ${email}`,
-        `Credit amount: $${options.amount_usd}`,
-        `Credit description: "${options.description}"`,
-        `Credit expiry date: ${options.credit_expiry_date?.toISOString() ?? '<no expiry>'}`,
-        `Expiry hours: ${options.expiry_hours ?? '<no expiry hours>'}`,
-        `Credit Category: ${options.credit_category ?? '<no credit category>'}`,
-        `Message: ${result.message}`,
-      ].join(' | ')
+      redactEmailAddressesInAuditText(
+        [
+          result.success ? '[SUCCESS]' : '[FAILURE]',
+          `Recipient user id: ${user.id}`,
+          `Credit amount: $${options.amount_usd}`,
+          `Credit expiry date: ${options.credit_expiry_date?.toISOString() ?? '<no expiry>'}`,
+          `Expiry hours: ${options.expiry_hours ?? '<no expiry hours>'}`,
+          `Credit Category: ${options.credit_category ?? '<no credit category>'}`,
+          `Message: ${result.message}`,
+        ].join(' | ')
+      )
     );
 
-    if (!result.success) return warnAndCreateErrorResponse(result.message);
+    if (!result.success) {
+      // The grant transaction may have reconciled overdue credit lots into
+      // credits_expired before an idempotent insert conflict refused the grant.
+      invalidateCreditCategoryStatsCache('credits_expired');
+      return warnAndCreateErrorResponse(result.message);
+    }
 
+    invalidateCreditCategoryStatsCache(credit_category);
     await recordAdminAction(auditContext, {
       action: 'user.credit.grant',
       target: auditTarget,
@@ -256,8 +273,12 @@ export const POST = auditedAdminRoute(
 );
 
 type RecipientLookup =
-  | { ok: true; requestData: AddCreditRequest; recipient: User | undefined }
+  | { ok: true; requestData: Record<string, unknown> | null; recipient: User | undefined }
   | { ok: false; error: unknown; recipient: undefined };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * Read the body and the account it names. An unreadable body is kept, not
@@ -265,13 +286,15 @@ type RecipientLookup =
  * handler rethrows it after admission as before.
  */
 async function readRecipient(request: NextRequest): Promise<RecipientLookup> {
-  let requestData: AddCreditRequest;
+  let rawBody: unknown;
   try {
-    requestData = (await request.json()) as AddCreditRequest;
+    rawBody = await request.json();
   } catch (error) {
     return { ok: false, error, recipient: undefined };
   }
-  const email: unknown = (requestData as Partial<AddCreditRequest> | null)?.email;
+  if (!isRecord(rawBody)) return { ok: true, requestData: null, recipient: undefined };
+  const requestData = rawBody;
+  const email: unknown = requestData.email;
   if (typeof email !== 'string') return { ok: true, requestData, recipient: undefined };
   const recipient = await db.query.kilocode_users.findFirst({
     where: eq(kilocode_users.google_user_email, email),

@@ -28,7 +28,8 @@ type DiagnosticReason =
   | 'recovery_denied'
   | 'workspace_unestablished'
   | 'workspace_deleted'
-  | 'workspace_mismatch';
+  | 'workspace_mismatch'
+  | 'sidebar_parent_missing';
 
 export function logRuntimeAuthorizationDiagnostic(
   sessionId: string | undefined,

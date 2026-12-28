@@ -6,6 +6,10 @@ export const SECURITY_COMMAND_TYPES = [
 ] as const;
 export type SecurityCommandType = (typeof SECURITY_COMMAND_TYPES)[number];
 
+// Maximum number of command ids accepted by securityAgent.getCommandStatuses
+// in a single request (server Zod validation and client batch sizes).
+export const SECURITY_COMMAND_STATUS_BATCH_LIMIT = 100;
+
 // Web's full invalidation-scope superset (from
 // apps/web/src/components/security-agent/security-agent-command-invalidation.ts:6).
 // Mobile filters this down to the scopes it implements when it adopts this
@@ -108,37 +112,106 @@ export function getSecurityCommandInvalidationScopes(
 // "…maximum delivery attempts" string), so it is never the text this slot
 // shows. Surfaces that render the detail separately keep reading it from the
 // command object itself.
-const FAILURE_MESSAGE_BY_RESULT_CODE: Record<string, string> = {
-  OWNER_CAP_REACHED:
-    'Analysis capacity is full. Wait for an active analysis to finish, then retry.',
-  GITHUB_TOKEN_UNAVAILABLE:
-    'GitHub authorization needs attention. Re-authorize GitHub App, then retry.',
-  GITHUB_AUTH_INVALID: 'GitHub authorization needs attention. Re-authorize GitHub App, then retry.',
-  FINDING_UNAVAILABLE:
-    'Finding is no longer available. Refresh findings and retry if it remains open.',
-  REPOSITORY_UNAVAILABLE:
-    'Repository is no longer available to GitHub App. Refresh repository access, then retry.',
-  INVALID_DISMISS_TARGET: 'Finding cannot be dismissed because its Dependabot target is invalid.',
-  COMMAND_STALLED: 'Queued action did not finish in time. Retry action.',
-  QUEUE_RETRIES_EXHAUSTED: 'Action could not be completed after several attempts. Retry action.',
-  QUEUE_ADMISSION_FAILED: 'Queued action could not be admitted. Retry action.',
+//
+// Each code also carries a semantic category so non-English surfaces can map
+// curated codes to localized copy without duplicating this table.
+const FAILURE_DESCRIPTOR_BY_RESULT_CODE = {
+  OWNER_CAP_REACHED: {
+    category: 'owner_cap_reached',
+    message: 'Analysis capacity is full. Wait for an active analysis to finish, then retry.',
+  },
+  GITHUB_TOKEN_UNAVAILABLE: {
+    category: 'github_auth_invalid',
+    message: 'GitHub authorization needs attention. Re-authorize GitHub App, then retry.',
+  },
+  GITHUB_AUTH_INVALID: {
+    category: 'github_auth_invalid',
+    message: 'GitHub authorization needs attention. Re-authorize GitHub App, then retry.',
+  },
+  FINDING_UNAVAILABLE: {
+    category: 'finding_unavailable',
+    message: 'Finding is no longer available. Refresh findings and retry if it remains open.',
+  },
+  REPOSITORY_UNAVAILABLE: {
+    category: 'repository_unavailable',
+    message:
+      'Repository is no longer available to GitHub App. Refresh repository access, then retry.',
+  },
+  INVALID_DISMISS_TARGET: {
+    category: 'invalid_dismiss_target',
+    message: 'Finding cannot be dismissed because its Dependabot target is invalid.',
+  },
+  COMMAND_STALLED: {
+    category: 'command_stalled',
+    message: 'Queued action did not finish in time. Retry action.',
+  },
+  QUEUE_RETRIES_EXHAUSTED: {
+    category: 'queue_retries_exhausted',
+    message: 'Action could not be completed after several attempts. Retry action.',
+  },
+  QUEUE_ADMISSION_FAILED: {
+    category: 'queue_admission_failed',
+    message: 'Queued action could not be admitted. Retry action.',
+  },
   // Codes the security-sync and security-auto-analysis workers fail commands
   // with; each carries the same curated sentence in the worker's
   // lastErrorRedacted, so the table owns it here instead.
-  GITHUB_DISMISSAL_PERMISSION_REQUIRED:
-    'GitHub App needs write access to Dependabot alerts to dismiss this finding. Update its permissions, then retry.',
-  GITHUB_DISMISSAL_PERMISSION_DENIED:
-    'GitHub denied permission to dismiss this Dependabot alert. Verify the GitHub App can write vulnerability alerts, then retry.',
-  GITHUB_ALERT_UNAVAILABLE:
-    'GitHub could not find this Dependabot alert, or the GitHub App cannot access it. The finding was not dismissed locally. Refresh findings and repository access, then retry.',
-  GITHUB_DISMISSAL_REQUEST_REJECTED:
-    'GitHub rejected the Dependabot dismissal request. Refresh the finding, then retry.',
-  INSUFFICIENT_CREDITS: 'Not enough credits for this action. Add credits, then retry.',
+  GITHUB_DISMISSAL_PERMISSION_REQUIRED: {
+    category: 'github_auth_invalid',
+    message:
+      'GitHub App needs write access to Dependabot alerts to dismiss this finding. Update its permissions, then retry.',
+  },
+  GITHUB_DISMISSAL_PERMISSION_DENIED: {
+    category: 'github_auth_invalid',
+    message:
+      'GitHub denied permission to dismiss this Dependabot alert. Verify the GitHub App can write vulnerability alerts, then retry.',
+  },
+  GITHUB_ALERT_UNAVAILABLE: {
+    category: 'finding_unavailable',
+    message:
+      'GitHub could not find this Dependabot alert, or the GitHub App cannot access it. The finding was not dismissed locally. Refresh findings and repository access, then retry.',
+  },
+  GITHUB_DISMISSAL_REQUEST_REJECTED: {
+    category: 'finding_unavailable',
+    message: 'GitHub rejected the Dependabot dismissal request. Refresh the finding, then retry.',
+  },
+  INSUFFICIENT_CREDITS: {
+    category: 'insufficient_credits',
+    message: 'Not enough credits for this action. Add credits, then retry.',
+  },
+} as const satisfies Record<string, { category: string; message: string }>;
+
+export type SecurityCommandFailureResultCode = keyof typeof FAILURE_DESCRIPTOR_BY_RESULT_CODE;
+export type SecurityCommandFailureCategory =
+  (typeof FAILURE_DESCRIPTOR_BY_RESULT_CODE)[SecurityCommandFailureResultCode]['category'];
+export type SecurityCommandFailureDescriptor = {
+  readonly category: SecurityCommandFailureCategory;
+  readonly message: string;
 };
 
-export function getSecurityCommandFailureMessage(command: SecurityCommand): string {
-  const knownMessage = command.resultCode
-    ? FAILURE_MESSAGE_BY_RESULT_CODE[command.resultCode]
+const failureDescriptorByResultCode: Readonly<Record<string, SecurityCommandFailureDescriptor>> =
+  FAILURE_DESCRIPTOR_BY_RESULT_CODE;
+
+export const SECURITY_COMMAND_FAILURE_RESULT_CODES = Object.keys(
+  FAILURE_DESCRIPTOR_BY_RESULT_CODE
+) as readonly SecurityCommandFailureResultCode[];
+
+function lookupFailureDescriptor(
+  resultCode: string | null | undefined
+): SecurityCommandFailureDescriptor | undefined {
+  return resultCode && Object.hasOwn(FAILURE_DESCRIPTOR_BY_RESULT_CODE, resultCode)
+    ? failureDescriptorByResultCode[resultCode]
     : undefined;
-  return knownMessage ?? 'Queued action failed. Retry action.';
+}
+
+export function getSecurityCommandFailureCategory(
+  command: SecurityCommand
+): SecurityCommandFailureCategory | undefined {
+  return lookupFailureDescriptor(command.resultCode)?.category;
+}
+
+export function getSecurityCommandFailureMessage(command: SecurityCommand): string {
+  return (
+    lookupFailureDescriptor(command.resultCode)?.message ?? 'Queued action failed. Retry action.'
+  );
 }

@@ -7,10 +7,15 @@ import type { UtsSecrets } from '../../secrets';
  * code is easy to read and type and spells no word. 20^8 is about 2^34.6 codes; the identity store
  * keeps only an HMAC-SHA-256 of the normalized code under a key only UTS holds (design 5.2). An
  * account may enter at most 10 wrong codes per hour over all its sessions, and a client network
- * 30 (`uts.user_code_entries_left`).
+ * 30 (`checkUserCode` in `src/signin/rate-store.ts`).
  */
-const ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
-const LENGTH = 8;
+export const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
+export const USER_CODE_LENGTH = 8;
+export const USER_CODE_GROUP_SIZE = 4;
+
+const ALPHABET = USER_CODE_ALPHABET;
+const LENGTH = USER_CODE_LENGTH;
+const GROUP_SIZE = USER_CODE_GROUP_SIZE;
 
 const KeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
@@ -27,19 +32,19 @@ export function newUserCode(): string {
 }
 
 /**
- * The code a user typed, normalized (RFC 8628 section 6.1): upper case, with separators and
- * spaces dropped. Null when what is left is not 8 characters of the alphabet.
+ * The code a user typed, normalized (RFC 8628 section 6.1): upper case, with punctuation and
+ * whitespace dropped. Null when what is left is not 8 characters of the alphabet.
  */
 export function normalizeUserCode(input: string): string | null {
   if (input.length > 32) return null;
-  const normalized = input.toUpperCase().replace(/[\s-]/g, '');
+  const normalized = input.toUpperCase().replace(/[\s\p{P}]+/gu, '');
   if (normalized.length !== LENGTH) return null;
   return [...normalized].every(character => ALPHABET.includes(character)) ? normalized : null;
 }
 
 /** `XXXX-XXXX`, as the device shows it. */
 export function formatUserCode(normalized: string): string {
-  return `${normalized.slice(0, 4)}-${normalized.slice(4)}`;
+  return `${normalized.slice(0, GROUP_SIZE)}-${normalized.slice(GROUP_SIZE)}`;
 }
 
 export type UserCodeKey = CryptoKey;

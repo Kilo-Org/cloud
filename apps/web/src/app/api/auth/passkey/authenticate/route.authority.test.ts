@@ -44,11 +44,16 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
   utsBrowserSessionEnvironment: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-  readBoundBrowserSubject: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+    readBoundBrowserSubject: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   createBrowserBinding: jest.fn(),
@@ -159,6 +164,7 @@ test('current requires the original generation and its one-time receipt', async 
       ...expected,
       ...init,
     });
+    return true;
   });
   jest.mocked(consumeBrowserContinuation).mockImplementation(async (proof, expected, kind) => {
     const found = proofs.get(proof);

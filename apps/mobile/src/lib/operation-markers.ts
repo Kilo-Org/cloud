@@ -9,10 +9,22 @@
 // This module is pure on purpose: no React and no native imports, so a pure
 // Node test of any ledger helper can load it without a stub.
 
-/** The ledger rejected a same-key request while the first one is still in flight. */
-export const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
-/** The key was reused for a different intent, so the ledger refused to replay it. */
-export const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
+/**
+ * The ledger rejected a same-key request while the first one is still in
+ * flight. Re-exported from the shared wire contract so app modules keep one
+ * import site for raw ledger markers.
+ */
+import {
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
+
+export {
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+};
 
 /** True when the failure is the in-flight duplicate marker. */
 export function isOperationInProgress(error: unknown): boolean {

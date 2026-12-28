@@ -27,7 +27,6 @@ describe('GET /api/cron/dispatch-spend-alerts', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockRunSpendAlertSweep.mockResolvedValue({
-      sweptScopes: 4,
       candidateScopes: 2,
       fired: 3,
       cleared: 1,

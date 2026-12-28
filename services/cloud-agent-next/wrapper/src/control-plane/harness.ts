@@ -11,6 +11,7 @@ import type { WrapperKiloClient } from '../kilo-api.js';
 import type { BackgroundActivityInventory } from '../../../src/shared/background-activity.js';
 import type { AgentBoard } from '../../../src/shared/agent-board.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
+import type { TerminalPty, TerminalSize } from '../../../src/shared/sandbox-control-protocol.js';
 
 /** The runtime's harness does not serve this native operation. */
 export class UnsupportedOperationError extends Error {}
@@ -35,19 +36,23 @@ export type HarnessObservationInput = {
   knownSessions: Array<{ id: string; directory: string; messageIds: string[] }>;
   signal: AbortSignal;
 };
-export type HarnessTerminal = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
+/**
+ * Pre-dispatch model catalog check for the Kilo v2 harness. The model list
+ * alone cannot distinguish a settled catalog failure from an incomplete
+ * startup catalog or a missing model, so the harness reads `catalog.status`.
+ */
+export type ModelCatalogFailureKind = 'network' | 'http';
+export type ModelCatalogCheck =
+  | { state: 'ready' }
+  | { state: 'transient_failure'; kind: ModelCatalogFailureKind; status?: number }
+  | { state: 'unavailable' };
+export type HarnessTerminal = TerminalPty;
 export type HarnessTerminalConnection = {
   socket: WebSocket;
   /** Sent to the browser before any socket message, to restore the screen. */
   greeting?: string;
+  /** Persistent PTY status when the harness tracks it; absent means running. */
+  status?: HarnessTerminal['status'];
 };
 export type HarnessTerminals = {
   createPty(input: {
@@ -57,11 +62,7 @@ export type HarnessTerminals = {
     title: string;
     env: Record<string, string>;
   }): Promise<HarnessTerminal>;
-  resizePty(
-    id: string,
-    size: { cols: number; rows: number },
-    directory?: string
-  ): Promise<HarnessTerminal>;
+  resizePty(id: string, size: TerminalSize, directory?: string): Promise<HarnessTerminal>;
   deletePty(id: string, directory?: string): Promise<boolean>;
   /** `attachmentId` is unique to one browser connection. */
   connectPty(
@@ -70,6 +71,16 @@ export type HarnessTerminals = {
     attachmentId: string
   ): Promise<HarnessTerminalConnection>;
   isIdle(directory: string, signal: AbortSignal): Promise<boolean>;
+  /** Synchronous canonical status cache for immediate liveness checks. */
+  peekPtyStatus?(id: string, directory?: string): HarnessTerminal['status'] | undefined;
+  /** Persistent PTY liveness; harnesses without per-PTY status omit it. */
+  getPtyStatus?(
+    id: string,
+    directory?: string,
+    signal?: AbortSignal
+  ): Promise<HarnessTerminal['status'] | undefined>;
+  /** Records a PTY exit observed outside the persistent PTY service. */
+  markPtyExited?(id: string, directory?: string): void;
 };
 
 export type HarnessReads = Pick<
@@ -105,6 +116,7 @@ export type Harness = {
       /** Reads one page of this session's Cloud history; v2 restores from it. */
       readHistoryPage?(cursor: string | undefined): Promise<unknown>;
       env: Record<string, string>;
+      freshAllocation?: true;
       /** Restore workspace files from session ingest. Kilo v2 has no such source. */
       restoreFiles: boolean;
       roots?: RestoreRoots;
@@ -121,6 +133,8 @@ export type Harness = {
     }
   ): Promise<boolean>;
   submit(input: HarnessPrompt): Promise<void>;
+  /** Kilo v2 only: reads the model catalog before the first native prompt. */
+  checkModelCatalog?(input: HarnessSession & { model: string }): Promise<ModelCatalogCheck>;
   command(
     input: HarnessSession & {
       command: string;

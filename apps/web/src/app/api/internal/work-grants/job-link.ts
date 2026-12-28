@@ -1,10 +1,13 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import {
-  buildGitLabPlatformRepositoryId,
   buildGitLabUrl,
   GitLabInstanceUrlError,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
+import {
+  activeCanonicalGitHubInstallation,
+  reviewWorkflowGitHubConnection,
+} from '@/lib/integrations/db/predicates';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -13,10 +16,15 @@ import {
   platform_integrations as integrations,
   kilocode_users,
   organization_memberships,
+  organizations,
   security_analysis_queue as queue,
   security_findings as findings,
 } from '@kilocode/db/schema';
-import type { AutomationRuntimeAdmissionSchema } from '@kilocode/uts-contracts';
+import { organizationWorkflowGitHubConnectionSql, unblockedAccountSql } from '@kilocode/db';
+import {
+  type AutomationRuntimeAdmissionSchema,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -33,6 +41,7 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 import type { z } from 'zod';
+import { hasLiveGitHubRepository, hasLiveGitLabProject } from './live-repository-access';
 
 const laterAttempt = alias(attempts, 'later_attempt');
 type WorkGrantJobLink = {
@@ -44,20 +53,66 @@ type WorkGrantJobLink = {
 };
 type RuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 
-function repositoryNotExcluded(root: SQLWrapper, repositoryId: SQLWrapper) {
+export function repositoryNotExcluded(root: string | SQLWrapper, repositoryId: SQLWrapper) {
   return sql`NOT COALESCE((
-    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> ${root}
-  ) ? ${repositoryId}, false)`;
+    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> (${root})
+  ) ? (${repositoryId}), false)`;
 }
 
-function activeGitHubInstallation() {
+export function matchingOwner(
+  inputOrg: string | null,
+  owner: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper },
+  parent: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper }
+) {
+  return inputOrg === null
+    ? and(
+        isNull(owner.owned_by_organization_id),
+        eq(owner.owned_by_user_id, parent.owned_by_user_id)
+      )
+    : and(eq(owner.owned_by_organization_id, inputOrg), isNull(owner.owned_by_user_id));
+}
+
+export function matchingTenant(
+  owner: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper },
+  parent: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper }
+) {
   return and(
-    isNull(integrations.github_disconnected_at),
-    eq(installations.installation_id, integrations.platform_installation_id),
-    eq(installations.lifecycle_state, 'active'),
-    isNull(installations.auth_invalid_at),
-    isNull(installations.deleted_at)
+    sql`${owner.owned_by_organization_id} IS NOT DISTINCT FROM ${parent.owned_by_organization_id}`,
+    sql`${owner.owned_by_user_id} IS NOT DISTINCT FROM ${parent.owned_by_user_id}`
   );
+}
+
+export function workflowGitHubConnectionRole() {
+  return or(
+    eq(integrations.github_connection_role, 'workflow'),
+    organizationWorkflowGitHubConnectionSql()
+  );
+}
+
+function unblockedOrganizationPrincipalQuery(organizationId: string, role: 'owner' | 'member') {
+  return db
+    .select({ id: kilocode_users.id })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.role, role),
+        unblockedAccountSql()
+      )
+    )
+    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
+    .limit(1);
+}
+
+export function defaultOrganizationPrincipalQuery(organizationId: string) {
+  return sql<
+    string | null
+  >`COALESCE((${unblockedOrganizationPrincipalQuery(organizationId, 'owner')}), (${unblockedOrganizationPrincipalQuery(organizationId, 'member')}))`;
+}
+
+function activeFindingGitHubConnection() {
+  return and(activeCanonicalGitHubInstallation(), workflowGitHubConnectionRole());
 }
 
 export async function activeFinding(
@@ -72,9 +127,17 @@ export async function activeFinding(
       ? sql`'security-config:' || ${agent_configs.id}::text`
       : sql`${input.root}`;
   const phase = runtime?.phase;
-  const [config] = await db
-    .select({ config: agent_configs.config })
+  const [match] = await db
+    .select({
+      config: agent_configs.config,
+      integrationId: integrations.id,
+      installationId: installations.installation_id,
+      appType: installations.github_app_type,
+      repositoryId: sql<unknown>`${repositoryId}`,
+      repositoryFullName: findings.repo_full_name,
+    })
     .from(findings)
+    .leftJoin(organizations, eq(organizations.id, findings.owned_by_organization_id))
     .innerJoin(queue, eq(queue.finding_id, findings.id))
     .innerJoin(
       integrations,
@@ -83,53 +146,36 @@ export async function activeFinding(
         eq(integrations.platform, 'github'),
         eq(integrations.integration_status, 'active'),
         isNull(integrations.auth_invalid_at),
-        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
+        matchingOwner(input.org, integrations, findings)
       )
     )
     .innerJoin(installations, eq(installations.id, integrations.github_installation_id))
-    .innerJoin(
-      agent_configs,
-      and(
-        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
-      )
-    )
+    .innerJoin(agent_configs, matchingOwner(input.org, agent_configs, findings))
     .where(
       and(
         eq(findings.id, findingId),
         input.org === null
           ? isNull(findings.owned_by_organization_id)
-          : eq(findings.owned_by_organization_id, input.org),
+          : and(
+              eq(findings.owned_by_organization_id, input.org),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at)
+            ),
         runtime === undefined
           ? undefined
           : input.org === null
-            ? eq(findings.owned_by_user_id, runtime.source.subject)
-            : sql`${runtime.source.subject} = (${db
-                .select({ id: kilocode_users.id })
-                .from(organization_memberships)
-                .innerJoin(
-                  kilocode_users,
-                  eq(kilocode_users.id, organization_memberships.kilo_user_id)
-                )
-                .where(
-                  and(
-                    eq(organization_memberships.organization_id, input.org),
-                    inArray(organization_memberships.role, ['owner', 'member']),
-                    isNull(kilocode_users.blocked_at),
-                    isNull(kilocode_users.blocked_reason)
-                  )
-                )
-                .orderBy(
-                  sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
-                  asc(kilocode_users.created_at),
-                  asc(kilocode_users.id)
-                )
-                .limit(1)})`,
+            ? and(
+                eq(findings.owned_by_user_id, runtime.source.subject),
+                sql`EXISTS (
+                  SELECT 1 FROM ${kilocode_users}
+                  WHERE ${kilocode_users.id} = ${runtime.source.subject}
+                    AND ${unblockedAccountSql()}
+                )`
+              )
+            : sql`${runtime.source.subject} = (${defaultOrganizationPrincipalQuery(input.org)})`,
         eq(findings.status, 'open'),
-        sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
-        activeGitHubInstallation(),
+        matchingOwner(input.org, queue, findings),
+        activeFindingGitHubConnection(),
         sql`jsonb_typeof(${repositoryId}) = 'number' AND ${installations.repositories} @>
           jsonb_build_array(jsonb_build_object('id', ${repositoryId}, 'full_name', ${findings.repo_full_name}))`,
         sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND
@@ -164,10 +210,11 @@ export async function activeFinding(
       )
     )
     .limit(1);
-  return config !== undefined && parseSecurityAgentConfig(config.config).auto_analysis_enabled;
+  if (!match || !parseSecurityAgentConfig(match.config).auto_analysis_enabled) return false;
+  return hasLiveGitHubRepository(match);
 }
 
-function reviewRepositoryAccess() {
+export function reviewRepositoryAccess() {
   const mode = sql`${agent_configs.config} ->> 'repository_selection_mode'`;
   const selectedIds = sql`${agent_configs.config} -> 'selected_repository_ids'`;
   const id = reviews.provider_repository_id;
@@ -182,7 +229,7 @@ function reviewRepositoryAccess() {
     ),
     and(
       eq(integrations.platform, 'github'),
-      activeGitHubInstallation(),
+      reviewWorkflowGitHubConnection(),
       sql`${numericId} IS NOT NULL`,
       sql`(${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${numericId}))
         OR ${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id})))`,
@@ -198,6 +245,20 @@ function reviewRepositoryAccess() {
   );
 }
 
+export function noLaterReviewAttempt() {
+  return notExists(
+    db
+      .select({ id: laterAttempt.id })
+      .from(laterAttempt)
+      .where(
+        and(
+          eq(laterAttempt.code_review_id, attempts.code_review_id),
+          gt(laterAttempt.attempt_number, attempts.attempt_number)
+        )
+      )
+  );
+}
+
 export async function activeReview(
   input: WorkGrantJobLink,
   runtime?: RuntimeAdmission
@@ -210,29 +271,32 @@ export async function activeReview(
   const attemptId = input.target.slice('review-attempt:'.length);
   const bound =
     runtime === undefined
-      ? input.scope === 'cloud-agent-next:review-session.resume'
+      ? input.scope === UTS_REVIEW_SESSION_RESUME_SCOPE
       : runtime.phase !== 'prepare' && runtime.phase !== 'lease';
   const [match] = await db
     .select({
       platform: reviews.platform,
+      integrationId: integrations.id,
       repositoryName: reviews.repo_full_name,
       repositoryId: reviews.provider_repository_id,
+      gitHubInstallationId: installations.installation_id,
+      gitHubAppType: installations.github_app_type,
       gitLabInstance: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${integrations.metadata} ->> 'gitlab_instance_url' END`,
       gitLabProjectId: sql<number | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${reviews.platform_project_id} END`,
-      gitLabRepositoryId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
-        THEN ${reviews.provider_repository_id} END`,
+      gitLabUserId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
+        THEN ${integrations.owned_by_user_id} END`,
     })
     .from(attempts)
     .innerJoin(reviews, eq(reviews.id, attempts.code_review_id))
+    .leftJoin(organizations, eq(organizations.id, reviews.owned_by_organization_id))
     .innerJoin(
       integrations,
       and(
         eq(integrations.id, reviews.platform_integration_id),
         eq(integrations.platform, reviews.platform),
-        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${reviews.owned_by_organization_id}`,
-        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${reviews.owned_by_user_id}`
+        matchingOwner(input.org, integrations, reviews)
       )
     )
     .leftJoin(installations, eq(installations.id, integrations.github_installation_id))
@@ -240,8 +304,7 @@ export async function activeReview(
       agent_configs,
       and(
         eq(agent_configs.platform, reviews.platform),
-        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${reviews.owned_by_organization_id}`,
-        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${reviews.owned_by_user_id}`
+        matchingOwner(input.org, agent_configs, reviews)
       )
     )
     .where(
@@ -250,10 +313,34 @@ export async function activeReview(
         isNull(attempts.retry_of_attempt_id),
         input.org === null
           ? isNull(reviews.owned_by_organization_id)
-          : eq(reviews.owned_by_organization_id, input.org),
-        runtime && input.org === null
-          ? eq(reviews.owned_by_user_id, runtime.source.subject)
-          : undefined,
+          : and(
+              eq(reviews.owned_by_organization_id, input.org),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at)
+            ),
+        runtime === undefined
+          ? undefined
+          : input.org === null
+            ? and(
+                eq(reviews.owned_by_user_id, runtime.source.subject),
+                sql`EXISTS (
+                  SELECT 1 FROM ${kilocode_users}
+                  WHERE ${kilocode_users.id} = ${runtime.source.subject}
+                    AND ${unblockedAccountSql()}
+                )`
+              )
+            : and(
+                sql`EXISTS (
+                  SELECT 1 FROM ${organization_memberships}
+                  INNER JOIN ${kilocode_users}
+                    ON ${kilocode_users.id} = ${organization_memberships.kilo_user_id}
+                  WHERE ${organization_memberships.organization_id} = ${input.org}
+                    AND ${organization_memberships.kilo_user_id} = ${runtime.source.subject}
+                    AND ${unblockedAccountSql()}
+                )`,
+                sql`(${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) IS NULL
+                  OR ${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) = ${runtime.source.subject})`
+              ),
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),
         integrationId === undefined ? undefined : eq(integrations.id, integrationId),
@@ -275,17 +362,7 @@ export async function activeReview(
               'id', ${reviews.provider_repository_id}, 'full_name', ${reviews.repo_full_name}
             ))`
           : undefined,
-        notExists(
-          db
-            .select({ id: laterAttempt.id })
-            .from(laterAttempt)
-            .where(
-              and(
-                eq(laterAttempt.code_review_id, attempts.code_review_id),
-                gt(laterAttempt.attempt_number, attempts.attempt_number)
-              )
-            )
-        ),
+        noLaterReviewAttempt(),
         bound
           ? and(
               eq(reviews.status, 'running'),
@@ -310,35 +387,42 @@ export async function activeReview(
   if (!match) return false;
   const submitted = runtime?.repository;
   if (submitted && submitted.platform !== match.platform) return false;
+  if (match.platform === 'github') {
+    if (submitted && submitted.identity !== match.repositoryName) return false;
+    return hasLiveGitHubRepository({
+      integrationId: match.integrationId,
+      installationId: match.gitHubInstallationId,
+      appType: match.gitHubAppType,
+      repositoryId: Number(match.repositoryId),
+      repositoryFullName: match.repositoryName,
+    });
+  }
   if (match.gitLabProjectId === null) {
     if (!submitted) return true;
-    if (submitted.platform === 'github') return submitted.identity === match.repositoryName;
-    if (submitted.platform === 'bitbucket') {
-      return (
-        submitted.identity === match.repositoryId &&
-        submitted.cloneUrl === `https://bitbucket.org/${match.repositoryName}.git`
-      );
-    }
-    return false;
-  }
-  try {
-    if (
-      buildGitLabPlatformRepositoryId({
-        instanceUrl: match.gitLabInstance ?? undefined,
-        projectId: match.gitLabProjectId,
-      }) !== match.gitLabRepositoryId
-    )
-      return false;
     return (
-      !submitted ||
-      submitted.identity ===
-        buildGitLabUrl(
-          match.gitLabInstance ?? undefined,
-          `/${match.repositoryName.split('/').map(encodeURIComponent).join('/')}.git`
-        )
+      submitted.platform === 'bitbucket' &&
+      submitted.identity === match.repositoryId &&
+      submitted.cloneUrl === `https://bitbucket.org/${match.repositoryName}.git`
     );
-  } catch (error) {
-    if (error instanceof GitLabInstanceUrlError) return false;
-    throw error;
   }
+  if (submitted) {
+    try {
+      const cloneUrl = buildGitLabUrl(
+        match.gitLabInstance ?? undefined,
+        `/${match.repositoryName.split('/').map(encodeURIComponent).join('/')}.git`
+      );
+      if (submitted.identity !== cloneUrl) return false;
+    } catch (error) {
+      if (error instanceof GitLabInstanceUrlError) return false;
+      throw error;
+    }
+  }
+  return hasLiveGitLabProject({
+    integrationId: match.integrationId,
+    organizationId: input.org,
+    ownerUserId: match.gitLabUserId,
+    instanceUrl: match.gitLabInstance,
+    projectId: match.gitLabProjectId,
+    providerRepositoryId: match.repositoryId,
+  });
 }

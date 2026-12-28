@@ -1,39 +1,68 @@
 import 'server-only';
 import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  BROWSER_SESSION_MINT_SCOPES,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   UTS_WORKFLOW_GRANTS_PATH,
   WorkflowGrantResponseSchema,
   type WorkflowGrantRequest,
   BrowserSessionGrantSchema,
+  BrowserSessionMethodAddSchema,
+  type BrowserSessionMethodAdd,
   BrowserSessionReadSchema,
+  type BrowserSessionRead,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
   type BrowserSessionTicket,
+  type DeviceGrant,
+  DeviceListSchema,
+  DeviceRevokeSchema,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
-  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
+  type BrowserReadProxyMintTarget,
+  type BrowserRecoveryClearTarget,
+  type BrowserSecretCrudWriteTarget,
+  UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
+  UTS_BROWSER_RECOVERY_CLEAR_PARAM,
+  UTS_BROWSER_REVOKE_KID_PARAM,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
   type BrowserRecoveryBinding,
+  UTS_BROWSER_ACCOUNT_HELD_ERROR,
+  UTS_BROWSER_INVALID_SESSION_ERROR,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
+  UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM,
+  UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM,
+  UTS_BROWSER_SESSION_METHOD_ADD_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_DEVICE_LIST_PATH,
+  UTS_DEVICE_REVOKE_PATH,
+  UTS_LINK_HANDOFF_PARAM,
   UTS_TOKEN_PATH,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
   type UtsEnvironment,
+  type UtsOAuthProvider,
   audienceOfScope,
   resourceOriginOf,
+  utsProviderStartPath,
 } from '@kilocode/uts-contracts';
-import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
+import { utsAuthorityErrorCode } from './authority-error';
 import {
   signClientAssertion,
   signBrowserRecoveryRequest,
@@ -45,34 +74,25 @@ import {
 /**
  * The server-side `kilo-web` client of UTS (design 5.1, 5.5; `@kilocode/uts-contracts`
  * `browser-sessions.ts`): code exchange, `read`, `token` (bootstrap or account API), and `end`.
- * Every call is a form POST with its own client assertion for the exact URL called, and never
- * follows a redirect, so a handle or an assertion reaches only the environment's issuer.
+ * Every call is a form POST with its own `private_key_jwt` client assertion targeting the
+ * environment's issuer identifier (RFC 7523 / RFC 10070 section 4), and never follows a redirect,
+ * so a handle or an assertion reaches only the environment's issuer.
  * The BFF holds no refresh token: the opaque
  * session handle plus this client's key is the only way to use a session.
  */
 
 /** A UTS answer is a few short members around at most 8 access tokens of about 1 KB. */
 const MAX_RESPONSE_BYTES = 16 * 1024;
+/** Up to 100 active device grants with multi-byte UTF-8 labels/ids fit well within 256 KiB. */
+const DEVICE_LIST_MAX_RESPONSE_BYTES = 256 * 1024;
 /** One call: the key read, signing, the request and the body. */
 const CALL_BUDGET_MS = 8_000;
 /** How far this server's clock may disagree with UTS's. */
 const CLOCK_SKEW_SECONDS = 60;
-/** An RFC 6749 error body: only its stable code is kept, never its description. */
-const OAuthErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
 const SECONDS_PATTERN = /^\d{1,7}$/;
 
 /** The session fields every exchange and read answer carries. */
-export type BrowserSession = {
-  session_id: string;
-  subject: string;
-  auth_time: number;
-  amr: string[];
-  sso_connection?: string;
-  sso_organization?: string;
-  issued_at: number;
-  idle_expires_at: number;
-  expires_at: number;
-};
+export type BrowserSession = Omit<BrowserSessionRead, 'status'>;
 
 /**
  * Every answer of a call. Only `ok` holds a handle or a session; every other outcome carries codes,
@@ -86,7 +106,17 @@ export type KiloWebOutcome<T> =
   | { kind: 'invalid_session' }
   | {
       kind: 'retryable';
-      reason: 'unavailable' | 'rate_limited' | 'timeout' | 'network' | 'client_key_unavailable';
+      /**
+       * `account_held`: UTS masks a live session whose account a prepared authority hold saved;
+       * the call can succeed once the hold clears, but no cached session may answer it.
+       */
+      reason:
+        | 'unavailable'
+        | 'account_held'
+        | 'rate_limited'
+        | 'timeout'
+        | 'network'
+        | 'client_key_unavailable';
       retryAfterSeconds: number | null;
     }
   | {
@@ -101,73 +131,16 @@ export type KiloWebOutcome<T> =
       httpStatus: number | null;
     };
 
-export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
-  `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
-export const USER_DATA_EXPORT_DISPATCH_SCOPE =
-  `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
+type ResponseParser<T> = (
+  body: unknown,
+  headers: Headers
+) => { success: true; data: T } | { success: false };
 
-/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
-export const BITBUCKET_REPOSITORIES_READ_SCOPE =
-  'git-token-service:bitbucket.repositories.read' as const;
-
-/** Every scope a browser session mints for its account; any other registered scope is refused. */
-const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
-  'uts:pats.manage',
-  'uts:bot-keys.manage',
-  'kilo-api:organizations.mcp-guardrails.write',
-  'kilo-chat:chat.use',
-  'event-service:events.subscribe',
-  'cloud-agent-next:sessions.read',
-  'cloud-agent-next:sessions.write',
-  'cloud-agent-next:sessions.terminal',
-  'cloud-agent-next:sessions.preview',
-  'cloud-agent-next:sessions.delete',
-  'cloud-agent-next:sessions.interrupt',
-  'cloud-agent-next:queue.cancel',
-  'cloud-agent-next:questions.answer',
-  'cloud-agent-next:questions.reject',
-  'cloud-agent-next:permissions.answer',
-  'cloud-agent-next:pending-interactions.read',
-  'cloud-agent-next:preview-options.read',
-  'cloud-agent-next:message-result.read',
-  'cloud-agent-next:session-history.hydrate',
-  'cloud-agent-next:worktrees.delete-sole-session',
-  'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-  'cloud-agent-next:worktrees.chat.create',
-  'cloud-agent-next:workspaces.parent.register',
-  'cloud-agent-next:allocation-offers.read',
-  'cloud-agent-next:org-message-result.read',
-  'cloud-agent-next:environment-build.read',
-  'session-ingest:sessions.read',
-  'session-ingest:sessions.share',
-  'session-ingest:sessions.rename-notify',
-  'session-ingest:sessions.delete-personal',
-  'session-ingest:live.connect',
-  'session-ingest:instances.read',
-  'session-ingest:active-sessions.read',
-  'session-ingest:live.command',
-  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+export {
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
-  'kilo-api:notifications.read',
-  'kilo-api:organizations.read',
-  'kilo-api:organizations.write',
-  'kilo-api:auto-routing.read',
-  'kilo-api:auto-routing.write',
-  'kilo-api:sessions.write',
-  'kilo-api:shell-security.analyze',
-  'kilo-api:feedback.write',
-  'kilo-api:credits.redeem',
-  'kilo-api:indexing.enabled',
-  'kilo-api:indexing.manifest',
-  'kilo-api:indexing.search',
-  'kilo-api:indexing.upsert',
-  'kilo-api:indexing.delete',
-  'kilo-gateway:inference',
-  'ai-attribution:identity.read',
-  'ai-attribution:attributions.write',
-  'git-token-service:github-user-authorizations.disconnect',
-  'git-token-service:bitbucket.repositories.read',
-]);
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+};
 
 /**
  * One access token for the browser session's subject: the exact registered scope, the
@@ -177,12 +150,27 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
  * the target is checked there rather than re-encoded here.
  */
 export type AccountTokenTarget =
-  | { scope: string; org?: string | undefined; inheritedMembership?: never; cloudSession?: string }
+  | {
+      scope: string;
+      org?: string | undefined;
+      inheritedMembership?: never;
+      cloudSession?: string;
+      confirmationCode?: string;
+      revokeKid?: string;
+      recoveryClear?: BrowserRecoveryClearTarget;
+      secretCrudWrite?: BrowserSecretCrudWriteTarget;
+      readProxyMint?: BrowserReadProxyMintTarget;
+    }
   | {
       scope: string;
       org: string;
       inheritedMembership: BrowserInheritedMembership;
       cloudSession?: string;
+      confirmationCode?: string;
+      revokeKid?: string;
+      recoveryClear?: BrowserRecoveryClearTarget;
+      secretCrudWrite?: BrowserSecretCrudWriteTarget;
+      readProxyMint?: BrowserReadProxyMintTarget;
     };
 
 export type KiloWebClient = {
@@ -191,11 +179,6 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
-  inspectCode(input: {
-    code: string;
-    codeVerifier: string;
-    redirectUri: string;
-  }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -205,12 +188,13 @@ export type KiloWebClient = {
   /** The live session a handle names. It moves no clock. */
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
   /** Mints the bootstrap scope and drops the token; UTS moves the idle clock at most every 5 min. */
-  touchSession(handle: string): Promise<KiloWebOutcome<null>>;
+  touchSession(handle: string): Promise<KiloWebOutcome<{ sessionDeadline: number | null }>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
    * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
-   * access token at. `null` when the issuer does not send it yet.
+   * access token at, or null when an issuer rolled back before it sent one. A missing deadline is
+   * not malformed: a deployment mid-rollback still answers this call.
    */
   mintAccountTokenWithDeadline(
     handle: string,
@@ -231,24 +215,48 @@ export type KiloWebClient = {
       org?: string;
     }
   ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
+  /**
+   * Opens the Tier A `method_add` pass of this session and answers the issuer's link-start URL
+   * for `provider`, returning to `returnPath` on the app. Call it only after the emailed change
+   * code of this very session was verified.
+   */
+  startMethodAdd(
+    handle: string,
+    target: { provider: UtsOAuthProvider; returnPath: string }
+  ): Promise<KiloWebOutcome<BrowserSessionMethodAdd>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
   createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
   /**
-   * Ends every browser session of this session's subject, this one included. `ended` is how many
-   * this call ended: 0 when the handle's own session had already ended, which proves nothing about
-   * the others.
+   * Ends every browser session of this session's subject. An older issuer can return an
+   * unmarked `ended: 0`, which does not confirm that the others ended.
    */
-  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number }>>;
+  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number; replayed?: boolean }>>;
+  /** Lists the caller's active first-party device grants (most recently used first). */
+  listDevices(handle: string, signal?: AbortSignal): Promise<KiloWebOutcome<DeviceGrant[]>>;
+  /** Ends one first-party device grant or device session of the subject. Safe to repeat. */
+  revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
 
-const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
+/**
+ * The `token` answer. `session_deadline` stays optional for deploy skew: an issuer rolled back
+ * before it sent the deadline ignores `include_session_deadline` and answers without it.
+ */
+const BrowserMintResponseSchema = BrowserSessionTokenSchema.extend({
+  session_deadline: z.number().int().positive().optional(),
+});
 
-/** The clock-free order of a session's times, and its liveness by this server's clock. */
+/**
+ * The order of a session's times, and its liveness by this server's clock. `auth_time` may be
+ * after `issued_at`: an in-place passkey step-up or secret-CRUD confirmation advances it without
+ * rotating the handle, whose issuance `issued_at` stays the revocation fence. Bound it instead
+ * by this server's clock (skew aside) and by the idle deadline.
+ */
 function isUsableSession(session: BrowserSession): boolean {
   const now = Math.floor(Date.now() / 1000);
   return (
-    session.auth_time <= session.issued_at &&
+    session.auth_time <= now + CLOCK_SKEW_SECONDS &&
+    session.auth_time <= session.idle_expires_at &&
     session.issued_at <= session.idle_expires_at &&
     session.idle_expires_at <= session.expires_at &&
     session.issued_at <= now + CLOCK_SKEW_SECONDS &&
@@ -257,19 +265,13 @@ function isUsableSession(session: BrowserSession): boolean {
 }
 
 function sessionOf(answer: BrowserSession): BrowserSession {
-  const { session_id, subject, auth_time, amr, sso_connection, sso_organization } = answer;
-  const { issued_at, idle_expires_at, expires_at } = answer;
-  return {
-    session_id,
-    subject,
-    auth_time,
-    amr,
-    ...(sso_connection === undefined ? {} : { sso_connection }),
-    ...(sso_organization === undefined ? {} : { sso_organization }),
-    issued_at,
-    idle_expires_at,
-    expires_at,
-  };
+  const session: Record<string, unknown> = {};
+  for (const key of Object.keys(BrowserSessionReadSchema.shape)) {
+    if (key === 'status') continue;
+    const value = answer[key as keyof BrowserSession];
+    if (value !== undefined) session[key] = value;
+  }
+  return session as unknown as BrowserSession;
 }
 
 /** The body as UTF-8 text, or null past `limit` bytes; the rest is never read. */
@@ -297,7 +299,7 @@ export function createKiloWebClient(config: {
   signingKey: KiloWebSigningKeyProvider;
   fetch?: typeof fetch;
 }): KiloWebClient {
-  const fetchImpl = config.fetch ?? fetch;
+  const fetchImpl: typeof fetch = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
     if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
@@ -330,15 +332,19 @@ export function createKiloWebClient(config: {
   async function call<T>(
     path: string,
     fields: Record<string, string> | URLSearchParams,
-    schema: z.ZodType<T>,
+    parser: z.ZodType<T> | ResponseParser<T>,
     recovery?: BrowserRecoveryBinding,
-    outerSignal?: AbortSignal
+    outerSignal?: AbortSignal,
+    maxResponseBytes = MAX_RESPONSE_BYTES
   ): Promise<KiloWebOutcome<T>> {
     // One budget covers the key read, signing, the request and the body. A caller's remaining
     // budget tightens it.
-    const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
-    const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
-    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    if (outerSignal?.aborted) {
+      return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    }
+    const timeout = new AbortController();
+    const signal =
+      outerSignal === undefined ? timeout.signal : AbortSignal.any([timeout.signal, outerSignal]);
 
     const mint = async (): Promise<KiloWebOutcome<T>> => {
       const key = await readSigningKey(signal);
@@ -346,7 +352,7 @@ export function createKiloWebClient(config: {
       const url = `${config.issuer}${path}`;
       let assertion: string;
       try {
-        assertion = await signClientAssertion(key.value, url, recovery);
+        assertion = await signClientAssertion(key.value, config.issuer, recovery);
       } catch {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
@@ -376,12 +382,40 @@ export function createKiloWebClient(config: {
           return { kind: 'failed', reason: 'redirect', error: null, httpStatus: response.status };
         }
         if (response.status === 429 || response.status === 503) {
-          void response.body?.cancel().catch(() => undefined);
           const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+          const retryAfterSeconds = SECONDS_PATTERN.test(retryAfter)
+            ? Math.min(Number(retryAfter), 3600)
+            : null;
+          if (response.status === 429) {
+            void response.body?.cancel().catch(() => undefined);
+            return { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds };
+          }
+          // A prepared authority hold answers 503 with its own stable code. It is retryable like
+          // any other 503, but a caller must not answer it from a session cached before the hold.
+          const refusal = await readBounded(response, MAX_RESPONSE_BYTES)
+            .then(body => {
+              try {
+                return utsAuthorityErrorCode(JSON.parse(body ?? ''));
+              } catch {
+                return null;
+              }
+            })
+            .catch(() => null);
+          // An indeterminate 503 (missing or malformed body, or an
+          // unrecognized code) proves nothing about the hold state: it is a
+          // failed outcome, never grace-eligible cached admission. Only the
+          // recognized transient code may serve the stale-serve grace.
+          if (refusal === UTS_BROWSER_ACCOUNT_HELD_ERROR) {
+            return { kind: 'retryable', reason: 'account_held', retryAfterSeconds };
+          }
+          if (refusal === 'temporarily_unavailable') {
+            return { kind: 'retryable', reason: 'unavailable', retryAfterSeconds };
+          }
           return {
-            kind: 'retryable',
-            reason: response.status === 429 ? 'rate_limited' : 'unavailable',
-            retryAfterSeconds: SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null,
+            kind: 'failed',
+            reason: 'malformed_response',
+            error: null,
+            httpStatus: response.status,
           };
         }
         if (response.status >= 500) {
@@ -393,7 +427,7 @@ export function createKiloWebClient(config: {
             httpStatus: response.status,
           };
         }
-        const body = await readBounded(response, MAX_RESPONSE_BYTES);
+        const body = await readBounded(response, maxResponseBytes);
         if (body === null) {
           return {
             kind: 'failed',
@@ -420,8 +454,8 @@ export function createKiloWebClient(config: {
       }
       const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
       if (response.status !== 200) {
-        const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
-        if (error === 'invalid_session') return { kind: 'invalid_session' };
+        const error = utsAuthorityErrorCode(json);
+        if (error === UTS_BROWSER_INVALID_SESSION_ERROR) return { kind: 'invalid_session' };
         return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
       }
       // RFC 6749 section 5.1 and the contract: every answer is JSON and `no-store`.
@@ -429,7 +463,8 @@ export function createKiloWebClient(config: {
         .toLowerCase()
         .split(',')
         .some(directive => directive.trim() === 'no-store');
-      const parsed = schema.safeParse(json);
+      const parsed =
+        typeof parser === 'function' ? parser(json, response.headers) : parser.safeParse(json);
       if (contentType.toLowerCase() !== 'application/json' || !noStore || !parsed.success) {
         return { kind: 'failed', reason: 'malformed_response', error: null, httpStatus: 200 };
       }
@@ -441,12 +476,14 @@ export function createKiloWebClient(config: {
     const onAbort = () =>
       expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
     signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => timeout.abort(), CALL_BUDGET_MS);
     const minting = mint();
     // A timeout leaves the mint unfinished, so its rejection must stay handled.
     void minting.catch(() => undefined);
     try {
       return await Promise.race([minting, expired.promise]);
     } finally {
+      clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
     }
   }
@@ -476,10 +513,10 @@ export function createKiloWebClient(config: {
     // exchange exist only in development.
     const developmentOnly =
       target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
-      target.scope === 'session-sync:grants.exchange';
+      target.scope === SESSION_SYNC_GRANTS_EXCHANGE_SCOPE;
     const allowed = developmentOnly
       ? config.environment === 'development'
-      : ACCOUNT_MINT_SCOPES.has(target.scope);
+      : BROWSER_SESSION_MINT_SCOPES.has(target.scope);
     const resource = allowed
       ? resourceOriginOf(config.environment, audienceOfScope(target.scope))
       : null;
@@ -500,6 +537,21 @@ export function createKiloWebClient(config: {
               [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(target.inheritedMembership),
             }),
         ...(target.cloudSession === undefined ? {} : { cloud_session: target.cloudSession }),
+        ...(target.confirmationCode === undefined
+          ? {}
+          : { [UTS_BROWSER_CONFIRMATION_CODE_PARAM]: target.confirmationCode }),
+        ...(target.revokeKid === undefined
+          ? {}
+          : { [UTS_BROWSER_REVOKE_KID_PARAM]: target.revokeKid }),
+        ...(target.recoveryClear === undefined
+          ? {}
+          : { [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target.recoveryClear) }),
+        ...(target.secretCrudWrite === undefined
+          ? {}
+          : { [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target.secretCrudWrite) }),
+        ...(target.readProxyMint === undefined
+          ? {}
+          : { [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target.readProxyMint) }),
       },
       BrowserMintResponseSchema,
       undefined,
@@ -540,18 +592,6 @@ export function createKiloWebClient(config: {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
     },
-
-    inspectCode: ({ code, codeVerifier, redirectUri }) =>
-      call(
-        UTS_TOKEN_PATH,
-        {
-          grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
-          code,
-          redirect_uri: redirectUri,
-          code_verifier: codeVerifier,
-        },
-        z.object({ subject: z.string().min(1).max(255) })
-      ),
 
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(
@@ -604,7 +644,7 @@ export function createKiloWebClient(config: {
         );
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === UTS_BROWSER_SESSION_READ_SCOPE
-          ? { kind: 'ok', value: null }
+          ? { kind: 'ok', value: { sessionDeadline: answer.value.session_deadline ?? null } }
           : malformed();
       }),
 
@@ -641,9 +681,35 @@ export function createKiloWebClient(config: {
         const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
         for (const scope of grant.scopes) form.append('scope', scope);
         if (grant.org !== undefined) form.set('org', grant.org);
-        if (grant.target !== undefined) form.set('target', grant.target);
+        if (grant.purpose === 'factory-workflow') {
+          form.set('factory', JSON.stringify(grant.factory));
+          form.set('idempotency_key', grant.idempotency_key);
+        } else if (grant.target !== undefined) form.set('target', grant.target);
         const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
+      }),
+
+    startMethodAdd: (handle, target) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_METHOD_ADD_PATH,
+          {
+            session_handle: handle,
+            [UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM]: target.provider,
+            [UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM]: target.returnPath,
+          },
+          BrowserSessionMethodAddSchema
+        );
+        if (answer.kind !== 'ok') return answer;
+        // The browser follows this URL, so only this issuer's start for this provider passes.
+        const start = new URL(answer.value.link_start_url);
+        const expected = new URL(utsProviderStartPath(target.provider), config.issuer);
+        return start.origin === expected.origin &&
+          start.pathname === expected.pathname &&
+          start.searchParams.get('intent') === 'link' &&
+          start.searchParams.has(UTS_LINK_HANDOFF_PARAM)
+          ? answer
+          : malformed();
       }),
 
     endSession: handle =>
@@ -657,13 +723,36 @@ export function createKiloWebClient(config: {
       }),
 
     endAllSessions: handle =>
+      onHandle(handle, () =>
+        call(UTS_BROWSER_SESSION_END_ALL_PATH, { session_handle: handle }, (body, headers) => {
+          const parsed = BrowserSessionEndAllSchema.safeParse(body);
+          if (!parsed.success) return parsed;
+          const replayed = headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER) === '1';
+          return { success: true, data: { ended: parsed.data.ended, replayed } };
+        })
+      ),
+
+    listDevices: (handle, signal) =>
       onHandle(handle, async () => {
         const answer = await call(
-          UTS_BROWSER_SESSION_END_ALL_PATH,
+          UTS_DEVICE_LIST_PATH,
           { session_handle: handle },
-          BrowserSessionEndAllSchema
+          DeviceListSchema,
+          undefined,
+          signal,
+          DEVICE_LIST_MAX_RESPONSE_BYTES
         );
-        return answer.kind === 'ok' ? { kind: 'ok', value: { ended: answer.value.ended } } : answer;
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.devices } : answer;
+      }),
+
+    revokeDevice: (handle, sid) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_DEVICE_REVOKE_PATH,
+          { session_handle: handle, sid },
+          DeviceRevokeSchema
+        );
+        return answer.kind === 'ok' ? { kind: 'ok', value: null } : answer;
       }),
   };
 }

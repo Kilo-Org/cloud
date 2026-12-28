@@ -6,20 +6,18 @@ import {
   STS_UTS_PAT_LOOKUP,
 } from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
-import {
-  localStsIssuer,
-  stsServiceToken,
-  stsServiceTokenFrom,
-} from '@kilocode/web-shared/lib/sts-service-tokens';
+import { localStsIssuerOf } from '@kilocode/web-shared/lib/sts-deployment';
+import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { httpsBotKeyLookup, httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
 import {
   utsBotKeyLookupPort,
   utsPatLookupPort,
 } from '@kilocode/web-shared/lib/user/uts-pat-verification';
 import {
+  decideGatewayProfileUtsAccess,
   decideGatewayUtsAccess,
   gatewayUtsRequest,
   type GatewayChatContext,
@@ -54,7 +52,9 @@ function configureVerifier(): Verifier<true> | null {
   if (environment === 'development') {
     const configured = process.env.STS_URL;
     const botKeyIssuer =
-      configured === undefined || configured === '' ? LOCAL_STS_ISSUER : localStsIssuer();
+      configured === undefined || configured === ''
+        ? LOCAL_STS_ISSUER
+        : localStsIssuerOf(configured);
     if (botKeyIssuer === null) return null;
     botKeyToken = request => stsServiceTokenFrom(botKeyIssuer, request);
   } else {
@@ -117,54 +117,48 @@ export async function verifyGatewayUtsBearer(
     { waitUntil, clientAddress },
     inspection ?? undefined
   );
-  // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
-  // lifetime claim, so the client allow-list and lifetime bound describe only a signed grant. The
-  // same rule holds for it: this scope adds no organization, and the account check
-  // that follows admits one only through the app's current effective membership.
-  if (result.ok && result.credential === 'pat') {
-    if (result.caller.kind !== 'pat') {
-      return {
-        kind: 'refused',
-        status: 401,
-        error: 'invalid_token',
-        reason: 'caller_kind',
-      } as const;
-    }
-    if (result.caller.org !== null) {
-      return {
-        kind: 'refused',
-        status: 403,
-        error: 'org_mismatch',
-        reason: 'org_in_token',
-      } as const;
-    }
-    return { kind: 'uts', subject: result.caller.subject } as const;
-  }
-  // Every other credential is the access policy's: one verifier call, one decision.
+  // Every credential (PAT, org bot key, access token) flows through one access policy decision.
   return decideGatewayUtsAccess(
     result,
     scope,
-    chat && {
-      requestedOrganizationId: chat.requestedOrganizationId,
-      allowBot: chat.allowBot,
-      allowBotRuntime: chat.allowBotRuntime,
-      allowCi: chat.allowCi,
-      allowCiBot: chat.allowCiBot,
-      watch: chat.watch,
-    },
-    chat && {
-      requestedOrganizationId: chat.requestedOrganizationId,
-      attest: async (userId, authorizationId, resourceId) =>
-        chat.proof !== null &&
-        verifyRuntimeProxyAttestation({
-          value: chat.proof,
-          secret: await readNextAuthSecret(),
-          audience: KILO_GATEWAY_AUDIENCE,
-          userId,
-          authorizationId,
-          resourceId,
-          bearer: chat.bearer,
-        }),
-    }
+    chat,
+    chat && chat.allowBotRuntime !== false
+      ? {
+          requestedOrganizationId: chat.requestedOrganizationId,
+          attest: async (userId, authorizationId, resourceId) =>
+            chat.proof !== null &&
+            verifyRuntimeProxyAttestation({
+              value: chat.proof,
+              secret: await readNextAuthSecret(),
+              audience: KILO_GATEWAY_AUDIENCE,
+              userId,
+              authorizationId,
+              resourceId,
+              bearer: chat.bearer,
+            }),
+        }
+      : undefined
   );
+}
+
+export async function verifyGatewayProfileUtsBearer(
+  authorization: string,
+  clientAddress: string | null
+) {
+  if (state === undefined) state = configureVerifier();
+  if (state === null) {
+    return {
+      kind: 'refused',
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'verifier_unconfigured',
+      retryAfter: '60',
+    } as const;
+  }
+  const result = await state.verify(
+    authorization,
+    { issuer: 'uts', scope: KILO_GATEWAY_PROFILE_READ_SCOPE },
+    { waitUntil, clientAddress }
+  );
+  return decideGatewayProfileUtsAccess(result);
 }

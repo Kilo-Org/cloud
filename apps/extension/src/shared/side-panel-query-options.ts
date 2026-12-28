@@ -1,4 +1,23 @@
-import type { QueryClient } from '@tanstack/react-query';
+import { QueryClient } from '@tanstack/react-query';
+
+export const SIDE_PANEL_DEFAULT_STALE_TIME_MS = 30_000;
+
+/**
+ * Shared sidepanel QueryClient: keeps loaded catalogs and preferences fresh
+ * across view transitions without refetching on every observer mount, while
+ * still bounding cache freshness. Explicit invalidation, manual refetch,
+ * polling, key changes and sign-out cleanup are unaffected by staleTime.
+ */
+export const createSidePanelQueryClient = (): QueryClient =>
+  new QueryClient({
+    defaultOptions: {
+      queries: {
+        refetchOnWindowFocus: false,
+        retry: false,
+        staleTime: SIDE_PANEL_DEFAULT_STALE_TIME_MS,
+      },
+    },
+  });
 
 export const getAuthValidationQueryKey = (token: string): readonly string[] => [
   'side-panel',
@@ -14,13 +33,15 @@ export const getGatewayModelsQueryKey = ({
   readonly token: string;
 }): readonly string[] => ['side-panel', 'gateway-models', token, organizationId ?? 'personal'];
 
+export const MODEL_PREFERENCES_QUERY_ROOT = ['side-panel', 'model-preferences'] as const;
+
 export const getModelPreferencesQueryKey = ({
   organizationId,
   token,
 }: {
   readonly organizationId: string | undefined;
   readonly token: string;
-}): readonly string[] => ['side-panel', 'model-preferences', token, organizationId ?? 'personal'];
+}): readonly string[] => [...MODEL_PREFERENCES_QUERY_ROOT, token, organizationId ?? 'personal'];
 
 export const getOrganizationsQueryKey = (token: string): readonly string[] => [
   'side-panel',
@@ -63,4 +84,17 @@ export const removeAccountScopedAgentsQueries = (
 ): void => {
   queryClient.removeQueries({ queryKey: [AGENTS_QUERY_ROOT] });
   queryClient.removeQueries({ queryKey: [AGENTS_NEW_SESSION_QUERY_ROOT] });
+};
+
+/**
+ * Clears every account-scoped cache namespace while preserving runtime-owned
+ * queries such as the extension tab list.
+ */
+export const removeAccountScopedSidePanelQueries = (
+  queryClient: Pick<QueryClient, 'removeQueries'>
+): void => {
+  removeAccountScopedAgentsQueries(queryClient);
+  queryClient.removeQueries({
+    predicate: query => query.queryKey[0] === 'side-panel' && query.queryKey[1] !== 'tabs',
+  });
 };

@@ -102,6 +102,7 @@ function availableAuthorization(
   return {
     status: 'available',
     token: accessToken,
+    userId: 'manager-user',
     organizationId,
     integrationId,
     credentialId: '123e4567-e89b-42d3-a456-426614174031',

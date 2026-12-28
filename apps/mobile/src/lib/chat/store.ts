@@ -17,7 +17,8 @@ import { z } from 'zod';
 
 import { type ChatUsage, parseChatUsage } from './chat-usage';
 import { effortOf } from './effort';
-import { derivedChatText } from './title';
+import { accountScopePrefix } from './scope';
+import { DERIVED_CHAT_TEXT_SOURCE_WINDOW, derivedChatText } from './title';
 
 /** The tool names the SDK's store writes for a session: a JSON array of names. */
 const toolsSchema = z.array(z.string());
@@ -87,16 +88,18 @@ const LIST = `
     chats.updated_at,
     chats.title as stored_title,
     coalesce(chats.title, (
-      select parts.body from parts
+      select substr(parts.body, 1, ${DERIVED_CHAT_TEXT_SOURCE_WINDOW}) from parts
       join turns on parts.turn_id = turns.id
       where turns.session_id = chats.session_id
+        and parts.session_id = chats.session_id
         and turns.role = 'user' and parts.kind = 'text'
       order by parts.id limit 1
     )) as title,
     (
-      select parts.body from parts
+      select substr(parts.body, 1, ${DERIVED_CHAT_TEXT_SOURCE_WINDOW}) from parts
       join turns on parts.turn_id = turns.id
-      where turns.session_id = chats.session_id and parts.kind = 'text'
+      where turns.session_id = chats.session_id
+        and parts.session_id = chats.session_id and parts.kind = 'text'
       order by parts.id desc limit 1
     ) as preview
   from chats
@@ -359,10 +362,14 @@ export async function wipeChats(
   db: ChatDatabase,
   userId: string | null
 ): Promise<readonly string[]> {
+  const prefix = userId === null ? null : accountScopePrefix(userId);
   const account =
-    userId === null
+    prefix === null
       ? { where: '', args: [] as SqlValue[] }
-      : { where: 'where scope like ?', args: [`${userId}:%`] as SqlValue[] };
+      : {
+          where: 'where substr(scope, 1, length(?)) = ?',
+          args: [prefix, prefix] as SqlValue[],
+        };
   await ownUnit(db);
   const owned = `(select session_id from chats ${account.where})`;
   let stored: readonly string[] = [];

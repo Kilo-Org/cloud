@@ -8,13 +8,20 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
+import { UTS_SIGNUP_JA4_DIGEST_RE } from '@kilocode/uts-contracts';
+
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
+import {
+  CHARGE_EVENT_TYPES,
+  STORE_EVENT_TYPES,
+} from '@kilocode/web-shared/lib/bouncer/credit-event-contract';
 import { parseBouncerCreditEventBody } from '@kilocode/web-shared/lib/bouncer/credit-event-schema';
 import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   BOUNCER_ADMISSION_WAIT,
   BOUNCER_AFTER_RESPONSE_WAIT,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   BOUNCER_NO_WAIT,
   BOUNCER_SIGNUP_WAIT,
   BOUNCER_TOKEN_WAIT_MS,
@@ -25,6 +32,7 @@ import {
 // SWC + static ESM imports do not see jest.mock replacements on the same module id, so the client
 // is loaded after the config mock is registered (same convention as the store-completion tests).
 let deliverCreditEvent: typeof BouncerClient.deliverCreditEvent;
+let deliverCreditEventWireBody: typeof BouncerClient.deliverCreditEventWireBody;
 let decide: typeof BouncerClient.decide;
 let reportUsageEvent: typeof BouncerClient.reportUsageEvent;
 let creditEventWireBody: typeof BouncerClient.creditEventWireBody;
@@ -38,6 +46,7 @@ let deliverUsageEventWireBody: typeof BouncerClient.deliverUsageEventWireBody;
 beforeAll(() => {
   ({
     deliverCreditEvent,
+    deliverCreditEventWireBody,
     decide,
     reportUsageEvent,
     creditEventWireBody,
@@ -59,6 +68,7 @@ beforeEach(() => {
   globalThis.__kilocodeBouncerAuth = {
     headers: async ({ scope }) => ({ authorization: `Bearer token-for-${scope}` }),
     refused: () => undefined,
+    prime: () => undefined,
   };
 });
 
@@ -237,9 +247,19 @@ describe('decide', () => {
   });
 
   it.each([
-    ['the pre-enforcement verdict', { decision: 'allow', reasons: [], enforced: false }],
     ['an unknown code', { enforced: true, code: 'banned', spendWatch: false, flags: [] }],
-    ['a missing spendWatch', { enforced: false, flags: [] }],
+    ['a malformed flag', { enforced: true, spendWatch: false, flags: [{ name: 7 }] }],
+    ['malformed metadata', { enforced: true, code: 7, retryAfterMs: 'soon', spendWatch: 'no' }],
+  ])('keeps an enforced verdict with %s', async (_name, body) => {
+    mockFetch.mockResolvedValue(Response.json(body));
+    await expect(
+      decide({ requestId: 'r', tier: 'paid', accountId: 'user:u' }, { timeoutMs: 50 })
+    ).resolves.toEqual({ enforced: true, spendWatch: false, flags: [] });
+  });
+
+  it.each([
+    ['a missing enforced field', { code: 'restricted', spendWatch: false, flags: [] }],
+    ['a non-boolean enforced field', { enforced: 'yes', spendWatch: false, flags: [] }],
     ['a non-object body', 'allow'],
   ])('fails open on %s', async (_name, body) => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -309,6 +329,16 @@ describe('chargeDecide', () => {
       stage: 'checkout',
       flow: 'kilo_pass',
     });
+  });
+
+  it('sends the payer trust answer and omits it when unknown', async () => {
+    mockFetch.mockResolvedValue(Response.json({ enforced: false, flags: [] }));
+    await chargeDecide({ ...request, trustedOrganization: true });
+    expect(lastRequestBody()).toMatchObject({ trustedOrganization: true });
+
+    mockFetch.mockClear();
+    await chargeDecide(request);
+    expect(lastRequestBody()).not.toHaveProperty('trustedOrganization');
   });
 
   it('fails open on a 404 from an older bouncer deploy', async () => {
@@ -668,6 +698,21 @@ describe('normalizeJa4', () => {
     expect(normalizeJa4('has-dash')).toBeUndefined();
     expect(normalizeJa4('a'.repeat(129))).toBeUndefined();
   });
+
+  it('agrees with the canonical UTS sign-up JA4 digest contract', () => {
+    for (const value of [
+      't13d1516h2_8daaf6152771_b1ff8ab',
+      '  T13D1516H2_8DAAF6  ',
+      'a'.repeat(128),
+      'a'.repeat(129),
+      'has space',
+      'has-dash',
+    ]) {
+      const normalized = value.trim().toLowerCase();
+      const expected = UTS_SIGNUP_JA4_DIGEST_RE.test(normalized) ? normalized : undefined;
+      expect(normalizeJa4(value)).toBe(expected);
+    }
+  });
 });
 
 describe('reportUsageEvent ja4', () => {
@@ -754,6 +799,34 @@ describe('creditEventWireBody ja4', () => {
   });
 });
 
+describe('parseBouncerCreditEventBody contract coverage', () => {
+  it('accepts every charge event type in the shared contract', () => {
+    for (const type of CHARGE_EVENT_TYPES) {
+      expect(parseBouncerCreditEventBody({ type, eventId: 'e', userId: 'u' })).not.toBeNull();
+    }
+  });
+
+  it('accepts every store event type in the shared contract', () => {
+    for (const type of STORE_EVENT_TYPES) {
+      expect(
+        parseBouncerCreditEventBody({
+          type,
+          eventId: 'e',
+          userId: 'u',
+          provider: 'apple',
+          referenceId: 'r',
+        })
+      ).not.toBeNull();
+    }
+  });
+
+  it('rejects an unknown event type', () => {
+    expect(
+      parseBouncerCreditEventBody({ type: 'charge.unknown', eventId: 'e', userId: 'u' })
+    ).toBeNull();
+  });
+});
+
 describe('parseBouncerCreditEventBody ja4', () => {
   it('preserves a persisted ja4 on a charge body', () => {
     const parsed = parseBouncerCreditEventBody({
@@ -789,7 +862,7 @@ describe('STS headers from the installed Bouncer auth', () => {
       'x-kilo-caller': 'kilocode-app',
       authorization: `Bearer token-for-${scope}`,
     }));
-    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused };
+    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused, prime: () => undefined };
     mockFetch.mockResolvedValue(Response.json({ enforced: false, spendWatch: false, flags: [] }));
   });
 
@@ -852,18 +925,42 @@ describe('STS headers from the installed Bouncer auth', () => {
       BOUNCER_AFTER_RESPONSE_WAIT,
     ],
     [
-      'usage-event outbox delivery',
+      'usage-event outbox delivery (uses the no-wait route default)',
       () => deliverUsageEventWireBody({ requestId: 'r' }),
       '/api/v1/usage-event',
       'bouncer:usage.write',
       BOUNCER_NO_WAIT,
     ],
     [
-      'credit-event',
+      'credit-event (uses the no-wait route default)',
       () => deliverCreditEvent({ type: 'charge.failed', eventId: 'evt-sts', userId: 'user-1' }),
       '/api/v2/credit-event',
       'bouncer:usage.write',
       BOUNCER_NO_WAIT,
+    ],
+    [
+      'credit-event wire body with an explicit admission wait',
+      () =>
+        deliverCreditEventWireBody(
+          { type: 'charge.failed', eventId: 'evt-sts-wait', userId: 'user-1' },
+          undefined,
+          BOUNCER_ADMISSION_WAIT
+        ),
+      '/api/v2/credit-event',
+      'bouncer:usage.write',
+      BOUNCER_ADMISSION_WAIT,
+    ],
+    [
+      'credit-event wire body with the credit-event cron drain wait',
+      () =>
+        deliverCreditEventWireBody(
+          { type: 'charge.failed', eventId: 'evt-sts-cron-wait', userId: 'user-1' },
+          undefined,
+          BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+        ),
+      '/api/v2/credit-event',
+      'bouncer:usage.write',
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
     ],
     [
       'signup-decide',
@@ -1052,7 +1149,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
       'x-kilo-caller': 'kilocode-ai-gateway',
       authorization: `Bearer token-for-${scope}`,
     }));
-    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused };
+    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused, prime: () => undefined };
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
   });
@@ -1432,6 +1529,7 @@ describe('a decide whose STS mint hangs', () => {
       // The exchanged Vercel token is held, but the mint never answers.
       loadTransport: async () => ({
         read: async () => await Promise.withResolvers<string>().promise,
+        getHeld: () => ({ status: 'not_held' as const }),
         exchangeReady: async () => true,
         skipJitter: () => {},
       }),
@@ -1556,6 +1654,30 @@ describe('a preview or staging deployment with BOUNCER_URL set', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     }
   );
+
+  it('primes only the production decide token without sending a verdict request', () => {
+    const { primeBouncerDecide } = jest.requireActual<typeof BouncerClient>(
+      '@kilocode/web-shared/lib/bouncer/client'
+    );
+    const prime = jest.fn<BouncerAuth['prime']>();
+    globalThis.__kilocodeBouncerAuth = { headers: async () => ({}), refused: jest.fn(), prime };
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io/';
+    process.env.VERCEL_ENV = 'preview';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'development';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    expect(prime).not.toHaveBeenCalled();
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledWith('bouncer:decide');
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io.example.com';
+    primeBouncerDecide();
+    mockConfigState.bouncerUrl = null;
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 
   it('still calls Bouncer on Vercel production', async () => {
     process.env.VERCEL_ENV = 'production';

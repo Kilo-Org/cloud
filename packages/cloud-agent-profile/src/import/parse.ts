@@ -321,15 +321,17 @@ type InstructionGlobMatcher = (path: string) => boolean;
 function withinInstructionGlobBudget(
   globs: CompiledGlob[],
   entries: ArchiveEntry[],
+  issues: ImportIssue[],
   configPath: string | null,
   state: ParseState
 ): InstructionGlobMatcher[] {
   const passes = globs.reduce((total, glob) => total + glob.tokenCount, 0);
   if (passes === 0) return [];
-  const candidateBytes = entries.reduce(
-    (total, entry) => total + (entry.path.toLowerCase().endsWith('.md') ? entry.path.length : 0),
-    0
-  );
+  const mdPathBytes = (path: string | null) =>
+    path !== null && path.toLowerCase().endsWith('.md') ? path.length : 0;
+  const candidateBytes =
+    entries.reduce((total, entry) => total + mdPathBytes(entry.path), 0) +
+    issues.reduce((total, issue) => total + mdPathBytes(issue.path), 0);
   if (passes * candidateBytes <= MAX_IMPORT_INSTRUCTION_GLOB_WORK) {
     return globs.map(glob => glob.matches);
   }
@@ -442,6 +444,7 @@ export function parseLocalConfigArchive(zipBytes: Uint8Array): ImportPreview {
   const instructionMatchers = withinInstructionGlobBudget(
     compiledGlobs,
     decoded.entries,
+    decoded.issues,
     configFiles[0]?.path ?? null,
     state
   );

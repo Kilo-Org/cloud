@@ -71,4 +71,28 @@ internal object HomeWidgetUtsPolicy {
    */
   fun canRefresh(accessExpiresAt: Long, refreshExpiresAt: Long, now: Long, renewalMargin: Long): Boolean =
     accessExpiresAt > now + renewalMargin || refreshExpiresAt > now
+
+  /**
+   * RFC 9449 section 8: the nonce a `DPoP-Nonce` response header names for the
+   * issuer's next proof. A missing or blank header names none.
+   */
+  fun dpopNonce(header: String?): String? = header?.takeUnless { it.isBlank() }
+
+  /**
+   * The nonce a token response asks the next attempt to prove with, or null when
+   * the response is final. Only a 400 `use_dpop_nonce` refusal that names a nonce
+   * is answered, and only once: a second refusal is final.
+   */
+  fun nonceRetry(status: Int, error: String?, nonceHeader: String?, retried: Boolean): String? =
+    if (retried || status != 400 || error != "use_dpop_nonce") null else dpopNonce(nonceHeader)
+
+  /**
+   * The claims of a token-endpoint DPoP proof. Every proof carries its own `jti`
+   * and `iat`, and names the server nonce only when the issuer gave one.
+   */
+  fun proofClaims(htu: String, iat: Long, jti: String, nonce: String?): Map<String, Any> {
+    val claims = linkedMapOf<String, Any>("htm" to "POST", "htu" to htu, "iat" to iat, "jti" to jti)
+    dpopNonce(nonce)?.let { claims["nonce"] = it }
+    return claims
+  }
 }

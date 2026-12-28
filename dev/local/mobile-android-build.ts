@@ -76,6 +76,20 @@ export function buildAndroidFingerprintOptions(): {
       'modules/**/build/**',
       'modules/*/src/**',
       'modules/**/*.test.ts',
+      // The SSH module's Rust artifacts: scripts/build-android.sh writes the
+      // libraries, the bindings and a multi-gigabyte cargo target tree, and
+      // the versions of those bytes depend on the host that built them.
+      'modules/kilo-ssh/rust/target/**',
+      'modules/kilo-ssh/android/src/main/jniLibs/**',
+      'modules/kilo-ssh/android/src/generated/java/**',
+      // Legacy generated bindings location, still present in existing checkouts
+      // until build-android.sh runs and removes it.
+      'modules/kilo-ssh/android/src/main/java/ai/kilo/reactnativessh/uniffi/**',
+      // The same module's iOS artifacts, which the Android hash covers because
+      // it hashes the whole modules/ tree: only a Mac that ran the iOS build
+      // has them, so they would key Android builds on the producer's machine.
+      'modules/kilo-ssh/ios/Generated/**',
+      'modules/kilo-ssh/ios/Frameworks/**',
     ],
     extraSources: [
       {
@@ -369,5 +383,5 @@ export function pruneAndroidCache(
 }
 
 function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code;
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }

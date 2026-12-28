@@ -4,8 +4,11 @@ import {
   getDaysRemainingInTrial,
   getOrgTrialStatusFromDays,
   isPaidOrganizationSeatSubscriptionStatus,
+  isTerminalOrganizationSeatPurchaseStatus,
   ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
+  STRIPE_SUBSCRIPTION_STATUSES,
+  TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
   toOrganizationSeatPurchaseSubscriptionStatus,
   UNRECOGNIZED_ORGANIZATION_SEAT_PURCHASE_STATUS,
   type OrganizationEntitlementOrganization,
@@ -149,6 +152,46 @@ describe('classifyOrganizationEntitlement', () => {
       });
     }
   );
+});
+
+describe('canonical Stripe subscription status catalog', () => {
+  it('lists every provider status and derives the seat-purchase catalog with ended', () => {
+    expect(STRIPE_SUBSCRIPTION_STATUSES).toEqual([
+      'active',
+      'past_due',
+      'canceled',
+      'incomplete',
+      'incomplete_expired',
+      'trialing',
+      'unpaid',
+      'paused',
+    ]);
+    expect(ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES).toEqual([
+      ...STRIPE_SUBSCRIPTION_STATUSES,
+      'ended',
+    ]);
+    expect(new Set(ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES).size).toBe(
+      ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES.length
+    );
+  });
+
+  it('defines terminal seat-purchase statuses as exactly ended, canceled, and incomplete_expired', () => {
+    expect(TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES).toEqual([
+      'ended',
+      'canceled',
+      'incomplete_expired',
+    ]);
+    const terminalStatuses: ReadonlySet<string> = new Set(
+      TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES
+    );
+    for (const status of ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES) {
+      expect(isTerminalOrganizationSeatPurchaseStatus(status)).toBe(terminalStatuses.has(status));
+    }
+    expect(
+      isTerminalOrganizationSeatPurchaseStatus(UNRECOGNIZED_ORGANIZATION_SEAT_PURCHASE_STATUS)
+    ).toBe(false);
+    expect(isTerminalOrganizationSeatPurchaseStatus('constructor')).toBe(false);
+  });
 });
 
 describe('toOrganizationSeatPurchaseSubscriptionStatus', () => {

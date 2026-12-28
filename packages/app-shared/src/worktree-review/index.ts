@@ -4,25 +4,29 @@
 // the runtime schemas live here and every surface that composes or reads a
 // review shares them.
 //
-// Pure: no React, no platform APIs, no environment reads. The schemas mirror
-// the ones in `@kilocode/worker-utils/cloud-agent-worktree-changes` but are
-// declared here rather than imported from it, because that package depends on
-// this one. They keep that package's limits and refine messages, so a capture
-// or a path this module accepts is exactly what the worker accepts.
+// Pure: no React, no platform APIs, no environment reads. The validation
+// primitives come from the shared worktree-changes contract, so a capture or a
+// path this module accepts is exactly what the worker accepts.
 
 import { z } from 'zod';
+
+import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '../cloud-agent';
+import {
+  utf8ByteLength,
+  worktreeChangesCapturedAtSchema as worktreeReviewCapturedAtSchema,
+  worktreeChangesComparisonSchema as worktreeReviewComparisonSchema,
+  worktreeChangesPathSchema as worktreeReviewPathSchema,
+  worktreeChangesRevisionSchema as worktreeReviewRevisionSchema,
+  worktreeChangesScopeSchema as worktreeReviewScopeSchema,
+} from '../worktree-changes';
 
 export const WORKTREE_REVIEW_MESSAGE_VERSION = 1;
 export const MAX_WORKTREE_REVIEW_COMMENTS = 50;
 export const MAX_WORKTREE_REVIEW_COMMENT_LENGTH = 4_000;
 export const MAX_WORKTREE_REVIEW_SELECTION_LINES = 100;
 export const MAX_WORKTREE_REVIEW_QUOTE_BYTES = 12_000;
-/**
- * The prompt cap a Cloud Agent accepts. Mirrors `CLOUD_AGENT_PROMPT_MAX_LENGTH`
- * (`@kilocode/cloud-agent-sdk/limits`), which cannot be imported here: that
- * package builds on this one.
- */
-export const MAX_WORKTREE_REVIEW_PROMPT_LENGTH = 100_000;
+/** The prompt cap a Cloud Agent accepts, derived from the shared constant. */
+export const MAX_WORKTREE_REVIEW_PROMPT_LENGTH = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
 export const WORKTREE_REVIEW_PROMPT_INTRO =
   'Please address the following worktree review feedback as one review. ' +
@@ -107,35 +111,6 @@ const worktreeReviewIdentitySchema = z
 /** An identity that is not only whitespace: the check the review error messages use. */
 const boundedIdentitySchema = worktreeReviewIdentitySchema.refine(value => value.trim().length > 0);
 
-const worktreeReviewRevisionSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-
-const worktreeReviewCapturedAtSchema = z.string().datetime({ offset: true });
-
-const worktreeReviewCommitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-
-const worktreeReviewBaseRefSchema = z
-  .string()
-  .min(1)
-  .max(1_024)
-  .refine(ref => !ref.startsWith('-') && !ref.includes('\0'), 'Invalid comparison ref');
-
-const worktreeReviewComparisonSchema = z
-  .object({
-    baseRef: worktreeReviewBaseRefSchema,
-    mergeBase: worktreeReviewCommitSchema,
-    head: worktreeReviewCommitSchema,
-    baseRefFallback: z
-      .object({
-        requested: worktreeReviewBaseRefSchema,
-        used: worktreeReviewBaseRefSchema,
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
-
-const worktreeReviewScopeSchema = z.enum(['uncommitted', 'against-base-branch']);
-
 const worktreeReviewCaptureSchema = z.object({
   userId: boundedIdentitySchema,
   organizationId: worktreeReviewIdentitySchema.optional(),
@@ -150,18 +125,6 @@ const worktreeReviewCaptureSchema = z.object({
 // by spreading a session snapshot, which also carries the file list and the
 // truncation flag. The web review accepted those captures before this module
 // was shared, and every field it reads is still validated here.
-
-/** A repository-relative path: no empty, `.` or `..` segment, no NUL. */
-const worktreeReviewPathSchema = z
-  .string()
-  .min(1)
-  .max(4_096)
-  .refine(
-    path =>
-      !path.includes('\0') &&
-      path.split('/').every(part => part !== '' && part !== '.' && part !== '..'),
-    'Expected a repository-relative path'
-  );
 
 const worktreeReviewRangeSchema = z
   .object({
@@ -193,7 +156,9 @@ const worktreeReviewQuoteSchema = z
       .array(worktreeReviewQuoteLineSchema)
       .min(1)
       .max(MAX_WORKTREE_REVIEW_SELECTION_LINES)
-      .refine(lines => lines.slice(0, -1).every(line => line.text.endsWith('\n'))),
+      .refine(lines =>
+        lines.every((line, index) => index === lines.length - 1 || line.text.endsWith('\n'))
+      ),
   })
   .strict();
 
@@ -231,20 +196,6 @@ export const worktreeReviewPayloadSchema = z
   })
   .strict();
 
-/**
- * UTF-8 byte length without `TextEncoder`, which the shared package's lib does
- * not provide: a code unit at or above 0x800 costs three bytes and a surrogate
- * pair (counted here as two such units) is four, matching the encoder.
- */
-function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x1_00_00 ? 3 : 4;
-  }
-  return bytes;
-}
-
 export function isValidWorktreeReviewPath(value: string): boolean {
   return worktreeReviewPathSchema.safeParse(value).success;
 }
@@ -263,6 +214,39 @@ export function getWorktreeReviewRangeError(range: WorktreeReviewRange): string 
 }
 
 /**
+ * The byte length and range of a set of quote lines, computed in one pass
+ * without intermediate arrays.
+ */
+function summarizeWorktreeReviewQuote(
+  lines: readonly WorktreeReviewQuoteLine[]
+): { bytes: number; range: WorktreeReviewRange } | undefined {
+  if (lines.length === 0) return undefined;
+  let bytes = 0;
+  let hasAddition = false;
+  let additionStart = Infinity;
+  let additionEnd = -Infinity;
+  let deletionStart = Infinity;
+  let deletionEnd = -Infinity;
+  for (const line of lines) {
+    bytes += utf8ByteLength(line.text);
+    if (line.kind === 'deletion') {
+      if (line.lineNumber < deletionStart) deletionStart = line.lineNumber;
+      if (line.lineNumber > deletionEnd) deletionEnd = line.lineNumber;
+    } else {
+      hasAddition = true;
+      if (line.lineNumber < additionStart) additionStart = line.lineNumber;
+      if (line.lineNumber > additionEnd) additionEnd = line.lineNumber;
+    }
+  }
+  return {
+    bytes,
+    range: hasAddition
+      ? { side: 'additions', startLine: additionStart, endLine: additionEnd }
+      : { side: 'deletions', startLine: deletionStart, endLine: deletionEnd },
+  };
+}
+
+/**
  * The range a set of quote lines spans: the addition side when the selection
  * holds any non-deletion line, so a context line anchors to the new file, the
  * same side the diff row shows.
@@ -270,14 +254,7 @@ export function getWorktreeReviewRangeError(range: WorktreeReviewRange): string 
 export function deriveWorktreeReviewRange(
   lines: readonly WorktreeReviewQuoteLine[]
 ): WorktreeReviewRange | undefined {
-  if (lines.length === 0) return undefined;
-  const additions = lines.filter(line => line.kind !== 'deletion');
-  const selected = additions.length > 0 ? additions : lines;
-  return {
-    side: additions.length > 0 ? 'additions' : 'deletions',
-    startLine: Math.min(...selected.map(line => line.lineNumber)),
-    endLine: Math.max(...selected.map(line => line.lineNumber)),
-  };
+  return summarizeWorktreeReviewQuote(lines)?.range;
 }
 
 export function getWorktreeReviewAnchorError(anchor: WorktreeReviewAnchor): string | undefined {
@@ -290,19 +267,17 @@ export function getWorktreeReviewAnchorError(anchor: WorktreeReviewAnchor): stri
   if (!worktreeReviewQuoteSchema.safeParse(anchor.quote).success) {
     return 'The selected lines are not fully available in this saved diff.';
   }
-  let bytes = 0;
-  for (const line of anchor.quote.lines) {
-    bytes += utf8ByteLength(line.text);
-    if (bytes > MAX_WORKTREE_REVIEW_QUOTE_BYTES) {
-      return `The selected text exceeds the ${MAX_WORKTREE_REVIEW_QUOTE_BYTES}-byte review limit.`;
-    }
+  const quote = summarizeWorktreeReviewQuote(anchor.quote.lines);
+  if (!quote) {
+    return 'The selected lines are not fully available in this saved diff.';
   }
-  const range = deriveWorktreeReviewRange(anchor.quote.lines);
+  if (quote.bytes > MAX_WORKTREE_REVIEW_QUOTE_BYTES) {
+    return `The selected text exceeds the ${MAX_WORKTREE_REVIEW_QUOTE_BYTES}-byte review limit.`;
+  }
   if (
-    !range ||
-    range.side !== anchor.range.side ||
-    range.startLine !== anchor.range.startLine ||
-    range.endLine !== anchor.range.endLine
+    quote.range.side !== anchor.range.side ||
+    quote.range.startLine !== anchor.range.startLine ||
+    quote.range.endLine !== anchor.range.endLine
   ) {
     return 'The selected lines are not fully available in this saved diff.';
   }
@@ -342,8 +317,8 @@ export function getWorktreeReviewCommentsError(
 }
 
 export function sameWorktreeReviewScope(
-  left: Pick<WorktreeReviewCapture, 'userId' | 'organizationId' | 'workspaceScope'>,
-  right: Pick<WorktreeReviewCapture, 'userId' | 'organizationId' | 'workspaceScope'>
+  left: { userId: string; organizationId?: string | undefined; workspaceScope: string },
+  right: { userId: string; organizationId?: string | undefined; workspaceScope: string }
 ): boolean {
   return (
     left.userId === right.userId &&
@@ -458,6 +433,60 @@ export function removeWorktreeReviewComment(
 }
 
 /**
+ * Reads a serialized review back into its comments. The payload schema is
+ * validated once, then the remaining semantic invariants are checked in a
+ * single pass.
+ */
+export function parseWorktreeReviewMessage(text: string): ParsedWorktreeReview | null {
+  if (!text.startsWith(`${WORKTREE_REVIEW_PROMPT_INTRO}\n\n`)) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(text.slice(WORKTREE_REVIEW_PROMPT_INTRO.length + 2));
+  } catch {
+    return null;
+  }
+  const parsed = worktreeReviewPayloadSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const first = parsed.data.comments[0];
+  const ids = new Set<string>();
+  const comments: WorktreeReviewComment[] = [];
+  for (const comment of parsed.data.comments) {
+    if (comment.id.trim().length === 0 || ids.has(comment.id)) return null;
+    ids.add(comment.id);
+    if (comment.text.trim().length === 0) return null;
+    if (comment.anchor.range.endLine < comment.anchor.range.startLine) return null;
+    const quote = summarizeWorktreeReviewQuote(comment.anchor.quote.lines);
+    if (!quote || quote.bytes > MAX_WORKTREE_REVIEW_QUOTE_BYTES) return null;
+    if (
+      quote.range.side !== comment.anchor.range.side ||
+      quote.range.startLine !== comment.anchor.range.startLine ||
+      quote.range.endLine !== comment.anchor.range.endLine
+    ) {
+      return null;
+    }
+    if (
+      first !== undefined &&
+      !sameWorktreeReviewScope(first.anchor.capture, comment.anchor.capture)
+    ) {
+      return null;
+    }
+    comments.push({
+      id: comment.id,
+      anchor: {
+        ...comment.anchor,
+        capture: {
+          ...comment.anchor.capture,
+          organizationId: comment.anchor.capture.organizationId,
+        },
+      },
+      text: comment.text,
+    });
+  }
+  const overall = parsed.data.overall?.trim() || undefined;
+  return { overall, comments };
+}
+
+/**
  * The review as one message: the intro, a blank line, and the payload as
  * pretty-printed JSON. Every app that sends a review renders it through this
  * function so the web chat always recognises the message it wrote.
@@ -487,9 +516,6 @@ export function serializeWorktreeReview(
       text: comment.text,
     })),
   };
-  if (!worktreeReviewPayloadSchema.safeParse(payload).success) {
-    return { ok: false, error: 'This review cannot be sent. Remove or shorten the comments.' };
-  }
   // The payload is JSON; the envelope's own characters are constant.
   const message = `${WORKTREE_REVIEW_PROMPT_INTRO}\n\n${JSON.stringify(payload, null, 2)}`;
   if (message.length > MAX_WORKTREE_REVIEW_PROMPT_LENGTH) {
@@ -559,6 +585,69 @@ function collectPatchRows(patch: string): PatchRow[] {
   return rows;
 }
 
+function getWorktreeReviewAnchorInputError({
+  capture,
+  path,
+  line,
+}: {
+  capture: WorktreeReviewCapture;
+  path: string;
+  line: { lineNumber: number };
+}): string | undefined {
+  const captureError = getWorktreeReviewCaptureError(capture);
+  if (captureError) return captureError;
+  if (!isValidWorktreeReviewPath(path)) {
+    return 'The saved review path is invalid.';
+  }
+  if (!Number.isSafeInteger(line.lineNumber) || line.lineNumber <= 0) {
+    return 'Select a valid line range on one side of the diff.';
+  }
+  return undefined;
+}
+
+/**
+ * A one-line review anchor built from a quote line the caller already resolved
+ * from the saved patch (for example, the mobile diff view reuses its parsed
+ * rows). Validation matches `createWorktreeReviewAnchorFromPatch`, which
+ * delegates here once it has located the tapped row.
+ */
+export function createWorktreeReviewAnchorFromQuoteLine({
+  capture,
+  path,
+  line,
+  quoteLine,
+}: {
+  capture: WorktreeReviewCapture;
+  path: string;
+  line: { side: 'deletions' | 'additions'; lineNumber: number };
+  quoteLine: WorktreeReviewQuoteLine;
+}): WorktreeReviewResult<WorktreeReviewAnchor> {
+  const inputError = getWorktreeReviewAnchorInputError({ capture, path, line });
+  if (inputError) return { ok: false, error: inputError };
+  const kindMatches =
+    line.side === 'deletions'
+      ? quoteLine.kind === 'deletion'
+      : quoteLine.kind === 'addition' || quoteLine.kind === 'context';
+  if (quoteLine.lineNumber !== line.lineNumber || !kindMatches) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const lines: WorktreeReviewQuoteLine[] = [
+    { lineNumber: quoteLine.lineNumber, kind: quoteLine.kind, text: quoteLine.text },
+  ];
+  const range = deriveWorktreeReviewRange(lines);
+  if (range === undefined) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const anchor: WorktreeReviewAnchor = {
+    capture: cloneWorktreeReviewCapture(capture),
+    path,
+    range,
+    quote: { source: 'saved-patch', lines },
+  };
+  const anchorError = getWorktreeReviewAnchorError(anchor);
+  return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+}
+
 /**
  * A one-line review anchor read from a saved patch. The app supplies the line
  * the reader tapped; the anchor's side follows the row's kind, exactly as a
@@ -575,14 +664,8 @@ export function createWorktreeReviewAnchorFromPatch({
   patch: string;
   line: { side: 'deletions' | 'additions'; lineNumber: number };
 }): WorktreeReviewResult<WorktreeReviewAnchor> {
-  const captureError = getWorktreeReviewCaptureError(capture);
-  if (captureError) return { ok: false, error: captureError };
-  if (!isValidWorktreeReviewPath(path)) {
-    return { ok: false, error: 'The saved review path is invalid.' };
-  }
-  if (!Number.isSafeInteger(line.lineNumber) || line.lineNumber <= 0) {
-    return { ok: false, error: 'Select a valid line range on one side of the diff.' };
-  }
+  const inputError = getWorktreeReviewAnchorInputError({ capture, path, line });
+  if (inputError) return { ok: false, error: inputError };
   const rows = collectPatchRows(patch);
   const matchesLine = (candidate: PatchRow): boolean =>
     candidate.lineNumber === line.lineNumber &&
@@ -593,19 +676,10 @@ export function createWorktreeReviewAnchorFromPatch({
   if (row === undefined) {
     return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
   }
-  const lines: WorktreeReviewQuoteLine[] = [
-    { lineNumber: row.lineNumber, kind: row.kind, text: row.text },
-  ];
-  const range = deriveWorktreeReviewRange(lines);
-  if (range === undefined) {
-    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
-  }
-  const anchor: WorktreeReviewAnchor = {
-    capture: cloneWorktreeReviewCapture(capture),
+  return createWorktreeReviewAnchorFromQuoteLine({
+    capture,
     path,
-    range,
-    quote: { source: 'saved-patch', lines },
-  };
-  const anchorError = getWorktreeReviewAnchorError(anchor);
-  return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+    line,
+    quoteLine: { lineNumber: row.lineNumber, kind: row.kind, text: row.text },
+  });
 }

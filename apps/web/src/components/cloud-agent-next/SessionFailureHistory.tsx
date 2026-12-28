@@ -5,35 +5,21 @@ import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Download, Loader2 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
+import {
+  isTerminalCloudAgentAccessError,
+  readCloudAgentErrorFields,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { summarizeSessionFailureHistory } from './session-failure-summary';
 
 type SessionFailureHistoryProps = {
   cloudAgentSessionId: string;
 };
 
-type FailureQueryErrorData = {
-  data?: { code?: string; httpStatus?: number };
-};
-
-function failureQueryErrorData(error: unknown): FailureQueryErrorData['data'] {
-  if (error === null || typeof error !== 'object') return undefined;
-  return (error as FailureQueryErrorData).data;
-}
-
-export function isTerminalAccessError(error: unknown): boolean {
-  const data = failureQueryErrorData(error);
-  return (
-    data?.code === 'FORBIDDEN' ||
-    data?.code === 'UNAUTHORIZED' ||
-    data?.code === 'NOT_FOUND' ||
-    data?.httpStatus === 403 ||
-    data?.httpStatus === 404
-  );
-}
+export const isTerminalAccessError = isTerminalCloudAgentAccessError;
 
 export function shouldRetryFailureQuery(failureCount: number, error: unknown): boolean {
   if (failureCount >= 2 || isTerminalAccessError(error)) return false;
-  const status = failureQueryErrorData(error)?.httpStatus;
+  const status = readCloudAgentErrorFields(error).httpStatus;
   return status === undefined || status >= 500;
 }
 

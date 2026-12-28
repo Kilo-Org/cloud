@@ -19,6 +19,7 @@ const repositoryUuid = '123e4567-e89b-12d3-a456-426614174032';
 const authorization: BitbucketWorkspaceAccessTokenAuthorization = {
   status: 'available',
   token: 'ATCT-runtime-token',
+  userId: 'member-1',
   organizationId,
   integrationId: '123e4567-e89b-12d3-a456-426614174033',
   credentialId: '123e4567-e89b-12d3-a456-426614174034',
@@ -68,6 +69,22 @@ function tokenParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Bitbucket runtime token resolver', () => {
+  it('releases a grant-bearing workspace to internal callers without the fallback requirement', async () => {
+    const deps = dependencies();
+
+    await expect(
+      listBitbucketRepositories(
+        {} as CloudflareEnv,
+        { userId: 'member-1', orgId: organizationId },
+        deps
+      )
+    ).resolves.toMatchObject({ status: 'available' });
+    expect(deps.authorizationService.getAuthorization).toHaveBeenCalledWith({
+      userId: 'member-1',
+      orgId: organizationId,
+    });
+  });
+
   it('requires an organization before static credential lookup', async () => {
     const deps = dependencies();
 

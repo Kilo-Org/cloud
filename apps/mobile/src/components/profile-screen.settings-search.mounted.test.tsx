@@ -223,6 +223,19 @@ describe('ProfileScreen settings search', () => {
     });
   });
 
+  it('opens the Support screen from the App section', async () => {
+    const view = await mountProfile();
+    const root = view.renderer.root;
+    const [row] = findConfigureRows(root, i18n.t('support.title'));
+    if (!row) {
+      throw new Error('the Support row is not rendered');
+    }
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/support');
+  });
+
   it('opens the privacy analytics setting on the consent review screen', async () => {
     const view = await mountProfile();
     const root = view.renderer.root;

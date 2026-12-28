@@ -1,4 +1,9 @@
-import { NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
+
+export function isSameOriginRequest(request: NextRequest): boolean {
+  const origin = request.headers.get('origin');
+  return origin !== null && origin === request.nextUrl.origin;
+}
 
 const DEFAULT_RETRY_AFTER = '5';
 
@@ -11,7 +16,7 @@ export function withResourceTokenRetryAfter<T extends Response>(response: T): T 
 
 export function resourceTokenRefusal(
   error: string,
-  status: 400 | 401 | 403 | 503,
+  status: 400 | 401 | 403 | 413 | 503,
   retryAfterSeconds: number | null = null
 ) {
   const response = NextResponse.json({ error }, { status });

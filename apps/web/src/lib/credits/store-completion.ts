@@ -1,6 +1,6 @@
 import { credit_transactions, kilo_pass_audit_log } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 
 import { enqueueCreditEvent } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
@@ -12,14 +12,18 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 
+import { STORE_PURCHASE_REFUNDED_MESSAGE } from '@kilocode/app-shared/commerce';
+
 import {
-  findEffectiveStoreCreditRefundEvent,
-  lockStoreCreditPurchase,
-  STORE_PURCHASE_REFUNDED_MESSAGE,
-} from './store-refund';
+  createStoreCreditPackAuditPayload,
+  STORE_CREDIT_PACK_PRODUCTION_ENVIRONMENT,
+  storeCreditPackAuditMatchesSql,
+} from './store-credit-contract';
+import { findEffectiveStoreCreditRefundEvent, lockStoreCreditPurchase } from './store-refund';
 import { StoreCreditPurchaseOwnedByAnotherAccountError } from './store-purchase-errors';
 import { storeCreditPaymentId } from './store-products';
 import {
+  googlePlayCreditProviderTransactionId,
   storeCreditRefundLookupProviderTransactionIds,
   type ValidatedStoreCreditPurchase,
 } from './store-verifier';
@@ -65,7 +69,20 @@ export async function completeStoreCreditPurchase(params: {
 }> {
   const { user, purchase, dbOrTx } = params;
 
-  const paymentId = storeCreditPaymentId(purchase.paymentProvider, purchase.providerTransactionId);
+  const purchaseToken = purchase.googlePlayPurchaseToken;
+  const canonicalProviderTransactionId =
+    purchase.paymentProvider === KiloPassPaymentProvider.GooglePlay &&
+    typeof purchaseToken === 'string' &&
+    purchaseToken.length > 0
+      ? googlePlayCreditProviderTransactionId({ purchaseToken })
+      : purchase.providerTransactionId;
+  const candidateProviderTransactionIds = [
+    ...new Set([canonicalProviderTransactionId, purchase.providerTransactionId]),
+  ];
+  const paymentId = storeCreditPaymentId(purchase.paymentProvider, canonicalProviderTransactionId);
+  const candidatePaymentIds = candidateProviderTransactionIds.map(providerTransactionId =>
+    storeCreditPaymentId(purchase.paymentProvider, providerTransactionId)
+  );
   const amountUsd = purchase.amountUsd * purchase.quantity;
   const amountCents = roundUsdToCents(amountUsd);
   const amountMicrodollars = purchase.amountMicrodollars;
@@ -74,7 +91,7 @@ export async function completeStoreCreditPurchase(params: {
   const attemptedCreditTransactionId = crypto.randomUUID();
   const storeTransaction = {
     paymentProvider: purchase.paymentProvider,
-    providerTransactionIds: [purchase.providerTransactionId],
+    providerTransactionIds: candidateProviderTransactionIds,
   };
   // The refund event table stores the raw Play purchase token by design, while a
   // grant is keyed by the token digest when Play reported no order id, so the
@@ -82,7 +99,12 @@ export async function completeStoreCreditPurchase(params: {
   // token never becomes a lock key or a ledger value.
   const refundLookupTransaction = {
     paymentProvider: purchase.paymentProvider,
-    providerTransactionIds: storeCreditRefundLookupProviderTransactionIds(purchase),
+    providerTransactionIds: [
+      ...new Set([
+        ...storeCreditRefundLookupProviderTransactionIds(purchase),
+        ...candidateProviderTransactionIds,
+      ]),
+    ],
   };
 
   const asAlreadyProcessed = (existing: { id: string; kiloUserId: string } | null) => {
@@ -107,11 +129,11 @@ export async function completeStoreCreditPurchase(params: {
    * credit event is the store's money event, not the refund: a refund is reported by the store
    * notification handler.
    */
-  const enqueueBouncerPurchase = async (tx: DrizzleTransaction) => {
+  const enqueueBouncerPurchase = async (tx: DrizzleTransaction, eventId: string) => {
     if (purchase.environment !== 'Production') return;
     await enqueueCreditEvent(tx, {
       type: 'store.purchase',
-      eventId: paymentId,
+      eventId,
       occurredAt: purchase.purchasedAtIso,
       userId: user.id,
       provider: isAppStore ? 'apple' : 'google',
@@ -138,14 +160,32 @@ export async function completeStoreCreditPurchase(params: {
           .select({
             id: credit_transactions.id,
             kiloUserId: credit_transactions.kilo_user_id,
+            stripePaymentId: credit_transactions.stripe_payment_id,
           })
           .from(credit_transactions)
-          .where(eq(credit_transactions.stripe_payment_id, paymentId))
+          .where(
+            candidatePaymentIds.length === 1
+              ? eq(credit_transactions.stripe_payment_id, paymentId)
+              : or(
+                  ...candidatePaymentIds.map(candidatePaymentId =>
+                    eq(credit_transactions.stripe_payment_id, candidatePaymentId)
+                  )
+                )
+          )
+          .orderBy(
+            sql`CASE WHEN ${credit_transactions.stripe_payment_id} = ${paymentId} THEN 0 ELSE 1 END`
+          )
           .limit(1)
       )[0] ?? null;
 
+    const existingGrant = await findGrant();
+    if (existingGrant) {
+      const replay = asAlreadyProcessed(existingGrant);
+      await enqueueBouncerPurchase(tx, existingGrant.stripePaymentId ?? paymentId);
+      return replay;
+    }
     const refundEvent = await findEffectiveStoreCreditRefundEvent(tx, refundLookupTransaction);
-    if (refundEvent && !(await findGrant())) {
+    if (refundEvent) {
       throw new Error(STORE_PURCHASE_REFUNDED_MESSAGE);
     }
 
@@ -180,7 +220,9 @@ export async function completeStoreCreditPurchase(params: {
                   eq(kilo_pass_audit_log.kilo_user_id, user.id),
                   eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StorePurchaseCompleted),
                   eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
-                  sql`${kilo_pass_audit_log.payload_json} @> '{"kind":"store_credit_pack","environment":"Production"}'::jsonb`
+                  storeCreditPackAuditMatchesSql(kilo_pass_audit_log.payload_json, {
+                    environment: STORE_CREDIT_PACK_PRODUCTION_ENVIRONMENT,
+                  })
                 )
               )
               .limit(1)
@@ -193,19 +235,17 @@ export async function completeStoreCreditPurchase(params: {
         result: KiloPassAuditLogResult.Success,
         kiloUserId: user.id,
         relatedCreditTransactionId: attemptedCreditTransactionId,
-        payload: {
-          kind: 'store_credit_pack',
+        payload: createStoreCreditPackAuditPayload({
           paymentProvider: purchase.paymentProvider,
           productId: purchase.productId,
-          providerTransactionId: purchase.providerTransactionId,
+          providerTransactionId: canonicalProviderTransactionId,
           environment: purchase.environment,
           amountUsd,
-          ...(purchase.environment === 'Production' && priorProductionGrant.length === 0
-            ? { firstCreditPackPurchase: true }
-            : {}),
-        },
+          firstCreditPackPurchase:
+            purchase.environment === 'Production' && priorProductionGrant.length === 0,
+        }),
       });
-      await enqueueBouncerPurchase(tx);
+      await enqueueBouncerPurchase(tx, paymentId);
       return {
         alreadyProcessed: false,
         amountUsd,
@@ -219,8 +259,9 @@ export async function completeStoreCreditPurchase(params: {
     // purchase the refund already clawed back, so it stays idempotent too. The
     // grant may have committed on a previous attempt whose bouncer enqueue was
     // lost, so re-attempt the idempotent enqueue here rather than skip it.
-    const replay = asAlreadyProcessed(await findGrant());
-    await enqueueBouncerPurchase(tx);
+    const replayGrant = await findGrant();
+    const replay = asAlreadyProcessed(replayGrant);
+    await enqueueBouncerPurchase(tx, replayGrant?.stripePaymentId ?? paymentId);
     return replay;
   };
 

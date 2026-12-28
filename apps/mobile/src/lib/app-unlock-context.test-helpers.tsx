@@ -12,8 +12,10 @@ const native = vi.hoisted(() => ({
   authenticateAsync: vi.fn(),
   SecurityLevel: { NONE: 0, SECRET: 1, BIOMETRIC_WEAK: 2, BIOMETRIC_STRONG: 3 },
 }));
+export const AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY = 1;
 const storage = vi.hoisted(() => ({
   value: null as string | null,
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
 }));
@@ -48,6 +50,7 @@ export const IOS_SUCCESSES = [
 ];
 let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 let now = 0;
+let monotonicNow = 0;
 function Probe() {
   return createElement('UnlockState', useAppUnlock());
 }
@@ -107,8 +110,9 @@ export async function action(enabled?: boolean) {
     }
   });
 }
-export async function transition(next: string, elapsed = 0) {
+export async function transition(next: string, elapsed = 0, monotonicElapsed = elapsed) {
   now += elapsed;
+  monotonicNow += monotonicElapsed;
   appState.currentState = next;
   await flush(() => {
     appState.listener?.(next);
@@ -127,7 +131,9 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetAllMocks();
   now = 10_000;
+  monotonicNow = 10_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
+  vi.spyOn(performance, 'now').mockImplementation(() => monotonicNow);
   appState.currentState = 'active';
   native.hasHardwareAsync.mockResolvedValue(true);
   native.isEnrolledAsync.mockResolvedValue(true);

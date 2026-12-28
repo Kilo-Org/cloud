@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  KILO_API_UTS_SCOPES,
+} from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -39,6 +42,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { platform_integrations } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   addAdminAuditMetadata,
@@ -68,7 +72,7 @@ function runBitbucketWrite<TResult>(
   );
 }
 
-const AccessTokenSchema = z.string().trim().min(1).max(8_192);
+const AccessTokenSchema = z.string().trim().min(1).max(BITBUCKET_TOKEN_MAX_LENGTH);
 const IntegrationIdSchema = z.uuid();
 
 const ConnectInputSchema = OrganizationIdInputSchema.extend({
@@ -180,18 +184,16 @@ function rethrowBitbucketMutationError(error: unknown): never {
 }
 
 /**
- * The consent hooks a workspace-access-token connect or replace runs with: one fresh
- * `git-forge` grant for the organization, and its retirement.
+ * The consent hook a workspace-access-token connect or replace runs with: one fresh
+ * `git-forge` grant for the organization. Retirement is binding-aware settlement inside the
+ * credential service, never a blind retire from here.
  */
-function bitbucketWorkspaceGrantHooks(
-  ctx: { user: { id: string }; headersList?: Headers },
-  organizationId: string
-) {
+function bitbucketWorkspaceGrantHooks(ctx: { user: { id: string }; headersList?: Headers }) {
   return {
     createWorkflowGrant: async (targetOrganizationId: string) => {
       if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
       const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
-        scopes: ['git-token-service:bitbucket.workspace-access-token'],
+        scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
         org: targetOrganizationId,
       });
       if (grant.kind === 'created') return grant.grantId;
@@ -206,8 +208,6 @@ function bitbucketWorkspaceGrantHooks(
         message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
       });
     },
-    retireWorkflowGrant: (grantId: string) =>
-      retireBitbucketWorkspaceAccessTokenGrant(grantId, organizationId),
   };
 }
 
@@ -230,7 +230,8 @@ export const organizationBitbucketRouter = createTRPCRouter({
 
       const oauthStatus = await getBitbucketOAuthIntegrationStatus(
         { type: 'org', id: input.organizationId },
-        canManage
+        canManage,
+        ctx.user.id
       );
       return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
     }),
@@ -244,7 +245,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
-          ...bitbucketWorkspaceGrantHooks(ctx, input.organizationId),
+          ...bitbucketWorkspaceGrantHooks(ctx),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -261,7 +262,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           actorUserId: ctx.user.id,
           integrationId: input.integrationId,
           accessToken: input.accessToken,
-          ...bitbucketWorkspaceGrantHooks(ctx, input.organizationId),
+          ...bitbucketWorkspaceGrantHooks(ctx),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -280,6 +281,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
               scopedUtsBrowserSession: true,
               webSessionId: ctx.webSessionId,
               webSessionPepper: ctx.webSessionPepper,
+              utsBrowserSession: ctx.utsBrowserSession,
             }
           : undefined;
       return runBitbucketWrite(
@@ -312,6 +314,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
                 scopedUtsBrowserSession: true,
                 webSessionId: ctx.webSessionId,
                 webSessionPepper: ctx.webSessionPepper,
+                utsBrowserSession: ctx.utsBrowserSession,
               }
             : undefined;
         const integration = await findOrganizationBitbucketIntegration(input);

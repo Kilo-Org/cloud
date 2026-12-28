@@ -1,26 +1,22 @@
 import { NextResponse } from 'next/server';
 import {
-  getPendingLinkBySecret,
-  readPendingLinkSecret,
-  summarizePendingLink,
-} from '@/lib/auth/pending-link';
+  PENDING_LINK_ERROR_CODES,
+  type PendingLinkClientSummary,
+  type PendingLinkErrorResponse,
+} from '@kilocode/app-shared/auth';
+import { loadPendingLinkClientSummary } from '@/lib/auth/pending-link-summary';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
+/** Every answer depends on the caller's cookies, so no shared or browser cache may keep it. */
+const headers = { 'Cache-Control': 'no-store' };
+
 export const GET = withRestTiming('/api/auth/pending-link', async () => {
-  const secret = await readPendingLinkSecret();
-  const row = secret ? await getPendingLinkBySecret(secret) : null;
-  if (!row) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+  const summary = await loadPendingLinkClientSummary();
+  if (!summary) {
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.expired },
+      { status: 404, headers }
+    );
   }
-  const summary = await summarizePendingLink(row);
-  return NextResponse.json({
-    provider: summary.provider,
-    email: summary.email,
-    displayName: summary.displayName,
-    accountEmail: summary.accountEmail,
-    kind: summary.kind,
-    methods: summary.methods,
-    emailCode: summary.emailCode,
-    expiresAt: summary.expiresAt,
-  });
+  return NextResponse.json<PendingLinkClientSummary>(summary, { headers });
 });

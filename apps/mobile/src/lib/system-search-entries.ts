@@ -14,11 +14,13 @@
  * the OS hands back when the result is picked.
  */
 
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { z } from 'zod';
 
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import {
   githubPrRef,
+  isProviderPrPlatform,
   providerPrNumber,
   type ProviderPrRef,
   providerPrRefLabel,
@@ -64,37 +66,33 @@ export type SystemSearchDocument = {
 /** The route families an indexed id can name, one per source the app indexes. */
 export type SystemSearchFamily = 'sessions' | 'pullRequests' | 'findings';
 
+// A non-empty segment that is never `.` or `..`, so traversal and extra
+// segments cannot pass the allowlist and reach `router.navigate` verbatim.
+const ID_SEGMENT = String.raw`(?!\.\.?(?:[/?#]|$))[^/?#]+`;
+
+const escapeRegExp = (value: string) => value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+
+// The canonical prefix and shape tail of each route group, so the allowlist
+// and every other prefix consumer share one source of truth.
 /**
  * The three route groups an indexed id is allowed to name. A valid entry is
  * kept even when its source could not be enumerated this run (a cold start
  * hydrates only some queries); {@link planSystemSearchUpdate} decides removal
  * from the source scopes the run did observe.
  */
-const HREF_FAMILIES: readonly { prefix: string }[] = [
-  { prefix: SESSION_HREF_PREFIX },
-  { prefix: PULL_REQUEST_HREF_PREFIX },
-  { prefix: FINDING_HREF_PREFIX },
+const HREF_FAMILIES: readonly { prefix: string; tail: string }[] = [
+  { prefix: SESSION_HREF_PREFIX, tail: '' },
+  { prefix: PULL_REQUEST_HREF_PREFIX, tail: `(?:/${ID_SEGMENT})*` },
+  { prefix: FINDING_HREF_PREFIX, tail: `/findings/${ID_SEGMENT}` },
 ];
 
 /** The route groups an indexed id is allowed to name. */
 const HREF_PREFIXES = HREF_FAMILIES.map(entry => entry.prefix);
 
-/**
- * The exact shapes the three route groups may take, one segment token at a
- * time: a non-empty segment that is never `.` or `..`, so an id carrying a
- * traversal segment or an extra one cannot pass the allowlist and be handed to
- * `router.navigate` verbatim. `agent-chat` is one segment; `pr-review` nests
- * for GitLab project paths; a finding is `<scope>/findings/<id>`.
- */
-const ID_SEGMENT = String.raw`(?!\.\.?(?:[/?#]|$))[^/?#]+`;
-
-const ROUTE_ID_PATTERNS: readonly RegExp[] = [
-  new RegExp(String.raw`^/\(app\)/agent-chat/${ID_SEGMENT}(?:\?[^#]*)?$`),
-  new RegExp(String.raw`^/\(app\)/pr-review/${ID_SEGMENT}(?:/${ID_SEGMENT})*(?:\?[^#]*)?$`),
-  new RegExp(
-    String.raw`^/\(app\)/security-agent/${ID_SEGMENT}/findings/${ID_SEGMENT}(?:\?[^#]*)?$`
-  ),
-];
+const ROUTE_ID_PATTERNS = HREF_FAMILIES.map(
+  ({ prefix, tail }) =>
+    new RegExp(String.raw`^${escapeRegExp(prefix)}${ID_SEGMENT}${tail}(?:\?[^#]*)?$`)
+);
 
 type DocumentContent = {
   id: string;
@@ -112,13 +110,26 @@ type DocumentContent = {
   source?: string;
 };
 
+type DocumentSourceKeys = {
+  id: string;
+  fingerprint: string;
+  /** The source embedded in the fingerprint, `null` when none, undefined until read. */
+  embeddedSource?: string | null;
+  /** The source keys resolved for the current id and fingerprint. */
+  keys?: string[];
+};
+
+// Documents are reused across syncs by the collectors, so their derived source
+// keys are cached by identity and invalidated when `id` or `fingerprint` changes.
+const sourceKeysByDocument = new WeakMap<SystemSearchDocument, DocumentSourceKeys>();
+
 function buildDocument(input: DocumentContent): SystemSearchDocument {
   const keywords = input.keywords.filter(keyword => keyword.length > 0);
   // Every builder hands `buildDocument` the output of the app's own route
   // builder, so `id` is always an id the allowlist knows and the link is
   // always built; the id stays the fallback for the day it is not.
   const route = systemSearchDeeplinkFromId(input.id) ?? input.id;
-  return {
+  const document: SystemSearchDocument = {
     id: input.id,
     title: input.title,
     description: input.description,
@@ -132,6 +143,14 @@ function buildDocument(input: DocumentContent): SystemSearchDocument {
       ...(input.source === undefined ? {} : { source: input.source }),
     }),
   };
+  // The builder already knows whether the fingerprint embeds a source, so
+  // planning does not need to parse it back out.
+  sourceKeysByDocument.set(document, {
+    id: document.id,
+    fingerprint: document.fingerprint,
+    embeddedSource: input.source === undefined || input.source.length === 0 ? null : input.source,
+  });
+  return document;
 }
 
 // ── sessions ───────────────────────────────────────────────────────────────
@@ -263,9 +282,6 @@ export function recentPrSearchDocument(row: SystemSearchRecentPrRow): SystemSear
   );
 }
 
-/** The providers the stored recents list can carry, so one read enumerates them all. */
-const RECENT_PR_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
-
 /** The account-level recents list's scope name, distinct from any inbox scope. */
 const RECENTS_SOURCE_SCOPE = 'recents';
 
@@ -285,7 +301,7 @@ export function recentsSourceScope(platform: string): string {
  * scope is observed from that one read.
  */
 export function recentPrSourceScopes(): string[] {
-  return RECENT_PR_PLATFORMS.map(platform => recentsSourceScope(platform));
+  return CODE_REVIEW_PLATFORMS.map(platform => recentsSourceScope(platform));
 }
 
 /**
@@ -435,13 +451,13 @@ function organizationIdOfSessionId(id: string): string | null {
 
 /**
  * The provider an indexed pull-request id belongs to. A GitHub id is
- * `<owner>/<repo>/<number>` and carries no platform segment, so anything that
- * is not the `gitlab`/`bitbucket` discriminator is GitHub; misreading a GitHub
- * repo literally named `gitlab` only ever keeps an entry longer.
+ * `<owner>/<repo>/<number>` and carries no platform segment, so a first
+ * segment that is not a canonical provider is GitHub; misreading a GitHub repo
+ * literally named after a provider only ever keeps an entry longer.
  */
 function providerOfPullRequestId(id: string): string {
   const first = id.slice(PULL_REQUEST_HREF_PREFIX.length).split(/[/?#]/, 1)[0] ?? '';
-  return first === 'gitlab' || first === 'bitbucket' ? first : 'github';
+  return isProviderPrPlatform(first) ? first : 'github';
 }
 
 /** The `personal`/organization scope segment of an indexed finding id. */
@@ -533,13 +549,16 @@ export function planSystemSearchUpdate(input: {
   accessibleOrganizations?: ReadonlySet<string> | null;
 }): SystemSearchUpdatePlan {
   const indexedById = indexById(input.indexed);
+  const accessibleOrganizations = input.accessibleOrganizations;
   const documentsById = indexById(
-    input.documents.filter(
-      document =>
-        !sourceKeysOfIndexedDocument(document).some(source =>
-          isClosedOrganizationScope(source, input.accessibleOrganizations)
+    accessibleOrganizations === null || accessibleOrganizations === undefined
+      ? input.documents
+      : input.documents.filter(
+          document =>
+            !sourceKeysOfIndexedDocument(document).some(source =>
+              isClosedOrganizationScope(source, accessibleOrganizations)
+            )
         )
-    )
   );
   const add: SystemSearchDocument[] = [];
   for (const [id, document] of documentsById) {
@@ -572,8 +591,26 @@ export function planSystemSearchUpdate(input: {
  * finding, whose id already carries its scope — falls back to the id.
  */
 function sourceKeysOfIndexedDocument(document: SystemSearchDocument): string[] {
-  const embedded = fingerprintSource(document.fingerprint);
-  return embedded === null ? systemSearchSourceKeysOfId(document.id) : [embedded];
+  let cached = sourceKeysByDocument.get(document);
+  if (
+    cached === undefined ||
+    cached.id !== document.id ||
+    cached.fingerprint !== document.fingerprint
+  ) {
+    cached = { id: document.id, fingerprint: document.fingerprint };
+    sourceKeysByDocument.set(document, cached);
+  }
+  if (cached.keys !== undefined) {
+    return cached.keys;
+  }
+  if (cached.embeddedSource === undefined) {
+    cached.embeddedSource = fingerprintSource(document.fingerprint);
+  }
+  cached.keys =
+    cached.embeddedSource === null
+      ? systemSearchSourceKeysOfId(document.id)
+      : [cached.embeddedSource];
+  return cached.keys;
 }
 
 /**

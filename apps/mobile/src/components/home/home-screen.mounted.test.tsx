@@ -37,7 +37,7 @@ const state = vi.hoisted(() => ({
   /** The platform value the safe-area layout must be identical under. */
   platformOS: 'ios' as 'ios' | 'android',
   refetch: vi.fn<() => Promise<boolean>>(),
-  boundaryRefetch: vi.fn(),
+  boundaryRefetch: vi.fn<() => Promise<{ isError: boolean }>>(),
   socketRetry: vi.fn(),
   announcements: [] as string[],
   destination: '',
@@ -150,6 +150,7 @@ vi.mock('@/components/ui/icons', () => ({
   SearchX: 'SearchX',
   ServerCrash: 'ServerCrash',
   ShieldCheck: 'ShieldCheck',
+  Terminal: 'Terminal',
   WifiOff: 'WifiOff',
 }));
 vi.mock('@/components/ui/directional-icons', () => ({
@@ -192,6 +193,7 @@ vi.mock('@/lib/a11y/announce', () => ({
     state.announcements.push(message);
   },
 }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 vi.mock('@/lib/hooks/use-agent-sessions', async () => {
   // `vi.mock` factories are hoisted above the file's imports, so React has to
   // be loaded here; binding it to a name keeps the file's own `useEffect` import
@@ -796,6 +798,29 @@ describe('Home live presentation', () => {
     });
     expect(refresh().props.refreshing).toBe(false);
   });
+
+  it('ignores a pull that arrives while a refresh is in flight', async () => {
+    state.live.hasAcceptedSuccess = true;
+    const pending = Promise.withResolvers<boolean>();
+    state.refetch.mockReturnValue(pending.promise);
+    await renderHome();
+    const refresh = () =>
+      nodes('ScrollView')[0]?.props.refreshControl as {
+        props: { refreshing: boolean; onRefresh: () => void };
+      };
+    act(() => {
+      refresh().props.onRefresh();
+      refresh().props.onRefresh();
+    });
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+    expect(refresh().props.refreshing).toBe(true);
+    await act(async () => {
+      pending.resolve(true);
+      await pending.promise;
+    });
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+    expect(refresh().props.refreshing).toBe(false);
+  });
 });
 
 describe('Home admission', () => {
@@ -955,7 +980,7 @@ describe('Home admission', () => {
   it('refreshes organization errors through the context', async () => {
     state.organization.organizationId = 'org-1';
     state.boundary.isError = true;
-    const pending = Promise.withResolvers<undefined>();
+    const pending = Promise.withResolvers<{ isError: boolean }>();
     state.boundaryRefetch.mockReturnValue(pending.promise);
     await renderHome();
     const refresh = () =>
@@ -969,7 +994,7 @@ describe('Home admission', () => {
     expect(state.refetch).not.toHaveBeenCalled();
     expect(refresh().props.refreshing).toBe(true);
     await act(async () => {
-      pending.resolve(undefined);
+      pending.resolve({ isError: false });
       await pending.promise;
     });
     expect(refresh().props.refreshing).toBe(false);
@@ -998,6 +1023,7 @@ describe('Home admission', () => {
       state.memberships = state.boundary.orgs;
       state.boundary.org = state.boundary.orgs[0];
       await Promise.resolve();
+      return { isError: false };
     });
     await renderHome();
     expect(text()).toContain("Couldn't load your organizations");

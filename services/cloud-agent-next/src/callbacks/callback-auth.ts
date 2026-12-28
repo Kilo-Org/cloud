@@ -1,43 +1,33 @@
+import { stsBrokerProof, type StsBrokerEnv } from '../secrets.js';
 import type {
   MintBinding,
   ServiceTokenError,
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import {
-  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
-  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
 } from '@kilocode/sts-contracts';
+import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
 import {
-  readStsToken,
-  senderAuth,
-  type StsTokenUnavailableReason,
-} from '@kilocode/worker-utils/sts-sender';
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  CALLBACK_CAPABILITY_PATTERN,
+} from '@kilocode/worker-utils';
+import {
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
+  SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
+  SECURITY_CALLBACK_TOKEN_HEADER_LOWER,
+} from '@kilocode/worker-utils/security-callback-binding';
 import type { CallbackJob, CallbackTarget } from './types.js';
 
-/**
- * The switch of each callback receiver (`@kilocode/worker-utils/sts-sender`), so each receiver
- * moves to STS on its own (decision D59). Each is one Worker var.
- */
-export type CallbackSenderAuthEnv = {
-  /** `production` fixes every callback receiver switch to STS; unset outside production. */
+export type CallbackSenderAuthEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
   STS?: MintBinding;
-  CALLBACK_SENDER_AUTH_WEB?: string;
-  CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
-  CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
-  CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
 };
-
-type CallbackSwitch = Extract<keyof CallbackSenderAuthEnv, `CALLBACK_SENDER_AUTH_${string}`>;
-
-const WEBHOOK_CAPABILITY_HEADER = 'x-webhook-callback-capability';
-const WEBHOOK_CAPABILITY_EXPIRY = 'x-webhook-callback-capability-expires-at';
-const WEBHOOK_CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * A Kilo service route that receives this Worker's execution callbacks. `legacyHeaders` name the
@@ -51,7 +41,7 @@ type CallbackRoute = {
   origin: string;
   path: RegExp;
   legacyHeaders: readonly string[];
-  switch: CallbackSwitch;
+  webhook?: true;
   webProofHeader?: string;
 };
 
@@ -60,11 +50,10 @@ type CallbackRoute = {
  * until a scope is in `STS_SCOPE_REGISTRY` and the grant is in
  * `services/sts/policy/cloud-agent-next.yaml`, STS refuses it and nothing is sent under `sts`.
  * Origins are the production targets the callers build: the web app's `APP_URL` (bot, Security
- * Agent analysis and code review callbacks), Webhook Agent Ingest's `WEBHOOK_AGENT_URL` and
- * Security Auto Analysis's `SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL` (its analysis and
- * remediation callbacks; `services/security-auto-analysis/src/launch.ts`, `remediation.ts`). The
- * web app has no remediation callback route, so a remediation callback in `web` routing mode
- * matches no entry and keeps its stored headers.
+ * Agent analysis and code review callbacks) and Webhook Agent Ingest's `WEBHOOK_AGENT_URL`. A
+ * Security Auto Analysis callback goes over its service binding (`delivery.ts`), so its HTTP
+ * route keeps its stored headers. The web app has no remediation callback route, so a remediation
+ * callback in `web` routing mode matches no entry and keeps its stored headers.
  */
 export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   {
@@ -72,44 +61,27 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     origin: 'https://app.kilo.ai',
     path: /^\/api\/internal\/bot-session-callback\/[^/]+$/,
     legacyHeaders: ['x-bot-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_WEB',
     webProofHeader: 'x-bot-callback-proof',
   },
   {
     ...STS_WEB_SECURITY_ANALYSIS_CALLBACK,
     origin: 'https://app.kilo.ai',
-    path: /^\/api\/internal\/security-analysis-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_WEB',
-    webProofHeader: 'x-security-analysis-attempt-proof',
+    path: SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER_LOWER],
+    webProofHeader: SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
   },
   {
     ...STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
     origin: 'https://app.kilo.ai',
     path: /^\/api\/internal\/code-review-status\/[A-Za-z0-9_-]{1,128}$/,
     legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_CODE_REVIEW',
   },
   {
     ...STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
     origin: 'https://hooks.kilosessions.ai',
     path: /^\/api\/callbacks\/execution$/,
     legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
-  },
-  {
-    ...STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
-    origin: 'https://security-auto-analysis.kilosessions.ai',
-    path: /^\/internal\/security-analysis-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS',
-  },
-  {
-    ...STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
-    origin: 'https://security-auto-analysis.kilosessions.ai',
-    path: /^\/internal\/security-remediation-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS',
+    webhook: true,
   },
 ];
 
@@ -130,7 +102,6 @@ export function callbackRouteOf(url: string): CallbackRoute | null {
 }
 
 export type CallbackAuthUnavailableReason =
-  | 'invalid_auth'
   | 'webhook_callback_capability_unavailable'
   | 'web_proof_unavailable'
   | StsTokenUnavailableReason;
@@ -146,42 +117,35 @@ export type CallbackAuth =
       terminal?: true;
     };
 
-/**
- * The Webhook Agent Ingest receiver's sender switch. Production pins it to STS, so a missing or
- * stale var can never send the shared callback token; only another environment reads its own var.
- */
-export function webhookCallbackSenderAuth(env: CallbackSenderAuthEnv): string | undefined {
-  return env.ENVIRONMENT === 'production' ? 'sts' : env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
+export function webhookCallbackSenderAuth(env: CallbackSenderAuthEnv): 'sts' | undefined {
+  return env.ENVIRONMENT === 'production' ? 'sts' : undefined;
 }
 
 export function selectWebhookCallbackAuth(
   configured: string | undefined,
   target: CallbackTarget
 ): CallbackJob['webhookAuth'] {
-  if (
-    configured !== 'sts' ||
-    callbackRouteOf(target.url)?.switch !== 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST'
-  ) {
+  if (configured !== 'sts' || !callbackRouteOf(target.url)?.webhook) {
     return undefined;
   }
   let capability: string | undefined;
   let expiresAt = 0;
   for (const [name, value] of Object.entries(target.headers ?? {})) {
     switch (name.toLowerCase()) {
-      case WEBHOOK_CAPABILITY_HEADER:
+      case CALLBACK_CAPABILITY_HEADER:
         capability = value;
         break;
-      case WEBHOOK_CAPABILITY_EXPIRY:
+      case CALLBACK_CAPABILITY_EXPIRY_HEADER:
         expiresAt = Number(value);
         break;
     }
   }
   return capability !== undefined &&
-    WEBHOOK_CAPABILITY_PATTERN.test(capability) &&
+    CALLBACK_CAPABILITY_PATTERN.test(capability) &&
     Number.isSafeInteger(expiresAt) &&
     expiresAt > Date.now()
     ? 'sts'
-    : 'legacy';
+    : undefined;
 }
 
 function hasWebProof(headers: Record<string, string>, proofHeader: string): boolean {
@@ -200,19 +164,17 @@ export async function callbackAuth(
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
   const route = callbackRouteOf(target.url);
   if (route === null) return { kind: 'headers', headers: stored };
-  // Production pins every receiver switch to STS, so a missing or stale var can never fall
-  // back to a shared callback token. Only a non-production deployment reads its own switch.
-  const configured = env.ENVIRONMENT === 'production' ? 'sts' : env[route.switch];
-  const isWebhook = route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST';
-  // An unpinned job was enqueued before the STS rollout or while the switch was off. Under
-  // `sts` the receiver admits no legacy HMAC, so it has no credential to send.
+  const production = env.ENVIRONMENT === 'production';
+  const isWebhook = route.webhook;
+  // Production cannot deliver a webhook job without an STS pin. Local jobs can still drain
+  // a stored legacy pin using their original HMAC.
   const webhookAuth = isWebhook ? pinnedWebhookAuth : undefined;
   if (isWebhook) {
     for (const name in stored) {
-      if (name.toLowerCase() === WEBHOOK_CAPABILITY_EXPIRY) delete stored[name];
+      if (name.toLowerCase() === CALLBACK_CAPABILITY_EXPIRY_HEADER) delete stored[name];
     }
   }
-  if (isWebhook && configured === 'sts' && webhookAuth === undefined) {
+  if (isWebhook && production && webhookAuth !== 'sts') {
     return {
       kind: 'unavailable',
       reason: 'webhook_callback_capability_unavailable',
@@ -223,7 +185,7 @@ export async function callbackAuth(
     let hasLegacyToken = false;
     for (const name in stored) {
       const lower = name.toLowerCase();
-      if (lower === 'authorization' || lower === WEBHOOK_CAPABILITY_HEADER) delete stored[name];
+      if (lower === 'authorization' || lower === CALLBACK_CAPABILITY_HEADER) delete stored[name];
       else if (route.legacyHeaders.includes(lower) && stored[name]) hasLegacyToken = true;
     }
     return hasLegacyToken
@@ -234,20 +196,14 @@ export async function callbackAuth(
           terminal: true,
         };
   }
-  const mode =
-    webhookAuth ??
-    senderAuth(
-      configured === 'binding' && route.switch === 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS'
-        ? 'legacy'
-        : configured
-    );
-  if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
-  if (mode === 'legacy') return { kind: 'headers', headers: stored };
+  if (!production && webhookAuth === undefined) return { kind: 'headers', headers: stored };
   if (route.webProofHeader !== undefined && !hasWebProof(stored, route.webProofHeader)) {
     return { kind: 'unavailable', reason: 'web_proof_unavailable', terminal: true };
   }
 
-  const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx);
+  const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx, {
+    brokerProof: stsBrokerProof(env),
+  });
   if (read.kind === 'unavailable') return read;
   const dropped = new Set([...route.legacyHeaders, 'authorization']);
   const headers: Record<string, string> = {};

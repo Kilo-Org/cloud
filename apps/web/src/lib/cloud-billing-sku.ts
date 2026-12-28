@@ -3,6 +3,34 @@ import * as z from 'zod';
 export const CLOUD_BILLING_SKU_ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,79}$/;
 export const CLOUD_BILLING_SKU_RATE_PATTERN = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,12})?$/;
 
+export const MAX_USAGE_WINDOW_DAYS = 31;
+export const MAX_USAGE_WINDOW_MS = MAX_USAGE_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
+export const USAGE_WINDOW_ORDER_ERROR = 'End must be after start';
+export const USAGE_WINDOW_RANGE_ERROR = `Usage windows may not exceed ${MAX_USAGE_WINDOW_DAYS} days`;
+export const CHARGE_FILTER_EXCLUSIVITY_ERROR =
+  'Filter by either a user or an organization, not both';
+
+export const BILLING_HEALTH_WINDOW_HOURS = 24;
+export const BILLING_HEALTH_WINDOW_MS = BILLING_HEALTH_WINDOW_HOURS * 60 * 60 * 1_000;
+export const STALE_OPEN_INTERVAL_MINUTES = 15;
+export const STALE_OPEN_INTERVAL_MS = STALE_OPEN_INTERVAL_MINUTES * 60 * 1_000;
+
+/** Returns the validation error for an epoch-millisecond usage window, or undefined when valid. */
+export function validateUsageWindowBounds(startMs: number, endMs: number): string | undefined {
+  if (endMs <= startMs) return USAGE_WINDOW_ORDER_ERROR;
+  if (endMs - startMs > MAX_USAGE_WINDOW_MS) return USAGE_WINDOW_RANGE_ERROR;
+  return undefined;
+}
+
+/** Rejects filters that target both a user and an organization. */
+export function validateChargeFilterExclusivity(
+  userId: string,
+  organizationId: string
+): string | undefined {
+  if (userId.trim() && organizationId.trim()) return CHARGE_FILTER_EXCLUSIVITY_ERROR;
+  return undefined;
+}
+
 export const cloudBillingSkuRateSchema = z
   .string()
   .regex(

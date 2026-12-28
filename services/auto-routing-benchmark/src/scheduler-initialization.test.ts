@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { DECIDER_CASES } from './datasets/decider-cases';
-import { MAX_RUNNING_RUNS_PER_QUEUE } from './db';
+import { MAX_RUNNING_RUNS_PER_USER_QUEUE } from './db';
 import { dispatchScheduler, type BenchmarkJobMessage } from './run';
 import {
   acquireInitializationLease,
@@ -138,6 +138,45 @@ describe('scheduler initialization across dispatch ticks (production migrations 
     vi.setSystemTime(Math.max(Date.now(), startedAt + CRON_PERIOD_MS));
     return { claims: sent, killed, ms };
   }
+
+  it('coalesces immediately while another dispatcher holds the dispatch lease', async () => {
+    insertRun('busy', 'platform', 1, 1);
+    await scheduleRunChunks(setupDb, {
+      runId: 'busy',
+      entries: [{ model: 'busy/model-0', variant: null }],
+      repetitions: 1,
+      caseIds: DECIDER_CASES.map(benchCase => benchCase.id),
+      chunkSize: 1,
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_dispatch_lock (id, token, lease_until) VALUES (1, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET token = excluded.token, lease_until = excluded.lease_until`
+      )
+      .run('other-pass', Date.now() + 10_000);
+    let queries = 0;
+    const db = env.BENCH_DB;
+    const counting = {
+      prepare(sql: string) {
+        queries += 1;
+        return db.prepare(sql);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        queries += 1;
+        return db.batch(statements);
+      },
+      exec(sql: string) {
+        queries += 1;
+        return db.exec(sql);
+      },
+    } as D1Database;
+
+    await dispatchScheduler({ ...env, BENCH_DB: counting } as Env);
+
+    expect(queries).toBe(1);
+    expect(sent).toEqual([]);
+    expect(chunkCount('busy')).toBe(DECIDER_CASES.length);
+  });
 
   it('settles failed-lane tails without completing a run that still has runnable work', async () => {
     insertRun('settled', 'platform', 2, 1);
@@ -453,9 +492,9 @@ describe('scheduler initialization across dispatch ticks (production migrations 
     ]);
   });
 
-  it('finalizes every settled run of the four queues at their run cap in one dispatch pass', async () => {
+  it('finalizes every settled run of the four queues in one dispatch pass', async () => {
     const runIds = Array.from(
-      { length: MAX_RUNNING_RUNS_PER_QUEUE * 4 },
+      { length: MAX_RUNNING_RUNS_PER_USER_QUEUE * 4 },
       (_, index) => `settled-${String(index).padStart(2, '0')}`
     );
     for (const runId of runIds) {

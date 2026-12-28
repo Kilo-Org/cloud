@@ -63,17 +63,17 @@ const DEFAULT_WIDTH = 620;
 const DEFAULT_DEPTH_OFFSET = 40;
 const HOVER_EXTRA = 24;
 
+type DrawerStackEntry<T> = {
+  key: string;
+  value: T;
+};
+
 /**
  * Create a typed drawer-stack provider + hook pair for a specific entry type.
  * Keeping the factory generic lets each caller use their own discriminated
  * union for entries without leaking types into the shared primitive.
  */
 export function createDrawerStack<T>() {
-  type Entry = {
-    key: string;
-    value: T;
-  };
-
   // Monotonic counter used so `AnimatePresence` retains exit animations even
   // when two consecutive entries have identical user-facing identity.
   // Scoped inside the factory so each `createDrawerStack<T>()` caller gets
@@ -102,7 +102,7 @@ export function createDrawerStack<T>() {
     depthOffset?: number;
     rightOffset?: number;
   }) {
-    const [stack, setStack] = useState<Entry[]>([]);
+    const [stack, setStack] = useState<DrawerStackEntry<T>[]>([]);
 
     const push = useCallback((value: T) => {
       setStack(prev => [...prev, { key: makeKey(), value }]);
@@ -160,122 +160,121 @@ export function createDrawerStack<T>() {
     );
   }
 
-  function DrawerStackRenderer({
-    stack,
-    pop,
-    popEntry,
-    closeAll,
-    push,
-    replace,
-    renderContent,
-    width,
-    depthOffset,
-    rightOffset,
-  }: {
-    stack: Entry[];
-    pop: () => void;
-    popEntry: (key: string) => void;
-    closeAll: () => void;
-    push: (value: T) => void;
-    replace: (value: T) => void;
-    renderContent: DrawerStackRenderContent<T>;
-    width: number;
-    depthOffset: number;
-    rightOffset: number;
-  }) {
-    const isOpen = stack.length > 0;
-    useDrawerToastOffset(isOpen ? width + rightOffset + (stack.length - 1) * depthOffset : 0);
-    const previousFocusRef = useRef<HTMLElement | null>(null);
-    const wasOpenRef = useRef(false);
-
-    useEffect(() => {
-      if (isOpen && !wasOpenRef.current) {
-        previousFocusRef.current =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      } else if (!isOpen && wasOpenRef.current) {
-        previousFocusRef.current?.focus();
-        previousFocusRef.current = null;
-      }
-      wasOpenRef.current = isOpen;
-    }, [isOpen]);
-
-    // ESC closes the top layer.
-    useEffect(() => {
-      if (!isOpen) return;
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && !e.defaultPrevented) pop();
-      };
-      window.addEventListener('keydown', onKey);
-      return () => window.removeEventListener('keydown', onKey);
-    }, [isOpen, pop]);
-
-    // Lock body scroll while any layer is open so the backdrop captures scroll.
-    useEffect(() => {
-      if (!isOpen) return;
-      const prev = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-      return () => {
-        document.body.style.overflow = prev;
-      };
-    }, [isOpen]);
-
-    return (
-      <AnimatePresence>
-        {isOpen && (
-          <>
-            {/* Backdrop — click closes the whole stack. */}
-            <motion.div
-              key="drawer-stack-overlay"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              onClick={closeAll}
-              className="fixed inset-0 z-[60] bg-black/50"
-            />
-
-            {stack.map((entry, index) => {
-              const depth = stack.length - 1 - index; // 0 = top
-              const isTop = depth === 0;
-              const popCurrent = () => popEntry(entry.key);
-              const rendered = splitRenderResult(
-                renderContent(entry.value, {
-                  push,
-                  replace,
-                  pop: popCurrent,
-                  close: isTop ? popCurrent : closeAll,
-                  closeAll,
-                })
-              );
-
-              return (
-                <DrawerLayer
-                  key={entry.key}
-                  depth={depth}
-                  totalLayers={stack.length}
-                  isTop={isTop}
-                  onClose={isTop ? pop : undefined}
-                  onBack={index > 0 && isTop ? pop : undefined}
-                  rightOffset={rightOffset}
-                  width={width}
-                  depthOffset={depthOffset}
-                  headerContent={rendered.header}
-                >
-                  {rendered.body}
-                </DrawerLayer>
-              );
-            })}
-          </>
-        )}
-      </AnimatePresence>
-    );
-  }
-
   return { DrawerStackProvider, useDrawerStack };
 }
 
-// ── Layer ────────────────────────────────────────────────────────────────
+function DrawerStackRenderer<T>({
+  stack,
+  pop,
+  popEntry,
+  closeAll,
+  push,
+  replace,
+  renderContent,
+  width,
+  depthOffset,
+  rightOffset,
+}: {
+  stack: DrawerStackEntry<T>[];
+  pop: () => void;
+  popEntry: (key: string) => void;
+  closeAll: () => void;
+  push: (value: T) => void;
+  replace: (value: T) => void;
+  renderContent: DrawerStackRenderContent<T>;
+  width: number;
+  depthOffset: number;
+  rightOffset: number;
+}) {
+  const isOpen = stack.length > 0;
+  useDrawerToastOffset(isOpen ? width + rightOffset + (stack.length - 1) * depthOffset : 0);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (!isOpen && wasOpenRef.current) {
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  // ESC closes the top layer.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) pop();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, pop]);
+
+  // Lock body scroll while any layer is open so the backdrop captures scroll.
+  useEffect(() => {
+    if (!isOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isOpen]);
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <>
+          {/* Backdrop — click closes the whole stack. */}
+          <motion.div
+            key="drawer-stack-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={closeAll}
+            className="fixed inset-0 z-[60] bg-black/50"
+          />
+
+          {stack.map((entry, index) => {
+            const depth = stack.length - 1 - index; // 0 = top
+            const isTop = depth === 0;
+            const popCurrent = () => popEntry(entry.key);
+            const rendered = splitRenderResult(
+              renderContent(entry.value, {
+                push,
+                replace,
+                pop: popCurrent,
+                close: isTop ? popCurrent : closeAll,
+                closeAll,
+              })
+            );
+
+            return (
+              <DrawerLayer
+                key={entry.key}
+                depth={depth}
+                totalLayers={stack.length}
+                isTop={isTop}
+                onClose={isTop ? pop : undefined}
+                onBack={index > 0 && isTop ? pop : undefined}
+                rightOffset={rightOffset}
+                width={width}
+                depthOffset={depthOffset}
+                headerContent={rendered.header}
+              >
+                {rendered.body}
+              </DrawerLayer>
+            );
+          })}
+        </>
+      )}
+    </AnimatePresence>
+  );
+}
+
+// ── Layer ────────────────────────────────────────────────────────────────
 function DrawerLayer({
   depth,
   totalLayers,
@@ -349,10 +348,16 @@ function DrawerLayer({
         if (focusable.length === 0) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        const activeElement = document.activeElement;
+        // Only treat focus as outside when it sits on the dialog container itself or has left
+        // the layer (e.g. via a portal), so Tab from other focusable descendants such as
+        // `tabIndex={-1}` headings keeps its native order.
+        const focusIsOutsideLayer =
+          activeElement === ref.current || !ref.current.contains(activeElement);
+        if (event.shiftKey && (activeElement === first || focusIsOutsideLayer)) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && (activeElement === last || focusIsOutsideLayer)) {
           event.preventDefault();
           first.focus();
         }

@@ -15,12 +15,16 @@ import {
   HEALTH_RECEIPT_PREFIX,
   LEDGER_PREFIX,
   MAX_WINDOW_MS,
+  PINNED_STS_SCRIPT_TAG,
   STALE_AFTER_MS,
+  KILO_STS_ZONE_ID,
+  STS_HOSTNAME,
   STS_SCRIPTS,
   UNEXPECTED_DEPLOY_RUNBOOK,
   WATCH_JOB,
   WATCH_STALE_RUNBOOK,
   WINDOW_OVERLAP_MS,
+  buildProductionDeployWorkloadGrants,
   deployJobSpans,
   escapeMrkdwn,
   health,
@@ -28,8 +32,12 @@ import {
   healthPayload,
   healthReceipt,
   healthReceiptLine,
+  integrityFindings,
+  isEphemeralStsDeployToken,
   isStale,
   ledgerEntries,
+  routeInterceptsHostname,
+  routeInterceptsSts,
   runsToCheck,
   scheduledWatermark,
   slackPayload,
@@ -157,9 +165,9 @@ test('both workflows run on main of the canonical repository with read-only perm
   );
 });
 
-test('watches the STS script names that services/sts/wrangler.jsonc deploys', () => {
+test('watches the live production STS script and the retired sts-staging name', () => {
   assert.match(stsConfig, /^ {2}"name": "sts",$/m);
-  assert.match(stsConfig, /"name": "sts-staging",/);
+  assert.doesNotMatch(stsConfig, /"name": "sts-staging",/);
   assert.deepEqual(STS_SCRIPTS, { production: 'sts', staging: 'sts-staging' });
 });
 
@@ -180,7 +188,7 @@ test('the runbook links name headings that services/sts/README.md has', () => {
   }
   assert.match(
     DEPLOY_OWNER,
-    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a production `deploy-workers\.yml` dispatch/
+    /`deploy-production\.yml` \(policy `ci-deploy-sts`\), a production `deploy-workers\.yml` dispatch/
   );
   assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
 });
@@ -285,12 +293,12 @@ const pinRun = {
 const pinAttempt = `${pinRun.id}:${pinRun.run_attempt}`;
 const pinAttemptUrl = `${pinRun.html_url}/attempts/${pinRun.run_attempt}`;
 const pinDeploymentId = '01234567-89ab-4def-89ab-0123456789ab';
-const pinnedJob = readWorkflow('deploy-workers').jobs['deploy-pinned-version'];
+const pinnedJob = readWorkflow('deploy-sts').jobs.deploy;
 const pinDeployStep = pinnedJob.steps.find(step => step.id === 'pin');
 const pinStep = pinnedJob.steps.find(step => step.name.startsWith('Record STS deployment '));
 const pinJob = {
   ...job(
-    `deploy / ${pinnedJob.name.replace('${{ inputs.pinned_worker }}', 'sts')}`,
+    `deploy-sts / ${pinnedJob.name}`,
     '2026-11-27T11:50:00Z',
     '2026-11-27T11:52:00Z',
     'failure'
@@ -596,6 +604,19 @@ function stubFetch({
   healthRunSteps = {},
   cloudflare = () => ({ success: true, result: { deployments: [] } }),
   cloudflareStatus = 200,
+  routes = [{ id: 'route-clean', pattern: 'kilo.kiloapps.io/*', script: 'kilo' }],
+  dnsRecords = [{ id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true }],
+  dnsPages = null,
+  dnsResultInfo = null,
+  wafRules = [],
+  domains = [{ id: 'dom-sts', hostname: STS_HOSTNAME, service: 'sts' }],
+  domainPages = null,
+  domainResultInfo = null,
+  tokenResultInfo = null,
+  scriptTag = PINNED_STS_SCRIPT_TAG,
+  scriptList = null,
+  tokens = [],
+  integrityStatus = {},
   deployRuns = [],
   pinAttempts = {},
   workflowCreatedAt = '2026-11-20T00:00:00Z',
@@ -635,7 +656,49 @@ function stubFetch({
       headers: headers(extra),
       text: async () => body,
     });
-    if (url.includes('api.cloudflare.com')) return respond(cloudflareStatus, cloudflare(url));
+    if (url.includes('api.cloudflare.com')) {
+      if (url.includes('/dns_records'))
+        return respond(integrityStatus.dns ?? 200, {
+          success: true,
+          result: dnsPages ? (dnsPages[pageOf(url) - 1] ?? []) : dnsRecords,
+          result_info: dnsResultInfo ?? { total_pages: dnsPages ? dnsPages.length : 1 },
+        });
+      if (url.includes('/rulesets/phases/http_request_firewall_custom/entrypoint'))
+        return respond(integrityStatus.waf ?? 200, {
+          success: true,
+          result: { rules: wafRules },
+        });
+      if (url.endsWith('/workers/routes'))
+        return respond(integrityStatus.routes ?? 200, {
+          success: true,
+          result: routes,
+        });
+      if (url.includes('/workers/domains?') || url.endsWith('/workers/domains'))
+        return respond(integrityStatus.domains ?? 200, {
+          success: true,
+          result: domainPages ? (domainPages[pageOf(url) - 1] ?? []) : domains,
+          result_info: domainResultInfo ?? {
+            total_pages: domainPages ? domainPages.length : 1,
+          },
+        });
+      if (url.includes('/tokens?'))
+        return respond(integrityStatus.tokens ?? 200, {
+          success: true,
+          result: tokens,
+          result_info: tokenResultInfo ?? { total_pages: 1 },
+        });
+      // The script tag comes from the LIST endpoint (one answer for every script), not the
+      // single-script download endpoint.
+      if (url.endsWith('/workers/scripts'))
+        return respond(integrityStatus.script ?? 200, {
+          success: true,
+          result: scriptList ?? [
+            { id: 'kilo', tag: 'other-script-tag' },
+            { id: 'sts', tag: scriptTag },
+          ],
+        });
+      return respond(cloudflareStatus, cloudflare(url));
+    }
     if (url === logLocation || url === HEALTH_LOG_URL) {
       const text = url === HEALTH_LOG_URL ? receiptOf(state.healthAttempt) : ledgerText;
       if (logChunks !== null && url === logLocation) {
@@ -883,6 +946,17 @@ test('a 404 on the retired sts-staging script counts as zero deployments', async
     now: NOW,
   });
   assert.equal(result.found, '0');
+});
+
+test('watch reads no deploy run when no deployment falls inside the window', async () => {
+  const outside = deployment('production', '2026-11-27T10:00:00Z', 'before-the-window');
+  const quiet = stubFetch({ cloudflare: deploymentsOf([outside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: quiet.fetchImpl, now: NOW })).found, '0');
+  assert.ok(quiet.calls.every(url => !url.includes('/runs?created=')));
+  const inside = deployment('production', '2026-11-27T11:51:00Z', 'inside-the-window');
+  const busy = stubFetch({ cloudflare: deploymentsOf([inside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: busy.fetchImpl, now: NOW })).found, '1');
+  assert.ok(busy.calls.some(url => url.includes('/runs?created=')));
 });
 
 test('a deployment on a recreated sts-staging Worker is reported and ledger-deduplicated', async () => {
@@ -1371,6 +1445,8 @@ test('health is armed when fresh and pages once when the automatic success is ol
     notify: 'false',
     alreadyPaged: 'false',
   });
+  // An automatic success decides on its own: the workflow's creation time is not read.
+  assert.ok(fresh.calls.every(url => !url.endsWith('/workflows/sts-deployment-watch.yml')));
   const stale = stubFetch({
     scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
   });
@@ -1627,6 +1703,39 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
   assert.deepEqual(failure, { alreadyPaged: 'true' });
 });
 
+test('health fails closed when scheduled run_started_at is unparseable', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: 'not-a-timestamp' })],
+    healthRows: [],
+  });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
+      return new Response(JSON.stringify({ id: 1, created_at: '2026-11-26T00:00:00Z' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
+});
+
+test('health fails closed when no scheduled success exists and workflow created_at is absent', async () => {
+  const stub = stubFetch({ scheduleRows: [], healthRows: [] });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
+      return new Response(JSON.stringify({ id: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
+});
+
 test('health failure pages when no verified receipt holds', async () => {
   const stub = stubFetch({
     scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
@@ -1637,4 +1746,889 @@ test('health failure pages when no verified receipt holds', async () => {
   assert.equal(failure.notify, 'true');
   assert.match(JSON.parse(failure.payload).text, /^bot: /);
   assert.match(JSON.parse(failure.payload).text, /actions\/runs\/9/);
+});
+
+const TOKEN_ENV = { ...ENV, STS_WATCH_ALLOWED_TOKEN_IDS: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
+const futureExpiry = '2027-01-01T00:00:00Z';
+const ephemeralNotBefore = '2026-11-27T11:55:00Z';
+const ephemeralExpiry = '2026-11-27T12:55:00Z';
+const validCloudDeployPolicies = [
+  {
+    effect: 'allow',
+    permission_groups: [
+      { id: '7e79ec33834341f28dd431ab73884400', name: 'Individual Workers Editor' },
+    ],
+    resources: {
+      'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+        'com.cloudflare.edge.worker.script.8c6033e858144f09ae5de7b12bab0b3c': '*',
+      },
+    },
+  },
+  {
+    effect: 'allow',
+    permission_groups: [
+      { id: '28f4b596e7d643029c524985477ae49a', name: 'Workers Routes Write' },
+      { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read' },
+    ],
+    resources: {
+      'com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507': '*',
+    },
+  },
+];
+
+test('a route that can intercept sts.kilo-sts.dev is a finding, an unrelated route is not', () => {
+  for (const pattern of [
+    'sts.kilo-sts.dev/*',
+    '*.kilo-sts.dev/*',
+    '*sts.kilo-sts.dev*',
+    'sts.kilo-sts.dev',
+    'https://sts.kilo-sts.dev/*',
+    'http://sts.kilo-sts.dev/*',
+    '*://sts.kilo-sts.dev/*',
+    'https://sts.kilo-sts.dev/oauth*',
+    'sts.kilo-sts.dev/v1/*',
+    'sts.kilo-sts.dev/.well-known/*',
+    '*.kilo-sts.dev/token*',
+    '*',
+    'STS.KILO-STS.DEV/*',
+  ])
+    assert.equal(routeInterceptsSts(pattern), true, pattern);
+  for (const pattern of [
+    'kilo.kiloapps.io/*',
+    'sts.kilo-sts.dev.evil.example/*',
+    '*.kiloclaw.ai/*',
+    'other.kiloapps.io/*',
+    'evil-sts.kilo-sts.dev/*',
+    'https://other.kiloapps.io/*',
+  ])
+    assert.equal(routeInterceptsSts(pattern), false, pattern);
+  const findings = integrityFindings({
+    routes: [{ id: 'r1', pattern: 'sts.kilo-sts.dev/*', script: 'evil-worker' }],
+    domains: [{ id: 'd1', hostname: 'sts.kilo-sts.dev', service: 'sts' }],
+    scriptTag: PINNED_STS_SCRIPT_TAG,
+    expectedTag: PINNED_STS_SCRIPT_TAG,
+    tokens: null,
+    allowedTokenIds: [],
+    now: NOW,
+  });
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /evil-worker/);
+  assert.match(findings[0].key, /^integrity:route-r1$/);
+});
+
+test('a wildcard route to an evil worker pages through watch', async () => {
+  const stub = stubFetch({
+    routes: [{ id: 'r-evil', pattern: '*.kilo-sts.dev/*', script: 'evil-worker' }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(JSON.parse(outputs.payload).text, /same-account integrity/);
+  assert.match(outputs.payload, /evil-worker/);
+});
+
+test('a Custom Domain repointed away from sts, or missing, pages through watch', async () => {
+  const repointed = stubFetch({
+    domains: [{ id: 'd-evil', hostname: 'sts.kilo-sts.dev', service: 'evil-worker' }],
+  });
+  const out1 = await watch({ env: ENV, fetch: repointed.fetchImpl, now: NOW });
+  assert.equal(out1.integrity, '1');
+  assert.match(out1.payload, /evil-worker/);
+
+  const missing = stubFetch({ domains: [] });
+  const out2 = await watch({ env: ENV, fetch: missing.fetchImpl, now: NOW });
+  assert.equal(out2.integrity, '1');
+  assert.match(out2.payload, /is missing/);
+});
+
+test('an STS script tag other than the pinned tag pages through watch', async () => {
+  const stub = stubFetch({ scriptTag: 'deadbeefdeadbeefdeadbeefdeadbeef' });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /script tag is deadbeef/);
+  assert.match(outputs.payload, /deleted and recreated/);
+  // The tag is read from the script LIST endpoint, never the single-script download.
+  assert.ok(stub.calls.some(url => url.endsWith('/workers/scripts')));
+  assert.ok(!stub.calls.some(url => /\/workers\/scripts\/sts$/.test(url)));
+
+  // An absent `sts` list entry, or a non-string tag, is a missing tag finding.
+  for (const scriptList of [
+    [{ id: 'kilo', tag: 'other-script-tag' }],
+    [{ id: 'sts', tag: 42 }],
+    [{ id: 'sts' }],
+  ]) {
+    const missing = stubFetch({ scriptList });
+    const out = await watch({ env: ENV, fetch: missing.fetchImpl, now: NOW });
+    assert.equal(out.integrity, '1');
+    assert.match(out.payload, /script tag is missing/);
+  }
+});
+
+test('an unallowlisted active account token pages; allowlisted and ephemeral STS tokens do not', async () => {
+  const stub = stubFetch({
+    tokens: [
+      { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'watch-token', status: 'active' },
+      {
+        id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        name: 'sts-production-ci-deploy-cloud-123-1',
+        status: 'active',
+        not_before: ephemeralNotBefore,
+        expires_on: ephemeralExpiry,
+        policies: validCloudDeployPolicies,
+      },
+      { id: 'cccccccccccccccccccccccccccccccc', name: 'rogue-token', status: 'active' },
+      { id: 'dddddddddddddddddddddddddddddddd', name: 'old-token', status: 'disabled' },
+    ],
+  });
+  const outputs = await watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /rogue-token/);
+  assert.doesNotMatch(outputs.payload, /watch-token \(id/);
+  assert.doesNotMatch(outputs.payload, /sts-production-ci-deploy-cloud-123-1/);
+});
+
+test('Bouncer plan requires the read-only role on exactly both Workers', async () => {
+  const account = 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394';
+  const bouncer = 'com.cloudflare.edge.worker.script.a542c210332645b7bad8e8424ef5cedb';
+  const watchWorker = 'com.cloudflare.edge.worker.script.d844de0c3b4b4606bf2bc5ce8f3c381b';
+  const both = { [bouncer]: '*', [watchWorker]: '*' };
+  const read = '1b68681d11f443a4979c6d08c3211f13';
+  const editor = '7e79ec33834341f28dd431ab73884400';
+  const plan = 'ci-deploy-bouncer-plan';
+  const deploy = 'ci-deploy-bouncer';
+  for (const [label, workload, role, scope, accepted] of [
+    ['read both', plan, read, both, true],
+    ['edit both', deploy, editor, both, true],
+    ['edit in plan', plan, editor, both, false],
+    ['another role', plan, 'afa629b86102452b8b744a5485b870e1', both, false],
+    ['missing watch', plan, read, { [bouncer]: '*' }, false],
+    [
+      'extra Worker',
+      plan,
+      read,
+      { ...both, [`com.cloudflare.edge.worker.script.${PINNED_STS_SCRIPT_TAG}`]: '*' },
+      false,
+    ],
+    ['whole account', plan, read, '*', false],
+    ['wrong deploy role', deploy, read, both, false],
+    ['unknown workload', 'unknown', read, both, false],
+  ]) {
+    const token = {
+      id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      name: `sts-production-${workload}-999-0`,
+      status: 'active',
+      not_before: ephemeralNotBefore,
+      expires_on: '2026-11-27T12:04:00Z',
+      policies: [
+        { effect: 'allow', permission_groups: [{ id: role }], resources: { [account]: scope } },
+      ],
+    };
+    const stub = stubFetch({ tokens: [token] });
+    const outputs = await watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, accepted ? '0' : '1', label);
+    if (!accepted) assert.match(outputs.payload, new RegExp(token.id), label);
+  }
+});
+
+test('attacker-named tokens posing as ephemeral STS deploy tokens still raise integrity findings', async () => {
+  const baseValid = {
+    id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    name: 'sts-production-ci-deploy-cloud-123-1',
+    status: 'active',
+    not_before: ephemeralNotBefore,
+    expires_on: ephemeralExpiry,
+    policies: validCloudDeployPolicies,
+  };
+  assert.equal(isEphemeralStsDeployToken(baseValid, NOW), true);
+
+  // Multi-script allowAllScripts workload (ci-deploy-bouncer) is valid within its 900s TTL.
+  assert.equal(
+    isEphemeralStsDeployToken(
+      {
+        id: '11111111111111111111111111111111',
+        name: 'sts-production-ci-deploy-bouncer-999-0',
+        status: 'active',
+        not_before: '2026-11-27T11:55:00Z',
+        expires_on: '2026-11-27T12:10:00Z',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.a542c210332645b7bad8e8424ef5cedb': '*',
+                'com.cloudflare.edge.worker.script.d844de0c3b4b4606bf2bc5ce8f3c381b': '*',
+              },
+            },
+          },
+        ],
+      },
+      NOW
+    ),
+    true
+  );
+
+  const spoofedCases = [
+    [
+      'unknown workload name',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000001',
+        name: 'sts-production-attacker-123-1',
+      },
+    ],
+    [
+      'retired sts-staging prefix',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000002',
+        name: 'sts-staging-ci-deploy-cloud-123-1',
+      },
+    ],
+    [
+      'missing runId/slot suffix',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000003',
+        name: 'sts-production-ci-deploy-cloud',
+      },
+    ],
+    [
+      'long expiry exceeding workload TTL',
+      { ...baseValid, id: 'e1000000000000000000000000000004', expires_on: futureExpiry },
+    ],
+    [
+      'missing not_before',
+      { ...baseValid, id: 'e1000000000000000000000000000005', not_before: undefined },
+    ],
+    [
+      'post-dated not_before in the future',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000006',
+        not_before: '2026-12-01T00:00:00Z',
+        expires_on: '2026-12-01T01:00:00Z',
+      },
+    ],
+    [
+      'missing policies',
+      { ...baseValid, id: 'e1000000000000000000000000000007', policies: undefined },
+    ],
+    [
+      'over-privileged account-wide Workers Scripts Write on script-tagged workload',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000008',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: 'e086da7e2179491d91ee5f35b3ca210a' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'unauthorized STS script tag under ci-deploy-cloud',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000009',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.1c85818c62ee49379f27b2592db9330a': '*',
+              },
+            },
+          },
+        ],
+      },
+    ],
+    [
+      'unauthorized Account API Tokens Write permission group',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000010',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '0cc3a61731504c89b99ec1be78b77aa0' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'unauthorized zone resource',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000011',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '28f4b596e7d643029c524985477ae49a' }],
+            resources: { 'com.cloudflare.api.account.zone.9015982a6cbafaed20fc9ed84b5fdaca': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'malformed expires_on fails closed instead of skipping',
+      { ...baseValid, id: 'e1000000000000000000000000000012', expires_on: 'not-a-timestamp' },
+    ],
+    [
+      'splitting two allowed script tags across two policy objects is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000013',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.8c6033e858144f09ae5de7b12bab0b3c': '*',
+              },
+            },
+          },
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.9889c4fa567048e3801f182a4f0f8972': '*',
+              },
+            },
+          },
+        ],
+      },
+    ],
+    [
+      'zero script-tag policies on a script-tagged workload is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000014',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '09b2857d1c31407795e75e3fed8617a1' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'zero script-tag policies on an allowAllScripts workload (ci-deploy-bouncer) is rejected',
+      {
+        id: 'e1000000000000000000000000000019',
+        name: 'sts-production-ci-deploy-bouncer-999-0',
+        status: 'active',
+        not_before: '2026-11-27T11:55:00Z',
+        expires_on: '2026-11-27T12:10:00Z',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: 'bdbcd690c763475a985e8641dddc09f7' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'account-level permission group belonging to a different script is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000015',
+        policies: [
+          ...validCloudDeployPolicies,
+          // D1 Write belongs to pages/auto-routing-benchmark, not latency-ingest.
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '09b2857d1c31407795e75e3fed8617a1' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'zone belonging to a different script in the same workload is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000016',
+        policies: [
+          validCloudDeployPolicies[0],
+          // kiloclaw.ai zone belongs to kiloclaw, not latency-ingest.
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '28f4b596e7d643029c524985477ae49a' }],
+            resources: { 'com.cloudflare.api.account.zone.3edc43fcb932d0f7678af035a2dc1faf': '*' },
+          },
+        ],
+      },
+    ],
+  ];
+
+  for (const [label, token] of spoofedCases) {
+    assert.equal(isEphemeralStsDeployToken(token, NOW), false, label);
+    const stub = stubFetch({ tokens: [token] });
+    const outputs = await watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1', `${label} must page`);
+    assert.match(outputs.payload, new RegExp(token.id), `${label} must name the token id`);
+  }
+
+  // Omitted ttlSeconds defaults to 3600 when compiling grants; non-finite/non-positive TTLs
+  // throw on grant load and fail closed if passed directly to isEphemeralStsDeployToken.
+  const compiledWithDefaultTtl = {
+    'ci-deploy-default.yaml': {
+      workload: 'ci-deploy-default',
+      environments: ['production'],
+      dynamic: [
+        {
+          grant: 'cloudflare-deploy',
+          permissionGroups: [
+            {
+              id: 'bdbcd690c763475a985e8641dddc09f7',
+              name: 'Workers Containers Write',
+              scope: 'account',
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const defaultedGrants = buildProductionDeployWorkloadGrants(compiledWithDefaultTtl);
+  assert.equal(defaultedGrants.get('ci-deploy-default').ttlSeconds, 3600);
+  assert.equal(
+    isEphemeralStsDeployToken(
+      {
+        id: '22222222222222222222222222222222',
+        name: 'sts-production-ci-deploy-default-123-0',
+        status: 'active',
+        not_before: ephemeralNotBefore,
+        expires_on: ephemeralExpiry,
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: 'bdbcd690c763475a985e8641dddc09f7' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+      NOW,
+      defaultedGrants
+    ),
+    true
+  );
+  for (const badTtl of [Number.NaN, 0, -60, Number.POSITIVE_INFINITY, 7200, '3600']) {
+    assert.throws(
+      () =>
+        buildProductionDeployWorkloadGrants({
+          'bad.yaml': {
+            workload: 'ci-deploy-bad',
+            environments: ['production'],
+            dynamic: [{ grant: 'cloudflare-deploy', ttlSeconds: badTtl, permissionGroups: [] }],
+          },
+        }),
+      /Invalid cloudflare-deploy ttlSeconds/
+    );
+    const badGrants = new Map([
+      [
+        'ci-deploy-cloud',
+        {
+          ttlSeconds: badTtl,
+          accountGroupIds: new Set(),
+          zoneGroupIds: new Set([
+            '28f4b596e7d643029c524985477ae49a',
+            'c8fed203ed3043cba015a93ad1616f1f',
+          ]),
+          zones: new Set(['9f7103cbcadbe93a052c120f231e8507']),
+          scriptTags: new Set(['8c6033e858144f09ae5de7b12bab0b3c']),
+          hasScriptTags: true,
+          allowAllScripts: false,
+        },
+      ],
+    ]);
+    assert.equal(
+      isEphemeralStsDeployToken(baseValid, NOW, badGrants),
+      false,
+      `must fail closed for grant ttlSeconds=${String(badTtl)}`
+    );
+  }
+});
+
+test('clean integrity state stays quiet, and the token check is off without an allowlist', async () => {
+  const stub = stubFetch({
+    tokens: [{ id: 'cccccccccccccccccccccccccccccccc', name: 'rogue-token', status: 'active' }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '0');
+  assert.equal(outputs.payload, undefined);
+  assert.ok(!stub.calls.some(url => url.includes('/tokens?')), 'token endpoint was read');
+});
+
+test('a Cloudflare read failure in an enabled integrity check fails the run, never quiet', async () => {
+  for (const [integrityStatus, env] of [
+    [{ routes: 403 }, ENV],
+    [{ domains: 500 }, ENV],
+    [{ script: 500 }, ENV],
+    [{ tokens: 403 }, TOKEN_ENV],
+  ]) {
+    const stub = stubFetch({ integrityStatus });
+    await assert.rejects(watch({ env, fetch: stub.fetchImpl, now: NOW }));
+  }
+});
+
+test('Custom Domains are paged to the last page: a sts domain only on page 2 is seen', async () => {
+  const stub = stubFetch({
+    domainPages: [
+      [{ id: 'dom-kilo', hostname: 'kilo.kiloapps.io', service: 'kilo' }],
+      [{ id: 'dom-sts', hostname: 'sts.kilo-sts.dev', service: 'sts' }],
+    ],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  // Reading only page 1 would report the Custom Domain missing.
+  assert.equal(outputs.integrity, '0');
+  assert.ok(stub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=1')));
+  assert.ok(stub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2')));
+});
+
+test('Custom Domains paging derives total_pages from total_count and per_page when total_pages is omitted', async () => {
+  const singlePageStub = stubFetch({
+    domainResultInfo: { count: 1, page: 1, per_page: 100, total_count: 1 },
+  });
+  const singlePageOut = await watch({ env: ENV, fetch: singlePageStub.fetchImpl, now: NOW });
+  assert.equal(singlePageOut.integrity, '0');
+  assert.ok(
+    singlePageStub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=1'))
+  );
+  assert.ok(
+    !singlePageStub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2'))
+  );
+
+  const multiPageStub = stubFetch({
+    domainPages: [
+      [{ id: 'dom-kilo', hostname: 'kilo.kiloapps.io', service: 'kilo' }],
+      [{ id: 'dom-sts', hostname: 'sts.kilo-sts.dev', service: 'sts' }],
+    ],
+    domainResultInfo: { count: 1, page: 1, per_page: 1, total_count: 2 },
+  });
+  const multiPageOut = await watch({ env: ENV, fetch: multiPageStub.fetchImpl, now: NOW });
+  assert.equal(multiPageOut.integrity, '0');
+  assert.ok(
+    multiPageStub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2'))
+  );
+});
+
+test('malformed result_info fails closed in the domains and account-tokens paging', async () => {
+  for (const domainResultInfo of [
+    {},
+    { total_pages: '2' },
+    { total_count: -1, per_page: 100 },
+    { total_count: 1, per_page: 0 },
+    { total_count: '1', per_page: 100 },
+  ]) {
+    const stub = stubFetch({ domainResultInfo });
+    await assert.rejects(watch({ env: ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
+  for (const tokenResultInfo of [{}, { total_pages: '1' }]) {
+    const stub = stubFetch({ tokenResultInfo });
+    await assert.rejects(watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
+});
+
+test('routes and Custom Domains checks always run unconditionally and fail closed on read error', async () => {
+  const stub = stubFetch({
+    integrityStatus: { routes: 403 },
+  });
+  await assert.rejects(watch({ env: ENV, fetch: stub.fetchImpl, now: NOW }));
+  assert.ok(stub.calls.some(url => url.endsWith('/workers/routes')));
+});
+
+test('a handled integrity finding is acknowledged in the ledger and not re-paged', async () => {
+  const stub = stubFetch({
+    routes: [{ id: 'r-evil', pattern: 'sts.kilo-sts.dev/*', script: 'evil-worker' }],
+    ledger: [{ key: 'integrity:route-r-evil', outcome: 'reported' }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '0');
+  assert.equal(outputs.payload, undefined);
+});
+
+test('routeInterceptsHostname matches the named hostname, not only the STS one', () => {
+  assert.equal(routeInterceptsHostname('sts.example.test/*', 'sts.example.test'), true);
+  assert.equal(routeInterceptsHostname('*.example.test/*', 'sts.example.test'), true);
+  assert.equal(routeInterceptsHostname('sts.kilo-sts.dev/*', 'sts.example.test'), false);
+  assert.equal(routeInterceptsHostname('other.example.test/*', 'sts.example.test'), false);
+});
+
+test('a clean dedicated zone stays quiet, an empty WAF entrypoint included', async () => {
+  for (const integrityStatus of [{}, { waf: 404 }]) {
+    const stub = stubFetch({ integrityStatus, wafRules: [{ id: 'waf-block', action: 'block' }] });
+    const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '0');
+    assert.equal(outputs.payload, undefined);
+    assert.ok(stub.calls.some(url => url.includes('/dns_records?page=1&per_page=100')));
+    assert.ok(
+      stub.calls.some(url =>
+        url.includes('/rulesets/phases/http_request_firewall_custom/entrypoint')
+      )
+    );
+    assert.ok(stub.calls.some(url => url.includes(`/zones/${KILO_STS_ZONE_ID}/workers/routes`)));
+  }
+});
+
+test('an intercepting route in the dedicated zone pages through watch', async () => {
+  const stub = stubFetch({
+    routes: [{ id: 'r-dedicated-evil', pattern: `${STS_HOSTNAME}/*`, script: 'evil-worker' }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /evil-worker/);
+  assert.match(outputs.payload, /sts\.kilo-sts\.dev/);
+});
+
+test('a stray or unproxied DNS record in the dedicated zone pages through watch', async () => {
+  const stray = stubFetch({
+    dnsRecords: [
+      { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
+      { id: 'dns-stray', name: 'stray.kilo-sts.dev', type: 'A', proxied: true },
+    ],
+  });
+  const strayOut = await watch({ env: ENV, fetch: stray.fetchImpl, now: NOW });
+  assert.equal(strayOut.integrity, '1');
+  assert.match(strayOut.payload, /stray\.kilo-sts\.dev/);
+
+  const unproxied = stubFetch({
+    dnsRecords: [{ id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: false }],
+  });
+  const unproxiedOut = await watch({ env: ENV, fetch: unproxied.fetchImpl, now: NOW });
+  assert.equal(unproxiedOut.integrity, '1');
+  assert.match(unproxiedOut.payload, /is not proxied/);
+});
+
+test('apex NS, SOA and allowlisted CAA records stay quiet beside a proxied watched hostname', async () => {
+  for (const type of ['A', 'AAAA', 'CNAME']) {
+    const stub = stubFetch({
+      dnsRecords: [
+        { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
+        { id: 'dns-soa', name: 'kilo-sts.dev', type: 'SOA', proxied: false },
+        {
+          id: 'dns-caa-1',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "letsencrypt.org"',
+          proxied: false,
+        },
+        {
+          id: 'dns-caa-2',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "pki.goog"',
+          proxied: false,
+        },
+        { id: 'dns-sts', name: STS_HOSTNAME, type, proxied: true },
+      ],
+    });
+    const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '0', type);
+    assert.equal(outputs.payload, undefined);
+  }
+});
+
+test('non-apex NS/CAA and unexpected apex CAA records are findings while allowlisted apex records stay clean', () => {
+  const base = {
+    routes: null,
+    domains: null,
+    scriptTag: PINNED_STS_SCRIPT_TAG,
+    expectedTag: PINNED_STS_SCRIPT_TAG,
+    tokens: null,
+    allowedTokenIds: [],
+    now: NOW,
+  };
+  const apex = integrityFindings({
+    ...base,
+    zone: {
+      dnsRecords: [
+        { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
+        { id: 'dns-soa', name: 'kilo-sts.dev', type: 'SOA', proxied: false },
+        {
+          id: 'dns-caa',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "letsencrypt.org"',
+          proxied: false,
+        },
+        { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
+      ],
+      wafRules: [],
+    },
+  });
+  assert.deepEqual(apex, []);
+  const unexpected = integrityFindings({
+    ...base,
+    zone: {
+      dnsRecords: [
+        { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
+        { id: 'dns-sub-ns', name: 'sub.kilo-sts.dev', type: 'NS', proxied: false },
+        {
+          id: 'dns-sub-caa',
+          name: 'sub.kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue "letsencrypt.org"',
+          proxied: false,
+        },
+        {
+          id: 'dns-apex-caa-deny',
+          name: 'kilo-sts.dev',
+          type: 'CAA',
+          content: '0 issue ";"',
+          proxied: false,
+        },
+        { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
+      ],
+      wafRules: [],
+    },
+  });
+  assert.equal(unexpected.length, 3);
+  assert.equal(unexpected[0].kind, 'dns-record');
+  assert.match(unexpected[0].message, /sub\.kilo-sts\.dev/);
+  assert.equal(unexpected[1].kind, 'dns-record');
+  assert.match(unexpected[1].message, /sub\.kilo-sts\.dev/);
+  assert.equal(unexpected[2].kind, 'dns-record');
+  assert.match(unexpected[2].message, /dns-apex-caa-deny/);
+});
+
+test('integrity finding messages over 120 chars are not truncated mid-sentence and chunk across Slack blocks', async () => {
+  const strayRecords = Array.from({ length: 22 }, (_, i) => ({
+    id: `4b5950d34345ecbff052e55ad8281c${String(i).padStart(2, '0')}`,
+    name: `stray-${i}.kilo-sts.dev`,
+    type: 'A',
+    proxied: true,
+  }));
+  const stub = stubFetch({
+    dnsRecords: [...strayRecords, { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '22');
+  const payload = JSON.parse(outputs.payload);
+  const sectionBlocks = payload.blocks.filter(b => b.type === 'section');
+  assert.ok(sectionBlocks.length >= 4, 'expected findings to split across multiple section blocks');
+  for (const block of sectionBlocks) {
+    assert.ok(
+      block.text.text.length <= 3000,
+      `section block exceeded 3000 chars: ${block.text.text.length}`
+    );
+  }
+  assert.match(
+    outputs.payload,
+    /DNS record stray-0\.kilo-sts\.dev \(id 4b5950d34345ecbff052e55ad8281c00\) exists in the dedicated STS zone of sts\.kilo-sts\.dev; only that hostname may/
+  );
+  assert.match(
+    outputs.payload,
+    /DNS record stray-21\.kilo-sts\.dev \(id 4b5950d34345ecbff052e55ad8281c21\) exists in the dedicated STS zone of sts\.kilo-sts\.dev; only that hostname may/
+  );
+});
+
+test('STS_WATCH_ZONE_ID pointing at the retired shared zone fails closed', async () => {
+  const stub = stubFetch();
+  await assert.rejects(
+    watch({
+      env: { ...ENV, STS_WATCH_ZONE_ID: '9f7103cbcadbe93a052c120f231e8507' },
+      fetch: stub.fetchImpl,
+      now: NOW,
+    }),
+    /STS_WATCH_ZONE_ID must not point to the retired shared zone/
+  );
+});
+
+test('an unproxied A, AAAA or CNAME record for the watched hostname pages through watch', async () => {
+  for (const type of ['A', 'AAAA', 'CNAME']) {
+    const stub = stubFetch({
+      dnsRecords: [{ id: 'dns-sts', name: STS_HOSTNAME, type, proxied: false }],
+    });
+    const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1', type);
+    assert.match(outputs.payload, /is not proxied/);
+  }
+});
+
+test('DNS records are paged to the last page: a stray record only on page 2 is caught', async () => {
+  const stub = stubFetch({
+    dnsPages: [
+      [{ id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true }],
+      [{ id: 'dns-stray', name: 'stray.kilo-sts.dev', type: 'TXT', proxied: false }],
+    ],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /stray\.kilo-sts\.dev/);
+  assert.ok(stub.calls.some(url => url.includes('/dns_records?') && url.includes('page=2')));
+});
+
+test('malformed or overflowing DNS result_info fails closed', async () => {
+  for (const dnsResultInfo of [{}, { total_pages: '2' }, { total_pages: 21 }]) {
+    const stub = stubFetch({ dnsResultInfo });
+    await assert.rejects(watch({ env: ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
+});
+
+test('a WAF skip or allow rule in the dedicated zone pages through watch', async () => {
+  for (const action of ['skip', 'allow']) {
+    const stub = stubFetch({ wafRules: [{ id: `waf-${action}`, action }] });
+    const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1', action);
+    assert.match(outputs.payload, new RegExp(`action ${action}`));
+  }
+});
+
+test('a duplicated Custom Domain for the STS hostname pages through watch', async () => {
+  const duplicate = stubFetch({
+    domains: [
+      { id: 'dom-sts', hostname: STS_HOSTNAME, service: 'sts' },
+      { id: 'dom-sts-2', hostname: STS_HOSTNAME, service: 'sts' },
+    ],
+  });
+  const duplicateOut = await watch({ env: ENV, fetch: duplicate.fetchImpl, now: NOW });
+  assert.equal(duplicateOut.integrity, '1');
+  assert.match(duplicateOut.payload, /2 Worker Custom Domains claim sts\.kilo-sts\.dev/);
+});
+
+test('a disabled WAF skip or allow rule stays quiet while an active one pages', async () => {
+  for (const wafRules of [
+    [{ id: 'waf-off', action: 'skip', enabled: false }],
+    [{ id: 'waf-off', action: 'allow', disabled: true }],
+  ]) {
+    const stub = stubFetch({ wafRules });
+    const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '0');
+    assert.equal(outputs.payload, undefined);
+  }
+  for (const wafRules of [
+    [{ id: 'waf-on', action: 'skip', enabled: true }],
+    [{ id: 'waf-on', action: 'allow', disabled: false }],
+  ]) {
+    const stub = stubFetch({ wafRules });
+    const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1');
+    assert.match(outputs.payload, /WAF custom rule/);
+  }
+});
+
+test('zero DNS records for the dedicated hostname pages through watch', async () => {
+  const stub = stubFetch({ dnsRecords: [] });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /No A, AAAA or CNAME DNS record for sts\.kilo-sts\.dev exists/);
+});
+
+test('the watch workflow wires the integrity env vars', () => {
+  const check = watchWorkflow.jobs.watch.steps.find(item => item.id === 'watch');
+  assert.equal(check.env.STS_WATCH_ROUTES_DOMAINS_ENABLED, undefined);
+  assert.equal(check.env.STS_WATCH_ALLOWED_TOKEN_IDS, '${{ vars.STS_WATCH_ALLOWED_TOKEN_IDS }}');
+  assert.equal(check.env.STS_WATCH_ZONE_ID, '${{ vars.STS_WATCH_ZONE_ID }}');
+  assert.equal(
+    check.env.STS_WATCH_EXPECTED_SCRIPT_TAG,
+    '${{ vars.STS_WATCH_EXPECTED_SCRIPT_TAG }}'
+  );
 });

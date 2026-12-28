@@ -4,52 +4,55 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
-  BenchmarkCatalogVariantsSchema,
+  AutoRouterSchema,
   estimateRequestCostUsd,
   getReasoningVariantKeys,
   BenchmarkPairSchema,
   benchmarkPairKey,
   ProductionTokenProfileSchema,
   rankCandidates,
+  resolveVariantIdentity,
   rankValue,
   RANKING_POLICY_VERSION,
   RoutingTableSchema,
+  taxonomyRouteKey,
   wilsonLowerBound,
   type CandidatePricing,
   type BenchmarkPair,
   type ProductionTokenProfile,
   type RankedCandidate,
 } from '@kilocode/auto-routing-contracts';
+import {
+  createSystemOneClient,
+  OPENROUTER_ATTRIBUTION_HEADERS,
+} from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderCase } from '../src/datasets/decider-cases';
 import { materializeLongContext } from '../src/datasets/long-context';
-import { createDeciderJudge } from '../src/decider-judge';
+import { createDeciderJudge, DEFAULT_DECIDER_JUDGE_MODEL as JUDGE_ID } from '../src/decider-judge';
 import { gradeDeciderOutput } from '../src/grading';
-import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../src/openrouter';
-import { BenchmarkModelCatalogSchema, catalogCandidatePrices } from '../src/platform-models';
-import { OfflineSweepSchema, type OfflineSweep } from '../src/scoreboard/schema';
+import {
+  BenchmarkModelCatalogSchema,
+  catalogCandidatePrices,
+  catalogModelIsBenchmarkEligible,
+} from '../src/platform-models';
+import { OfflineSweepResultSchema, type OfflineSweep } from '../src/scoreboard/schema';
 import {
   createScreenBudget,
   createScreenCheckpoint,
   runScreenWorkerPool,
 } from '../src/scoreboard/screen-runtime';
 import {
+  SWEEP_ERRORS,
   requestDirectSweepCompletion,
   selectSweepCases,
+  summarizeSweepResults,
   type SweepTokenUsage,
 } from '../src/scoreboard/sweep';
 
 const ScreeningModelSchema = BenchmarkModelCatalogSchema.shape.data.element.extend({
-  architecture: z.object({ output_modalities: z.array(z.string()) }).optional(),
-  supported_parameters: z.array(z.string()).optional(),
   autoRouting: z.unknown().optional(),
-  opencode: z
-    .object({
-      variants: z
-        .record(z.string(), BenchmarkCatalogVariantsSchema.valueType.passthrough())
-        .optional(),
-    })
-    .optional(),
 });
 export const ScreeningCatalogSchema = z.object({ data: z.array(ScreeningModelSchema) });
 type ScreeningModel = z.infer<typeof ScreeningModelSchema>;
@@ -58,7 +61,7 @@ export type ScreenMeasurement = BenchmarkPair & { results: Result[] };
 
 export const ScreenResumeSchema = z.object({
   startedAt: z.iso.datetime({ offset: true }),
-  suite: z.enum(['efficient', 'frontier']),
+  suite: AutoRouterSchema,
   tableVersion: z.string().min(1),
   productionTokenProfile: ProductionTokenProfileSchema.nullable(),
   casesPerRoute: z.number().int().positive(),
@@ -77,7 +80,9 @@ export const ScreenResumeSchema = z.object({
       variants: z.array(
         z.object({
           variant: z.string().nullable(),
-          results: OfflineSweepSchema.shape.pairs.element.shape.results,
+          results: z.array(
+            OfflineSweepResultSchema.extend({ split: z.enum(['train', 'heldOut']) })
+          ),
         })
       ),
     })
@@ -114,7 +119,7 @@ export function restoreScreenMeasurements(
     new Set(previous.sampledCases.map(benchCase => benchCase.id)).size !== cases.length ||
     previous.sampledCases.some(saved => {
       const benchCase = casesById.get(saved.id);
-      return !benchCase || saved.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}`;
+      return !benchCase || saved.routeKey !== taxonomyRouteKey(benchCase);
     })
   )
     throw new Error('Resume screen must use the same sampled cases');
@@ -133,7 +138,7 @@ export function restoreScreenMeasurements(
           !benchCase ||
           result.rep !== 0 ||
           result.split !== 'train' ||
-          result.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}` ||
+          result.routeKey !== taxonomyRouteKey(benchCase) ||
           completed.has(result.caseId)
         ) {
           throw new Error('Resume screen has incompatible or duplicate case results');
@@ -213,10 +218,7 @@ export function recordScreenModelCost(
   request: ScreenRequest
 ): number {
   if (completion.costUsd !== null) return completion.costUsd;
-  if (
-    completion.output === null &&
-    completion.error !== 'OpenRouter transport or body read failed'
-  ) {
+  if (completion.output === null && completion.error !== SWEEP_ERRORS.openRouterTransportFailed) {
     return 0;
   }
   spend.costUnknown = true;
@@ -242,8 +244,7 @@ export function selectScreenCandidates(
       model =>
         !currentModels.has(model.id) &&
         model.autoRouting === undefined &&
-        model.architecture?.output_modalities.includes('text') &&
-        model.supported_parameters?.includes('tools') &&
+        catalogModelIsBenchmarkEligible(model) &&
         model.pricing?.prompt != null &&
         model.pricing.completion != null &&
         model.pricing.prompt * 1_000_000 < maxPromptUsdPerMtok
@@ -258,15 +259,9 @@ export function selectScreenCandidates(
 
 export function screenVariants(model: ScreeningModel): (string | null)[] {
   const variants = model.opencode?.variants;
-  const effortOrder: Record<string, number> = {
-    none: 0,
-    minimal: 1,
-    low: 2,
-    medium: 3,
-    high: 4,
-    xhigh: 5,
-    max: 6,
-  };
+  const effortOrder = Object.fromEntries(
+    REASONING_EFFORTS.map((effort, rank) => [effort, rank])
+  ) as Record<string, number>;
   const highest = getReasoningVariantKeys(variants)
     .map(key => {
       const reasoning = variants?.[key]?.reasoning;
@@ -283,7 +278,7 @@ export function sampleScreenCases(cases: readonly DeciderCase[], casesPerRoute: 
   const routes = new Map<string, { benchCase: DeciderCase; hash: string }[]>();
   for (const benchCase of cases) {
     if (benchCase.taskType === 'agentic_execution') continue;
-    const route = `${benchCase.taskType}/${benchCase.subtaskType}`;
+    const route = taxonomyRouteKey(benchCase);
     const group = routes.get(route) ?? [];
     group.push({ benchCase, hash: createHash('sha256').update(benchCase.id).digest('hex') });
     routes.set(route, group);
@@ -320,43 +315,26 @@ export function* screenCandidateJobs(
   }
 }
 
-function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  values.sort((a, b) => a - b);
-  const middle = Math.floor(values.length / 2);
-  return values.length % 2 === 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle];
-}
-
 export function screenMetrics(
   results: readonly Result[],
   pricing: CandidatePricing,
   profile: ProductionTokenProfile | null
 ): ScreenMetrics {
-  const graded = results.filter(
-    (result): result is Result & { score: number } =>
-      result.score !== null &&
-      (result.error === null ||
-        result.error === 'usage_missing' ||
-        result.error === 'OpenRouter response is missing answer content')
-  );
-  const accuracy =
-    graded.length > 0
-      ? graded.reduce((sum, result) => sum + result.score, 0) / graded.length
-      : null;
-  const costs = graded.flatMap(result => (result.costUsd === null ? [] : [result.costUsd]));
-  const avgCostUsd =
-    costs.length > 0 ? costs.reduce((sum, cost) => sum + cost, 0) / costs.length : null;
+  const metrics = summarizeSweepResults(results);
   return {
-    cases: graded.length,
-    pricedCases: costs.length,
-    errors: results.length - graded.length,
-    accuracy,
-    wilsonLowerBound: accuracy === null ? null : wilsonLowerBound(accuracy, graded.length),
-    avgCostUsd,
+    cases: metrics.cases,
+    pricedCases: metrics.pricedCases,
+    errors: metrics.errors,
+    accuracy: metrics.accuracy,
+    wilsonLowerBound:
+      metrics.accuracy === null ? null : wilsonLowerBound(metrics.accuracy, metrics.cases),
+    avgCostUsd: metrics.avgCostUsd,
     estimatedRequestCostUsd:
-      avgCostUsd === null ? null : estimateRequestCostUsd({ avgCostUsd, pricing }, profile),
-    p50LatencyMs: median(graded.map(result => result.latencyMs)),
-    p50TtftMs: median(graded.flatMap(result => (result.ttftMs == null ? [] : [result.ttftMs]))),
+      metrics.avgCostUsd === null
+        ? null
+        : estimateRequestCostUsd({ avgCostUsd: metrics.avgCostUsd, pricing }, profile),
+    p50LatencyMs: metrics.p50LatencyMs,
+    p50TtftMs: metrics.p50TtftMs,
   };
 }
 
@@ -465,7 +443,7 @@ async function main() {
     );
   }
   const out = values.out;
-  const suite = z.enum(['efficient', 'frontier']).parse(values.suite);
+  const suite = AutoRouterSchema.parse(values.suite);
   const casesPerRoute = z.coerce.number().int().positive().parse(values['cases-per-route']);
   const maxUsd = z.coerce.number().nonnegative().parse(values['max-usd']);
   const concurrency = z.coerce.number().int().positive().parse(values.concurrency);
@@ -505,19 +483,14 @@ async function main() {
     : null;
   const casesByRoute = new Map<string, number>();
   for (const benchCase of cases) {
-    const route = `${benchCase.taskType}/${benchCase.subtaskType}`;
+    const route = taxonomyRouteKey(benchCase);
     casesByRoute.set(route, (casesByRoute.get(route) ?? 0) + 1);
   }
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (maxUsd > 0 && candidates.length > 0 && !apiKey)
     throw new Error('OPENROUTER_API_KEY is required');
-  const attributionHeaders = {
-    'HTTP-Referer': OPENROUTER_HTTP_REFERER,
-    'X-Title': OPENROUTER_APP_TITLE,
-  };
-  const judgeModel = 'typesafe/jev-1.13';
-  const judgePricing = prices.get(judgeModel);
-  const baseJudge = apiKey ? createDeciderJudge({ apiKey, attributionHeaders }, judgeModel) : null;
+  const attributionHeaders = { ...OPENROUTER_ATTRIBUTION_HEADERS };
+  const baseJudge = apiKey ? createDeciderJudge(createSystemOneClient(apiKey)) : null;
   const measurements: ScreenMeasurement[] = candidates.flatMap(model =>
     screenVariants(model).map(variant => ({
       model: model.id,
@@ -562,12 +535,12 @@ async function main() {
       ...new Set(
         suiteCases
           .filter(benchCase => benchCase.taskType === 'agentic_execution')
-          .map(benchCase => `${benchCase.taskType}/${benchCase.subtaskType}`)
+          .map(benchCase => taxonomyRouteKey(benchCase))
       ),
     ].sort(),
     sampledCases: cases.map(benchCase => ({
       id: benchCase.id,
-      routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
+      routeKey: taxonomyRouteKey(benchCase),
     })),
   };
   const budget = createScreenBudget(
@@ -578,7 +551,7 @@ async function main() {
     !report.spendIncomplete && !report.truncated && budget.spentUsd < maxUsd;
   const judge: typeof baseJudge = baseJudge
     ? async input => {
-        const estimate = screenGraderReserveUsd(JSON.stringify(input), judgePricing);
+        const estimate = screenGraderReserveUsd(JSON.stringify(input), prices.get(JUDGE_ID));
         const reservation = await budget.reserve(estimate);
         if (!reservation) {
           report.truncated = true;
@@ -630,7 +603,7 @@ async function main() {
               currentPick: incumbent
                 ? {
                     model: incumbent.model,
-                    variant: incumbent.variant ?? incumbent.reasoningEffort ?? null,
+                    variant: resolveVariantIdentity(incumbent),
                   }
                 : null,
               ...screenRouteComparison({
@@ -756,7 +729,7 @@ async function main() {
           reservation = null;
         },
       });
-      if (completion.error === 'Sweep budget exhausted before request') return;
+      if (completion.error === SWEEP_ERRORS.budgetExhaustedBeforeRequest) return;
       const grade =
         completion.output === null || completion.output === '' || spend.costUnknown
           ? null
@@ -768,7 +741,7 @@ async function main() {
       pair.results.push({
         caseId: benchCase.id,
         rep: 0,
-        routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
+        routeKey: taxonomyRouteKey(benchCase),
         split: 'train',
         score: completion.output === '' ? 0 : (grade?.score ?? null),
         costUsd: completion.costUsd,
@@ -777,7 +750,7 @@ async function main() {
         ttftMs: completion.ttftMs,
         error:
           grade && grade.score === null
-            ? 'grader_failed'
+            ? SWEEP_ERRORS.graderFailed
             : (grade?.graderError ?? completion.error),
         output: completion.output,
       });

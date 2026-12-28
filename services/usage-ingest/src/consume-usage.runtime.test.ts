@@ -2,7 +2,12 @@ import { createServer } from 'node:http';
 import { setTimeout } from 'node:timers/promises';
 import { createTestHarness } from 'wrangler';
 import { expect, it, vi } from 'vitest';
-import { STS_STAND_IN_TOKEN, stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
+import {
+  STS_STAND_IN_BROKER_KEY,
+  STS_STAND_IN_TOKEN,
+  stsStandIn,
+  stsStandInToken,
+} from './sts-stand-in.test-fixture';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage } from './usage.test-fixture';
 
@@ -11,10 +16,7 @@ const stsCredential = {
   authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
 };
 
-it.each([
-  { mode: 'production', env: undefined },
-  { mode: 'staging', env: 'staging' },
-])(
+it.each([{ mode: 'production', env: undefined }])(
   'processes $mode through Queues and the real HTTP writer client',
   async ({ env }) => {
     const calls: {
@@ -66,14 +68,15 @@ it.each([
             env,
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-              STS_ENVIRONMENT: 'staging',
+              STS_ENVIRONMENT: 'development',
+              STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
               USAGE_WRITER_PROTECTION_BYPASS: 'local-bypass',
             },
           },
-          stsStandIn(env),
+          stsStandIn(),
         ],
       });
       harness = server;

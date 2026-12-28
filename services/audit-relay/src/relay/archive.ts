@@ -1,25 +1,23 @@
 import {
   AUDIT_BATCH_MAX_COMPRESSED_BYTES,
   AUDIT_BATCH_MAX_DECOMPRESSED_BYTES,
-  AuditBatchSchema,
+  ArchivedBatchSchema,
+  type ArchivedBatch,
 } from '@kilocode/sts-contracts';
-import { z } from 'zod';
 import { errorName } from './error-name';
+
+export { ArchivedBatchSchema, type ArchivedBatch };
 
 /** Object storage methods used by the archive and its legacy drain. */
 export type ArchiveBucket = Pick<R2Bucket, 'put' | 'get' | 'head' | 'list'>;
 
 export const ARCHIVE_PREFIX = 'streams/';
 export const DEAD_LETTER_PREFIX = 'dead-letter/';
-
-const HashSchema = z.string().regex(/^[0-9a-f]{64}$/);
-
-export const ArchivedBatchSchema = z.strictObject({
-  batch: AuditBatchSchema,
-  prevHash: HashSchema,
-  hash: HashSchema,
-});
-export type ArchivedBatch = z.infer<typeof ArchivedBatchSchema>;
+/**
+ * The documented R2 archive retention window (400 days). Retained Durable Object custody copies
+ * of raw payloads expire after the same window, measured from their immutable intake timestamp.
+ */
+export const ARCHIVE_RETENTION_MS = 400 * 24 * 60 * 60 * 1000;
 
 /** Reads the legacy chain envelope for an already-owed Axiom copy only. */
 export type ArchivedRead =
@@ -211,32 +209,45 @@ export const ARCHIVE_READ_MAX_INFLATED_BYTES = AUDIT_BATCH_MAX_DECOMPRESSED_BYTE
  */
 export async function readAtMost(
   stream: ReadableStream<unknown>,
-  limit: number
+  limit: number,
+  signal?: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!(value instanceof Uint8Array)) {
-      await reader.cancel();
-      throw new TypeError('body yielded a non-byte chunk');
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    if (signal?.aborted) cancel();
+    signal?.throwIfAborted();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        cancel();
+        throw new TypeError('body yielded a non-byte chunk');
+      }
+      total += value.byteLength;
+      if (total > limit) {
+        cancel();
+        return null;
+      }
+      chunks.push(value);
     }
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel();
-      return null;
+    const joined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, offset);
+      offset += chunk.byteLength;
     }
-    chunks.push(value);
+    return joined;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return joined;
 }
 
 /**
@@ -251,6 +262,11 @@ export async function readArchivedObjectBounded(
   const object = await bucket.get(key);
   if (!object) return { kind: 'missing' };
   if (object.size > ARCHIVE_READ_MAX_COMPRESSED_BYTES) {
+    try {
+      await object.body.cancel();
+    } catch {
+      // The size already decided; an unread body that cannot be cancelled changes nothing.
+    }
     return { kind: 'corrupt', detail: 'compressed_size' };
   }
   const compressed = await readAtMost(object.body, ARCHIVE_READ_MAX_COMPRESSED_BYTES);

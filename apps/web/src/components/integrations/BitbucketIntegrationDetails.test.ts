@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { buildConnectedWorkspaceAccessTokenStatus } from '@/components/integrations/BitbucketConnectSetup';
 import {
@@ -7,9 +7,75 @@ import {
 } from '@/components/integrations/BitbucketConnectedManagement';
 import {
   BitbucketConnectionRedirectNotice,
+  BitbucketIntegrationDetails,
   getBitbucketConnectionErrorMessage,
 } from '@/components/integrations/BitbucketIntegrationDetails';
 import { getBitbucketIntegrationControlsDescription } from '@/components/integrations/BitbucketIntegrationControls';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
+
+const mockGetStatusQueryOptions = jest.fn(
+  (_input: { organizationId: string }, _options?: unknown) => ({})
+);
+const mockUseQuery = jest.fn();
+const mockButtons: Array<{
+  children?: React.ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+}> = [];
+
+jest.mock('@/components/auth/BitbucketLogo', () => ({
+  BitbucketLogo: () =>
+    jest.requireActual<typeof React>('react').createElement('svg', {
+      'data-logo': 'bitbucket',
+    }),
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({
+    organizations: {
+      bitbucket: {
+        getStatus: { queryOptions: mockGetStatusQueryOptions, queryKey: () => [] },
+      },
+    },
+  }),
+}));
+
+jest.mock('@tanstack/react-query', () => ({
+  ...jest.requireActual('@tanstack/react-query'),
+  useQuery: (...args: unknown[]) => mockUseQuery(...args),
+  useMutation: () => ({ mutate: jest.fn(), reset: jest.fn(), isPending: false }),
+  useQueryClient: () => ({ setQueryData: jest.fn(), invalidateQueries: jest.fn() }),
+}));
+
+jest.mock('@/components/integrations/BitbucketConnectSetup', () => ({
+  ...jest.requireActual('@/components/integrations/BitbucketConnectSetup'),
+  BitbucketConnectSetup: (props: { canManage: boolean }) =>
+    jest.requireActual<typeof React>('react').createElement('div', {
+      'data-view': 'connect',
+      'data-can-manage': String(props.canManage),
+    }),
+}));
+
+jest.mock('@/components/integrations/BitbucketConnectedManagement', () => ({
+  ...jest.requireActual('@/components/integrations/BitbucketConnectedManagement'),
+  BitbucketConnectedManagement: (props: { status: { integrationId: string } }) =>
+    jest.requireActual<typeof React>('react').createElement('div', {
+      'data-view': 'connected',
+      'data-integration-id': props.status.integrationId,
+    }),
+}));
+
+jest.mock('@/components/ui/button', () => ({
+  Button: (props: { children?: React.ReactNode; onClick?: () => void; disabled?: boolean }) => {
+    mockButtons.push(props);
+    return jest
+      .requireActual<typeof React>('react')
+      .createElement('button', { type: 'button' }, props.children);
+  },
+}));
 
 describe('Bitbucket integration UI state', () => {
   it('builds connected status from a successful Workspace Access Token mutation', () => {
@@ -103,6 +169,145 @@ describe('Bitbucket integration UI state', () => {
 
     expect(html).toContain('Bitbucket OAuth was cancelled');
     expect(html).toContain('No changes were made');
+  });
+
+  describe('status query states', () => {
+    beforeEach(() => {
+      mockUseQuery.mockReset();
+      mockGetStatusQueryOptions.mockClear();
+      mockButtons.length = 0;
+    });
+
+    const renderDetails = () =>
+      renderToStaticMarkup(createElement(BitbucketIntegrationDetails, { organizationId: 'org-1' }));
+
+    it('queries status unbatched with bounded transient retries', () => {
+      mockUseQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: { integrationId: null, canManage: true },
+        refetch: jest.fn(),
+      });
+
+      renderDetails();
+
+      expect(mockGetStatusQueryOptions).toHaveBeenCalledWith(
+        { organizationId: 'org-1' },
+        {
+          trpc: { context: { skipBatch: true } },
+          retry: retryTransientAccountQuery,
+          retryDelay: accountQueryRetryDelay,
+        }
+      );
+    });
+
+    it('renders the loading state while a pending query is not yet fetching', () => {
+      mockUseQuery.mockReturnValue({
+        isPending: true,
+        isFetching: false,
+        isLoading: false,
+        isError: false,
+        data: undefined,
+        refetch: jest.fn(),
+      });
+
+      const html = renderDetails();
+
+      expect(html).toContain('data-slot="skeleton"');
+      expect(html).not.toContain('Bitbucket status is unavailable');
+    });
+
+    it('renders the error state with a retry action when the status query fails', () => {
+      const refetch = jest.fn();
+      mockUseQuery.mockReturnValue({
+        isPending: false,
+        isFetching: false,
+        isLoading: false,
+        isError: true,
+        data: undefined,
+        refetch,
+      });
+
+      const html = renderDetails();
+
+      expect(html).toContain('Bitbucket status is unavailable');
+      const retryButton = mockButtons.find(button =>
+        renderToStaticMarkup(createElement(React.Fragment, null, button.children)).includes(
+          'Try again'
+        )
+      );
+      expect(retryButton).toBeDefined();
+      retryButton?.onClick?.();
+      expect(refetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('disables the retry action while the failed status query is refetching', () => {
+      const refetch = jest.fn();
+      mockUseQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isLoading: false,
+        isError: true,
+        data: undefined,
+        refetch,
+      });
+
+      const html = renderDetails();
+
+      expect(html).toContain('Bitbucket status is unavailable');
+      expect(html).toContain('Trying again...');
+      const retryButton = mockButtons.find(button =>
+        renderToStaticMarkup(createElement(React.Fragment, null, button.children)).includes(
+          'Trying again...'
+        )
+      );
+      expect(retryButton?.disabled).toBe(true);
+    });
+
+    it('renders connect setup when no integration is connected', () => {
+      mockUseQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: { integrationId: null, canManage: true },
+        refetch: jest.fn(),
+      });
+
+      const html = renderDetails();
+
+      expect(html).toContain('data-view="connect"');
+      expect(html).toContain('data-can-manage="true"');
+      expect(html).not.toContain('Bitbucket status is unavailable');
+    });
+
+    it('renders connected management when an integration is connected', () => {
+      mockUseQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: { integrationId: 'integration-1', canManage: true },
+        refetch: jest.fn(),
+      });
+
+      const html = renderDetails();
+
+      expect(html).toContain('data-view="connected"');
+      expect(html).toContain('data-integration-id="integration-1"');
+    });
+
+    it('keeps rendered details when a background refetch fails after data loaded', () => {
+      mockUseQuery.mockReturnValue({
+        isPending: false,
+        isError: true,
+        isRefetchError: true,
+        data: { integrationId: 'integration-1', canManage: true },
+        refetch: jest.fn(),
+      });
+
+      const html = renderDetails();
+
+      expect(html).toContain('data-view="connected"');
+      expect(html).toContain('data-integration-id="integration-1"');
+      expect(html).not.toContain('Bitbucket status is unavailable');
+    });
   });
 
   it('falls back to the connection message for a code outside the map', () => {

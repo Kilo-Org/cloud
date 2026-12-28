@@ -322,6 +322,7 @@ describe('InstallationLookupService', () => {
       accountLogin: 'renamed-owner',
       githubAppType: 'standard',
       repoName: 'repository',
+      integrationId,
       permissions: { contents: 'write', pull_requests: 'write' },
       ownedByOrganizationId: orgId,
     });

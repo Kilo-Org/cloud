@@ -22,6 +22,7 @@ const readMobileFile = (relativePath: string): string =>
   readFileSync(fileURLToPath(new URL(`../../${relativePath}`, import.meta.url)), 'utf8');
 
 const pluginSource = readMobileFile('plugins/withAndroidTextViewBounds.js');
+const helperSource = readMobileFile('plugins/android-style-helpers.js');
 const appConfigSource = readMobileFile('app.config.ts');
 
 const PLUGIN_PATH = './plugins/withAndroidTextViewBounds';
@@ -78,6 +79,11 @@ function captureStylesMod(): {
     module: pluginModule,
     require: (id: string) => {
       requiredIds.push(id);
+      if (id === './android-style-helpers') {
+        const helperModule = { exports: {} };
+        runInNewContext(helperSource, { module: helperModule });
+        return helperModule.exports;
+      }
       return pluginApi;
     },
   });
@@ -150,7 +156,7 @@ describe('Android text-view bounds plugin', () => {
   it('registers one Android styles mod and nothing else', () => {
     const { apiAccesses, requiredIds } = captureStylesMod();
     expect(apiAccesses).toEqual(['withAndroidStyles']);
-    expect(requiredIds).toEqual(['expo/config-plugins']);
+    expect(requiredIds).toEqual(['expo/config-plugins', './android-style-helpers']);
   });
 
   it('is registered in the evaluated app config exactly once', () => {

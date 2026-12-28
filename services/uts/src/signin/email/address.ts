@@ -1,3 +1,5 @@
+import { normalizeEmail, SsoDomainSchema } from '@kilocode/uts-contracts';
+
 /**
  * The one address form UTS sends email to and keys an email sign-in by: a plain RFC 5322 addr-spec
  * in lower case, `local@domain`, with no display name, comment, quoting, list separator or space.
@@ -11,11 +13,9 @@
  *   (`xn--…`), the rule of the SSO domains.
  */
 const LOCAL_PART = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}$/;
-const DOMAIN =
-  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{0,58}[a-z0-9])$/;
 
 export function isMailDomain(value: string): boolean {
-  return DOMAIN.test(value);
+  return SsoDomainSchema.safeParse(value).success;
 }
 
 export function isMailLocalPart(value: string): boolean {
@@ -33,6 +33,15 @@ export function mailAddress(value: string | null): string | null {
   if (value === null) return null;
   const address = value.trim().toLowerCase();
   return isMailAddress(address) ? address : null;
+}
+
+/**
+ * The mailbox one address's send limits count against: the shared canonical form with any
+ * non-leading `+tag` dropped and Gmail dots/domains unified. Only the limit key changes; the
+ * stored address does not.
+ */
+export function sendLimitAddress(email: string): string {
+  return normalizeEmail(email);
 }
 
 /** `a…@example.com` tells the mailbox owner which address to use without showing it in full. */

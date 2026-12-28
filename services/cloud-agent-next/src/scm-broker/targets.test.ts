@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
 import { grant, logicalId, time } from './test-fixtures.js';
-import {
-  configuredVercelForwardUrl,
-  hasManagedScmCapability,
-  managedScmForwardingTargets,
-} from './targets.js';
+import { hasManagedScmCapability, managedScmForwardingTargets } from './targets.js';
 
 describe('managed SCM forwarding targets', () => {
   it('projects all supported hosts from active structural grants', () => {
@@ -89,20 +85,5 @@ describe('managed SCM forwarding targets', () => {
     const binding = grant();
     binding.scm!.capability!.outboundContainerId = 'foreign-allocation';
     expect(managedScmForwardingTargets([mismatched, userinfo, http, binding], time)).toEqual([]);
-  });
-  it('owns the exact audience independently of request headers and aliases', () => {
-    expect(
-      configuredVercelForwardUrl({ WORKER_URL: 'https://worker.test/ignored-base/' }, 'sbx_logical')
-    ).toBe('https://worker.test/scm/vercel/sbx_logical');
-    for (const WORKER_URL of [
-      'http://worker.test',
-      'https://user@worker.test',
-      'https://worker.test?query=x',
-      'https://worker.test/#fragment',
-    ])
-      expect(configuredVercelForwardUrl({ WORKER_URL }, 'sbx_logical')).toBeNull();
-    expect(
-      configuredVercelForwardUrl({ WORKER_URL: 'https://worker.test' }, '../foreign')
-    ).toBeNull();
   });
 });

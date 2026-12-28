@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEAD_LETTER_QUEUE_NAME,
+  DEAD_LETTER_QUEUE_NAMES,
   DEAD_LETTER_QUEUE_SEVERITY,
   ENKRYPT_DEAD_LETTER_QUEUE_NAME,
 } from '../src/alerting/dead-letter-queue';
@@ -16,20 +17,35 @@ const DLQ_ID = 'a'.repeat(32);
 const BASE = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/queues`;
 const MARK_KEY = `o11y:dead_letter_queue:${DEAD_LETTER_QUEUE_NAME}`;
 const COOLDOWN_KEY = `o11y:alert:ticket:dead_letter_queue:cloudflare:${DEAD_LETTER_QUEUE_NAME}:queues`;
+const STATE_KEY = `o11y:dead_letter_queue:state:${DEAD_LETTER_QUEUE_NAME}`;
+
+type StoredState = { baseline: number; cooldownUntil: number | null };
 
 function makeKv() {
   const store = new Map<string, string>();
+  const puts: Array<{ key: string; value: string }> = [];
   return {
     get: async (key: string) => store.get(key) ?? null,
     put: async (key: string, value: string) => {
+      puts.push({ key, value });
       store.set(key, value);
     },
     store,
-  } as unknown as KVNamespace & { store: Map<string, string> };
+    puts,
+  } as unknown as KVNamespace & {
+    store: Map<string, string>;
+    puts: Array<{ key: string; value: string }>;
+  };
+}
+
+function storedState(kv: { store: Map<string, string> }, key = STATE_KEY): StoredState | undefined {
+  const raw = kv.store.get(key);
+  return raw === undefined ? undefined : (JSON.parse(raw) as StoredState);
 }
 
 function makeEnv(kv: KVNamespace = makeKv(), token: string | null = API_TOKEN) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     O11Y_ALERT_STATE: kv,
     O11Y_CF_ACCOUNT_ID: ACCOUNT_ID,
     STS: stsBundle({
@@ -63,6 +79,21 @@ describe('dead-letter queue config', () => {
 
   it('also watches the production DLQ of the dedicated Enkrypt queue', () => {
     expect(ENKRYPT_DEAD_LETTER_QUEUE_NAME).toBe('usage-ingest-enkrypt-dlq-eu');
+  });
+
+  it('watches every production DLQ, including the global hedge DLQ and other services', () => {
+    expect(new Set(DEAD_LETTER_QUEUE_NAMES).size).toBe(DEAD_LETTER_QUEUE_NAMES.length);
+    expect(DEAD_LETTER_QUEUE_NAMES).toEqual(
+      expect.arrayContaining([
+        DEAD_LETTER_QUEUE_NAME,
+        ENKRYPT_DEAD_LETTER_QUEUE_NAME,
+        'usage-ingest-processing-dlq',
+        'session-ingest-dlq',
+        'kiloclaw-billing-lifecycle-dlq',
+        'security-sync-jobs-dlq',
+        'notifications-receipts-dlq',
+      ])
+    );
   });
 });
 
@@ -162,6 +193,18 @@ describe('queryDeadLetterQueue', () => {
     );
     expect(calls).toBe(0);
   });
+
+  it('reuses a pre-resolved queue id without another lookup request', async () => {
+    const urls: string[] = [];
+    const fetchFn = async (url: string) => {
+      urls.push(url);
+      return metrics(4);
+    };
+    await expect(
+      queryDeadLetterQueue(makeEnv(), fetchFn, DEAD_LETTER_QUEUE_NAME, undefined, DLQ_ID)
+    ).resolves.toMatchObject({ queueId: DLQ_ID, backlogCount: 4 });
+    expect(urls).toEqual([`${BASE}/${DLQ_ID}/metrics`]);
+  });
 });
 
 describe('evaluateDeadLetterQueueAlert', () => {
@@ -182,7 +225,11 @@ describe('evaluateDeadLetterQueueAlert', () => {
       backlog = count;
       await evaluateDeadLetterQueueAlert(makeEnv(kv), DEAD_LETTER_QUEUE_NAME, query, notify);
     };
-    const expireCooldown = () => kv.store.delete(COOLDOWN_KEY);
+    const expireCooldown = () => {
+      const state = storedState(kv);
+      if (!state) return;
+      kv.store.set(STATE_KEY, JSON.stringify({ ...state, cooldownUntil: 0 }));
+    };
     return { kv, sent, tick, expireCooldown };
   }
 
@@ -194,7 +241,7 @@ describe('evaluateDeadLetterQueueAlert', () => {
     expect(kv.store.size).toBe(0);
   });
 
-  it('alerts once when a message arrives and records the count and cooldown', async () => {
+  it('alerts once when a message arrives and atomically records the baseline and cooldown', async () => {
     const { kv, sent, tick } = harness();
     await tick(2);
     await tick(2);
@@ -212,8 +259,14 @@ describe('evaluateDeadLetterQueueAlert', () => {
         oldestMessageTimestamp: new Date('2026-11-10T12:00:00.000Z'),
       },
     ]);
-    expect(kv.store.get(MARK_KEY)).toBe('2');
-    expect(kv.store.has(COOLDOWN_KEY)).toBe(true);
+    expect(kv.puts).toHaveLength(1);
+    expect(kv.puts[0]?.key).toBe(STATE_KEY);
+    const state = storedState(kv);
+    expect(state?.baseline).toBe(2);
+    expect(typeof state?.cooldownUntil).toBe('number');
+    expect(state?.cooldownUntil ?? 0).toBeGreaterThan(Date.now());
+    expect(kv.store.has(MARK_KEY)).toBe(false);
+    expect(kv.store.has(COOLDOWN_KEY)).toBe(false);
   });
 
   it('alerts again for new arrivals only after the ticket cooldown', async () => {
@@ -245,15 +298,76 @@ describe('evaluateDeadLetterQueueAlert', () => {
     expect(sent).toHaveLength(2);
   });
 
-  it('treats an unreadable stored count as empty', async () => {
+  it('treats an unreadable legacy count as empty without deleting it', async () => {
     const { kv, sent, tick } = harness();
     kv.store.set(MARK_KEY, 'not-a-count');
     await tick(1);
     expect(sent).toHaveLength(1);
-    expect(kv.store.get(MARK_KEY)).toBe('1');
+    expect(storedState(kv)?.baseline).toBe(1);
+    expect(kv.store.get(MARK_KEY)).toBe('not-a-count');
   });
 
-  it('keeps no new state when notification fails, so the next run retries', async () => {
+  it('treats a corrupt canonical record with no legacy mark as empty', async () => {
+    const { kv, sent, tick } = harness();
+    kv.store.set(STATE_KEY, '{"baseline":-1,"cooldownUntil":null}');
+    await tick(2);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ backlogCount: 2, newMessages: 2 });
+    expect(storedState(kv)?.baseline).toBe(2);
+  });
+
+  it('honors the legacy mark and cooldown marker when the canonical record is absent', async () => {
+    const { kv, sent, tick } = harness();
+    kv.store.set(MARK_KEY, '5');
+    await tick(6);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ backlogCount: 6, newMessages: 1 });
+    expect(storedState(kv)?.baseline).toBe(6);
+    expect(storedState(kv)?.cooldownUntil).toBeGreaterThan(Date.now());
+    expect(kv.store.get(MARK_KEY)).toBe('5');
+    expect(kv.store.has(COOLDOWN_KEY)).toBe(false);
+  });
+
+  it('honors an active legacy cooldown without rewriting fallback state', async () => {
+    const { kv, sent, tick } = harness();
+    kv.store.set(MARK_KEY, '1');
+    kv.store.set(COOLDOWN_KEY, new Date().toISOString());
+    await tick(5);
+    expect(sent).toEqual([]);
+    expect(kv.puts).toEqual([]);
+    expect(kv.store.has(STATE_KEY)).toBe(false);
+    expect(kv.store.get(MARK_KEY)).toBe('1');
+    expect(kv.store.has(COOLDOWN_KEY)).toBe(true);
+  });
+
+  it('lowers the legacy baseline during an active legacy cooldown without writing canonical state', async () => {
+    const { kv, sent, tick } = harness();
+    kv.store.set(MARK_KEY, '5');
+    kv.store.set(COOLDOWN_KEY, new Date().toISOString());
+    await tick(0);
+    expect(sent).toEqual([]);
+    expect(kv.store.has(STATE_KEY)).toBe(false);
+    expect(kv.store.get(MARK_KEY)).toBe('0');
+    expect(kv.store.has(COOLDOWN_KEY)).toBe(true);
+
+    kv.store.delete(COOLDOWN_KEY);
+    await tick(4);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ backlogCount: 4, newMessages: 4 });
+    expect(storedState(kv)?.baseline).toBe(4);
+  });
+
+  it('falls back to the legacy mark when the canonical record is corrupt', async () => {
+    const { kv, sent, tick } = harness();
+    kv.store.set(STATE_KEY, '{not-json');
+    kv.store.set(MARK_KEY, '4');
+    await tick(5);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ backlogCount: 5, newMessages: 1 });
+    expect(storedState(kv)?.baseline).toBe(5);
+  });
+
+  it('keeps stored state unchanged when notification fails, so the next run retries', async () => {
     const kv = makeKv();
     const query = async (): Promise<QueueBacklogMetrics> => ({
       queueId: DLQ_ID,
@@ -267,6 +381,19 @@ describe('evaluateDeadLetterQueueAlert', () => {
       evaluateDeadLetterQueueAlert(makeEnv(kv), DEAD_LETTER_QUEUE_NAME, query, failing)
     ).rejects.toThrow('Slack webhook failed (500)');
     expect(kv.store.size).toBe(0);
+
+    kv.store.set(STATE_KEY, JSON.stringify({ baseline: 4, cooldownUntil: 123 }));
+    const snapshot = new Map(kv.store);
+    const higherQuery = async (): Promise<QueueBacklogMetrics> => ({
+      queueId: DLQ_ID,
+      backlogCount: 5,
+      backlogBytes: 100,
+    });
+    await expect(
+      evaluateDeadLetterQueueAlert(makeEnv(kv), DEAD_LETTER_QUEUE_NAME, higherQuery, failing)
+    ).rejects.toThrow('Slack webhook failed (500)');
+    expect(kv.store).toEqual(snapshot);
+    expect(kv.puts).toEqual([]);
   });
 });
 
@@ -294,12 +421,19 @@ describe('evaluateDeadLetterQueueAlert for the Enkrypt DLQ', () => {
         newMessages: 3,
       }),
     ]);
-    expect(kv.store.get(`o11y:dead_letter_queue:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`)).toBe('3');
+    expect(
+      storedState(kv, `o11y:dead_letter_queue:state:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`)?.baseline
+    ).toBe(3);
+    expect(
+      storedState(kv, `o11y:dead_letter_queue:state:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`)
+        ?.cooldownUntil
+    ).toBeGreaterThan(Date.now());
+    expect(kv.store.has(`o11y:dead_letter_queue:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`)).toBe(false);
     expect(
       kv.store.has(
         `o11y:alert:ticket:dead_letter_queue:cloudflare:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}:queues`
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(kv.store.get(MARK_KEY)).toBe('9');
     expect(kv.store.has(COOLDOWN_KEY)).toBe(false);
   });

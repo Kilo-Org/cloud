@@ -2,7 +2,9 @@ import { execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../apps/web/ai-gateway-rewrites.mjs';
 import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
@@ -34,8 +36,15 @@ const groups: ServiceGroup[] = [
     id: 'cloud-agent',
     label: 'Cloud Agent',
     alwaysOn: false,
+    // notifications stays: session-ingest and cloud-agent-next both bind it,
+    // and a missing binding logs a non-fatal failure on every session-ready.
     groupDependsOn: ['git-token-service', 'notifications'],
   },
+  // Companions a Cloud Agent turn does not call: SCIM directory sync and GitHub
+  // webhook agents. Keeping them out of the default stack removes two Workers
+  // from every local session; start them by name or with
+  // `dev:start cloud-agent-extras`.
+  { id: 'cloud-agent-extras', label: 'Cloud Agent Extras', alwaysOn: false },
   {
     id: 'cloud-agent-next-http',
     label: 'Cloud Agent (HTTP e2e)',
@@ -129,9 +138,9 @@ const serviceMeta: Record<string, ServiceMeta> = {
   // dependencies `user-data-export` declares for the same reason. Without a
   // `WORKOS_API_KEY` in `services/scim-sync/.dev.vars` the poll fails and
   // reports the failure, which is harmless: the alarm retries and nothing is
-  // applied.
+  // applied. Opt-in: no Cloud Agent turn reads SCIM state.
   'cloudflare-scim-sync': {
-    group: 'core',
+    group: 'cloud-agent-extras',
     dependsOn: ['postgres', 'nextjs'],
     dir: 'services/scim-sync',
   },
@@ -158,6 +167,8 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'cloudflare-session-ingest',
       'cloudflare-git-token-service',
       'cloudflare-session-sync',
+      'sts',
+      'uts-feed',
       'container-usage-meter',
       'notifications',
     ],
@@ -170,7 +181,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
     dir: 'services/container-usage-meter',
   },
   'cloudflare-webhook-agent-ingest': {
-    group: 'cloud-agent',
+    group: 'cloud-agent-extras',
     dependsOn: ['cloud-agent-next', 'nextjs', 'postgres', 'sts'],
     dir: 'services/webhook-agent-ingest',
   },
@@ -265,11 +276,16 @@ const serviceMeta: Record<string, ServiceMeta> = {
     dir: 'services/kiloclaw-billing',
   },
   'event-service': {
+    // The app layout connects to Event Service on mount for presence
+    // subscriptions, and notifications asks it to suppress pushes while the
+    // user views a session.
     group: 'cloud-agent',
     dependsOn: ['uts-feed'],
     dir: 'services/event-service',
   },
   'kilo-mcp': {
+    // Subagent-enabled sessions call this through CLOUD_AGENT_MCP_URL_OVERRIDE,
+    // which the dev-vars example and the public-tunnels profile point here.
     group: 'cloud-agent',
     dependsOn: ['uts-feed'],
     dir: 'services/kilo-mcp',
@@ -602,10 +618,8 @@ function workerEnvPrefix(): string[] {
 }
 
 // Clear of the 3000-3009 range the web app's dev script probes.
-const AI_GATEWAY_BASE_PORT = 3010;
-
 function aiGatewayPort(): number {
-  return AI_GATEWAY_BASE_PORT + portOffset;
+  return LOCAL_AI_GATEWAY_BASE_PORT + portOffset;
 }
 
 function buildServiceDefs(): ServiceDef[] {
@@ -623,7 +637,7 @@ function buildServiceDefs(): ServiceDef[] {
         port: Number(new URL(managerOrigin).port),
         dependsOn: meta.dependsOn,
         group: meta.group,
-        command: ['tsx', 'dev/local/auth/manager.ts'],
+        command: ['node', '--import', 'tsx', 'dev/local/auth/manager.ts'],
       });
       continue;
     }
@@ -656,6 +670,11 @@ function buildServiceDefs(): ServiceDef[] {
       continue;
     }
     const dir = meta.dir ?? name;
+    const brokerCaller = localDirectBrokerCallers[name];
+    const brokerProofArgs =
+      brokerCaller === undefined
+        ? []
+        : ['--var', `STS_BROKER_CALLER_HMAC_KEY:${localBrokerCallerKey(brokerCaller)}`];
 
     if (name === 'nextjs') {
       defs.push({
@@ -670,18 +689,6 @@ function buildServiceDefs(): ServiceDef[] {
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
           `O11Y_SERVICE_URL=${o11yOrigin}`,
-          'O11Y_ALERTING_SENDER_AUTH=sts',
-          'O11Y_API_METRICS_SENDER_AUTH=sts',
-          'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
-          'USER_DATA_EXPORT_SENDER_AUTH=sts',
-          'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
-          'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
-          'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
-          'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
-          'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
-          'NOTIFICATIONS_SENDER_AUTH=sts',
-          'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
-          'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=web',
           'pnpm',
           'run',
@@ -711,11 +718,7 @@ function buildServiceDefs(): ServiceDef[] {
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
           `O11Y_SERVICE_URL=${o11yOrigin}`,
-          'O11Y_API_METRICS_SENDER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=ai-gateway',
-          // The local benchmark Worker mints its catalog tokens at UTS; the gateway verifies
-          // them under this selector (`packages/web-shared/.../bot-catalog-auth.ts`).
-          'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
           'pnpm',
           'run',
           'dev',
@@ -764,8 +767,8 @@ function buildServiceDefs(): ServiceDef[] {
           'env',
           'LOCAL_DEV_STS=true',
           `PORT=${fakeLlmPort}`,
-          'pnpm',
-          'exec',
+          'node',
+          '--import',
           'tsx',
           'fake-llm-server.ts',
         ],
@@ -783,8 +786,8 @@ function buildServiceDefs(): ServiceDef[] {
         port: fakeLlmWorkerPort,
         dependsOn: meta.dependsOn,
         command: [
-          'pnpm',
-          'exec',
+          'node',
+          '--import',
           'tsx',
           '../../dev/local/auth/worker.ts',
           '--fake-llm',
@@ -821,6 +824,7 @@ function buildServiceDefs(): ServiceDef[] {
           '--local',
           '--env-file',
           '.wrangler/.dev.vars.e2e-local',
+          ...brokerProofArgs,
           // `--env dev` is supplied by the package `dev` script
           // (`.wrangler/wrangler.e2e-local.jsonc` keeps `env.dev`), so it must
           // not be repeated here.
@@ -848,8 +852,8 @@ function buildServiceDefs(): ServiceDef[] {
         command: [
           'env',
           `PORT=${deletionMockPort}`,
-          'pnpm',
-          'exec',
+          'node',
+          '--import',
           'tsx',
           'deletion-provider-mock.ts',
         ],
@@ -883,8 +887,8 @@ function buildServiceDefs(): ServiceDef[] {
           'env',
           `BYOK_KMS_SERVICE_PORT=${byokKmsPort}`,
           `BYOK_KMS_ENDPOINT=http://127.0.0.1:${INFRA_PORTS['local-kms'] + portOffset}`,
-          'pnpm',
-          'exec',
+          'node',
+          '--import',
           'tsx',
           'dev/byok-kms/server.ts',
         ],
@@ -903,6 +907,8 @@ function buildServiceDefs(): ServiceDef[] {
         port: 0,
         dependsOn: meta.dependsOn,
         command: [
+          'node',
+          '--import',
           'tsx',
           'dev/local/scripts/start-tunnel.ts',
           String(nextjsTargetPort),
@@ -922,6 +928,8 @@ function buildServiceDefs(): ServiceDef[] {
         port: 0,
         dependsOn: meta.dependsOn,
         command: [
+          'node',
+          '--import',
           'tsx',
           'dev/local/scripts/start-bitbucket-webhook-tunnel.ts',
           String(nextjsTargetPort),
@@ -938,7 +946,13 @@ function buildServiceDefs(): ServiceDef[] {
         dir: '.',
         port: 0,
         dependsOn: meta.dependsOn,
-        command: ['tsx', 'dev/local/scripts/start-stripe.ts', String(nextjsTargetPort)],
+        command: [
+          'node',
+          '--import',
+          'tsx',
+          'dev/local/scripts/start-stripe.ts',
+          String(nextjsTargetPort),
+        ],
         group: meta.group,
       });
       continue;
@@ -977,6 +991,8 @@ function buildServiceDefs(): ServiceDef[] {
         port: 0,
         dependsOn: meta.dependsOn,
         command: [
+          'node',
+          '--import',
           'tsx',
           'dev/local/scripts/start-public-tunnels.ts',
           String(workerPort),
@@ -1008,6 +1024,7 @@ function buildServiceDefs(): ServiceDef[] {
       '--ip',
       '0.0.0.0',
       ...(name === 'cloudflare-o11y' ? ['--var', `STS_RESOURCE_ORIGIN:${o11yOrigin}`] : []),
+      ...brokerProofArgs,
     ];
 
     defs.push({

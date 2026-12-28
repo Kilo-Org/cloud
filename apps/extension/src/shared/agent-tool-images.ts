@@ -10,6 +10,9 @@
 export const MAX_TOOL_IMAGES = 50;
 
 const toolImages = new Map<string, string>();
+let toolImagesRevision = 0;
+
+export const getToolImagesRevision = (): number => toolImagesRevision;
 
 export const rememberToolImage = (
   partId: string,
@@ -30,11 +33,13 @@ export const rememberToolImage = (
     }
     toolImages.delete(oldest);
   }
+  toolImagesRevision += 1;
 };
 
 export const getToolImage = (partId: string): string | undefined => toolImages.get(partId);
 
-/** Test-only reset. */
+/** Clears remembered images and bumps the revision so cached renders refresh. */
 export const clearToolImages = (): void => {
   toolImages.clear();
+  toolImagesRevision += 1;
 };

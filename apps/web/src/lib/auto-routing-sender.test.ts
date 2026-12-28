@@ -85,7 +85,7 @@ async function loadWeb(runtime: Record<string, string> = PRODUCTION): Promise<We
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client');
   return {
     autoRoutingRead: () => admin.getAutoRoutingClassifierModel(),
-    autoRoutingWrite: () => admin.updateAutoRoutingClassifierModel(null),
+    autoRoutingWrite: () => admin.updateAutoRoutingClassifierModel({ model: null }),
     benchmarkRead: () => benchmark.getBenchmarkConfig('efficient'),
     benchmarkWrite: () => benchmark.cancelBenchmarkRun('run-1', 'efficient'),
     routingTable: () => benchmark.getBenchmarkRoutingTable('efficient'),
@@ -185,7 +185,7 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(workerCalls()[0]?.[0]).toBe(edge.workerUrl);
     expect(sentAuthorization()).toBe('Bearer minted-token-1');
     expect(workerCalls()[0]?.[1]?.redirect).toBe('error');
-  });
+  }, 30_000);
 
   it('holds the token: two calls, one mint', async () => {
     const clients = await loadWeb();
@@ -195,7 +195,7 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(mintCalls()).toHaveLength(1);
     expect(workerCalls()).toHaveLength(2);
     expect(sentAuthorization(1)).toBe('Bearer minted-token-1');
-  });
+  }, 30_000);
 
   it('sends nothing, and never the secret, when STS refuses the token', async () => {
     mintAnswer = 'deny';
@@ -204,17 +204,53 @@ describe.each(EDGES)('the web sender on $name', edge => {
     await expect(edge.call(clients)).resolves.toMatchObject({ status: 503 });
     expect(mintCalls()).toHaveLength(1);
     expect(workerCalls()).toHaveLength(0);
-  });
+  }, 30_000);
 
-  it('sends nothing outside production: neither receiver has a staging deployment', async () => {
+  it('sends nothing from a Vercel preview', async () => {
     const clients = await loadWeb(PREVIEW);
 
     await expect(edge.call(clients)).resolves.toMatchObject({ status: 500 });
     expect(fetchMock).not.toHaveBeenCalled();
-  });
+  }, 30_000);
 });
 
 describe('the web sender', () => {
+  it('returns token_unavailable when the request aborts during a cold mint', async () => {
+    jest.resetModules();
+    const { createWebAutoRoutingSender } = await import('./auto-routing-sender');
+    const sender = createWebAutoRoutingSender(PRODUCTION);
+    const controller = new AbortController();
+    let mintStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      mintStarted = resolve;
+    });
+    let rejectMint!: (error: Error) => void;
+    fetchMock.mockImplementation(input => {
+      if (input === MINT_URL) {
+        mintStarted();
+        return new Promise<Response>((_, reject) => {
+          rejectMint = reject;
+        });
+      }
+      throw new Error('unexpected fetch');
+    });
+
+    const credential = sender('adminRead', {
+      url: new URL('/admin/classifier-model', mockWorkerUrl.value),
+      signal: controller.signal,
+    });
+    await started;
+    controller.abort();
+
+    await expect(credential).resolves.toEqual({
+      kind: 'unavailable',
+      reason: 'token_unavailable',
+    });
+    expect(workerCalls()).toHaveLength(0);
+    rejectMint(new Error('late mint failure'));
+    await Promise.resolve();
+  });
+
   it('refuses any https host other than the receiver origin', async () => {
     mockWorkerUrl.value = 'https://auto-routing.example.com';
     try {

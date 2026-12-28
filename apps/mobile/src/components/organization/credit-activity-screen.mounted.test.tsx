@@ -1,12 +1,13 @@
 /* eslint-disable max-lines -- cohesive mounted suite for the credit-activity screen state contract, including the retention-limit footer */
 
 // Credit-activity screen state contract: loading skeleton, first-page error
-// (retryable vs. permanent NOT_FOUND/FORBIDDEN/UNAUTHORIZED no-retry), the empty
-// state, the `hasMore` footer (truncated string + Load more, busy while a page is
-// loading), and the later-page failure footer (rows kept + Retry). The query layer
-// is mocked so each state is driven directly through the screen JSX.
+// (retryable vs. terminal no-retry via the shared tRPC terminal-code policy),
+// the empty state, the `hasMore` footer (truncated string + Load more, busy
+// while a page is loading), and the later-page failure footer (rows kept +
+// Retry). The query layer is mocked so each state is driven directly through
+// the screen JSX.
 
-import { QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { OrganizationCreditActivityScreen } from './credit-activity-screen';
 import CreditActivityRoute from '@/app/(app)/(tabs)/(3_profile)/organization/credit-activity';
 
@@ -51,6 +53,7 @@ const buttons = vi.hoisted(() => ({
 const route = vi.hoisted(() => ({
   org: undefined as string | string[] | undefined,
   queryIds: [] as (string | null)[],
+  queryEnabled: [] as (boolean | undefined)[],
   dismissTo: vi.fn(),
   back: vi.fn(),
   push: vi.fn(),
@@ -59,17 +62,19 @@ const navigation = vi.hoisted(() => ({
   getState: () => ({ index: 1, routes: [{ name: 'index' }, { name: 'credit-activity' }] }),
   addListener: vi.fn(() => () => undefined),
 }));
+const roleState = vi.hoisted(() => ({ role: 'owner' as string }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
   useOrgBoundary: (override?: string) => {
     const id = override ?? account.organizationId;
     const orgs = ['org-1', 'org-b', 'org-c'].map(organizationId => ({
       organizationId,
-      role: 'owner',
+      role: roleState.role,
     }));
     return {
       organizationId: id,
-      role: 'owner',
+      role: roleState.role,
       org: orgs.find(org => org.organizationId === id),
       orgs,
       isLoading: false,
@@ -77,8 +82,9 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
       isError: false,
     };
   },
-  useOrgCreditTransactionsPage: (id: string | null) => {
+  useOrgCreditTransactionsPage: (id: string | null, enabled?: boolean) => {
     route.queryIds.push(id);
+    route.queryEnabled.push(enabled);
     return {
       query: pageQuery,
       entries: pageHook.entries,
@@ -151,6 +157,8 @@ vi.mock('@/lib/utils', () => ({
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
   firstNonEmpty: (...args: (string | null | undefined)[]) =>
     args.find(value => value != null && value !== '') ?? '',
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
   parseTimestamp: (value: string) => new Date(value),
 }));
 
@@ -189,7 +197,7 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
-vi.mock('@/components/ui/icons', () => ({ Receipt: 'Receipt' }));
+vi.mock('@/components/ui/icons', () => ({ Receipt: 'Receipt', Lock: 'Lock' }));
 
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'AnimatedView' },
@@ -277,9 +285,102 @@ beforeEach(() => {
   account.reset();
   route.org = undefined;
   route.queryIds = [];
+  route.queryEnabled = [];
+  roleState.role = 'owner';
   route.dismissTo.mockClear();
   route.back.mockClear();
   route.push.mockClear();
+  vi.mocked(useRouteForegroundRefresh).mockClear();
+});
+
+describe('OrganizationCreditActivityScreen foreground refresh', () => {
+  it('registers only the credit transactions page prefix and reconciles page one', async () => {
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(OrganizationCreditActivityScreen)
+    );
+
+    expect(useRouteForegroundRefresh).toHaveBeenCalledTimes(1);
+    const [keys, options] = vi.mocked(useRouteForegroundRefresh).mock.calls[0] ?? [];
+    expect(keys).toEqual([[['organizations', 'creditTransactionsPage']]]);
+    const onRefresh = options?.onRefresh;
+    if (!onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
+    }
+
+    const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
+    const siblingKeys = [
+      trpcQueryKey(['organizations', 'list']),
+      trpcQueryKey(['organizations', 'withMembers']),
+      trpcQueryKey(['organizations', 'usageStats']),
+      trpcQueryKey(['organizations', 'invoicesPage']),
+      trpcQueryKey(['organizations', 'seats']),
+      trpcQueryKey(['organizations', 'autoTopUpConfig']),
+    ];
+    for (const key of siblingKeys) {
+      queryClient.setQueryData(key, { marker: key[0].join('.') });
+    }
+
+    // A mounted multi-page infinite query under the same prefix. A real
+    // page-one reconcile asks for the start cursor once; a plain invalidation
+    // over the cached page count would replay every retained page, and a no-op
+    // handler would request nothing at all.
+    const creditPrefix = [['organizations', 'creditTransactionsPage']] as const;
+    const creditQueryKey = [...creditPrefix, { input: { organizationId: 'org-1' } }] as const;
+    const calls: number[] = [];
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: creditQueryKey,
+      // eslint-disable-next-line require-await -- an async query function is required by InfiniteQueryObserver.
+      queryFn: async ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        if (hold) {
+          await new Promise<void>(resolve => {
+            gate.release = resolve;
+          });
+        }
+        return {
+          entries: [{ id: `p${pageParam}` }],
+          hasMore: true,
+          nextCursor: String(pageParam + 1),
+        };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    calls.length = 0;
+    hold = true;
+    const refresh = onRefresh();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+
+    // Only page one is requested, and the retained pages stay while it is in flight.
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    expect(queryClient.getQueryState(creditQueryKey)?.fetchStatus).toBe('fetching');
+
+    gate.release?.();
+    await refresh;
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    expect(queryClient.getQueryState(creditQueryKey)?.fetchStatus).toBe('idle');
+
+    for (const key of siblingKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, key[0].join('.')).not.toBe(true);
+    }
+    unsubscribe();
+    unmount();
+  });
 });
 
 describe('OrganizationCreditActivityScreen loading', () => {
@@ -332,6 +433,149 @@ describe('OrganizationCreditActivityScreen first-page errors', () => {
       expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
     }
   );
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'] as const)(
+    'renders a neutral terminal error with no Retry on %s',
+    async code => {
+      pageQuery.data = { pages: [] };
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+
+      await renderScreen();
+
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it.each(['PRECONDITION_FAILED', 'TOO_MANY_REQUESTS'] as const)(
+    'keeps Retry enabled for non-terminal %s',
+    async code => {
+      pageQuery.data = { pages: [] };
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+
+      await renderScreen();
+
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
+      expect(typeof queryErrors.errors[0]?.onRetry).toBe('function');
+    }
+  );
+
+  it('renders a permanent neutral error when the terminal code is at the top level', async () => {
+    pageQuery.data = { pages: [] };
+    pageQuery.isError = true;
+    pageQuery.error = { code: 'BAD_REQUEST' };
+
+    await renderScreen();
+
+    expect(queryErrors.errors).toHaveLength(1);
+    expect(queryErrors.errors[0]?.variant).toBe('neutral');
+    expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+  });
+});
+
+describe('OrganizationCreditActivityScreen billing role and revocation', () => {
+  it('denies non-billing members and disables the query without showing cached rows', async () => {
+    roleState.role = 'member';
+    pageHook.entries = [TRANSACTION];
+    pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+
+    const texts = await renderScreen();
+
+    expect(texts).not.toContain('Top-up');
+    expect(route.queryEnabled).toContain(false);
+    expect(route.queryEnabled.every(enabled => enabled === false)).toBe(true);
+    expect(queryErrors.errors).toHaveLength(0);
+  });
+
+  it.each(['billing_manager', 'admin'] as const)(
+    'lets a %s view the credit ledger with the query enabled',
+    async role => {
+      roleState.role = role;
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+
+      const texts = await renderScreen();
+
+      expect(texts).toContain('Top-up');
+      expect(route.queryEnabled.every(enabled => enabled === true)).toBe(true);
+    }
+  );
+
+  it.each(['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND'] as const)(
+    'replaces loaded rows with a permanent error when a background refetch is denied with %s',
+    async code => {
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+
+      const texts = await renderScreen();
+
+      expect(texts).not.toContain('Top-up');
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe(
+        code === 'NOT_FOUND' ? 'not-found' : 'permission'
+      );
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'] as const)(
+    'replaces loaded rows with a permanent neutral error when a background refetch fails with %s',
+    async code => {
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+      pageQuery.isError = true;
+      pageQuery.error = { shape: { data: { code } } };
+
+      const texts = await renderScreen();
+
+      expect(texts).not.toContain('Top-up');
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'] as const)(
+    'suppresses the inline load-more retry footer when loading more fails with %s',
+    async code => {
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: 1, hasMore: true }] };
+      pageQuery.isFetchNextPageError = true;
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+      pageHook.hasMore = true;
+
+      const texts = await renderScreen();
+
+      expect(texts).not.toContain("Couldn't load more");
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it('replaces loaded rows with a permanent error when loading more is denied', async () => {
+    pageHook.entries = [TRANSACTION];
+    pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: 1, hasMore: true }] };
+    pageQuery.isFetchNextPageError = true;
+    pageQuery.isError = true;
+    pageQuery.error = { data: { code: 'FORBIDDEN' } };
+    pageHook.hasMore = true;
+
+    const texts = await renderScreen();
+
+    expect(texts).not.toContain('Top-up');
+    expect(texts).not.toContain("Couldn't load more");
+    expect(queryErrors.errors).toHaveLength(1);
+    expect(queryErrors.errors[0]?.variant).toBe('permission');
+    expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+  });
 });
 
 describe('OrganizationCreditActivityScreen empty', () => {

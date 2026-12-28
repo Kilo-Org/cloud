@@ -8,21 +8,15 @@ import {
   type SupportedLanguage,
 } from '@/i18n/languages';
 import { languageSearchNames } from '@/i18n/language-search-names';
-import { resolveSupportedLanguageTag } from '@/i18n/resolve-language';
-
-function normalizeLocale(tag: string): string {
-  // Android's speech service names Mandarin with the ISO 639-3 code `cmn`
-  // (`cmn-Hans-CN`), the app ships it as `zh-Hans`/`zh-Hant`. Canonicalizing
-  // the primary subtag here makes the picker's reconciliation treat a stored
-  // `cmn` tag and an app `zh` tag as the same language (p16).
-  return tag
-    .toLowerCase()
-    .replaceAll('_', '-')
-    .replace(/^cmn(?=-|$)/, 'zh');
-}
+import {
+  chineseScriptSubtag,
+  normalizeLocaleTag,
+  resolveSupportedLanguageTag,
+} from '@/i18n/resolve-language';
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 
 function scriptSubtag(tag: string): string | undefined {
-  return normalizeLocale(tag)
+  return normalizeLocaleTag(tag)
     .split('-')
     .slice(1)
     .find(part => part.length === 4);
@@ -49,13 +43,10 @@ function scriptOf(tag: string): string | undefined {
   if (script) {
     return script;
   }
-  const parts = normalizeLocale(tag).split('-');
+  const parts = normalizeLocaleTag(tag).split('-');
   const [language] = parts;
   if (language === 'zh') {
-    const traditional = parts
-      .slice(1)
-      .some(subtag => subtag === 'hant' || subtag === 'tw' || subtag === 'hk' || subtag === 'mo');
-    return traditional ? 'hant' : 'hans';
+    return chineseScriptSubtag(tag);
   }
   const region = parts.slice(1).find(part => part.length === 2);
   return region ? REGION_SCRIPTS.get(`${language}-${region}`) : undefined;
@@ -85,11 +76,11 @@ export function pickSupportedVoiceInputLanguageTag(
   deviceTags: readonly string[],
   supportedTags: readonly string[]
 ): string | null {
-  const normalized = supportedTags.map(tag => [normalizeLocale(tag), tag] as const);
+  const normalized = supportedTags.map(tag => [normalizeLocaleTag(tag), tag] as const);
 
   for (const rawDeviceTag of deviceTags) {
     if (rawDeviceTag) {
-      const deviceTag = normalizeLocale(rawDeviceTag);
+      const deviceTag = normalizeLocaleTag(rawDeviceTag);
 
       // (a) Exact normalized match
       const exact = normalized.find(([n]) => n === deviceTag);
@@ -153,6 +144,39 @@ export function reconcileVoiceInputLanguageTag(
   return pickSupportedVoiceInputLanguageTag([storedTag], optionTags);
 }
 
+export type VoiceInputLanguageOptions =
+  | { status: 'loading' }
+  | { status: 'unavailable' }
+  | { status: 'ready'; tags: readonly string[] };
+
+export type VoiceInputLanguageSelection =
+  | { status: 'loading' }
+  | { status: 'automatic' }
+  | { status: 'language'; tag: string };
+
+/**
+ * The one active-mode selection resolver shared by the settings row, the
+ * picker, and session start. A ready list reconciles the stored tag onto the
+ * options (or selects Automatic when none shares its language); a still-loading
+ * list reports loading for an explicit choice so no stale raw tag is shown; a
+ * failed or empty list treats the probe as no evidence against an explicit
+ * choice, keeping it named as stored, matching session start. An automatic
+ * stored choice is always Automatic.
+ */
+export function resolveVoiceInputLanguageSelection(
+  storedTag: string | null,
+  options: VoiceInputLanguageOptions
+): VoiceInputLanguageSelection {
+  if (options.status === 'loading') {
+    return storedTag === null ? { status: 'automatic' } : { status: 'loading' };
+  }
+  if (options.status === 'unavailable') {
+    return storedTag === null ? { status: 'automatic' } : { status: 'language', tag: storedTag };
+  }
+  const tag = reconcileVoiceInputLanguageTag(storedTag, options.tags);
+  return tag === null ? { status: 'automatic' } : { status: 'language', tag };
+}
+
 let cachedVoiceRecognitionLocales: {
   locales: readonly string[];
   installedLocales: readonly string[];
@@ -206,9 +230,9 @@ export async function resolveVoiceInputStartLanguageTag(appLanguage: string): Pr
     // module can still hand back a missing/empty value at runtime.
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- environment probe: guards against a real-device value diverging from expo-localization's static type.
     .filter((t): t is string => typeof t === 'string' && t.length > 0);
-  const language = normalizeLocale(appLanguage).split('-')[0];
+  const language = normalizeLocaleTag(appLanguage).split('-')[0];
   const matchingDeviceTags = deviceTags.filter(
-    tag => normalizeLocale(tag).split('-')[0] === language
+    tag => normalizeLocaleTag(tag).split('-')[0] === language
   );
   const preferredTags = scriptOf(appLanguage)
     ? [appLanguage, ...matchingDeviceTags]
@@ -224,32 +248,44 @@ export async function resolveVoiceInputStartLanguageTag(appLanguage: string): Pr
 
 /**
  * Resolve the tag a session actually starts with. A persisted tag wins only
- * when it maps onto the active mode's list (`reconcileVoiceInputLanguageTag`);
+ * when it maps onto the active engine's list (`reconcileVoiceInputLanguageTag`);
  * otherwise the app/device language is resolved fresh. This is what keeps a
- * tag chosen in the other mode — a gateway `zh-Hans` used in device mode —
- * from reaching the recogniser and failing with `language-not-supported`.
- * Gateway mode reconciles against the static app list, so it never fetches the
- * device's locales. A failed or empty device answer is no evidence the stored
- * tag is wrong, so device mode keeps it rather than discarding an explicit
- * choice on a probe that returned nothing.
+ * tag chosen for the other engine — a gateway `zh-Hans` used with the OS
+ * recogniser — from reaching the recogniser and failing with
+ * `language-not-supported`. The gateway engine reconciles against the static
+ * app list, so it never fetches the device's locales; an automatic or
+ * unmatched gateway choice resolves to the app language. A failed or empty
+ * device answer is no evidence the stored tag is wrong, so the OS engine keeps
+ * it rather than discarding an explicit choice on a probe that returned
+ * nothing.
  */
 export async function resolveVoiceInputSessionLanguageTag(
   storedTag: string | null,
-  mode: 'device' | 'gateway',
+  engine: VoiceInputEngineName,
   appLanguage: string
 ): Promise<string> {
+  if (engine === 'gateway') {
+    const selection = resolveVoiceInputLanguageSelection(storedTag, {
+      status: 'ready',
+      tags: SUPPORTED_LANGUAGES,
+    });
+    return selection.status === 'language' ? selection.tag : appLanguage;
+  }
+
   if (storedTag === null) {
     return resolveVoiceInputStartLanguageTag(appLanguage);
   }
 
-  const deviceLocales = mode === 'device' ? await getVoiceRecognitionLocales() : null;
-  if (mode === 'device' && (deviceLocales === null || deviceLocales.locales.length === 0)) {
-    return storedTag;
-  }
-
-  const optionTags = deviceLocales === null ? SUPPORTED_LANGUAGES : deviceLocales.locales;
-  const reconciled = reconcileVoiceInputLanguageTag(storedTag, optionTags);
-  return reconciled ?? resolveVoiceInputStartLanguageTag(appLanguage);
+  const deviceLocales = await getVoiceRecognitionLocales();
+  const selection = resolveVoiceInputLanguageSelection(
+    storedTag,
+    deviceLocales === null || deviceLocales.locales.length === 0
+      ? { status: 'unavailable' }
+      : { status: 'ready', tags: deviceLocales.locales }
+  );
+  return selection.status === 'language'
+    ? selection.tag
+    : resolveVoiceInputStartLanguageTag(appLanguage);
 }
 
 /**

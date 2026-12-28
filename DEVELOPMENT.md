@@ -32,9 +32,9 @@ git lfs install --skip-repo
 
 The `--skip-repo` flag avoids conflicts with the project's Husky hooks. Git LFS is used for large binary files (videos).
 
-### Node.js 24.22.1 (via nvm)
+### Node.js 24.24.0 (via nvm)
 
-The project requires Node.js 24.22.1 locally (see `.nvmrc`) and accepts any Node.js 24.x runtime in `package.json` `engines`.
+The project requires Node.js 24.24.0 locally (see `.nvmrc`) and accepts any Node.js 24.x runtime in `package.json` `engines`.
 
 ```bash
 brew install nvm
@@ -137,7 +137,7 @@ Use [fake login](#fake-login-local-authentication) without provider credentials.
 Start `pnpm dev:start fake-llm` when you also need a local model.
 For an integration such as GitHub OAuth, OpenAI, Stripe, or
 Mailgun, add only that integration's sandbox credentials to your `.env.local`. Obtain them
-from the provider or an approved Infisical or 1Password entry. Never use production credentials
+from the provider or an approved Infisical entry. Never use production credentials
 in the local stack. After editing the file, run `pnpm dev:env -y` for the services that need the
 changes and restart them. For a custom web origin, set `NEXTAUTH_URL` and `APP_URL_OVERRIDE`
 to the same origin in `.env.local`.
@@ -157,60 +157,9 @@ own: add it to the target environment's `secrets:` in `services/sts/policy/<work
 it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
 in `apps/web/src/production-secret-names.ts`), and use
 an STS-backed read path. A credential that has not been migrated
-stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
+stays where its reader reads it; non-secret environment variables belong in `config/env/` (`vercel.yaml`, `workers.yaml`, `github.yaml`, `eas.yaml`, `local.yaml`, reconciled by `.github/workflows/reconcile-env-vars.yml` via `@kilocode/env-config`), not set ad hoc on the Vercel project.
 Never commit a secret value to a dotenv file. See
 [`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
-
-#### c. Wire the internal Factory PoC
-
-Use the dedicated Neon and Private Blob stores in `kilocode-app` Production only.
-Leave `FACTORY_ENABLED` unset until provisioning is complete. Do not connect the
-Neon integration to the app or change `POSTGRES_URL`.
-
-1. In the dedicated Neon project, create a database named `factory` and a login
-   role `factory_app` with no owner or administrative role membership. Keep the
-   direct owner connection for this database in 1Password. Supply it to the
-   operator shell as `FACTORY_MIGRATION_DATABASE_URL` and run:
-
-   ```bash
-   pnpm --filter web factory:migrate --apply
-   ```
-
-2. As the Factory database owner, give the app role only the runtime grants:
-
-   ```sql
-   REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
-   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-   GRANT CONNECT ON DATABASE factory TO factory_app;
-   GRANT USAGE ON SCHEMA factory TO factory_app;
-   GRANT SELECT ON factory.access_grants TO factory_app;
-   GRANT INSERT ON factory.journal TO factory_app;
-   GRANT SELECT, INSERT ON factory.attempt_instructions TO factory_app;
-   GRANT SELECT, INSERT, DELETE ON factory.instruction_versions TO factory_app;
-   GRANT UPDATE (state) ON factory.instruction_versions TO factory_app;
-   ```
-
-   Put the pooled TLS connection for `factory_app` in Infisical Cloud EU, project
-   `kilo`, production `/workloads/web`, as `FACTORY_DATABASE_URL`. The production
-   Web STS policy must include the name. Never deploy the owner URL.
-3. In the private store's **Projects** tab, connect it to `kilocode-app` for
-   **Production only**. Use the `FACTORY_BLOB` prefix and leave the static
-   read-write token unchecked. Confirm `FACTORY_BLOB_STORE_ID` is set for
-   Production. Do not provide a static token or put either store in staging,
-   previews, Development, or the AI gateway.
-4. In the operator shell with the Factory owner credential, use the exact Kilo
-   account IDs. The grant command checks both accounts through the existing
-   script database configuration (`POSTGRES_SCRIPT_URL`); it does not write there.
-
-   ```bash
-   pnpm --filter web script:run factory access grant '<user-id>' '<operator-id>'
-   pnpm --filter web script:run factory access revoke '<user-id>' '<operator-id>'
-   ```
-
-5. Set `FACTORY_ENABLED=true` in `kilocode-app` Production and redeploy. Verify
-   an enrolled account can open `/factory` and an unenrolled account cannot.
-   Unset the switch and redeploy to turn off new Factory browser access. This
-   slice does not start any dispatch or create any instruction content in the UI.
 
 ### 4. Prepare the database
 
@@ -276,6 +225,7 @@ keys or legacy bearer credentials. Their synthetic secret values and the file-ba
 local workload identities stay in the worktree's private `.wrangler/dev-auth`
 directory. Do not copy values from a hosted secret store into this directory.
 
+
 For an isolated identity smoke test, bring up the local stack with offset zero
 and Event Service selected, and migrate the application database. Seed the same
 synthetic account that the identity stack provisioned:
@@ -292,6 +242,124 @@ scoped STS account read, an OAuth code and device-proof exchange, and the result
 Event Service ticket. It also checks that the local stack refuses a hosted issuer,
 the old test bearer and the raw-signing route. Run the smoke test on an isolated
 machine with outbound network access blocked.
+
+#### Production-mode web server for server Sentry QA
+
+`next dev` returns from `initServerSentry` before it registers `beforeSend`, so the
+server Sentry policy can only be exercised by a production-mode server
+(`next build` and `next start`). The same local stack then serves the interactive
+UTS browser session when the server opts in with `STS_LOCAL_IDENTITY_ENABLED=true`:
+the flag lets a non-development process present the loopback workload identity in
+`.wrangler/dev-auth`, and it never applies with `VERCEL` set or for another issuer.
+Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes that
+`beforeSend` keeps; a dropped event sends none.
+
+1. Start the local stack (UTS browser sign-in is always enabled on the local
+   development server). The UTS browser cookies belong to `localhost` and work on
+   every `localhost` port later:
+
+   ```bash
+   printf 'EMAIL_SIGNUPS_ENABLED=true\n' >> apps/web/.env.development.local
+   pnpm dev:start
+   ```
+
+   `EMAIL_SIGNUPS_ENABLED=true` is needed only for a new address; local email
+   sign-up is off by default.
+
+   Open `http://localhost:<web port>/users/sign_in?uts=1&callbackPath=/` and sign
+   in at the local UTS. A new address gets the create card, which makes the local
+   account. The local UTS records the sign-in email instead of sending it; read the
+   newest message with its link and code:
+
+   ```bash
+   curl -H "Authorization: Bearer $(cat .wrangler/dev-auth/uts.fixture-handoff)" \
+     'http://localhost:8800/__dev/mail?to=<address>'
+   ```
+
+   After the redirect, `GET /api/auth/uts/session` on the development server answers
+   `{"status":"signed_in","family":"uts",...}`.
+
+   The local UTS resolves the Web sign-in at `http://localhost:3000`. A worktree
+   whose web port is different needs that loopback origin; forward it while the
+   development stack signs in, for example `127.0.0.1:3000` to the reported web
+   port.
+
+2. Start an envelope sink in another terminal. It answers every Sentry request and
+   prints the envelope body:
+
+   ```js
+   // sentry-envelope-sink.mjs
+   import { createServer } from 'node:http';
+
+   createServer((request, response) => {
+     const chunks = [];
+     request.on('data', chunk => chunks.push(chunk));
+     request.on('end', () => {
+       console.log(`--- ${request.method} ${request.url}\n${Buffer.concat(chunks).toString('utf8')}`);
+       response.writeHead(200, { 'content-type': 'application/json' });
+       response.end('{"id":"local-envelope"}');
+     });
+   }).listen(9000, '127.0.0.1');
+   ```
+
+   ```bash
+   node sentry-envelope-sink.mjs
+   ```
+
+3. Stop the development stack, then build with the sink's DSN. Next inlines
+   `NEXT_PUBLIC_SENTRY_DSN` at build time, so the build must carry it. A production
+   build also needs a non-empty `NEXT_PUBLIC_POSTHOG_KEY`, because the PostHog
+   client is constructed outside development, and the two client service URLs from
+   `apps/web/.env.development.local`, which development loads but a production
+   build does not. Copy those two values from the file; the example below shows a
+   zero-offset stack:
+
+   ```bash
+   pnpm dev:stop
+   NEXT_PUBLIC_SENTRY_DSN=http://local@127.0.0.1:9000/1 \
+     NEXT_PUBLIC_POSTHOG_KEY=phc_local_qa_build \
+     NEXT_PUBLIC_KILO_CHAT_URL=http://localhost:8808 \
+     NEXT_PUBLIC_EVENT_SERVICE_URL=ws://localhost:8809 \
+     pnpm --filter web build
+   ```
+
+4. Start only the identity stack and the app's infrastructure, then the production
+   server. `pnpm dev:start` created the `.env.local` symlink in `apps/web` that
+   `next start` loads. Keep the PostHog placeholder, which the server also reads
+   when it builds that client:
+
+   ```bash
+   KILO_PORT_OFFSET=auto pnpm dev:start local-auth postgres redis redis-http
+   cd apps/web
+   env STS_URL=http://localhost:8825 \
+     STS_LOCAL_IDENTITY_ENABLED=true \
+     STS_LOCAL_IDENTITY_FILE=../../.wrangler/dev-auth/web.identity \
+     STS_LOCAL_WORKLOAD=web \
+     NEXT_PUBLIC_POSTHOG_KEY=phc_local_qa_build \
+     APP_URL_OVERRIDE=http://localhost:3001 \
+     pnpm exec next start -p 3001
+   ```
+
+   `APP_URL_OVERRIDE` names this local origin. Without it a production process
+   takes the hosted app URL, selects the `__Host-` cookie names, and refuses the
+   development server's unprefixed browser cookies.
+
+5. Send the cookies from step 1 to the production server and read the session:
+
+   ```bash
+   curl -s -b '<cookie header from the development browser>' \
+     http://localhost:3001/api/auth/uts/session
+   ```
+
+   The answer is `{"status":"signed_in","family":"uts",...}`. Without the flag the
+   same request answers 503 `{"status":"unavailable"}` before any UTS or STS
+   request, and the STS and UTS logs receive none.
+
+6. Exercise the flow and read the sink. An event kept by `beforeSend` prints its
+   envelope; a dropped event prints nothing.
+
+Restore the development server with `pnpm dev:stop` and `pnpm dev:start` when the
+production server is no longer needed.
 
 To stop all services:
 
@@ -362,7 +430,6 @@ pnpm --filter web exec env NODE_ENV=test jest --runInBand \
   ../../packages/web-shared/src/lib/creditAdjustments.test.ts \
   ../../packages/web-shared/src/lib/organizations/organization-usage.test.ts \
   src/tests/profile-balance.test.ts \
-  src/lib/recomputeNextCreditExpiration.test.ts \
   src/routers/organizations/organization-router.test.ts
 ```
 
@@ -621,7 +688,9 @@ The application consists of the Next.js app plus several Cloudflare Worker servi
 
 ### AI / model inference
 
-AI inference works locally without any extra services. The Next.js app includes an OpenRouter proxy route (`/api/openrouter/[...path]`) that calls real AI providers using API keys from `.env.local`. There are no mocks or local stubs — all inference hits real APIs (OpenRouter, OpenAI, Anthropic, Mistral, etc.).
+AI inference is served by the separate AI gateway app (`apps/ai-gateway`) under `/api/v1`. It listens on port 3010 plus the port offset, and every `pnpm dev:start` starts it. The web app has no gateway route of its own; it rewrites legacy paths such as `/api/openrouter/*` and `/api/gateway/*` to the gateway. `apps/web/ai-gateway-rewrites.mjs` owns the list, and `AI_GATEWAY_URL` overrides the target origin.
+
+Real-model inference still needs the relevant provider API key in `.env.local`. To use the local fake LLM instead, start it with `pnpm dev:start fake-llm`. The local environment sync derives `FAKE_LLM_URL` from the `fake-llm` service port (8811 plus the port offset) and writes it to `apps/web/.env.development.local`, which the gateway reads, so starting the service is sufficient. To override that URL, export `FAKE_LLM_URL` in the shell; exported variables take precedence over `.env.local` and the generated `.env.development.local`. The fake applies in development only, and routes the `kilo/fake-deterministic` chat model plus the `fake-transcribe` and `fake-transcribe-broken` transcription models.
 
 ### Sign in with ChatGPT usage limits
 
@@ -729,7 +798,7 @@ If `CF_AE_TOKEN` is missing, Grafana will still boot — only dashboard queries 
 
 ### What works without running any workers
 
-The core Next.js app handles profiles, organizations, usage tracking, billing, and the OpenRouter inference proxy without any workers. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
+The web app handles profiles, organizations, usage tracking, and billing without any workers, and the AI gateway app (`apps/ai-gateway`) handles inference. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
 
 ### Multi-worktree support
 
@@ -799,7 +868,7 @@ If you see errors about unsupported Node.js versions, ensure you're using the pi
 
 ```bash
 nvm use
-node --version  # Should output v24.22.1
+node --version  # Should output v24.24.0
 ```
 
 ### Database connection errors
@@ -815,7 +884,7 @@ The connection string used by the app is `postgres://postgres:postgres@localhost
 
 ### Missing `.env.local`
 
-The dev server won't start without environment variables. Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
+The dev server won't start without environment variables. Set the needed values in `.env.local` by hand.
 
 ### `pnpm install` fails with engine mismatch
 

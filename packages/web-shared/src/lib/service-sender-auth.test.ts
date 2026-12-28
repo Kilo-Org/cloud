@@ -6,6 +6,7 @@ jest.mock('./sts-service-tokens', () => {
 });
 
 import { ServiceTokenError } from '@kilocode/service-token-client';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { stsCallerToken } from './sts-service-tokens';
 import {
   resolveServiceSenderAuth,
@@ -111,6 +112,29 @@ describe('resolveServiceSenderAuth', () => {
     }
   });
 
+  test('a configured local STS sender never falls back to legacy for a remote destination', async () => {
+    const runtime = { STS_URL: LOCAL_STS_ISSUER };
+    expect(resolveServiceSenderAuth({ localSts: true, url: LOCAL_URL, runtime })).toEqual({
+      kind: 'sts',
+      environment: 'development',
+    });
+
+    const sender = resolveServiceSenderAuth({ localSts: true, url: HTTPS_URL, runtime });
+    const legacyHeaders = jest.fn(async () => ({ 'X-Internal-Secret': 'legacy-secret' }));
+    const mint = jest.mocked(stsCallerToken);
+    await expect(
+      serviceSenderHeaders({
+        sender,
+        variable: 'NOTIFICATIONS_WORKER_URL',
+        label: 'notifications test sender',
+        request: { audience: 'notifications', scope: 'notifications:internal.call' },
+        legacyHeaders,
+      })
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'insecure_url' } });
+    expect(legacyHeaders).not.toHaveBeenCalled();
+    expect(mint).not.toHaveBeenCalled();
+  });
+
   test('productionOrigin allows trailing slash and explicit :443, and rejects bare query or fragment', () => {
     for (const url of [HTTPS_URL, `${HTTPS_URL}/`, `${HTTPS_URL}:443`, `${HTTPS_URL}:443/`]) {
       expect(
@@ -190,6 +214,26 @@ describe('serviceSenderHeaders', () => {
     expect((error as ServiceSenderCredentialError).failure).toEqual({
       kind: 'unavailable',
       reason: 'unavailable',
+      code: 'upstream_unavailable',
+    });
+  });
+
+  test('a timed-out mint keeps the timeout code', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mint.mockRejectedValueOnce(
+      new ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5, code: 'timeout' },
+        {
+          audience: 'notifications',
+          scope: 'notifications:internal.call',
+        }
+      )
+    );
+    const error = await caught({ kind: 'sts', environment: 'production' });
+    expect((error as ServiceSenderCredentialError).failure).toEqual({
+      kind: 'unavailable',
+      reason: 'unavailable',
+      code: 'timeout',
     });
   });
 
@@ -208,6 +252,7 @@ describe('serviceSenderHeaders', () => {
     expect((error as ServiceSenderCredentialError).failure).toEqual({
       kind: 'refused',
       reason: 'identity_rejected',
+      code: 'denied',
     });
   });
 

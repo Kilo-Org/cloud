@@ -7,8 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const kvStore = new Map<string, string>();
 
 const kvMock = vi.hoisted(() => ({
-  getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
-  setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
+  listEntryValues: vi.fn(
+    async (
+      _scope: string
+    ): Promise<{ readonly k: string; readonly v: string; readonly updatedAt: number }[]> => []
+  ),
+  setItems: vi.fn(
+    async (
+      _scope: string,
+      _items: readonly { readonly k: string; readonly value: string }[]
+    ): Promise<void> => undefined
+  ),
+  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   clearScope: vi.fn(async (_scope: string): Promise<void> => undefined),
 }));
 
@@ -23,6 +33,7 @@ import {
   __peekSessionAttentionForTests,
   __resetSessionAttentionForTests,
   ackSessionAttention,
+  batchSessionAttention,
   clearSessionAttentionForSignOut,
   getHydrationSnapshot,
   getRevisionSnapshot,
@@ -37,8 +48,10 @@ import {
 } from './session-attention';
 /* eslint-enable import/first */
 
-// Matches the module's internal item key for the single entries blob.
+// The module's legacy single-blob item key, still read for backward compatibility.
 const ATTENTION_ENTRY_KEY = 'entries';
+// Per-session row key prefix used by the current build.
+const ATTENTION_ENTRY_PREFIX = 'entry:';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -46,17 +59,60 @@ function storageKey(scope: string, k: string): string {
   return `${scope}\u0000${k}`;
 }
 
+function attentionEntryKey(sessionId: string): string {
+  return `${ATTENTION_ENTRY_PREFIX}${sessionId}`;
+}
+
 function seedAttentionKv(entries: unknown[]): void {
   kvStore.set(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY), JSON.stringify(entries));
+}
+
+function seedPerSessionAttentionKv(
+  sessionId: string,
+  entry: {
+    raiseId: string | null;
+    status: string | null;
+    ackedAt: number | null;
+    expiresAt: number | null;
+  }
+): void {
+  kvStore.set(
+    storageKey(SESSION_ATTENTION_KEY, attentionEntryKey(sessionId)),
+    JSON.stringify(entry)
+  );
+}
+
+function readStoredEntries(): { sessionId: string; raiseId: string | null }[] {
+  const prefix = storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_PREFIX);
+  const stored: { sessionId: string; raiseId: string | null }[] = [];
+  for (const [key, value] of kvStore) {
+    if (key.startsWith(prefix)) {
+      const parsed = JSON.parse(value) as { raiseId: string | null };
+      stored.push({ sessionId: key.slice(prefix.length), raiseId: parsed.raiseId });
+    }
+  }
+  return stored;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   kvStore.clear();
   __resetSessionAttentionForTests();
-  kvMock.getItem.mockImplementation(async (scope, k) => kvStore.get(storageKey(scope, k)) ?? null);
-  kvMock.setItem.mockImplementation(async (scope, k, v) => {
-    kvStore.set(storageKey(scope, k), v);
+  kvMock.listEntryValues.mockImplementation(async scope => {
+    const prefix = `${scope}\u0000`;
+    return [...kvStore]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, v]) => ({ k: key.slice(prefix.length), v, updatedAt: 0 }));
+  });
+  kvMock.setItems.mockImplementation(async (scope, items) => {
+    for (const item of items) {
+      kvStore.set(storageKey(scope, item.k), item.value);
+    }
+  });
+  kvMock.removeItems.mockImplementation(async (scope, keys) => {
+    for (const key of keys) {
+      kvStore.delete(storageKey(scope, key));
+    }
   });
   kvMock.clearScope.mockImplementation(async scope => {
     for (const key of kvStore.keys()) {
@@ -428,6 +484,163 @@ describe('ack store state machine', () => {
   });
 });
 
+describe('batched reconciliation and write coalescing', () => {
+  it('commits a multi-session batch with one revision bump, notification, and KV write', async () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribe(listener);
+    const before = getRevisionSnapshot();
+
+    batchSessionAttention(() => {
+      ackSessionAttention('s1', 'question', 'R1');
+      ackSessionAttention('s2', 'permission', 'R2');
+      reconcileSessionAttention('s3', 'question', 'R3');
+      ackSessionAttention('s3', 'question', 'R3');
+      expect(getRevisionSnapshot()).toBe(before);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    expect(getRevisionSnapshot()).toBe(before + 1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    await __flushSessionAttentionWritesForTests();
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    const stored = readStoredEntries();
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2', 's3']);
+    unsubscribe();
+  });
+
+  it('does no commit, notification, serialization, or write when a batch changes nothing', async () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribe(listener);
+    const before = getRevisionSnapshot();
+
+    batchSessionAttention(() => {
+      reconcileSessionAttention('missing', 'question', 'R1');
+      reconcileSessionAttention('missing', 'busy', null);
+    });
+
+    expect(getRevisionSnapshot()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+    await __flushSessionAttentionWritesForTests();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    expect(kvMock.removeItems).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('defers nested batches to the outermost exit', async () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribe(listener);
+    const before = getRevisionSnapshot();
+
+    batchSessionAttention(() => {
+      ackSessionAttention('outer', 'question', 'R1');
+      batchSessionAttention(() => {
+        ackSessionAttention('inner', 'question', 'R2');
+      });
+      expect(getRevisionSnapshot()).toBe(before);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    expect(getRevisionSnapshot()).toBe(before + 1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('resets the batch depth and commits applied mutations when the batch throws', async () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribe(listener);
+    const before = getRevisionSnapshot();
+
+    expect(() => {
+      batchSessionAttention(() => {
+        ackSessionAttention('e1', 'question', 'R1');
+        ackSessionAttention('e2', 'permission', 'R2');
+        throw new Error('batch failed');
+      });
+    }).toThrow('batch failed');
+
+    expect(getRevisionSnapshot()).toBe(before + 1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(__peekSessionAttentionForTests('e1')).toEqual({ raiseId: 'R1' });
+    expect(__peekSessionAttentionForTests('e2')).toEqual({ raiseId: 'R2' });
+    await __flushSessionAttentionWritesForTests();
+
+    ackSessionAttention('after', 'question', 'R3');
+    expect(getRevisionSnapshot()).toBe(before + 2);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
+  it('coalesces back-to-back unbatched persistence into one serialization and write', async () => {
+    ackSessionAttention('s1', 'question', 'R1');
+    ackSessionAttention('s2', 'permission', 'R2');
+    reconcileSessionAttention('s1', 'question', 'R3');
+
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    await __flushSessionAttentionWritesForTests();
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    const stored = readStoredEntries();
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2']);
+    expect(stored.find(entry => entry.sessionId === 's1')?.raiseId).toBe('R3');
+  });
+
+  it('schedules a follow-up write for a mutation arriving after serialization starts', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    kvMock.setItems.mockImplementationOnce(async (scope, items) => {
+      await gate.promise;
+      for (const item of items) {
+        kvStore.set(storageKey(scope, item.k), item.value);
+      }
+    });
+
+    ackSessionAttention('s1', 'question', 'R1');
+    await vi.waitFor(() => {
+      expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    });
+
+    ackSessionAttention('s2', 'permission', 'R2');
+    gate.resolve(undefined);
+    await __flushSessionAttentionWritesForTests();
+
+    expect(kvMock.setItems).toHaveBeenCalledTimes(2);
+    const stored = readStoredEntries();
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2']);
+  });
+
+  it('defers retry to the queued write when a mutation lands during a failed write', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    kvMock.setItems.mockImplementationOnce(async () => {
+      await gate.promise;
+      throw new Error('disk full');
+    });
+
+    ackSessionAttention('s1', 'question', 'R1');
+    await vi.waitFor(() => {
+      expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    });
+
+    ackSessionAttention('s2', 'permission', 'R2');
+    gate.resolve(undefined);
+    await __flushSessionAttentionWritesForTests();
+
+    // The queued follow-up covers both mutations, so the failed write neither
+    // loses them nor issues a redundant immediate retry.
+    expect(kvMock.setItems).toHaveBeenCalledTimes(2);
+    const stored = readStoredEntries();
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2']);
+  });
+
+  it('writes post-sign-out mutations after the clear completes', async () => {
+    ackSessionAttention('old', 'question', 'R1');
+    await clearSessionAttentionForSignOut();
+
+    ackSessionAttention('new', 'permission', 'R2');
+    await __flushSessionAttentionWritesForTests();
+
+    const stored = readStoredEntries();
+    expect(stored.map(entry => entry.sessionId)).toEqual(['new']);
+  });
+});
+
 describe('entry shape and re-raise', () => {
   it('an ack without a timestamp learns its raise and keeps its ack metadata', () => {
     ackSessionAttention('s1', 'question');
@@ -541,8 +754,8 @@ describe('durable persistence', () => {
     ]);
 
     // Hold the KV read open so the write can land mid-hydration.
-    const readGate = Promise.withResolvers<string | null>();
-    kvMock.getItem.mockReturnValueOnce(readGate.promise);
+    const readGate = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
 
     __resetSessionAttentionForTests();
     const hydration = __hydrateSessionAttentionForTests();
@@ -550,31 +763,49 @@ describe('durable persistence', () => {
     // A write for a different session lands while hydration is still reading.
     ackSessionAttention('s2', 'question');
 
-    // Release the stale persisted read.
-    readGate.resolve(persisted);
+    // Release the stale persisted read (legacy blob).
+    readGate.resolve([{ k: ATTENTION_ENTRY_KEY, v: persisted, updatedAt: 0 }]);
     await hydration;
     await __flushSessionAttentionWritesForTests();
 
-    // The persisted blob holds both the hydrated entry and the fresh entry.
-    const stored = JSON.parse(
-      kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY)) ?? '[]'
-    ) as { sessionId: string }[];
+    // The flushed rows hold both the migrated hydrated entry and the fresh entry.
+    const stored = readStoredEntries();
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2']);
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+  });
+
+  it('retries a coalesced write once with every mutation when the KV write fails', async () => {
+    kvMock.setItems.mockRejectedValueOnce(new Error('disk full'));
+    ackSessionAttention('s1', 'question');
+    ackSessionAttention('s2', 'permission');
+    // In-memory store is authoritative: the badges hide immediately.
+    expect(isAttentionAcked('s1', { raiseId: 'question' })).toBe(true);
+    expect(isAttentionAcked('s2', { raiseId: 'permission' })).toBe(true);
+    await __flushSessionAttentionWritesForTests();
+    expect(__peekSessionAttentionForTests('s1')).toEqual({ raiseId: 'question' });
+    expect(__peekSessionAttentionForTests('s2')).toEqual({ raiseId: 'permission' });
+
+    // The single coalesced write failed, so it was retried once with both
+    // mutations instead of leaving them unpersisted until a later bump.
+    expect(kvMock.setItems).toHaveBeenCalledTimes(2);
+    const stored = readStoredEntries();
     expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2']);
   });
 
-  it('keeps in-memory behavior when a KV write fails and retries on the next bump', async () => {
-    kvMock.setItem.mockRejectedValueOnce(new Error('disk full'));
+  it('bounds retries to one per failed write until the next bump', async () => {
+    kvMock.setItems.mockRejectedValueOnce(new Error('disk full 1'));
+    kvMock.setItems.mockRejectedValueOnce(new Error('disk full 2'));
     ackSessionAttention('s1', 'question');
-    // In-memory store is authoritative: the badge hides immediately.
-    expect(isAttentionAcked('s1', { raiseId: 'question' })).toBe(true);
     await __flushSessionAttentionWritesForTests();
-    expect(__peekSessionAttentionForTests('s1')).toEqual({ raiseId: 'question' });
 
-    // The next bump retries the write.
+    expect(kvMock.setItems).toHaveBeenCalledTimes(2);
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('s1')))).toBeUndefined();
+
+    // The next bump schedules a fresh write, which succeeds.
     reconcileSessionAttention('s1', 'question', 'R1');
     await __flushSessionAttentionWritesForTests();
-    expect(kvMock.setItem).toHaveBeenCalledTimes(2);
-    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeDefined();
+    expect(kvMock.setItems).toHaveBeenCalledTimes(3);
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('s1')))).toBeDefined();
   });
 
   it('starts empty when hydration fails, and the in-memory store still works', async () => {
@@ -587,7 +818,7 @@ describe('durable persistence', () => {
         expiresAt: Date.now() + SESSION_ATTENTION_EXPIRY_MS,
       },
     ]);
-    kvMock.getItem.mockRejectedValueOnce(new Error('corrupt'));
+    kvMock.listEntryValues.mockRejectedValueOnce(new Error('corrupt'));
     __resetSessionAttentionForTests();
     await __hydrateSessionAttentionForTests();
 
@@ -595,6 +826,181 @@ describe('durable persistence', () => {
 
     ackSessionAttention('s1', 'question', 'R1');
     expect(isAttentionAcked('s1', { raiseId: 'R1' })).toBe(true);
+  });
+});
+
+describe('per-session persistence', () => {
+  it('writes only the changed session row on each flush', async () => {
+    const now = Date.now();
+    seedPerSessionAttentionKv('s1', {
+      raiseId: 'R1',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    seedPerSessionAttentionKv('s2', {
+      raiseId: 'R2',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    seedPerSessionAttentionKv('s3', {
+      raiseId: 'R3',
+      status: 'permission',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    __resetSessionAttentionForTests();
+    await __hydrateSessionAttentionForTests();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    kvMock.setItems.mockClear();
+    kvMock.removeItems.mockClear();
+
+    ackSessionAttention('s2', 'permission', 'R2b');
+    await __flushSessionAttentionWritesForTests();
+
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    const written = kvMock.setItems.mock.calls[0]?.[1] ?? [];
+    expect(written.map(item => item.k)).toEqual(['entry:s2']);
+    expect(kvMock.removeItems).not.toHaveBeenCalled();
+    expect(JSON.parse(written[0]?.value ?? '{}')).toMatchObject({
+      raiseId: 'R2b',
+      status: 'permission',
+    });
+    expect(__peekSessionAttentionForTests('s1')).toEqual({ raiseId: 'R1' });
+    expect(__peekSessionAttentionForTests('s3')).toEqual({ raiseId: 'R3' });
+  });
+
+  it('removes only the deleted session row on flush', async () => {
+    const now = Date.now();
+    seedPerSessionAttentionKv('s1', {
+      raiseId: 'R1',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    seedPerSessionAttentionKv('s2', {
+      raiseId: 'R2',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    __resetSessionAttentionForTests();
+    await __hydrateSessionAttentionForTests();
+    kvMock.setItems.mockClear();
+    kvMock.removeItems.mockClear();
+
+    reconcileSessionAttention('s1', 'busy', null);
+    await __flushSessionAttentionWritesForTests();
+
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledWith(SESSION_ATTENTION_KEY, ['entry:s1']);
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('s2')))).toBeDefined();
+  });
+
+  it('hydrates legacy blob rows with per-session precedence and migrates on first flush', async () => {
+    const now = Date.now();
+    seedAttentionKv([
+      {
+        sessionId: 'legacy-survives',
+        raiseId: 'R1',
+        status: 'question',
+        ackedAt: now,
+        expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+      },
+      {
+        sessionId: 'per-session-wins',
+        raiseId: 'R-old',
+        status: 'question',
+        ackedAt: now,
+        expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+      },
+      {
+        sessionId: 'legacy-expired',
+        raiseId: 'R-old-expired',
+        status: 'question',
+        ackedAt: now - 8 * DAY_MS,
+        expiresAt: now - DAY_MS,
+      },
+    ]);
+    seedPerSessionAttentionKv('per-session-wins', {
+      raiseId: 'R-new',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    __resetSessionAttentionForTests();
+    await __hydrateSessionAttentionForTests();
+    await __flushSessionAttentionWritesForTests();
+
+    expect(getHydrationSnapshot()).toBe('ready');
+    expect(__peekSessionAttentionForTests('legacy-survives')).toEqual({ raiseId: 'R1' });
+    expect(__peekSessionAttentionForTests('per-session-wins')).toEqual({ raiseId: 'R-new' });
+    expect(__peekSessionAttentionForTests('legacy-expired')).toBeUndefined();
+    // Hydration's own cleanup flush migrates the surviving legacy row and
+    // removes the legacy blob without waiting for an unrelated mutation.
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    const migrated = kvMock.setItems.mock.calls[0]?.[1] ?? [];
+    expect(migrated.map(item => item.k)).toEqual(['entry:legacy-survives']);
+    expect(kvMock.removeItems).toHaveBeenCalledWith(SESSION_ATTENTION_KEY, [ATTENTION_ENTRY_KEY]);
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('legacy-survives')))
+    ).toBeDefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('legacy-expired')))
+    ).toBeUndefined();
+    kvMock.setItems.mockClear();
+    kvMock.removeItems.mockClear();
+
+    ackSessionAttention('fresh', 'permission', 'R-fresh');
+    await __flushSessionAttentionWritesForTests();
+
+    const written = kvMock.setItems.mock.calls.flatMap(call => call[1]);
+    expect(written.map(item => item.k)).toEqual(['entry:fresh']);
+    expect(kvMock.removeItems).not.toHaveBeenCalled();
+  });
+
+  it('removes expired and unbound per-session rows on hydration cleanup flush', async () => {
+    const now = Date.now();
+    seedPerSessionAttentionKv('expired-row', {
+      raiseId: 'R-old',
+      status: 'question',
+      ackedAt: now - 8 * DAY_MS,
+      expiresAt: now - DAY_MS,
+    });
+    seedPerSessionAttentionKv('unbound-row', {
+      raiseId: null,
+      status: null,
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    seedPerSessionAttentionKv('live-row', {
+      raiseId: 'R-live',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    __resetSessionAttentionForTests();
+    await __hydrateSessionAttentionForTests();
+    await __flushSessionAttentionWritesForTests();
+
+    expect(__peekSessionAttentionForTests('expired-row')).toBeUndefined();
+    expect(__peekSessionAttentionForTests('unbound-row')).toBeUndefined();
+    expect(__peekSessionAttentionForTests('live-row')).toEqual({ raiseId: 'R-live' });
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    const removed = kvMock.removeItems.mock.calls.flatMap(call => [...call[1]]);
+    expect(removed.toSorted()).toEqual(['entry:expired-row', 'entry:unbound-row']);
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('expired-row')))
+    ).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('unbound-row')))
+    ).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('live-row')))
+    ).toBeDefined();
   });
 });
 
@@ -695,8 +1101,8 @@ describe('hydration gating', () => {
     ]);
 
     // Hold the KV read open so the ack can land mid-hydration.
-    const readGate = Promise.withResolvers<string | null>();
-    kvMock.getItem.mockReturnValueOnce(readGate.promise);
+    const readGate = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
 
     __resetSessionAttentionForTests();
     const hydration = __hydrateSessionAttentionForTests();
@@ -706,7 +1112,7 @@ describe('hydration gating', () => {
     expect(__peekSessionAttentionForTests('s1')).toEqual({ raiseId: 'question' });
 
     // Release the stale persisted read.
-    readGate.resolve(persisted);
+    readGate.resolve([{ k: ATTENTION_ENTRY_KEY, v: persisted, updatedAt: 0 }]);
     await hydration;
 
     // The fresh ack survives: still its own raise, not the persisted entry.
@@ -715,8 +1121,8 @@ describe('hydration gating', () => {
   });
 
   it('holds the affordance while the read is gated, then settles to ready', async () => {
-    const readGate = Promise.withResolvers<string | null>();
-    kvMock.getItem.mockReturnValueOnce(readGate.promise);
+    const readGate = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
 
     __resetSessionAttentionForTests();
     const hydration = __hydrateSessionAttentionForTests();
@@ -731,7 +1137,7 @@ describe('hydration gating', () => {
       false
     );
 
-    readGate.resolve(null);
+    readGate.resolve([]);
     await hydration;
 
     expect(getHydrationSnapshot()).toBe('ready');
@@ -772,7 +1178,7 @@ describe('hydration gating', () => {
   });
 
   it('settles failed, not hanging, when the KV read rejects and fails open', async () => {
-    kvMock.getItem.mockRejectedValueOnce(new Error('corrupt'));
+    kvMock.listEntryValues.mockRejectedValueOnce(new Error('corrupt'));
     __resetSessionAttentionForTests();
 
     await expect(__hydrateSessionAttentionForTests()).resolves.toBeUndefined();
@@ -795,7 +1201,7 @@ describe('hydration gating', () => {
   });
 
   it('hides a raise acked after a failed hydration, for the rest of the launch', async () => {
-    kvMock.getItem.mockRejectedValueOnce(new Error('corrupt'));
+    kvMock.listEntryValues.mockRejectedValueOnce(new Error('corrupt'));
     __resetSessionAttentionForTests();
     await __hydrateSessionAttentionForTests();
     expect(getHydrationSnapshot()).toBe('failed');
@@ -819,7 +1225,7 @@ describe('hydration gating', () => {
     // Neither JSON at all, nor the entry list this build reads.
     ['not JSON', '{not json'],
     ['not the entry list', JSON.stringify({ SessionId: 's1' })],
-  ])('settles failed when the stored blob is %s', async (_case, blob) => {
+  ])('settles failed when the stored legacy blob is %s', async (_case, blob) => {
     kvStore.set(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY), blob);
     __resetSessionAttentionForTests();
 
@@ -834,6 +1240,16 @@ describe('hydration gating', () => {
     expect(needsInputVisibility({ status: 'busy', hydration, isAcked: false })).toBe('hide');
   });
 
+  it('settles failed when a per-session row is corrupt', async () => {
+    kvStore.set(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('s1')), '{not json');
+    __resetSessionAttentionForTests();
+
+    await expect(__hydrateSessionAttentionForTests()).resolves.toBeUndefined();
+
+    expect(getHydrationSnapshot()).toBe('failed');
+    expect(isAttentionAcked('s1', { raiseId: 'R1' })).toBe(false);
+  });
+
   it('notifies subscribers exactly once when hydration settles with restored acks', async () => {
     const now = Date.now();
     const persisted = JSON.stringify([
@@ -845,8 +1261,8 @@ describe('hydration gating', () => {
         expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
       },
     ]);
-    const readGate = Promise.withResolvers<string | null>();
-    kvMock.getItem.mockReturnValueOnce(readGate.promise);
+    const readGate = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
 
     __resetSessionAttentionForTests();
     const hydration = __hydrateSessionAttentionForTests();
@@ -854,7 +1270,7 @@ describe('hydration gating', () => {
     const unsubscribe = subscribe(listener);
     const before = getRevisionSnapshot();
 
-    readGate.resolve(persisted);
+    readGate.resolve([{ k: ATTENTION_ENTRY_KEY, v: persisted, updatedAt: 0 }]);
     await hydration;
     unsubscribe();
 
@@ -888,8 +1304,8 @@ describe('hydration gating', () => {
   });
 
   it('a settle wait ends at its deadline while the read is gated, and at once afterwards', async () => {
-    const readGate = Promise.withResolvers<string | null>();
-    kvMock.getItem.mockReturnValueOnce(readGate.promise);
+    const readGate = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
 
     __resetSessionAttentionForTests();
     const hydration = __hydrateSessionAttentionForTests();
@@ -899,7 +1315,7 @@ describe('hydration gating', () => {
     // The deadline ended the wait; the wait itself never changes the phase.
     expect(getHydrationSnapshot()).toBe('loading');
 
-    readGate.resolve(null);
+    readGate.resolve([]);
     await hydration;
 
     // Settled, so the next caller does not wait at all: a 60 s deadline would
@@ -909,8 +1325,8 @@ describe('hydration gating', () => {
   });
 
   it('a test reset ends a settle wait an earlier case armed', async () => {
-    const readGate = Promise.withResolvers<string | null>();
-    kvMock.getItem.mockReturnValueOnce(readGate.promise);
+    const readGate = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
 
     __resetSessionAttentionForTests();
     const abandoned = __hydrateSessionAttentionForTests();
@@ -923,7 +1339,7 @@ describe('hydration gating', () => {
 
     // The abandoned read still settles, and the reset it follows owns the store
     // again, so the next case starts pre-hydration.
-    readGate.resolve(null);
+    readGate.resolve([]);
     await abandoned;
     __resetSessionAttentionForTests();
     expect(getHydrationSnapshot()).toBe('loading');
@@ -1112,10 +1528,12 @@ describe('sign-out cleanup', () => {
     ).toBe(true);
   });
 
-  it('deletes the persisted blob and notifies subscribers', async () => {
+  it('deletes the persisted rows and notifies subscribers', async () => {
     ackSessionAttention('session-a', 'question');
     await __flushSessionAttentionWritesForTests();
-    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeDefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('session-a')))
+    ).toBeDefined();
 
     const listener = vi.fn<() => void>();
     const unsubscribe = subscribe(listener);
@@ -1123,7 +1541,9 @@ describe('sign-out cleanup', () => {
     unsubscribe();
 
     expect(kvMock.clearScope).toHaveBeenCalledWith(SESSION_ATTENTION_KEY);
-    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('session-a')))
+    ).toBeUndefined();
     expect(listener).toHaveBeenCalled();
   });
 
@@ -1132,7 +1552,46 @@ describe('sign-out cleanup', () => {
     // No flush: the write is still queued when the clear is chained behind it.
     await clearSessionAttentionForSignOut();
 
-    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('session-a')))
+    ).toBeUndefined();
+  });
+
+  it('ignores a hydration read that resolves after sign-out', async () => {
+    const now = Date.now();
+    const staleRow = {
+      k: attentionEntryKey('previous-account'),
+      v: JSON.stringify({
+        raiseId: 'R1',
+        status: 'question',
+        ackedAt: now,
+        expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+      }),
+      updatedAt: 0,
+    };
+    const readGate = Promise.withResolvers<(typeof staleRow)[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
+
+    __resetSessionAttentionForTests();
+    const hydration = __hydrateSessionAttentionForTests();
+    await vi.waitFor(() => {
+      expect(kvMock.listEntryValues).toHaveBeenCalledTimes(1);
+    });
+
+    // Sign-out clears the scope while the hydration read is still in flight.
+    await clearSessionAttentionForSignOut();
+
+    // The stale read resolves after the clear. It must neither re-apply the
+    // previous account's row nor queue a write that puts it back.
+    readGate.resolve([staleRow]);
+    await hydration;
+    await __flushSessionAttentionWritesForTests();
+
+    expect(__peekSessionAttentionForTests('previous-account')).toBeUndefined();
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, staleRow.k))).toBeUndefined();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    expect(getHydrationSnapshot()).toBe('ready');
   });
 
   it('never throws when the encrypted KV delete fails', async () => {
@@ -1142,5 +1601,69 @@ describe('sign-out cleanup', () => {
 
     await expect(clearSessionAttentionForSignOut()).resolves.toBeUndefined();
     expect(__peekSessionAttentionForTests('session-a')).toBeUndefined();
+  });
+
+  it('removes known rows and the legacy blob when the scope clear fails', async () => {
+    ackSessionAttention('session-a', 'question');
+    await __flushSessionAttentionWritesForTests();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('session-a')))
+    ).toBeDefined();
+    kvMock.clearScope.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await clearSessionAttentionForSignOut();
+
+    // A failed scope clear falls back to removing every known per-session row
+    // plus the legacy blob, so the signed-out account's ids are not left behind.
+    expect(kvMock.removeItems).toHaveBeenCalledWith(
+      SESSION_ATTENTION_KEY,
+      expect.arrayContaining([attentionEntryKey('session-a'), ATTENTION_ENTRY_KEY])
+    );
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('session-a')))
+    ).toBeUndefined();
+  });
+
+  it('removes rows never hydrated when the scope clear fails', async () => {
+    const now = Date.now();
+    seedPerSessionAttentionKv('never-hydrated-a', {
+      raiseId: 'R-a',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    seedPerSessionAttentionKv('never-hydrated-b', {
+      raiseId: 'R-b',
+      status: 'permission',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    // A failed hydration read leaves the store empty, so these rows exist only
+    // in the scope when sign-out runs.
+    kvMock.listEntryValues.mockRejectedValueOnce(new Error('read failed'));
+    __resetSessionAttentionForTests();
+    await __hydrateSessionAttentionForTests();
+    expect(getHydrationSnapshot()).toBe('failed');
+    expect(__peekSessionAttentionForTests('never-hydrated-a')).toBeUndefined();
+    kvMock.clearScope.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await clearSessionAttentionForSignOut();
+
+    // The fallback enumerates the scope's current keys instead of relying on
+    // what this run hydrated, so the signed-out account's rows are removed.
+    expect(kvMock.removeItems).toHaveBeenCalledWith(
+      SESSION_ATTENTION_KEY,
+      expect.arrayContaining([
+        attentionEntryKey('never-hydrated-a'),
+        attentionEntryKey('never-hydrated-b'),
+        ATTENTION_ENTRY_KEY,
+      ])
+    );
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('never-hydrated-a')))
+    ).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('never-hydrated-b')))
+    ).toBeUndefined();
   });
 });

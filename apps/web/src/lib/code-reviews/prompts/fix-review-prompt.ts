@@ -1,4 +1,6 @@
+import { FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN } from '@kilocode/session-ingest-contracts';
 import type { FixReviewComment } from '@/lib/code-reviews/fix-review/select-comments';
+import { neutralizeMarkerLines } from './prompt-utils';
 
 function escapeForDoubleQuotedShell(value: string): string {
   return value
@@ -8,18 +10,19 @@ function escapeForDoubleQuotedShell(value: string): string {
     .replaceAll('`', '\\`');
 }
 
-/**
- * Comment bodies are attacker-reachable text. They are fenced by markers that
- * carry a per-session nonce, and any line that imitates a marker is replaced so
- * a body cannot close its own block and continue as instructions.
- */
-function neutralizeReviewCommentMarkers(body: string): string {
-  return body.replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT[^\n]*/gi, '[removed marker-like line]');
-}
-
 /** Keeps a value on its own line and out of the marker format. */
 function singleLine(value: string): string {
-  return value.replace(/[\r\n\t]+/g, ' ').replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
+  return value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
+}
+
+/** Quotes a value as inline code without changing it: a git ref can contain backticks. */
+function inlineCode(value: string): string {
+  const longestRun = Math.max(0, ...(value.match(/`+/g) ?? []).map(run => run.length));
+  if (longestRun === 0) return `\`${value}\``;
+  const fence = '`'.repeat(longestRun + 1);
+  return `${fence} ${value} ${fence}`;
 }
 
 function renderReviewComment(
@@ -36,7 +39,9 @@ function renderReviewComment(
     `path: ${location}`,
     `author: ${singleLine(comment.authorLogin)}`,
     'body:',
-    neutralizeReviewCommentMarkers(comment.body),
+    // Comment bodies are attacker-reachable text fenced by nonce markers; any
+    // line imitating a marker is replaced so it cannot close its own block.
+    neutralizeMarkerLines(comment.body, 'REVIEW COMMENT'),
     `===== END REVIEW COMMENT ${index} OF ${total} ${nonce} =====`,
   ].join('\n');
 }
@@ -46,13 +51,22 @@ export function buildFixReviewPrompt(input: {
   repositoryFullName: string;
   pullNumber: number;
   headRef: string;
+  /** Full commit SHA the PR head must be pinned to. */
+  headSha: string;
   comments: readonly FixReviewComment[];
   /** Comments left out of the prompt: not fetched, or beyond the prompt budget. */
   omittedCommentCount: number;
   /** Per-session random token embedded in the comment markers. */
   nonce: string;
 }): string {
-  const { prUrl, repositoryFullName, pullNumber, headRef, comments, nonce } = input;
+  const { pullNumber, headSha, comments, nonce } = input;
+  const prUrl = singleLine(input.prUrl);
+  const repositoryFullName = singleLine(input.repositoryFullName);
+  const headRef = singleLine(input.headRef);
+  if (!FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN.test(headSha)) {
+    throw new Error('headSha must be a full 40- or 64-character hex commit SHA');
+  }
+  const pinnedHeadSha = headSha.toLowerCase();
   const checkoutUrl = escapeForDoubleQuotedShell(prUrl);
 
   const commentBlocks =
@@ -78,6 +92,7 @@ export function buildFixReviewPrompt(input: {
     `Repository: ${repositoryFullName}`,
     `Pull request: #${pullNumber}`,
     `PR branch: ${headRef}`,
+    `PR head SHA: ${pinnedHeadSha}`,
     '',
     'Every `gh` and `git` command must target this repository and this pull request. Never clone, read, or modify another repository, never open, update, or comment on another pull request, and push only the PR branch above.',
     '',
@@ -91,19 +106,29 @@ export function buildFixReviewPrompt(input: {
     '',
     '## Steps',
     '',
-    '1. Check out the target PR before reading or editing files:',
+    '1. Before checking out the PR, verify GitHub still reports the pinned commit as the PR head, and stop if it does not:',
+    '',
+    '   ```',
+    `   gh pr view "${checkoutUrl}" --json number,url,headRefName,headRefOid --jq '{number: .number, url: .url, headRefName: .headRefName, headRefOid: .headRefOid}'`,
+    '   ```',
+    '',
+    `   The reported number must equal \`${pullNumber}\`, url must equal \`${prUrl}\`, and headRefName must equal ${inlineCode(headRef)}. The reported headRefOid must equal \`${pinnedHeadSha}\` (review.head_sha). If any check does not match, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
+    '',
+    '2. Check out the target PR before reading or editing files:',
     '',
     '   ```',
     `   gh pr checkout "${checkoutUrl}"`,
     '   ```',
     '',
-    '2. Confirm the checkout matches the target, and stop if it does not:',
+    '3. Immediately verify the checkout is on the pinned commit before reading or editing any files, and stop if it does not match:',
     '',
     '   ```',
-    "   gh pr view --json number,url,headRefName --jq '{number: .number, url: .url, headRefName: .headRefName}'",
+    '   git rev-parse HEAD',
     '   ```',
     '',
-    '3. For each review comment listed above:',
+    `   The output must equal \`${pinnedHeadSha}\` (review.head_sha). If it does not, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
+    '',
+    '4. For each review comment listed above:',
     '',
     '   a. Read the referenced file and lines to understand the context.',
     '',
@@ -122,13 +147,13 @@ export function buildFixReviewPrompt(input: {
     '   - Reply to that review comment with a very short, polite explanation of why no change is needed. Keep it to 1-2 sentences with simple words. No jargon, no essays.',
     '   - Do not react with thumbs down on the review comment.',
     '',
-    '4. After processing all comments, push the PR branch once:',
+    '5. After processing all comments, push the PR branch once:',
     '',
     '   ```',
     '   git push',
     '   ```',
     '',
-    '5. Print a short summary table: comment id, status (fixed / declined), commit or reason.',
+    '6. Print a short summary table: comment id, status (fixed / declined), commit or reason.',
     '',
     '## Rules',
     '',

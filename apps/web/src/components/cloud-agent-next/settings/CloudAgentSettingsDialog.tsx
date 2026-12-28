@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Boxes,
   Building2,
@@ -28,8 +28,6 @@ import { ProfilesManager } from '@/components/cloud-agent/profile-editor/Profile
 import { useAwsComputeAccess } from '@/hooks/useAwsComputeAccess';
 import { AwsComputeSettings } from './AwsComputeSettings';
 import { useCloudAgentSettings } from '@/hooks/useCloudAgentSettings';
-import { useVercelComputeEnrollment } from '@/hooks/useVercelComputeEnrollment';
-import { useVercelComputeStatus } from '@/hooks/useVercelComputeStatus';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import { BuiltinAgentsSection } from './BuiltinAgentsSection';
@@ -40,8 +38,8 @@ import { RepositoryOverridesSection } from './RepositoryOverridesSection';
 import { SidebarSettingsSection } from './SidebarSettingsSection';
 import { SoundPreferencesSection } from './SoundPreferencesSection';
 import { TranscriptPreferencesSection } from './TranscriptPreferencesSection';
-import { VercelComputeSettings } from './VercelComputeSettings';
 import { WebSearchSection } from './WebSearchSection';
+import { AutoGitSection } from './AutoGitSection';
 
 export type SettingsSection =
   | 'general'
@@ -54,6 +52,7 @@ export type SettingsSection =
 
 type CloudAgentSettingsDialogProps = {
   organizationId?: string;
+  currentUserId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialSection?: SettingsSection;
@@ -67,6 +66,7 @@ type CloudAgentSettingsDialogProps = {
 
 export function CloudAgentSettingsDialog({
   organizationId,
+  currentUserId,
   open,
   onOpenChange,
   ...profileOptions
@@ -77,6 +77,7 @@ export function CloudAgentSettingsDialog({
         <CloudAgentSettings
           key={organizationId ?? 'personal'}
           organizationId={organizationId}
+          currentUserId={currentUserId}
           {...profileOptions}
           onSetupStarted={() => onOpenChange(false)}
           onProfileSelect={
@@ -95,6 +96,7 @@ export function CloudAgentSettingsDialog({
 
 function CloudAgentSettings({
   organizationId,
+  currentUserId,
   initialSection = 'general',
   onSetupStarted,
   onSectionChange,
@@ -107,6 +109,12 @@ function CloudAgentSettings({
     initialSection === 'personal-profiles' && !organizationId ? 'profiles' : initialSection;
   const [section, setSection] = useState(resolvedInitialSection);
   const [visitedSections, setVisitedSections] = useState(() => new Set([resolvedInitialSection]));
+  useEffect(() => {
+    setSection(resolvedInitialSection);
+    setVisitedSections(visited =>
+      visited.has(resolvedInitialSection) ? visited : new Set([...visited, resolvedInitialSection])
+    );
+  }, [resolvedInitialSection]);
   const changeSection = (next: SettingsSection) => {
     setVisitedSections(visited => (visited.has(next) ? visited : new Set([...visited, next])));
     setSection(next);
@@ -116,25 +124,11 @@ function CloudAgentSettings({
   const settingsQuery = useCloudAgentSettings({ organizationId });
   const settings = settingsQuery.data;
   const canManage = organizationId ? (settings?.canManage ?? false) : true;
-  const enrollmentQuery = useVercelComputeEnrollment({
-    organizationId,
-    enabled: settings?.canManage === true,
-  });
-  const statusQuery = useVercelComputeStatus({
-    organizationId,
-    enabled: settings?.canManage === true,
-  });
   const awsComputeAccess = useAwsComputeAccess({
     organizationId,
     enabled: settings?.canManage === true,
   });
-  const canManageCompute =
-    settings?.canManage === true &&
-    ((enrollmentQuery.isSuccess && enrollmentQuery.data.enrolled) ||
-      statusQuery.data != null ||
-      enrollmentQuery.isError ||
-      statusQuery.isError ||
-      awsComputeAccess);
+  const canManageCompute = settings?.canManage === true && awsComputeAccess;
   const activeSection = section === 'compute' && !canManageCompute ? 'general' : section;
 
   return (
@@ -295,6 +289,7 @@ function CloudAgentSettings({
             {!organizationId && <WebSearchSection />}
             {settings ? (
               <>
+                <AutoGitSection organizationId={organizationId} settings={settings} />
                 <BuiltinAgentsSection organizationId={organizationId} settings={settings} />
                 <ModelContextLimitsSection organizationId={organizationId} settings={settings} />
               </>
@@ -361,21 +356,25 @@ function CloudAgentSettings({
           value="sidebar"
           className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
         >
-          <SidebarSettingsSection organizationId={organizationId} />
+          <SidebarSettingsSection organizationId={organizationId} currentUserId={currentUserId} />
         </TabsContent>
         {canManageCompute && (
           <TabsContent
             value="compute"
             className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
           >
-            <div className="space-y-4">
-              <VercelComputeSettings
-                organizationId={organizationId}
-                enrollmentQuery={enrollmentQuery}
-                statusQuery={statusQuery}
-              />
-              <AwsComputeSettings organizationId={organizationId} />
-            </div>
+            <section aria-labelledby="compute-settings-heading" className="space-y-6">
+              <header className="space-y-1">
+                <h3 id="compute-settings-heading" className="text-base font-medium">
+                  Compute
+                </h3>
+                <p className="text-muted-foreground text-sm">
+                  Cloud Agent runs sandboxes on the providers enabled for this workspace. Connect a
+                  provider or review an existing connection.
+                </p>
+              </header>
+              {canManageCompute && <AwsComputeSettings organizationId={organizationId} />}
+            </section>
           </TabsContent>
         )}
       </Tabs>

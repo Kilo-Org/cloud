@@ -5,7 +5,7 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import { backendModelOptions, localModelOptions } from './backend-model-options';
 import { type StoredChatBackend } from './backend-store';
-import { ggufModelOptions, useGgufModels } from './gguf-models';
+import { ggufModelOptions, useGgufModelRecords } from './gguf-models';
 import { type LocalModelStatus } from './local-models';
 
 /** What a chat can pick: the gateway's models, custom backends, then on-device models. */
@@ -15,7 +15,7 @@ export function useChatModelOptions(
   localModels: readonly LocalModelStatus[]
 ): SessionModelOption[] {
   const { t } = useTranslation();
-  const ggufModels = useGgufModels().models;
+  const ggufModels = useGgufModelRecords();
   return useMemo(
     () => [
       ...gateway,

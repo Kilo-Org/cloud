@@ -1,4 +1,5 @@
 import { STORAGE_HEADROOM_BYTES } from './gguf-records';
+import { BYTES_PER_PARAMETER } from './hf-quant-size';
 
 export type DeviceFit = 'fits' | 'tight' | 'tooLarge' | 'noStorage';
 
@@ -26,7 +27,7 @@ const COMFORTABLE_SHARE = 0.45;
 const TIGHT_SHARE = 0.65;
 
 /** Bytes per weight of a Q4_K_M file, the usual smallest quantization worth running. */
-const Q4_BYTES_PER_PARAMETER = 0.6;
+const Q4_BYTES_PER_PARAMETER = BYTES_PER_PARAMETER.q4;
 
 export function estimatedMemoryBytes(downloadBytes: number): number {
   return Math.round(downloadBytes * (1 + RUNTIME_OVERHEAD) + RUNTIME_BYTES);

@@ -7,6 +7,7 @@ import {
   type GitHubThreadCoordinates,
 } from '@/lib/bot/github-thread';
 import {
+  PROMPT_CONTEXT_TAGS,
   formatTriggerMessage,
   formatUserMessage,
   sanitizeForDelimiters,
@@ -121,7 +122,8 @@ function formatGitHubComment(comment: GitHubIssueComment): string {
   const body = sanitizeForDelimiters(
     truncate(comment.body?.trim() || '(empty comment)', MAX_GITHUB_COMMENT_LENGTH)
   );
-  return `<github_comment id="${comment.id}" author="${author}" time="${time}">${body}</github_comment>`;
+  const tag = PROMPT_CONTEXT_TAGS.githubComment;
+  return `<${tag} id="${comment.id}" author="${author}" time="${time}">${body}</${tag}>`;
 }
 
 function formatGitHubReviewComment(comment: GitHubReviewComment): string {
@@ -130,7 +132,8 @@ function formatGitHubReviewComment(comment: GitHubReviewComment): string {
   const body = sanitizeForDelimiters(
     truncate(comment.body?.trim() || '(empty comment)', MAX_GITHUB_COMMENT_LENGTH)
   );
-  return `<github_review_comment id="${comment.id}" author="${author}" time="${time}">${body}</github_review_comment>`;
+  const tag = PROMPT_CONTEXT_TAGS.githubReviewComment;
+  return `<${tag} id="${comment.id}" author="${author}" time="${time}">${body}</${tag}>`;
 }
 
 function pageFromLinkHeader(linkHeader: string | undefined, rel: string): number | null {
@@ -250,6 +253,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
     // TODO(remon): point at a dedicated GitHub bot docs page once we have one.
     documentationUrl: 'https://kilo.ai/docs/code-with-ai/platforms/slack',
     usesGenericLinkAccountRoute: false,
+    postsLinkPromptToThread: true,
     async getIdentity({ thread, message }) {
       const teamId = await githubAdapter.getInstallationId(thread);
 
@@ -271,12 +275,13 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
         getGitHubRepositoryReference(thread, message)
       );
     },
-    async authorizeBotActions({ thread, message, platformIntegration }) {
+    async authorizeBotActions({ thread, message, platformIntegration, requireActorWriteAccess }) {
       return await authorizeGitHubRepository({
         platformIntegration,
         repository: getGitHubRepositoryReference(thread, message).fullName,
         threadRepository: getGitHubRepositoryFullNameFromThread(thread.id),
         actorLogin: message.author.userName,
+        requireActorWriteAccess,
       });
     },
     async promptLinkAccount({ thread, identity, platformIntegration }) {
@@ -359,7 +364,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
       lines.push(
         '',
         `${itemLabel} description:`,
-        `<github_description author="${sanitizeForDelimiters(issue.user?.login ?? 'unknown')}">${formatGitHubItemBody(issue)}</github_description>`
+        `<${PROMPT_CONTEXT_TAGS.githubDescription} author="${sanitizeForDelimiters(issue.user?.login ?? 'unknown')}">${formatGitHubItemBody(issue)}</${PROMPT_CONTEXT_TAGS.githubDescription}>`
       );
 
       if (comments.length > 0) {
@@ -395,7 +400,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
         if (anchor?.diff_hunk) {
           lines.push(
             'Diff hunk:',
-            `<github_diff_hunk>${sanitizeForDelimiters(truncate(anchor.diff_hunk, MAX_GITHUB_COMMENT_LENGTH))}</github_diff_hunk>`
+            `<${PROMPT_CONTEXT_TAGS.githubDiffHunk}>${sanitizeForDelimiters(truncate(anchor.diff_hunk, MAX_GITHUB_COMMENT_LENGTH))}</${PROMPT_CONTEXT_TAGS.githubDiffHunk}>`
           );
         }
 

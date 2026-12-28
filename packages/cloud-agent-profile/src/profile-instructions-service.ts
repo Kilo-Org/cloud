@@ -1,14 +1,13 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_instructions,
-  agent_environment_profiles,
   type AgentEnvironmentProfileInstruction,
 } from '@kilocode/db/schema';
 import { and, eq, count, asc } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import type { ProfileOwner, ProfileInstructionResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import type { ProfileOwner, ProfileInstructionMetadata, ProfileInstructionResponse } from './types';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_IMPORT_INSTRUCTIONS,
   instructionImportSchema,
@@ -43,6 +42,22 @@ function toResponse(row: AgentEnvironmentProfileInstruction): ProfileInstruction
   };
 }
 
+function toMetadataResponse(row: {
+  id: string;
+  name: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}): ProfileInstructionMetadata {
+  return {
+    id: row.id,
+    name: row.name,
+    enabled: row.enabled,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 async function assertInstructionLimit(
   tx: InstructionWriteTransaction,
   profileId: string
@@ -59,27 +74,6 @@ async function assertInstructionLimit(
   }
 }
 
-async function fetchInstruction(
-  db: WorkerDb,
-  instructionId: string,
-  profileId: string
-): Promise<AgentEnvironmentProfileInstruction> {
-  const [row] = await db
-    .select()
-    .from(agent_environment_profile_instructions)
-    .where(
-      and(
-        eq(agent_environment_profile_instructions.id, instructionId),
-        eq(agent_environment_profile_instructions.profile_id, profileId)
-      )
-    )
-    .limit(1);
-  if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
-  }
-  return row;
-}
-
 export async function listInstructionsForProfile(
   db: WorkerDb,
   profileId: string
@@ -90,6 +84,28 @@ export async function listInstructionsForProfile(
     .where(eq(agent_environment_profile_instructions.profile_id, profileId))
     .orderBy(asc(agent_environment_profile_instructions.name));
   return rows.map(toResponse);
+}
+
+/**
+ * Instruction rows for list surfaces: project only the metadata the list
+ * renders and never select the markdown `content` column.
+ */
+export async function listInstructionMetadataForProfile(
+  db: WorkerDb,
+  profileId: string
+): Promise<ProfileInstructionMetadata[]> {
+  const rows = await db
+    .select({
+      id: agent_environment_profile_instructions.id,
+      name: agent_environment_profile_instructions.name,
+      enabled: agent_environment_profile_instructions.enabled,
+      createdAt: agent_environment_profile_instructions.created_at,
+      updatedAt: agent_environment_profile_instructions.updated_at,
+    })
+    .from(agent_environment_profile_instructions)
+    .where(eq(agent_environment_profile_instructions.profile_id, profileId))
+    .orderBy(asc(agent_environment_profile_instructions.name));
+  return rows.map(toMetadataResponse);
 }
 
 /**
@@ -106,6 +122,46 @@ export async function getProfileInstructions(
   return listInstructionsForProfile(db, profileId);
 }
 
+/**
+ * A profile's instruction metadata for a caller who holds the profile,
+ * ownership checked. List screens render rows from this projection.
+ */
+export async function getProfileInstructionMetadata(
+  db: WorkerDb,
+  profileId: string,
+  owner: ProfileOwner
+): Promise<ProfileInstructionMetadata[]> {
+  await verifyProfileOwnership(db, profileId, owner);
+  return listInstructionMetadataForProfile(db, profileId);
+}
+
+/**
+ * A single instruction with its full content for a caller who holds the
+ * profile. Used when opening one instruction for editing or read-only view.
+ */
+export async function getProfileInstruction(
+  db: WorkerDb,
+  profileId: string,
+  instructionId: string,
+  owner: ProfileOwner
+): Promise<ProfileInstructionResponse> {
+  await verifyProfileOwnership(db, profileId, owner);
+  const [row] = await db
+    .select()
+    .from(agent_environment_profile_instructions)
+    .where(
+      and(
+        eq(agent_environment_profile_instructions.id, instructionId),
+        eq(agent_environment_profile_instructions.profile_id, profileId)
+      )
+    )
+    .limit(1);
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
+  return toResponse(row);
+}
+
 export async function createInstruction(
   db: WorkerDb,
   profileId: string,
@@ -113,17 +169,12 @@ export async function createInstruction(
   owner: ProfileOwner
 ): Promise<{ id: string }> {
   const parsed = instructionCreateInputSchema.parse(input);
-  await verifyProfileOwnership(db, profileId, owner);
 
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit. Without the lock two concurrent creates each observe
-    // headroom and both insert, exceeding the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit. Without the lock two concurrent creates each
+    // observe headroom and both insert, exceeding the per-profile cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertInstructionLimit(tx, profileId);
 
@@ -149,18 +200,36 @@ export async function updateInstruction(
 ): Promise<void> {
   const parsed = instructionUpdateInputSchema.parse(input);
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchInstruction(db, instructionId, profileId);
+
+  const instructionMatch = and(
+    eq(agent_environment_profile_instructions.id, instructionId),
+    eq(agent_environment_profile_instructions.profile_id, profileId)
+  );
 
   const updates: Partial<AgentEnvironmentProfileInstruction> = {};
   if (parsed.name !== undefined) updates.name = parsed.name;
   if (parsed.content !== undefined) updates.content = parsed.content;
 
-  if (Object.keys(updates).length === 0) return;
+  if (Object.keys(updates).length === 0) {
+    const [row] = await db
+      .select({ id: agent_environment_profile_instructions.id })
+      .from(agent_environment_profile_instructions)
+      .where(instructionMatch)
+      .limit(1);
+    if (!row) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+    }
+    return;
+  }
 
-  await db
+  const [row] = await db
     .update(agent_environment_profile_instructions)
     .set(updates)
-    .where(eq(agent_environment_profile_instructions.id, instructionId));
+    .where(instructionMatch)
+    .returning({ id: agent_environment_profile_instructions.id });
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
 }
 
 export async function deleteInstruction(
@@ -170,10 +239,18 @@ export async function deleteInstruction(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchInstruction(db, instructionId, profileId);
-  await db
+  const [row] = await db
     .delete(agent_environment_profile_instructions)
-    .where(eq(agent_environment_profile_instructions.id, instructionId));
+    .where(
+      and(
+        eq(agent_environment_profile_instructions.id, instructionId),
+        eq(agent_environment_profile_instructions.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_instructions.id });
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
 }
 
 export async function setInstructionEnabled(
@@ -184,11 +261,19 @@ export async function setInstructionEnabled(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchInstruction(db, instructionId, profileId);
-  await db
+  const [row] = await db
     .update(agent_environment_profile_instructions)
     .set({ enabled })
-    .where(eq(agent_environment_profile_instructions.id, instructionId));
+    .where(
+      and(
+        eq(agent_environment_profile_instructions.id, instructionId),
+        eq(agent_environment_profile_instructions.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_instructions.id });
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
 }
 
 export type InstructionForSession = {

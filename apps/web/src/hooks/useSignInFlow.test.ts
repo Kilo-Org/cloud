@@ -1,11 +1,14 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Jest mocks must be registered before loading the hook. */
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { createRequire } from 'node:module';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SignInFlowProps, SignInFlowReturn } from './useSignInFlow';
 import type { SignInHint } from './useSignInHint';
-import type * as BrowserSignOut from '@/lib/auth/browser-sign-out';
+import type { SendMagicLinkResult } from '@/lib/auth/send-magic-link';
+import { STANDARD_OAUTH_ERRORS } from '@/components/auth/auth-error-classification';
+import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
 
 const mockSignIn =
   jest.fn<
@@ -17,9 +20,8 @@ const mockSignIn =
   >();
 const mockSaveHint = jest.fn<(hint: SignInHint) => void>();
 const mockClearHint = jest.fn();
-const assign = jest.fn<(url: string) => void>();
 const mockSendMagicLink =
-  jest.fn<(email: string, callbackUrl?: string) => Promise<{ success: true }>>();
+  jest.fn<(email: string, callbackUrl?: string) => Promise<SendMagicLinkResult>>();
 let mockHint: SignInHint | null = null;
 
 jest.mock('next-auth/react', () => ({ signIn: mockSignIn }));
@@ -33,10 +35,10 @@ jest.mock('@/hooks/useSignInHint', () => ({
 }));
 jest.mock('@/lib/auth/send-magic-link', () => ({ sendMagicLink: mockSendMagicLink }));
 
-const { useSignInFlow } = require('./useSignInFlow') as {
+const { useSignInFlow, callbackAuthErrors } = require('./useSignInFlow') as {
   useSignInFlow: (props: SignInFlowProps) => SignInFlowReturn;
+  callbackAuthErrors: ReadonlySet<string>;
 };
-const { UtsSignInContext } = require('@/lib/auth/browser-sign-out') as typeof BrowserSignOut;
 
 type LinkedomParseHtml = (html: string) => { window: typeof globalThis; document: Document };
 
@@ -168,6 +170,14 @@ function FlowProbe({ props = { searchParams: {} } }: { props?: SignInFlowProps }
     createElement('button', { id: 'google', onClick: () => flow.handleOAuthClick('google') }),
     createElement('button', { id: 'select-email', onClick: () => flow.handleOAuthClick('email') }),
     createElement('button', {
+      id: 'pick-email',
+      onClick: () => flow.handleProviderSelect('email'),
+    }),
+    createElement('button', {
+      id: 'pick-google',
+      onClick: () => flow.handleProviderSelect('google'),
+    }),
+    createElement('button', {
       id: 'submit-email',
       onClick: () => flow.handleEmailSubmit({ preventDefault: () => undefined } as React.FormEvent),
     }),
@@ -184,15 +194,10 @@ type MountedFlow = {
   cleanup: () => void;
 };
 
-function mountFlow(props?: SignInFlowProps, utsSignIn = true): MountedFlow {
+function mountFlow(props?: SignInFlowProps): MountedFlow {
   const dom = installDom();
   let root!: Root;
-  const probe = (nextProps?: SignInFlowProps) =>
-    createElement(
-      UtsSignInContext.Provider,
-      { value: utsSignIn },
-      createElement(FlowProbe, { props: nextProps })
-    );
+  const probe = (nextProps?: SignInFlowProps) => createElement(FlowProbe, { props: nextProps });
   act(() => {
     root = createRoot(dom.container);
     root.render(probe(props));
@@ -277,11 +282,6 @@ describe('useSignInFlow discovery cancellation', () => {
           ).click()
         );
       } else {
-        assign.mockClear();
-        Object.defineProperty(globalThis.window, 'location', {
-          configurable: true,
-          value: { assign },
-        });
         act(() => button(mounted!.container, nextAction === 'sso' ? 'sso' : 'google').click());
       }
       await act(async () => {
@@ -295,39 +295,15 @@ describe('useSignInFlow discovery cancellation', () => {
       } else if (nextAction === 'email') {
         expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
       } else {
-        // Browser sign-in is UTS: SSO and OAuth choices continue on the issuer flow
-        // instead of starting a legacy NextAuth sign-in.
-        expect(mockSignIn).not.toHaveBeenCalled();
-        expect(assign).toHaveBeenCalledWith(
-          '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in'
-        );
+        // Only the NextAuth fallback surface renders this form, so SSO and OAuth choices
+        // continue on the NextAuth sign-in.
+        expect(mockSignIn.mock.calls).toEqual([
+          nextAction === 'sso'
+            ? ['workos', { callbackUrl: '/users/after-sign-in' }, { organization: 'org-stale' }]
+            : ['google', { callbackUrl: '/users/after-sign-in' }],
+        ]);
       }
       expect(mounted.container.querySelector('#error')?.textContent).toBe('');
-    }
-  );
-
-  it.each(['sso', 'oauth'] as const)(
-    'with the switch off, continues to %s on the NextAuth sign-in as before',
-    async nextAction => {
-      fetchMock.mockResolvedValueOnce(response({ success: true }));
-      mounted = mountFlow(undefined, false);
-      assign.mockClear();
-      Object.defineProperty(globalThis.window, 'location', {
-        configurable: true,
-        value: { assign },
-      });
-      act(() => button(mounted!.container, nextAction === 'sso' ? 'sso' : 'google').click());
-      await act(async () => {
-        button(mounted!.container, 'first').click();
-        await flushAsyncWork();
-      });
-
-      expect(assign).not.toHaveBeenCalled();
-      expect(mockSignIn.mock.calls).toEqual([
-        nextAction === 'sso'
-          ? ['workos', { callbackUrl: '/users/after-sign-in' }, { organization: 'org-stale' }]
-          : ['google', { callbackUrl: '/users/after-sign-in' }],
-      ]);
     }
   );
 
@@ -633,6 +609,42 @@ describe('useSignInFlow discovery cancellation', () => {
 
     expect(mounted.container.querySelector('#error')?.textContent).toBe('EMAIL-SIGNUP-DISABLED');
   });
+
+  it('allows every shared auth error code from the callback', () => {
+    for (const code of AUTH_ERROR_CODES) {
+      expect(callbackAuthErrors.has(code)).toBe(true);
+    }
+  });
+
+  it('allows every canonical magic-link email validation code from the callback', () => {
+    for (const code of Object.values(MAGIC_LINK_EMAIL_ERRORS)) {
+      expect(callbackAuthErrors.has(code)).toBe(true);
+    }
+  });
+
+  it('allows every standard OAuth error code from the callback', () => {
+    for (const code of Object.keys(STANDARD_OAUTH_ERRORS)) {
+      expect(callbackAuthErrors.has(code)).toBe(true);
+    }
+  });
+
+  it.each(Object.keys(STANDARD_OAUTH_ERRORS))(
+    'preserves the standard OAuth callback error %s',
+    error => {
+      mounted = mountFlow({ searchParams: {}, error });
+
+      expect(mounted.container.querySelector('#error')?.textContent).toBe(error);
+    }
+  );
+
+  it.each(Object.values(MAGIC_LINK_EMAIL_ERRORS))(
+    'preserves the magic-link email validation error %s from the callback',
+    error => {
+      mounted = mountFlow({ searchParams: {}, error });
+
+      expect(mounted.container.querySelector('#error')?.textContent).toBe(error);
+    }
+  );
 
   it('does not auto-verify a prefilled explicit sign-up email', async () => {
     mounted = mountFlow({ searchParams: { email: 'new@example.com' }, isSignUp: true });
@@ -960,6 +972,125 @@ describe('useSignInFlow discovery cancellation', () => {
     mounted = undefined;
     setTimeoutSpy.mockRestore();
   });
+
+  /** Mounts the flow and verifies an address whose discovery offers a choice of providers. */
+  async function discoverProviders(): Promise<MountedFlow> {
+    const flow = mountFlow();
+    mounted = flow;
+    act(() => button(flow.container, 'old-email').click());
+    act(() => button(flow.container, 'submit-email').click());
+    await act(async () => {
+      button(flow.container, 'first').click();
+      await flushAsyncWork();
+    });
+    expect(flow.container.querySelector('#state')?.textContent).toBe('provider-select');
+    return flow;
+  }
+
+  it('uses the verification that led to the provider choice while it is fresh', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response({ success: true }))
+      .mockResolvedValueOnce(response({ kind: 'new', providers: ['google', 'email'] }));
+    mounted = await discoverProviders();
+
+    await act(async () => {
+      button(mounted!.container, 'pick-email').click();
+      await flushAsyncWork();
+    });
+
+    expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mounted.container.querySelector('#state')?.textContent).toBe('magic-link-sent');
+  });
+
+  it('asks for a fresh verification when the server refuses an expired one, then sends the link', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response({ success: true }))
+      .mockResolvedValueOnce(response({ kind: 'new', providers: ['google', 'email'] }))
+      .mockResolvedValueOnce(response({ success: true }));
+    mockSendMagicLink.mockResolvedValueOnce({ success: false, error: 'TURNSTILE_REQUIRED' });
+    mounted = await discoverProviders();
+    const refusedAttempt = mounted.container.querySelector('#attempt')?.textContent;
+
+    await act(async () => {
+      button(mounted!.container, 'pick-email').click();
+      await flushAsyncWork();
+    });
+    expect(mounted.container.querySelector('#turnstile')?.textContent).toBe('true');
+    expect(mounted.container.querySelector('#turnstile-error')?.textContent).toBe('true');
+    expect(mounted.container.querySelector('#error')?.textContent).toBe('');
+    expect(mounted.container.querySelector('#state')?.textContent).toBe('provider-select');
+    // A new widget replaces the spent one, so solving it continues without a retry click.
+    expect(mounted.container.querySelector('#attempt')?.textContent).not.toBe(refusedAttempt);
+
+    await act(async () => {
+      button(mounted!.container, 'first').click();
+      await flushAsyncWork();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/verify-turnstile', expect.anything());
+    expect(mockSendMagicLink).toHaveBeenCalledTimes(2);
+    expect(mounted.container.querySelector('#turnstile-error')?.textContent).toBe('false');
+    expect(mounted.container.querySelector('#state')?.textContent).toBe('magic-link-sent');
+  });
+
+  it.each([
+    // A magic link posts the token at once: it reuses the verification until its last minute.
+    ['email', 5, false],
+    ['email', 9, true],
+    // An OAuth sign-in sends the token on its return: six minutes stay for the provider login.
+    ['google', 3, false],
+    ['google', 5, true],
+    ['google', 9, true],
+  ] as const)(
+    'for a %s choice %i minutes after verification, verifies again: %s',
+    async (provider, minutes, verifiesAgain) => {
+      const startedAt = Date.now();
+      const now = jest.spyOn(Date, 'now').mockReturnValue(startedAt);
+      try {
+        fetchMock
+          .mockResolvedValueOnce(response({ success: true }))
+          .mockResolvedValueOnce(response({ kind: 'new', providers: ['google', 'email'] }))
+          .mockResolvedValueOnce(response({ success: true }));
+        mounted = await discoverProviders();
+
+        now.mockReturnValue(startedAt + minutes * 60 * 1000);
+        await act(async () => {
+          button(mounted!.container, `pick-${provider}`).click();
+          await flushAsyncWork();
+        });
+        expect(mounted.container.querySelector('#turnstile')?.textContent).toBe(
+          String(verifiesAgain)
+        );
+
+        if (verifiesAgain) {
+          expect(mockSendMagicLink).not.toHaveBeenCalled();
+          expect(mockSignIn).not.toHaveBeenCalled();
+          await act(async () => {
+            button(mounted!.container, 'second').click();
+            await flushAsyncWork();
+          });
+          expect(fetchMock).toHaveBeenCalledTimes(3);
+          expect(fetchMock).toHaveBeenLastCalledWith(
+            '/api/auth/verify-turnstile',
+            expect.anything()
+          );
+        } else {
+          expect(fetchMock).toHaveBeenCalledTimes(2);
+        }
+        if (provider === 'email') {
+          expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
+        } else {
+          expect(mockSignIn.mock.calls).toEqual([
+            ['google', { callbackUrl: '/users/after-sign-in' }],
+          ]);
+        }
+        expect(mounted.container.querySelector('#error')?.textContent).toBe('');
+      } finally {
+        now.mockRestore();
+      }
+    }
+  );
 
   it('immediately replaces the active Turnstile widget on retry', () => {
     mounted = mountFlow();

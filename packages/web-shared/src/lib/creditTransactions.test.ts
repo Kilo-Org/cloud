@@ -20,6 +20,7 @@ import {
   KiloPassTier,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { retireCreditBalance, transferCreditLots } from './creditAdjustments';
+import { PAID_CREDIT_TERMS } from './paidCreditPolicy';
 
 describe('Credit Transactions', () => {
   describe('getCreditTransactionsSummaryByUserId', () => {
@@ -108,6 +109,29 @@ describe('Credit Transactions', () => {
       expect(summary.total_purchased_musd).toBe(90_000_000);
       expect(summary.total_promotional_musd).toBe(0);
       expect(summary.credit_transaction_count).toBe(5);
+    });
+
+    test('reports every supported paid-credit term while excluding settlement', async () => {
+      const user = await insertTestUser();
+      const amountPerTerm = 10_000_000;
+      await db.insert(credit_transactions).values([
+        ...PAID_CREDIT_TERMS.map(term => ({
+          kilo_user_id: user.id,
+          is_free: true,
+          amount_microdollars: amountPerTerm,
+          paid_credit_policy: term,
+        })),
+        {
+          kilo_user_id: user.id,
+          is_free: false,
+          amount_microdollars: 99_000_000,
+          paid_credit_policy: 'settlement' as const,
+        },
+      ]);
+
+      const summary = await getCreditTransactionsSummaryByUserId(user.id);
+      expect(summary.total_purchased_musd).toBe(PAID_CREDIT_TERMS.length * amountPerTerm);
+      expect(summary.credit_transaction_count).toBe(PAID_CREDIT_TERMS.length + 1);
     });
 
     test('does not report untracked legacy balance movements as negative purchases', async () => {
@@ -238,6 +262,15 @@ describe('Credit Transactions', () => {
         amount_microdollars: 5000000,
         stripe_payment_id: `pi_${crypto.randomUUID()}`,
         description: 'Normal top-up',
+        original_baseline_microdollars_used: user.microdollars_used,
+      });
+
+      await db.insert(credit_transactions).values({
+        kilo_user_id: user.id,
+        is_free: false,
+        amount_microdollars: 30000000,
+        stripe_payment_id: `kilo-pass-base-upgrade-topup:in_${crypto.randomUUID()}:2026-12-01`,
+        description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
         original_baseline_microdollars_used: user.microdollars_used,
       });
 

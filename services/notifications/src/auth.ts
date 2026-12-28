@@ -9,14 +9,22 @@ import {
 } from '@kilocode/worker-utils/kilo-token-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { STS_UTS_FEED_WIDGET_READ } from '@kilocode/sts-contracts';
 import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  NOTIFICATIONS_BADGES_READ_SCOPE,
+  NOTIFICATIONS_BADGES_WRITE_SCOPE,
+} from '@kilocode/uts-contracts';
 import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
   readWidgetGrantRevocations,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
+  type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import {
   logCredentialRefused,
@@ -34,11 +42,43 @@ export type AuthContext = {
   callerKind: 'user';
 };
 
-/** Fixed log labels for the `/v1/*` paths; the request path itself is never logged. */
-const V1_ROUTES: Partial<Record<string, GuardRoute>> = {
-  '/v1/badges': 'badges',
-  '/v1/badges/mark-read': 'badges_mark_read',
+type BadgeRouteDefinition = {
+  methods: readonly string[];
+  path: string;
+  guard: GuardRoute;
+  uts: UtsUserRoute;
 };
+
+/**
+ * The single definition of each public badge route: HTTP methods, path, legacy guard log label,
+ * and UTS contract. Routing, guard labels and UTS matching are all derived from this table.
+ */
+export const badgeRoutes = {
+  badgesRead: {
+    methods: ['GET', 'HEAD'],
+    path: '/v1/badges',
+    guard: 'badges',
+    uts: { scope: NOTIFICATIONS_BADGES_READ_SCOPE, requiresSession: true, org: 'forbidden' },
+  },
+  badgesWrite: {
+    methods: ['POST'],
+    path: '/v1/badges/mark-read',
+    guard: 'badges_mark_read',
+    uts: { scope: NOTIFICATIONS_BADGES_WRITE_SCOPE, requiresSession: true, org: 'forbidden' },
+  },
+} as const satisfies Record<string, BadgeRouteDefinition>;
+
+export type NotificationsUserRoute = keyof typeof badgeRoutes;
+
+const BADGE_ROUTE_ENTRIES = Object.entries(badgeRoutes) as unknown as [
+  NotificationsUserRoute,
+  BadgeRouteDefinition,
+][];
+
+/** Fixed log labels for the `/v1/*` paths; the request path itself is never logged. */
+const V1_ROUTES: Partial<Record<string, GuardRoute>> = Object.fromEntries(
+  BADGE_ROUTE_ENTRIES.map(([, route]) => [route.path, route.guard])
+);
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
@@ -52,19 +92,17 @@ const SIGNER_RETRY_AFTER_SECONDS = 5;
  */
 export const notificationsUserGate = createUtsUserGate({
   audience: NOTIFICATIONS_AUDIENCE,
-  routes: {
-    /** `GET /v1/badges`. */
-    badgesRead: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
-    /** `POST /v1/badges/mark-read`. */
-    badgesWrite: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
-  },
+  routes: Object.fromEntries(BADGE_ROUTE_ENTRIES.map(([id, route]) => [id, route.uts])) as Record<
+    NotificationsUserRoute,
+    UtsUserRoute
+  >,
 });
-export type NotificationsUserRoute = 'badgesRead' | 'badgesWrite';
 
 /** The UTS route of a registered `/v1` method and path; any other request has none. */
 function utsRouteOf(method: string, path: string): NotificationsUserRoute | null {
-  if (path === '/v1/badges' && (method === 'GET' || method === 'HEAD')) return 'badgesRead';
-  if (path === '/v1/badges/mark-read' && method === 'POST') return 'badgesWrite';
+  for (const [id, route] of BADGE_ROUTE_ENTRIES) {
+    if (route.path === path && route.methods.includes(method)) return id;
+  }
   return null;
 }
 
@@ -79,19 +117,32 @@ function logUtsRefused(route: GuardRoute, reason: string): void {
  * `Env`, so a program that compiles this module against its own `Env` (session-ingest's tests)
  * needs no copy of them.
  */
-export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & { UTS_FEED?: UtsFeedBinding };
+export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> &
+  StsFeedEnv & {
+    UTS_FEED?: UtsFeedBinding;
+  };
 
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
-  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'notifications'),
+  };
 }
 
 /**
  * Which stored widget grants the identity store no longer holds as active, read through the feed
- * Worker's widget-specific lookup (never the shared short-lived revocation feed).
+ * Worker's widget-specific lookup (never the shared short-lived revocation feed). The answer also
+ * names the grants a prepared authority hold masks, which delivery suppresses without retiring.
  */
 export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: readonly string[]) {
-  return readWidgetGrantRevocations(env.UTS_FEED, sids);
+  return readWidgetGrantRevocations(
+    env.UTS_FEED,
+    sids,
+    { held: true },
+    stsFeedAuthFromEnv(env, env.WORKER_ENV, 'notifications', STS_UTS_FEED_WIDGET_READ)
+  );
 }
 
 /**
@@ -151,8 +202,8 @@ export function createAuthMiddleware(
 /**
  * Names the served resource metadata on the legacy missing-bearer 401, so a UTS client can find
  * the issuer. `metadata` reads configuration only and answers 404 in `legacy-only` and in any
- * deployment without a complete UTS configuration (the closed staging one included), so those
- * answers stay byte-for-byte the legacy ones.
+ * deployment without a complete UTS configuration, so those answers stay byte-for-byte the
+ * legacy ones.
  */
 async function advertiseMetadata(
   response: Response,
@@ -184,11 +235,10 @@ async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: stri
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  // The Secrets Store source (staging and local development) hands the verifier its binding,
+  // The Secrets Store source (local development) hands the verifier its binding,
   // which keeps the verifier's per-isolate cache and its refusal of an empty value. Production
-  // hands it the bundle value, refused here when empty. A failed read answers 401, and so do an
-  // unsupported environment and a deployment that binds no signer (the closed staging
-  // environment), before the verifier or any database read.
+  // hands it the bundle value, refused here when empty. A failed read answers 401, and so does
+  // an unsupported environment, before the verifier or any database read.
   let nextAuthSecret: string | SecretsStoreSecret | undefined;
   try {
     nextAuthSecret =

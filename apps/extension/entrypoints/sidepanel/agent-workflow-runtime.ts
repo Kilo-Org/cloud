@@ -6,13 +6,11 @@ import {
   WORKFLOW_PAGE_EVAL_TIMEOUT_MS,
 } from '@/src/shared/agent-workflows';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
+import type { WaitForNavigationOptions } from '@/src/shared/agent-workflow-runner';
 import { releaseBrowserCaller } from './browser-tool-runtime';
-import {
-  CLAIM_TAB_MESSAGE,
-  EVAL_TAB_MESSAGE,
-  isTabDebuggerResponse,
-} from '@/src/shared/tab-debugger';
+import { CLAIM_TAB_MESSAGE, EVAL_TAB_MESSAGE } from '@/src/shared/tab-debugger';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
+import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
 /**
  * Compare two URLs by origin, pathname, and search, ignoring hash.
@@ -32,6 +30,12 @@ const urlMatches = (left: string, right: string): boolean => {
     return false;
   }
 };
+
+type TabListener = (
+  updatedTabId: number,
+  changeInfo: Browser.tabs.OnUpdatedInfo,
+  tabInfo: Browser.tabs.Tab
+) => void;
 
 /**
  * Take the run's tab lease before its first command. A workflow run navigates
@@ -67,18 +71,17 @@ export const claimTab = async (
 
   try {
     const claim = (async (): Promise<boolean> => {
-      const response: unknown = await browser.runtime.sendMessage({
-        caller,
-        ...(from === undefined ? {} : { from }),
-        tabId,
-        type: CLAIM_TAB_MESSAGE,
-      });
+      const parsedResponse = await sendTabDebuggerMessage(
+        {
+          caller,
+          ...(from === undefined ? {} : { from }),
+          tabId,
+          type: CLAIM_TAB_MESSAGE,
+        },
+        'Failed to claim tab.'
+      );
 
-      if (!isTabDebuggerResponse(response) || !response.ok) {
-        return false;
-      }
-
-      return response.type === CLAIM_TAB_MESSAGE && response.granted;
+      return parsedResponse.ok && parsedResponse.response.granted;
     })();
 
     const granted = await Promise.race([claim, cancelled]);
@@ -121,36 +124,30 @@ export const claimTab = async (
 export const evalInTab = async (
   tabId: number,
   code: string,
-  caller: BrowserCaller
+  {
+    caller,
+    expectedOrigin,
+  }: {
+    readonly caller: BrowserCaller;
+    readonly expectedOrigin: string;
+  }
 ): Promise<EvalTabResult> => {
-  try {
-    const response: unknown = await browser.runtime.sendMessage({
+  const parsedResponse = await sendTabDebuggerMessage(
+    {
       caller,
       code,
+      expectedOrigin,
       tabId,
       timeoutMs: WORKFLOW_PAGE_EVAL_TIMEOUT_MS,
       type: EVAL_TAB_MESSAGE,
-    });
-
-    if (!isTabDebuggerResponse(response)) {
-      return { error: 'Extension background returned an invalid response.', ok: false };
-    }
-
-    if (!response.ok) {
-      return { error: response.error, ok: false };
-    }
-
-    if (response.type !== EVAL_TAB_MESSAGE) {
-      return { error: 'Extension background returned the wrong response.', ok: false };
-    }
-
-    return response.result;
-  } catch (error) {
-    return {
-      error: error instanceof Error ? error.message : 'Failed to run eval.',
-      ok: false,
-    };
+    },
+    'Failed to run eval.'
+  );
+  if (!parsedResponse.ok) {
+    return { error: parsedResponse.error, ok: false };
   }
+
+  return parsedResponse.response.result;
 };
 
 /**
@@ -186,11 +183,6 @@ export const navigateTab = async (tabId: number, url: string): Promise<void> => 
   }
   const preNavigationUrl = tab.url;
 
-  type TabListener = (
-    updatedTabId: number,
-    changeInfo: Browser.tabs.OnUpdatedInfo,
-    tabInfo: Browser.tabs.Tab
-  ) => void;
   let listener: TabListener | undefined = undefined;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined = undefined;
 
@@ -306,6 +298,134 @@ export const navigateTab = async (tabId: number, url: string): Promise<void> => 
         }
       );
     });
+  } finally {
+    cleanup();
+  }
+};
+
+/**
+ * Wait for a click-triggered navigation to finish loading.
+ *
+ * This wait only runs after a navigation destroyed the previous eval context,
+ * so an already-complete tab has finished loading even when it sits at the
+ * previous URL (for example a fast same-URL reload that completed before the
+ * initial read). A navigation still loading (from the initial tabs.get or an
+ * onUpdated event) resolves once a completed load is reported, including a
+ * same-URL reload back to the previous page. A complete event resolves unless
+ * the tab snapshot shows a newer load already in progress. A bare URL-landing
+ * event resolves when no load is in progress. Resolves on abort, on tabs.get
+ * failure, and when the bounded fallback timer expires so recovery can continue
+ * with the workflow's next scope check. Listener, abort handler, and timer are
+ * always cleaned up in a finally block.
+ */
+export const waitForNavigation = async (
+  tabId: number,
+  { previousUrl, signal, timeoutMs = WORKFLOW_NAVIGATION_TIMEOUT_MS }: WaitForNavigationOptions = {}
+): Promise<void> => {
+  const isAborted = (): boolean => signal?.aborted === true;
+  if (isAborted()) {
+    return;
+  }
+  const boundedTimeoutMs = timeoutMs > 0 ? timeoutMs : WORKFLOW_NAVIGATION_TIMEOUT_MS;
+
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let settled = false;
+  let listener: TabListener | undefined = undefined;
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined = undefined;
+
+  const finish = (): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    resolve();
+  };
+
+  const cleanup = (): void => {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+      timeoutHandle = undefined;
+    }
+    if (listener !== undefined) {
+      try {
+        browser.tabs.onUpdated.removeListener(listener);
+      } catch {
+        // Listener removal can fail if the tab context is torn down.
+      }
+      listener = undefined;
+    }
+    signal?.removeEventListener('abort', finish);
+  };
+
+  const isLandedUrl = (candidate: string | undefined): boolean =>
+    candidate !== undefined && (previousUrl === undefined || !urlMatches(candidate, previousUrl));
+  // Loading events that fire before this listener is registered are missed.
+  // A complete event still ends the wait regardless of the URL it reports.
+  let loadStarted = false;
+
+  try {
+    timeoutHandle = setTimeout(finish, boundedTimeoutMs);
+    signal?.addEventListener('abort', finish, { once: true });
+    if (isAborted()) {
+      finish();
+    }
+
+    listener = (
+      updatedTabId: number,
+      changeInfo: Browser.tabs.OnUpdatedInfo,
+      tabInfo: Browser.tabs.Tab
+    ): void => {
+      if (updatedTabId !== tabId || settled) {
+        return;
+      }
+
+      if (changeInfo.status === 'loading' || tabInfo.status === 'loading') {
+        loadStarted = true;
+      }
+
+      if (changeInfo.status === 'complete') {
+        // A complete status is authoritative for the load it describes.
+        // It may be a same-URL reload whose loading event fired before registration.
+        // Skip only when the tab snapshot shows a newer load in progress.
+        if (tabInfo.status !== 'loading') {
+          finish();
+        }
+        return;
+      }
+
+      // A URL-landing event without a loading status resolves only when no
+      // Load is in progress: a loading tab is still mid-navigation.
+      if (
+        changeInfo.status === undefined &&
+        changeInfo.url !== undefined &&
+        !loadStarted &&
+        tabInfo.status !== 'loading' &&
+        isLandedUrl(changeInfo.url)
+      ) {
+        finish();
+      }
+    };
+
+    // Register the listener before reading the tab so an event during the read is not missed.
+    browser.tabs.onUpdated.addListener(listener);
+
+    void (async (): Promise<void> => {
+      try {
+        const tab = await browser.tabs.get(tabId);
+        if (settled) {
+          return;
+        }
+        if (tab.status === 'loading') {
+          loadStarted = true;
+        } else if (!loadStarted && tab.status === 'complete') {
+          finish();
+        }
+      } catch {
+        finish();
+      }
+    })();
+
+    await promise;
   } finally {
     cleanup();
   }

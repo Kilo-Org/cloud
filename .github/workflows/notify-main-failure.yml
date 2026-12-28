@@ -12,8 +12,10 @@ on:
       - kilo-app Release
       - Kilo MCP catalog
       - mobile-native-build
+      - publish-ci-pnpm-seed
       - SBOM
       - Secret Scanning
+      - Sync Non-Secret Env Vars
     types: [completed]
     branches: [main]
 
@@ -21,14 +23,27 @@ permissions: {}
 
 jobs:
   notify:
+    # An interrupted scheduled history scan also needs attention: unlike a
+    # superseded push, it has no replacement run until the next schedule.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
-      github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.event == 'push' &&
+      (
+        (github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.conclusion == 'failure') ||
+        (github.event.workflow_run.event == 'schedule' && (
+          (github.event.workflow_run.conclusion == 'failure' &&
+           (github.event.workflow_run.name == 'kilo-app Release' ||
+            github.event.workflow_run.name == 'Sync Non-Secret Env Vars')) ||
+          (github.event.workflow_run.name == 'Secret Scanning' &&
+           (github.event.workflow_run.conclusion == 'failure' ||
+            github.event.workflow_run.conclusion == 'cancelled' ||
+            github.event.workflow_run.conclusion == 'timed_out'))
+        ))
+      ) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     timeout-minutes: 5
     steps:
       - name: Build Slack payload

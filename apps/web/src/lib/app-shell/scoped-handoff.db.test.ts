@@ -3,11 +3,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { RequestCookiesAdapter } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import { and, eq } from 'drizzle-orm';
+import {
+  app_shell_handoff_tokens,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { resetBrowserSessionReadCacheForTest } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -98,12 +104,12 @@ const SIGN_IN_PATH = `/app-shell/sign-in?${new URLSearchParams({ callbackPath: S
 
 async function signIn(uts: FakeUts, subject: string): Promise<string> {
   const startPath = '/api/auth/uts/start';
-  const binding = await startSignIn(browserRequest(startPath));
-  const bindingCookie = binding.headers.getSetCookie()[0]?.split(';')[0];
+  const started = await startSignIn(browserRequest(startPath));
+  const startCookies = started.headers.getSetCookie().map(header => header.split(';')[0]);
+  const bindingCookie = startCookies.find(pair => pair.includes('kilo-web-binding-'));
+  const transaction = startCookies.find(pair => pair.includes('kilo-web-tx'));
   if (!bindingCookie) throw new Error('Expected browser binding cookie');
-  const started = await startSignIn(browserRequest(startPath, bindingCookie));
   const authorization = new URL(location(started));
-  const transaction = started.headers.getSetCookie()[0]?.split(';')[0];
   const state = authorization.searchParams.get('state');
   const challenge = authorization.searchParams.get('code_challenge');
   const callbackUri = authorization.searchParams.get('redirect_uri');
@@ -163,7 +169,6 @@ async function installIssuer() {
     ...process.env,
     UTS_BROWSER_SESSIONS: 'on',
     UTS_KILO_WEB_CLIENT_KEY: key.privateJwk,
-    APP_SHELL_HANDOFF_ISSUER: 'uts',
   });
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
   return uts;
@@ -244,22 +249,47 @@ describe('app-shell hand-off with scoped sign-in', () => {
     expect(location(await redeem(browserRequest(pending, original)))).toBe(EXPIRED_PATH);
   });
 
-  test('keeps legacy redemption independent of UTS and validates bound tokens after rollback', async () => {
+  test('refuses legacy unbound hand-offs and validates bound tokens after rollback', async () => {
     const uts = await installIssuer();
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
+    const session = uts.sessions.values().next().value;
+    if (!session) throw new Error('Missing issuer session');
     const boundPath = location(await mint(browserRequest(START_PATH, browser)));
     const legacyToken = await createAppShellHandoff({
       userId: user.id,
-      targetPath: '/app-shell/connected-accounts',
+      targetPath: '/app-shell/github-app',
+      utsSessionId: session.session_id,
     });
+    // Simulate a legacy row minted before hand-offs required a UTS binding.
+    await db
+      .update(app_shell_handoff_tokens)
+      .set({ uts_session_id: null })
+      .where(
+        and(
+          eq(app_shell_handoff_tokens.kilo_user_id, user.id),
+          eq(app_shell_handoff_tokens.target_path, '/app-shell/github-app')
+        )
+      );
     const legacyPath = `/app-shell/handoff?${new URLSearchParams({ token: legacyToken })}`;
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
 
     const unknown = await redeem(browserRequest('/app-shell/handoff?token=unknown', browser));
     expect(location(unknown)).toBe(EXPIRED_PATH);
     const legacy = await redeem(browserRequest(legacyPath, browser));
-    expect(location(legacy)).toBe('/app-shell/connected-accounts');
+    expect(location(legacy)).toBe(EXPIRED_PATH);
+    expect(legacy.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+    const [legacyRow] = await db
+      .select({ consumedAt: app_shell_handoff_tokens.consumed_at })
+      .from(app_shell_handoff_tokens)
+      .where(
+        and(
+          eq(app_shell_handoff_tokens.kilo_user_id, user.id),
+          eq(app_shell_handoff_tokens.target_path, '/app-shell/github-app')
+        )
+      );
+    expect(legacyRow?.consumedAt).toBeNull();
+    // The per-request reuse has expired, so the next handoff asks the issuer again.
+    resetBrowserSessionReadCacheForTest();
     uts.failNext('/account/browser-sessions/read', 503, { error: 'temporarily_unavailable' });
     const unavailable = await redeem(browserRequest(boundPath, browser));
     expect(location(unavailable)).toBe(EXPIRED_PATH);
@@ -279,6 +309,62 @@ describe('app-shell hand-off with scoped sign-in', () => {
     const target = `/app-shell/handoff/start?page=organization-sso&organizationId=${organization.id}`;
     const response = await mint(browserRequest(target, browser));
     expect(location(response)).toBe(EXPIRED_PATH);
+  });
+
+  test('refuses cross-site, subresource and headerless redemption without spending the hand-off', async () => {
+    const uts = await installIssuer();
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const handoff = new URL(location(await mint(browserRequest(START_PATH, browser))), APP_ORIGIN);
+    const path = `${handoff.pathname}${handoff.search}`;
+
+    const refusedHeaders: Record<string, string>[] = [
+      { 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-site': 'same-site' },
+      { 'sec-fetch-site': 'none' },
+      { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+      { 'sec-fetch-dest': 'iframe' },
+      { purpose: 'prefetch' },
+      { origin: 'https://evil.example' },
+    ];
+    for (const headers of refusedHeaders) {
+      const refused = await redeem(browserRequest(path, browser, headers));
+      expect(location(refused)).toBe(EXPIRED_PATH);
+      expect(refused.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+    }
+    const headerless = await redeem(
+      new NextRequest(new URL(path, APP_ORIGIN), { headers: { cookie: browser } })
+    );
+    expect(location(headerless)).toBe(EXPIRED_PATH);
+    expect(headerless.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+
+    const opened = await redeem(browserRequest(path, browser));
+    expect(location(opened)).toBe('/app-shell/connected-accounts');
+    expect(opened.cookies.get(APP_SHELL_SESSION_COOKIE)?.value).toBeTruthy();
+  });
+
+  test('a different account cannot redeem a browser-bound hand-off and the owner still can', async () => {
+    const uts = await installIssuer();
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const ownerBrowser = await signIn(uts, owner.id);
+    const otherBrowser = await signIn(uts, other.id);
+    const handoff = new URL(
+      location(await mint(browserRequest(START_PATH, ownerBrowser))),
+      APP_ORIGIN
+    );
+    const path = `${handoff.pathname}${handoff.search}`;
+
+    const signedOut = await redeem(browserRequest(path));
+    expect(location(signedOut)).toBe(EXPIRED_PATH);
+    expect(signedOut.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+    const wrongAccount = await redeem(browserRequest(path, otherBrowser));
+    expect(location(wrongAccount)).toBe(EXPIRED_PATH);
+    expect(wrongAccount.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+
+    const opened = await redeem(browserRequest(path, ownerBrowser));
+    expect(location(opened)).toBe('/app-shell/connected-accounts');
+    expect(opened.cookies.get(APP_SHELL_SESSION_COOKIE)?.value).toBeTruthy();
   });
 
   test('only the matching browser sees the restricted-account outcome', async () => {
@@ -323,7 +409,6 @@ describe('app-shell hand-off with scoped sign-in', () => {
 describe('app-shell start from the system browser', () => {
   test('sends a signed-out browser to the shell sign-in page, which returns it to the same start query', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const signInRedirect = new URL(location(await mint(browserRequest(START_PATH))), APP_ORIGIN);
     // The full-web sign-in page drops `/app-shell` callbacks, so the browser
@@ -351,7 +436,6 @@ describe('app-shell start from the system browser', () => {
 
   test('sends the signed-out Custom Tab the app opens to sign in', async () => {
     await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     expect(location(await mint(browserRequest(START_PATH, '', CUSTOM_TAB_OPEN)))).toBe(
       SIGN_IN_PATH
     );
@@ -359,7 +443,6 @@ describe('app-shell start from the system browser', () => {
 
   test('a Custom Tab with a live session never mints until the Continue tap', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const continuePath = location(await mint(browserRequest(START_PATH, browser, CUSTOM_TAB_OPEN)));
@@ -376,7 +459,6 @@ describe('app-shell start from the system browser', () => {
 
   test('only the user tap on a page of this origin mints', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const continuePath = '/app-shell/handoff/continue?page=connected-accounts';
@@ -393,7 +475,6 @@ describe('app-shell start from the system browser', () => {
 
   test('a repeated target field is refused', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const repeated = `${START_PATH}&page=github-app`;
@@ -485,7 +566,6 @@ describe('app-shell start when the session check is unavailable', () => {
 
   test('a Custom Tab open offers the same entry again, and the retry mints', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const restore = failSessionReads(uts);
@@ -505,7 +585,6 @@ describe('app-shell start when the session check is unavailable', () => {
 
   test('the Continue tap is retryable too, with the same start URL', async () => {
     const uts = await installIssuer();
-    delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
     const restore = failSessionReads(uts);

@@ -6,6 +6,12 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchGitHubBranches: jest.fn(),
   fetchGitHubRepositories: jest.fn(),
 }));
+const mockUninstallExclusiveGitHubInstallation = jest.fn();
+jest.mock('@/lib/integrations/db/github-installations', () => ({
+  ...(jest.requireActual('@/lib/integrations/db/github-installations') as object),
+  uninstallExclusiveGitHubInstallation: (...args: unknown[]) =>
+    mockUninstallExclusiveGitHubInstallation(...args),
+}));
 import {
   github_app_installations,
   kilocode_users,
@@ -27,6 +33,8 @@ import {
   FORGE_FIXTURE_INSTALLATION_IDS_ENV,
   GitHubAppInstallationProtectedError,
 } from '@/lib/integrations/platforms/github/protected-installation';
+import { GitHubAppInstallationNotFoundError } from '@/lib/integrations/db/github-installations';
+import type * as GitHubInstallationsModule from '@/lib/integrations/db/github-installations';
 import {
   getIntegrationForOrganization,
   getIntegrationForOwner,
@@ -668,12 +676,67 @@ describe('listRepositories', () => {
 });
 
 describe('listBranches', () => {
+  const widgets = {
+    id: 501,
+    name: 'widgets',
+    full_name: 'acme/widgets',
+    private: true,
+    created_at: '2026-01-01T00:00:00Z',
+  };
+
   beforeEach(() => {
     mockFetchGitHubBranches.mockReset();
+    mockFetchGitHubRepositories.mockReset();
+  });
+
+  it('refuses a repository the integration does not list before reading branches', async () => {
+    const { user, row } = await insertIntegration({ repositories: [widgets] });
+    mockFetchGitHubRepositories.mockResolvedValue([widgets]);
+
+    try {
+      for (const name of ['other/private', 'acme/widgets/../../other', 'widgets']) {
+        await expect(
+          listBranches({ type: 'user', id: user.id }, row.id, name)
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+      expect(mockFetchGitHubBranches).not.toHaveBeenCalled();
+    } finally {
+      await cleanup(user.id);
+    }
+  });
+
+  it.each(['workflow', 'agent'] as const)(
+    'authorizes the fresh listing for the %s purpose of the request',
+    async purpose => {
+      const { user, row } = await insertIntegration({ repositories: [] });
+      mockFetchGitHubRepositories.mockResolvedValueOnce([widgets]);
+      mockFetchGitHubBranches.mockResolvedValueOnce([]);
+
+      try {
+        await listBranches({ type: 'user', id: user.id }, row.id, 'acme/widgets', purpose);
+        expect(mockFetchGitHubRepositories.mock.calls[0]?.[3]).toBe(purpose);
+      } finally {
+        await cleanup(user.id);
+      }
+    }
+  );
+
+  it('decides a repository missing from a stale snapshot by a fresh listing', async () => {
+    const { user, row } = await insertIntegration({ repositories: [] });
+    mockFetchGitHubRepositories.mockResolvedValueOnce([widgets]);
+    mockFetchGitHubBranches.mockResolvedValueOnce([{ name: 'main', isDefault: true }]);
+
+    try {
+      await expect(
+        listBranches({ type: 'user', id: user.id }, row.id, 'Acme/Widgets')
+      ).resolves.toEqual({ branches: [{ name: 'main', isDefault: true }] });
+    } finally {
+      await cleanup(user.id);
+    }
   });
 
   it('answers a listing past the pagination budget as PAYLOAD_TOO_LARGE', async () => {
-    const { user, row } = await insertIntegration();
+    const { user, row } = await insertIntegration({ repositories: [widgets] });
     mockFetchGitHubBranches.mockRejectedValueOnce(
       new GitHubListingBudgetExceededError(
         'GitHub pagination limit exceeded: branch listing returned more than 100 pages'
@@ -694,7 +757,7 @@ describe('listBranches', () => {
   });
 
   it('keeps the listing shape for a normal repository', async () => {
-    const { user, row } = await insertIntegration();
+    const { user, row } = await insertIntegration({ repositories: [widgets] });
     mockFetchGitHubBranches.mockResolvedValueOnce([
       { name: 'main', isDefault: true },
       { name: 'feature/z', isDefault: false },
@@ -715,7 +778,7 @@ describe('listBranches', () => {
   });
 
   it('leaves another provider failure unchanged', async () => {
-    const { user, row } = await insertIntegration();
+    const { user, row } = await insertIntegration({ repositories: [widgets] });
     const failure = new Error('GitHub is unavailable');
     mockFetchGitHubBranches.mockRejectedValueOnce(failure);
 
@@ -774,6 +837,17 @@ describe('uninstallApp', () => {
 
   beforeEach(() => {
     mockDeleteGitHubInstallation.mockReset();
+    mockUninstallExclusiveGitHubInstallation.mockReset();
+    // Default to the real transaction; a test overrides it with a one-shot
+    // rejection to simulate the row disappearing mid-uninstall.
+    mockUninstallExclusiveGitHubInstallation.mockImplementation(async (...args: unknown[]) => {
+      const actual = jest.requireActual('@/lib/integrations/db/github-installations') as {
+        uninstallExclusiveGitHubInstallation: (typeof GitHubInstallationsModule)['uninstallExclusiveGitHubInstallation'];
+      };
+      return actual.uninstallExclusiveGitHubInstallation(
+        args[0] as Parameters<typeof actual.uninstallExclusiveGitHubInstallation>[0]
+      );
+    });
   });
 
   it('returns a fixed message when the provider rejects the deletion', async () => {
@@ -873,6 +947,34 @@ describe('uninstallApp', () => {
     } finally {
       if (previous === undefined) delete process.env[FORGE_FIXTURE_INSTALLATION_IDS_ENV];
       else process.env[FORGE_FIXTURE_INSTALLATION_IDS_ENV] = previous;
+      await cleanup(user.id, [installationId]);
+    }
+  });
+
+  it('answers NOT_FOUND when the installation disappears inside the uninstall transaction', async () => {
+    const installationId = installationNumber();
+    const { user, row } = await insertWorkflowIntegration(installationId);
+    mockUninstallExclusiveGitHubInstallation.mockRejectedValueOnce(
+      new GitHubAppInstallationNotFoundError()
+    );
+
+    try {
+      await expect(
+        uninstallApp(
+          { type: 'user', id: user.id },
+          row.id,
+          'user-for-uninstall-test',
+          'user@example.com',
+          'Test User'
+        )
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'GitHub App installation not found',
+      });
+      expect(mockDeleteGitHubInstallation).not.toHaveBeenCalled();
+      // The mocked transaction never ran, so the association is untouched.
+      expect(await readRow(row.id)).toEqual({ id: row.id });
+    } finally {
       await cleanup(user.id, [installationId]);
     }
   });

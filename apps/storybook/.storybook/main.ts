@@ -64,8 +64,9 @@ const config: StorybookConfig = {
   },
   typescript: {
     // The TypeScript docgen engine loads the compiler API, which the workspace's
-    // native TypeScript 7 no longer ships. The Babel engine builds the tables.
-    reactDocgen: 'react-docgen',
+    // native TypeScript 7 no longer ships, and Storybook 11 makes `react-docgen`
+    // an optional peer dependency that is not installed in this workspace.
+    reactDocgen: false,
   },
 };
 

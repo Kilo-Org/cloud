@@ -1,11 +1,5 @@
 import { type BannerState } from '@/lib/offline-banner-state';
-import {
-  isControlPlaneTimeout,
-  isPermissionDeniedError,
-  isTerminalTrpcCode,
-  isTrpcClientError,
-  readTrpcErrorField,
-} from '@/lib/trpc-error';
+import { isTrpcClientError, readTrpcErrorField, trpcErrorKind } from '@/lib/trpc-error';
 import { z } from 'zod';
 
 /** The presentation of a failed first load: who the failure blames. */
@@ -133,19 +127,32 @@ export function classifyReadFailureKind({
   isPaused,
   connectivity,
 }: SelectReadFailureVariantInput): ReadFailureKind {
-  if (errors.some(error => isControlPlaneTimeout(error))) {
-    return 'timeout';
+  let sawPermission = false;
+  let sawNotFound = false;
+  let sawTerminal = false;
+  for (const error of errors) {
+    const kind = trpcErrorKind(error);
+    if (kind === 'timeout') {
+      return 'timeout';
+    }
+    if (kind === 'permission') {
+      sawPermission = true;
+    } else if (kind === 'not-found') {
+      sawNotFound = true;
+    } else if (kind === 'terminal') {
+      sawTerminal = true;
+    }
   }
   if (classifyReadFailureVariant({ errors, isPaused, connectivity }) === 'offline') {
     return 'offline';
   }
-  if (errors.some(error => isPermissionDeniedError(error))) {
+  if (sawPermission) {
     return 'permission';
   }
-  if (errors.some(error => readTrpcErrorField(error, 'code') === 'NOT_FOUND')) {
+  if (sawNotFound) {
     return 'not-found';
   }
-  if (errors.some(error => isTerminalTrpcCode(readTrpcErrorField(error, 'code')))) {
+  if (sawTerminal) {
     return 'terminal';
   }
   return 'retryable';

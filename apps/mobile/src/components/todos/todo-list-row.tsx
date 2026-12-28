@@ -1,9 +1,8 @@
-import { styled } from 'nativewind';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, View } from 'react-native';
-import Sortable from 'react-native-sortables';
+import { View } from 'react-native';
 
+import { RowTouchable } from '@/components/todos/todo-row-touchable';
 import { TodoSwipeRow } from '@/components/todos/todo-swipe-row';
 import { IconTile } from '@/components/ui/icon-tile';
 import { RowChevron } from '@/components/ui/row-chevron';
@@ -11,8 +10,6 @@ import { Archive, ArchiveRestore, ListTodo, Trash2 } from '@/components/ui/icons
 import { Text } from '@/components/ui/text';
 import { NEUTRAL_TINT } from '@/lib/agent-color';
 import { type TodoList } from '@/lib/todos/todo-types';
-
-const SortableTouchable = styled(Sortable.Touchable, { className: 'style' });
 
 type TodoListRowProps = {
   list: TodoList;
@@ -89,34 +86,16 @@ export const TodoListRow = memo(function TodoListRow({
         },
       }}
     >
-      {sortable ? (
-        <SortableTouchable
-          {...a11y}
-          accessible
-          accessibilityRole="button"
-          onAccessibilityTap={() => {
-            onOpen(list);
-          }}
-          gestureMode="simultaneous"
-          onTap={() => {
-            onOpen(list);
-          }}
-          className={rowClass}
-        >
-          {content}
-        </SortableTouchable>
-      ) : (
-        <Pressable
-          {...a11y}
-          accessibilityRole="button"
-          onPress={() => {
-            onOpen(list);
-          }}
-          className={`${rowClass} active:opacity-70`}
-        >
-          {content}
-        </Pressable>
-      )}
+      <RowTouchable
+        {...a11y}
+        sortable={sortable}
+        onPress={() => {
+          onOpen(list);
+        }}
+        className={rowClass}
+      >
+        {content}
+      </RowTouchable>
     </TodoSwipeRow>
   );
 });

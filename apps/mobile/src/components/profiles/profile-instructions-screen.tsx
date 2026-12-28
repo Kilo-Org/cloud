@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- profile-editor instructions: section body, sheet and delete flow share one screen */
 import { type Href } from 'expo-router';
-import { Fragment, type ReactNode, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -36,8 +36,9 @@ import { isolateLtrBidiText } from '@/lib/bidi';
 import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
-  type AgentProfileInstructionRow,
-  useAgentProfileInstructions,
+  type AgentProfileInstructionMetadataRow,
+  useAgentProfileInstruction,
+  useAgentProfileInstructionsMetadata,
 } from '@/lib/hooks/use-agent-profiles';
 import { useAgentProfileInstructionMutations } from '@/lib/hooks/use-agent-profile-instruction-mutations';
 import { useCloseEditorOnDeniedPermission } from '@/lib/hooks/use-close-editor-on-denied-permission';
@@ -47,9 +48,10 @@ import { useProfileFormDraft } from '@/lib/hooks/use-profile-form-draft';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
-const NO_INSTRUCTIONS: AgentProfileInstructionRow[] = [];
+const NO_INSTRUCTIONS: AgentProfileInstructionMetadataRow[] = [];
 
 /** The instruction the sheet edits; `null` opens the sheet in add mode. */
 type InstructionTarget = { id: string; name: string };
@@ -58,21 +60,13 @@ type InstructionTarget = { id: string; name: string };
 type SaveFailure = { message: string; tone: 'error' | 'warn' };
 
 type InstructionRowProps = Readonly<{
-  instruction: AgentProfileInstructionRow;
+  instruction: AgentProfileInstructionMetadataRow;
   onToggle?: (enabled: boolean) => void;
   onEdit?: () => void;
   onDelete?: () => void;
   /** Opens the read-only detail sheet. The row uses it only while it is read-only. */
   onView?: () => void;
 }>;
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /**
  * One instruction row: the rules file name in mono, the enabled switch and
@@ -182,12 +176,11 @@ export function ProfileInstructionsScreen({
 }: Readonly<{ profileId: string; organizationId?: string; backFallback: Href }>) {
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
-  const profileQuery = useAgentProfileInstructions(profileId, organizationId);
+  const profileQuery = useAgentProfileInstructionsMetadata(profileId, organizationId);
   const committedConnectivity = useCommittedConnectivityStatus();
-  // The row the read-only detail sheet shows the whole file name of. A row that
-  // can be edited opens the form instead, so this holds one only in the
-  // read-only arm.
-  const [preview, setPreview] = useState<InstructionView | null>(null);
+  // The row the read-only detail sheet shows. A row that can be edited opens
+  // the form instead, so this holds one only in the read-only arm.
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const readError = selectProfileReadErrorView({
     error: profileQuery.error,
     connectivity: committedConnectivity,
@@ -209,6 +202,50 @@ export function ProfileInstructionsScreen({
   const form = useProfileFormDraft(draftScope, instructions, {
     saveFailure: null as SaveFailure | null,
   });
+  const selectedInstructionId = form.editing?.id ?? previewId;
+  const instructionDetail = useAgentProfileInstruction(
+    profileId,
+    selectedInstructionId,
+    organizationId
+  );
+  const loadedInstruction =
+    instructionDetail.data?.id === selectedInstructionId ? instructionDetail.data : null;
+  const editingInstruction = form.editing ? loadedInstruction : null;
+  const previewInstruction: InstructionView | null =
+    previewId !== null && loadedInstruction?.id === previewId
+      ? { name: loadedInstruction.name, content: loadedInstruction.content }
+      : null;
+  const instructionDetailPending = selectedInstructionId !== null && instructionDetail.isPending;
+  const editingInstructionId = form.editing?.id ?? null;
+  const closeForm = form.close;
+
+  // An initial detail fetch failure closes the selection it belongs to, so a
+  // later background refetch cannot pop the sheet open on its own. A failed
+  // refetch with cached content must keep the open draft or preview.
+  useEffect(() => {
+    if (
+      selectedInstructionId === null ||
+      !instructionDetail.isError ||
+      loadedInstruction !== null
+    ) {
+      return;
+    }
+    if (editingInstructionId === selectedInstructionId) {
+      closeForm();
+    }
+    if (previewId === selectedInstructionId) {
+      setPreviewId(null);
+    }
+    toast.error(t('common.couldNotLoad'));
+  }, [
+    selectedInstructionId,
+    instructionDetail.isError,
+    loadedInstruction,
+    editingInstructionId,
+    previewId,
+    closeForm,
+    t,
+  ]);
   // The list sits underneath the sheet, and a sheet dismisses natively, so the
   // second tap of a Save double tap would land on the row just saved.
   const { markClosed: markSheetClosed, guard: guardRowPress } = useSheetRowTapGuard();
@@ -357,7 +394,7 @@ export function ProfileInstructionsScreen({
                   : undefined
               }
               onView={guardRowPress(() => {
-                setPreview(instruction);
+                setPreviewId(instruction.id);
               })}
             />
           ))}
@@ -409,10 +446,10 @@ export function ProfileInstructionsScreen({
         </TabScreenScrollView>
       )}
 
-      {form.isOpen && canManage ? (
+      {form.isOpen && canManage && (form.editing === null || editingInstruction !== null) ? (
         <InstructionFormSheet
           draftScope={draftScope}
-          instruction={form.editing}
+          instruction={editingInstruction}
           isSaving={createInstruction.isPending || updateInstruction.isPending}
           saveFailure={saveFailure?.message ?? null}
           saveFailureTone={saveFailure?.tone}
@@ -425,11 +462,17 @@ export function ProfileInstructionsScreen({
           only while it has no edit press, and the form opens only through that
           press, so a row that opens the form never opens the detail sheet. */}
       <InstructionViewSheet
-        instruction={preview}
+        instruction={previewInstruction}
         onClose={() => {
-          setPreview(null);
+          setPreviewId(null);
         }}
       />
+
+      {instructionDetailPending ? (
+        <View className="absolute inset-0 items-center justify-center bg-background">
+          <AccessibleStatus message={t('common.loading')} tone="status" className="text-sm" />
+        </View>
+      ) : null}
 
       {dialog}
     </View>

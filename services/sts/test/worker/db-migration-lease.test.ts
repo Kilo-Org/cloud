@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  DB_MIGRATION_LEASE_TARGETS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseResultSchema,
@@ -10,6 +11,7 @@ import {
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
+import { decodeJwt } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
@@ -18,19 +20,27 @@ import {
   DB_MIGRATION_LEASE_DROP_CLEANUP_MS,
   DB_MIGRATION_LEASE_ISSUE_BUDGET_MS,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
+  DB_MIGRATION_LEASE_REVOKE_CHECK_MS,
   MINTING_FOLDER,
 } from '../../src/constants';
 import {
+  DB_LEASE_CLOSE_TIMEOUT_MS,
   DB_LEASE_QUERY_TIMEOUT_MS,
+  DbMigrationTargetConfigSchema,
   PgDbMigrationClient,
+  buildMigrationConnectionUrl,
   classifyDbError,
+  resolveMigrationClientEndpoint,
   type CreateLeaseOutcome,
   type DbMigrationIssuerConnection,
   type DbMigrationPostgresClient,
   type DropLeaseOutcome,
 } from '../../src/db-migration-leases/postgres';
-import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '../../src/db-migration-leases/scram';
-import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
+import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '@kilocode/worker-utils';
+import {
+  DbMigrationLeaseDO,
+  type DbMigrationLeaseIssueRequest,
+} from '../../src/dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub, getDenialStub } from '../../src/dos/stubs';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
@@ -40,7 +50,7 @@ import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDbMigrationLeaseObject, resetDenialObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
-import { config, env } from './test-env';
+import { config, env, fixtureIdentityDigest } from './test-env';
 
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
@@ -56,13 +66,13 @@ const authority: MintAuthority = {
   policies: loadPolicies({
     'ci-db-migrate-app-test.yaml': `
 workload: ci-db-migrate-app-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging
+  environment: development
   refs: [refs/heads/main]
   jobWorkflowRefs: [${TEST_APP_WF}]
   events: [workflow_dispatch]
@@ -76,7 +86,7 @@ dynamic:
 `,
     'ci-db-migrate-uts-test.yaml': `
 workload: ci-db-migrate-uts-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
@@ -96,13 +106,13 @@ dynamic:
 `,
     'ci-no-db-lease.yaml': `
 workload: ci-no-db-lease
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging
+  environment: development
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OTHER_WF}]
   events: [push]
@@ -110,13 +120,13 @@ secrets: []
 `,
     'ci-prod-operator-read-test.yaml': `
 workload: ci-prod-operator-read-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging-operator-scripts-read
+  environment: development-operator-scripts-read
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OPERATOR_WF}]
   events: [workflow_dispatch]
@@ -132,13 +142,13 @@ dynamic:
 `,
     'ci-prod-operator-write-test.yaml': `
 workload: ci-prod-operator-write-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging-operator-scripts-write
+  environment: development-operator-scripts-write
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OPERATOR_WF}]
   events: [workflow_dispatch]
@@ -154,13 +164,13 @@ dynamic:
 `,
     'ci-prod-operator-clamp-test.yaml': `
 workload: ci-prod-operator-clamp-test
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging-operator-scripts-clamp
+  environment: development-operator-scripts-clamp
   refs: [refs/heads/main]
   jobWorkflowRefs: [${OPERATOR_WF}]
   events: [workflow_dispatch]
@@ -178,7 +188,7 @@ dynamic:
 };
 
 function makeClaims(overrides: Record<string, string> = {}): Record<string, string> {
-  const environment = overrides.environment ?? 'staging';
+  const environment = overrides.environment ?? 'development';
   return {
     sub: `repo:Kilo-Org@201822503/cloud@1145038391:environment:${environment}`,
     repository: 'Kilo-Org/cloud',
@@ -308,6 +318,7 @@ let originalClient: DbMigrationPostgresClient;
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
   originalClient = DbMigrationLeaseDO.postgresClient;
+  DbMigrationLeaseDO.policyIndexOverride = authority.policies;
 });
 
 beforeEach(async () => {
@@ -315,6 +326,7 @@ beforeEach(async () => {
   clearDenialBuffers();
   fakePg = new FakePostgresClient();
   DbMigrationLeaseDO.postgresClient = fakePg;
+  DbMigrationLeaseDO.policyIndexOverride = authority.policies;
   await resetDbMigrationLeaseObject(getDbMigrationLeaseStub(env, config));
   await resetDenialObject(getDenialStub(env, config));
   stubOfflineNetwork();
@@ -328,10 +340,17 @@ afterEach(() => {
 async function postJson<T>(
   path: string,
   body: unknown,
-  claims: Record<string, string>,
-  testEnv: Env = env
-): Promise<{ status: number; body: T; headers: Headers; pending: Promise<unknown>[] }> {
-  const token = await signToken(github, { aud: config.issuer, ...claims });
+  claims: Record<string, string | number | undefined>,
+  testEnv: Env = env,
+  signOptions?: Parameters<typeof signToken>[2]
+): Promise<{
+  status: number;
+  body: T;
+  headers: Headers;
+  pending: Promise<unknown>[];
+  token: string;
+}> {
+  const token = await signToken(github, { aud: config.issuer, ...claims }, signOptions);
   const pending: Promise<unknown>[] = [];
   const ctx = {
     waitUntil: (p: Promise<unknown>) => pending.push(p),
@@ -353,6 +372,7 @@ async function postJson<T>(
     body: (await response.json()) as T,
     headers: response.headers,
     pending,
+    token,
   };
 }
 
@@ -372,7 +392,7 @@ describe('db-migration-lease policy validation', () => {
         environment: 'production',
         refs: [MAIN],
         jobWorkflowRefs: [PROD_APP_WF],
-        events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+        events: ['schedule', 'workflow_dispatch'],
       },
     });
   });
@@ -382,13 +402,13 @@ describe('db-migration-lease policy validation', () => {
       loadPolicies({
         'ci-bad-ref.yaml': `
 workload: ci-bad-ref
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: Kilo-Org/cloud
   repositoryId: '1145038391'
   repositoryOwnerId: '201822503'
-  environment: staging
+  environment: development
   refs: [refs/heads/feature]
   jobWorkflowRefs: [${WORKFLOWS}/deploy-workers.yml@refs/heads/feature]
   events: [workflow_dispatch]
@@ -481,7 +501,7 @@ secrets: [${DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET}]
           events: ['workflow_dispatch'],
         },
       });
-      expect(policyIndex.get('staging', workload)).toBeNull();
+      expect(policyIndex.get('development', workload)).toBeNull();
     }
   });
 
@@ -673,9 +693,47 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(fakePg.dropped).toHaveLength(1);
   });
 
+  it('accepts a fractional OIDC exp once, refuses jti replay without a second lease, and fails closed without jti', async () => {
+    const fractionalExp = Math.floor(Date.now() / 1000) + 600.5;
+    const replayClaims = makeClaims({ run_id: '555100', jti: 'lease-replay-jti-1' });
+    const first = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      { ...replayClaims, exp: fractionalExp },
+      env,
+      { expiresAt: null }
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.status).toBe('ok');
+    expect(fakePg.created).toHaveLength(1);
+    const decodedExp = decodeJwt(first.token).exp;
+    expect(decodedExp).toBe(fractionalExp);
+    expect(Number.isInteger(decodedExp)).toBe(false);
+
+    const replay = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      { ...replayClaims, exp: fractionalExp },
+      env,
+      { expiresAt: null }
+    );
+    expect(replay.status).toBe(401);
+    expect(replay.body).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
+
+    const missingJti = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      { ...makeClaims({ run_id: '555101' }), jti: undefined }
+    );
+    expect(missingJti.status).toBe(401);
+    expect(missingJti.body).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
+  });
+
   it('issues a read-only operator lease with a bounded statement timeout and revokes it', async () => {
     const claims = makeClaims({
-      environment: 'staging-operator-scripts-read',
+      environment: 'development-operator-scripts-read',
       job_workflow_ref: OPERATOR_WF,
       workflow_ref: OPERATOR_WF,
     });
@@ -734,7 +792,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
 
   it('issues a DML operator lease and clamps the requested timeout to the policy maximum', async () => {
     const writeClaims = makeClaims({
-      environment: 'staging-operator-scripts-write',
+      environment: 'development-operator-scripts-write',
       job_workflow_ref: OPERATOR_WF,
       workflow_ref: OPERATOR_WF,
     });
@@ -751,7 +809,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(fakePg.created[0]).toMatchObject({ target: 'app-dml', statementTimeoutMs: 900000 });
 
     const clampClaims = makeClaims({
-      environment: 'staging-operator-scripts-clamp',
+      environment: 'development-operator-scripts-clamp',
       job_workflow_ref: OPERATOR_WF,
       workflow_ref: OPERATOR_WF,
       run_id: '123450',
@@ -774,7 +832,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
       STS_DB_MIGRATION_LEASE_HTTP_PATH,
       { target: 'app-readonly' },
       makeClaims({
-        environment: 'staging-operator-scripts-clamp',
+        environment: 'development-operator-scripts-clamp',
         job_workflow_ref: OPERATOR_WF,
         workflow_ref: OPERATOR_WF,
         run_id: '123451',
@@ -803,7 +861,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         STS_DB_MIGRATION_LEASE_HTTP_PATH,
         { target: 'app-readonly', statementTimeoutMs },
         makeClaims({
-          environment: 'staging-operator-scripts-read',
+          environment: 'development-operator-scripts-read',
           job_workflow_ref: OPERATOR_WF,
           workflow_ref: OPERATOR_WF,
         })
@@ -1071,6 +1129,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
   });
 
   it('retries a transient connection failure on a drop before scheduling the alarm', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const claims = makeClaims({ run_id: '779002' });
     const issued = await postJson<DbMigrationLeaseResult>(
       STS_DB_MIGRATION_LEASE_HTTP_PATH,
@@ -1093,6 +1152,9 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(failed.status).toBe(503);
     expect(fakePg.dropped).toHaveLength(3);
 
+    const retryAt = (await leaseRow()).drop_retry_at;
+    if (retryAt === null) throw new Error('expected a scheduled retry');
+    vi.setSystemTime(retryAt);
     fakePg.dropResult = { status: 'dropped' };
     const revoked = await postJson<DbMigrationLeaseRevokeResult>(
       STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
@@ -1287,6 +1349,99 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     ]);
   });
 
+  it('issues leases with omitted and matching policy identity digests but refuses a mismatch', async () => {
+    const stub = getDbMigrationLeaseStub(env, config);
+    const request: DbMigrationLeaseIssueRequest = {
+      environment: config.environment,
+      caller: {
+        workload: 'ci-db-migrate-app-test',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: TEST_APP_WF, runId: '999001', runAttempt: '1' },
+      },
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 6,
+      },
+      ttlSeconds: 900,
+      requestedAt: Date.now(),
+    };
+
+    expect(await stub.issue({ ...request, policyIdentityDigest: 'A'.repeat(43) })).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(fakePg.created).toEqual([]);
+    expect(await stub.issue(request)).toMatchObject({ status: 'issued' });
+    expect(
+      await stub.issue({
+        ...request,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          config.environment,
+          'ci-db-migrate-app-test'
+        ),
+      })
+    ).toMatchObject({ status: 'issued' });
+    expect(fakePg.created).toHaveLength(2);
+  });
+
+  it('consumes fractional attestation exp in the DO and refuses replayed or expired-in-skew jti values', async () => {
+    const stub = getDbMigrationLeaseStub(env, config);
+    const request: DbMigrationLeaseIssueRequest = {
+      environment: config.environment,
+      caller: {
+        workload: 'ci-db-migrate-app-test',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: TEST_APP_WF, runId: '999100', runAttempt: '1' },
+      },
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 6,
+      },
+      ttlSeconds: 900,
+      requestedAt: Date.now(),
+    };
+    const fractionalExp = Date.now() / 1000 + 300.5;
+
+    expect(
+      await stub.issue({
+        ...request,
+        attestationJti: 'lease-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toMatchObject({ status: 'issued' });
+    expect(fakePg.created).toHaveLength(1);
+
+    expect(
+      await stub.issue({
+        ...request,
+        attestationJti: 'lease-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toEqual({ status: 'refused', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
+
+    const boundaryMs = 1_800_000_000_500;
+    vi.useFakeTimers();
+    vi.setSystemTime(boundaryMs);
+    expect(
+      await stub.issue({
+        ...request,
+        requestedAt: boundaryMs,
+        attestationJti: 'lease-do-expired-jti',
+        attestationExp: 1_799_999_940.5,
+      })
+    ).toEqual({ status: 'refused', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
+  });
+
   it('supports hyperdrive-mode target using the bound Hyperdrive connectionString', async () => {
     const hyperdrivePassword = crypto.randomUUID().replaceAll('-', '');
     const hyperdriveConnectionString = `postgresql://kilo_lease_issuer:${hyperdrivePassword}@hyperdrive.local:5432/postgres`;
@@ -1313,6 +1468,11 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         const hdObject = new DbMigrationLeaseDO(state, hyperdriveEnv);
         return await hdObject.issue({
           environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            config.environment,
+            'ci-db-migrate-app-test'
+          ),
           caller: {
             workload: 'ci-db-migrate-app-test',
             identity: 'github',
@@ -1341,6 +1501,70 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
       mode: 'hyperdrive',
       connectionString: hyperdriveConnectionString,
     });
+  });
+
+  it('refuses a workload with no compiled lease grant, never falling back to the request grant', async () => {
+    const result = await getDbMigrationLeaseStub(env, config).issue({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-unknown',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: TEST_APP_WF, runId: '999002', runAttempt: '1' },
+      },
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 6,
+      },
+      ttlSeconds: 900,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'refused', reason: 'grant_not_allowed' });
+    expect(fakePg.created).toHaveLength(0);
+  });
+
+  it('accepts every contract lease target and rejects unknown targets', () => {
+    const directTarget = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      sslMode: 'disable',
+    } as const;
+    for (const target of DB_MIGRATION_LEASE_TARGETS) {
+      expect(() =>
+        readConfig({
+          ...env,
+          DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ [target]: directTarget }),
+        })
+      ).not.toThrow();
+    }
+    const allTargets = Object.fromEntries(
+      DB_MIGRATION_LEASE_TARGETS.map(target => [target, directTarget])
+    );
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify(allTargets),
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: '{}',
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ unknown: directTarget }),
+      })
+    ).toThrow(/DB_MIGRATION_LEASE_TARGETS is invalid/);
   });
 
   it('rejects sslMode other than verify-full for non-loopback hosts', () => {
@@ -1429,6 +1653,191 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
   });
 });
 
+describe('db migration client endpoint resolution', () => {
+  const configuredTarget = config.dbMigrationLeaseTargets.app;
+  if (configuredTarget?.mode !== 'direct') throw new Error('missing direct test migration target');
+  const directInput = {
+    mode: 'direct',
+    host: 'example.test',
+    port: 5433,
+    database: 'appdb',
+    user: 'kilo_lease_issuer',
+    clientHost: undefined,
+    clientPort: undefined,
+    sslMode: 'verify-full',
+  } as const;
+
+  const expectConnectionUrl = (
+    url: string,
+    expected: { host: string; port: number; database: string; sslMode: string }
+  ) => {
+    const parsed = new URL(url);
+    expect(parsed.protocol).toBe('postgresql:');
+    expect(parsed.username).toBe('kilo_mig_run');
+    expect(parsed.hostname).toBe(expected.host);
+    expect(parsed.port).toBe(String(expected.port));
+    expect(parsed.pathname).toBe(`/${expected.database}`);
+    expect(parsed.searchParams.get('sslmode')).toBe(expected.sslMode);
+  };
+
+  it('resolves hyperdrive targets from their client fields', () => {
+    const target = DbMigrationTargetConfigSchema.parse({
+      mode: 'hyperdrive',
+      binding: 'DB_MIGRATION_LEASE_APP',
+      clientHost: 'example.test',
+      clientPort: 6543,
+      clientDatabase: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expect(resolveMigrationClientEndpoint(target)).toEqual({
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expectConnectionUrl(buildMigrationConnectionUrl(target, 'kilo_mig_run', 'fixture'), {
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+  });
+
+  it('resolves direct targets and client overrides for validation and URL construction', () => {
+    const direct = DbMigrationTargetConfigSchema.parse({ ...configuredTarget, ...directInput });
+    expect(resolveMigrationClientEndpoint(direct)).toEqual({
+      host: 'example.test',
+      port: 5433,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expectConnectionUrl(buildMigrationConnectionUrl(direct, 'kilo_mig_run', 'fixture'), {
+      host: 'example.test',
+      port: 5433,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+
+    const overridden = DbMigrationTargetConfigSchema.parse({
+      ...configuredTarget,
+      ...directInput,
+      host: 'localhost',
+      clientHost: 'example.test',
+      clientPort: 6543,
+    });
+    expect(resolveMigrationClientEndpoint(overridden)).toEqual({
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expectConnectionUrl(buildMigrationConnectionUrl(overridden, 'kilo_mig_run', 'fixture'), {
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+  });
+
+  it('validates direct-mode client overrides against the resolved endpoint', () => {
+    expect(() =>
+      DbMigrationTargetConfigSchema.parse({
+        ...configuredTarget,
+        ...directInput,
+        host: 'localhost',
+        clientHost: 'example.test',
+        sslMode: 'disable',
+      })
+    ).toThrow(/sslMode must be verify-full for non-loopback hosts/);
+
+    expect(() =>
+      DbMigrationTargetConfigSchema.parse({
+        ...configuredTarget,
+        ...directInput,
+        host: 'localhost',
+        clientHost: 'aws-0-eu-central-1.pooler.supabase.com',
+      })
+    ).toThrow(/must connect directly, not through a Supabase pooler/);
+
+    expect(
+      DbMigrationTargetConfigSchema.parse({
+        ...configuredTarget,
+        ...directInput,
+        host: 'localhost',
+        clientHost: 'localhost',
+        clientPort: 6543,
+        sslMode: 'disable',
+      })
+    ).toMatchObject({ clientHost: 'localhost', clientPort: 6543, sslMode: 'disable' });
+  });
+
+  it('rejects Supabase pooler hostnames with trailing DNS root dots in every host field', () => {
+    const rejectedHosts = [
+      'aws-0-eu-central-1.pooler.supabase.com.',
+      'aws-0-eu-central-1.pooler.supabase.co.',
+      'pooler.supabase.com.',
+      'pooler.supabase.co.',
+      'AWS-0-EU-CENTRAL-1.POOLER.SUPABASE.COM.',
+      'aws-0-eu-central-1.pooler.supabase.com...',
+    ];
+    for (const poolerHost of rejectedHosts) {
+      expect(() =>
+        DbMigrationTargetConfigSchema.parse({
+          mode: 'hyperdrive',
+          binding: 'DB_MIGRATION_LEASE_APP',
+          clientHost: poolerHost,
+          clientPort: 5432,
+          clientDatabase: 'postgres',
+          sslMode: 'verify-full',
+        })
+      ).toThrow(/must connect directly, not through a Supabase pooler/);
+
+      expect(() =>
+        DbMigrationTargetConfigSchema.parse({
+          ...configuredTarget,
+          ...directInput,
+          host: poolerHost,
+        })
+      ).toThrow(/must connect directly, not through a Supabase pooler/);
+
+      expect(() =>
+        DbMigrationTargetConfigSchema.parse({
+          ...configuredTarget,
+          ...directInput,
+          host: 'db.ngggrkxdmuyzmfcuopql.supabase.co',
+          clientHost: poolerHost,
+        })
+      ).toThrow(/must connect directly, not through a Supabase pooler/);
+    }
+
+    const acceptedHosts = [
+      'db.ngggrkxdmuyzmfcuopql.supabase.co',
+      'db.ngggrkxdmuyzmfcuopql.supabase.co.',
+      'aws-0-eu-central-1.pooler.supabase.com.example.test',
+    ];
+    for (const host of acceptedHosts) {
+      expect(
+        DbMigrationTargetConfigSchema.parse({
+          mode: 'hyperdrive',
+          binding: 'DB_MIGRATION_LEASE_APP',
+          clientHost: host,
+          clientPort: 5432,
+          clientDatabase: 'postgres',
+          sslMode: 'verify-full',
+        }).clientHost
+      ).toBe(host);
+
+      expect(
+        DbMigrationTargetConfigSchema.parse({
+          ...configuredTarget,
+          ...directInput,
+          host,
+        })
+      ).toMatchObject({ host });
+    }
+  });
+});
+
 const leaseRow = () =>
   runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
     state.storage.sql
@@ -1437,7 +1846,10 @@ const leaseRow = () =>
         drop_cause: string | null;
         drop_retry_at: number | null;
         drop_attempts: number;
-      }>('SELECT state, drop_cause, drop_retry_at, drop_attempts FROM db_migration_lease')
+        pending_drop: string | null;
+      }>(
+        'SELECT state, drop_cause, drop_retry_at, drop_attempts, pending_drop FROM db_migration_lease'
+      )
       .one()
   );
 
@@ -1479,13 +1891,14 @@ const pendingDropKeys = () =>
     [...state.storage.kv.list({ prefix: 'db-migration-lease:pending-drop:' })].map(([key]) => key)
   );
 
+const directCaller = (runId: string) => ({
+  workload: 'ci-db-migrate-app-test',
+  identity: 'github' as const,
+  channel: 'http' as const,
+  run: { jobWorkflowRef: TEST_APP_WF, runId, runAttempt: '1' },
+});
+
 describe('db migration lease drop and create races', () => {
-  const directCaller = (runId: string) => ({
-    workload: 'ci-db-migrate-app-test',
-    identity: 'github' as const,
-    channel: 'http' as const,
-    run: { jobWorkflowRef: TEST_APP_WF, runId, runAttempt: '1' },
-  });
   const grant = {
     grant: 'db-migration-lease' as const,
     target: 'app' as const,
@@ -1536,7 +1949,21 @@ describe('db migration lease drop and create races', () => {
     });
     expect(fakePg.dropped.length).toBe(dropsBefore + 1);
 
-    // Postgres confirms the drop: now the lease answers revoked, once.
+    const inBackoff = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      claims
+    );
+    const retryAt = (await leaseRow()).drop_retry_at;
+    if (retryAt === null) throw new Error('expected a scheduled retry');
+    expect(inBackoff.body).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: Math.ceil((retryAt - Date.now()) / 1_000),
+    });
+    expect(fakePg.dropped.length).toBe(dropsBefore + 1);
+
+    // Postgres confirms the drop when the retry comes due.
+    vi.setSystemTime(retryAt);
     fakePg.dropResult = { status: 'dropped' };
     const revoked = await postJson<DbMigrationLeaseRevokeResult>(
       STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
@@ -1614,6 +2041,11 @@ describe('db migration lease drop and create races', () => {
         };
         return await instance.issue({
           environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            config.environment,
+            'ci-db-migrate-app-test'
+          ),
           caller: directCaller('990001'),
           grant,
           ttlSeconds: grant.ttlSeconds,
@@ -1645,6 +2077,11 @@ describe('db migration lease drop and create races', () => {
       async instance =>
         await instance.issue({
           environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            config.environment,
+            'ci-db-migrate-app-test'
+          ),
           caller: directCaller('889210'),
           grant,
           ttlSeconds: grant.ttlSeconds,
@@ -1869,19 +2306,200 @@ describe('db migration lease drop ambiguity and audit', () => {
     );
     prepareAppend.mockRestore();
     expect(failed.status).toBe(503);
-    expect(await leaseRow()).toMatchObject({ state: 'unconfirmed', drop_cause: null });
-    expect(await pendingDropKeys()).toHaveLength(1);
+    const pending = await leaseRow();
+    expect(pending).toMatchObject({ state: 'unconfirmed', drop_cause: null, drop_attempts: 2 });
+    expect(pending.pending_drop).not.toBeNull();
+    expect(JSON.parse(pending.pending_drop ?? 'null')).toMatchObject({
+      result: 'gone',
+      cause: 'caller',
+    });
+    expect(await pendingDropKeys()).toEqual([]);
 
     // The alarm retries the confirmed drop and commits its state with the audit row.
     vi.setSystemTime(giveUpAt + 60_000);
     await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
-    expect(await leaseRow()).toMatchObject({ state: 'dropped', drop_cause: null });
+    expect(await leaseRow()).toMatchObject({
+      state: 'dropped',
+      drop_cause: null,
+      pending_drop: null,
+    });
     expect(await pendingDropKeys()).toEqual([]);
     expect(await droppedEvents()).toEqual([
       'failure:drop_failed',
       'failure:unconfirmed',
       'success:caller',
     ]);
+  });
+
+  it('does not give up on a lease whose drop is confirmed while the alarm awaits another pending drop', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const pendingIssued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889320' })
+    );
+    if (pendingIssued.body.status !== 'ok') throw new Error('expected an issued lease');
+    const pendingLeaseId = pendingIssued.body.leaseId;
+    const owedIssued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889321' })
+    );
+    if (owedIssued.body.status !== 'ok') throw new Error('expected an issued lease');
+    const owedLeaseId = owedIssued.body.leaseId;
+
+    const giveUpAt = start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS;
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE db_migration_lease SET state = 'unconfirmed', drop_cause = NULL, drop_attempts = 1, drop_retry_at = ?, pending_drop = ? WHERE lease_id = ?",
+        giveUpAt,
+        JSON.stringify({
+          result: 'gone',
+          caller: directCaller('889320'),
+          cause: 'caller',
+        }),
+        pendingLeaseId
+      );
+      state.storage.sql.exec(
+        "UPDATE db_migration_lease SET state = 'active', drop_cause = 'expired', drop_attempts = 1, drop_retry_at = ?, expires_at = ? WHERE lease_id = ?",
+        start + 301_000,
+        start + 301_000,
+        owedLeaseId
+      );
+    });
+    vi.setSystemTime(giveUpAt);
+
+    // The alarm's first pending-drop audit is held so a revoke can confirm the other lease's drop
+    // and fail to commit its audit row while the alarm still holds the pre-loop snapshot.
+    const originalPrepare = AuditLog.prototype.prepareAppend;
+    const firstAuditEntered = Promise.withResolvers<void>();
+    const firstAuditRelease = Promise.withResolvers<void>();
+    let auditCalls = 0;
+    const prepareAppend = vi
+      .spyOn(AuditLog.prototype, 'prepareAppend')
+      .mockImplementation(async function (
+        this: AuditLog,
+        stream: string,
+        events: Parameters<AuditLog['prepareAppend']>[1]
+      ) {
+        const call = (auditCalls += 1);
+        if (call === 1) {
+          firstAuditEntered.resolve();
+          await firstAuditRelease.promise;
+        }
+        if (call === 2) throw new Error('queue down');
+        return await originalPrepare.call(this, stream, events);
+      });
+
+    let revoked: Awaited<ReturnType<DbMigrationLeaseDO['revoke']>> | undefined;
+    try {
+      revoked = await runInDurableObject(getDbMigrationLeaseStub(env, config), async instance => {
+        const alarm = instance.alarm();
+        await firstAuditEntered.promise;
+        const result = await instance.revoke({
+          environment: config.environment,
+          caller: directCaller('889321'),
+          leaseId: owedLeaseId,
+        });
+        firstAuditRelease.resolve();
+        await alarm;
+        return result;
+      });
+    } finally {
+      firstAuditRelease.resolve();
+      prepareAppend.mockRestore();
+    }
+    expect(revoked).toMatchObject({ status: 'unavailable' });
+
+    const target = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{
+            state: string;
+            drop_cause: string | null;
+            drop_retry_at: number | null;
+            drop_attempts: number;
+            pending_drop: string | null;
+          }>(
+            'SELECT state, drop_cause, drop_retry_at, drop_attempts, pending_drop FROM db_migration_lease WHERE lease_id = ?',
+            owedLeaseId
+          )
+          .one()
+    );
+    expect(target).toMatchObject({
+      state: 'active',
+      drop_cause: 'expired',
+      drop_attempts: 2,
+    });
+    expect(target.drop_retry_at).toBe(giveUpAt + 60_000);
+    expect(target.pending_drop).not.toBeNull();
+    expect(await droppedEvents()).toEqual(['success:caller']);
+
+    // Its next retry commits the confirmed drop with its audit row instead of giving up on it.
+    vi.setSystemTime(giveUpAt + 60_001);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    const dropped = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ state: string; drop_cause: string | null; pending_drop: string | null }>(
+            'SELECT state, drop_cause, pending_drop FROM db_migration_lease WHERE lease_id = ?',
+            owedLeaseId
+          )
+          .one()
+    );
+    expect(dropped).toEqual({ state: 'dropped', drop_cause: null, pending_drop: null });
+    expect(await droppedEvents()).toEqual(['success:caller', 'success:expired']);
+  });
+
+  it('lazily imports a pre-deploy KV pending drop into the lease row on alarm', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const claims = makeClaims({ run_id: '889310' });
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      claims
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    const slot = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ slot: number }>('SELECT slot FROM db_migration_lease')
+          .one();
+        state.storage.sql.exec(
+          "UPDATE db_migration_lease SET state = 'unconfirmed', ended_at = ? WHERE slot = ?",
+          start,
+          row.slot
+        );
+        state.storage.kv.put(`db-migration-lease:pending-drop:${row.slot}`, {
+          result: 'gone',
+          caller: directCaller('889310'),
+          cause: 'caller',
+          attempts: 1,
+          retryAt: start + 60_000,
+        });
+        return row.slot;
+      }
+    );
+    expect(await pendingDropKeys()).toEqual([`db-migration-lease:pending-drop:${slot}`]);
+
+    vi.setSystemTime(start + 60_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(await leaseRow()).toMatchObject({
+      state: 'dropped',
+      drop_cause: null,
+      pending_drop: null,
+    });
+    expect(await pendingDropKeys()).toEqual([]);
+    expect(fakePg.dropped).toEqual([]);
+    expect(await droppedEvents()).toEqual(['success:caller']);
   });
 
   it('audits the attempt that started an owed drop when the alarm gives up on it', async () => {
@@ -1916,6 +2534,566 @@ describe('db migration lease drop ambiguity and audit', () => {
       cause: 'expired',
       result: 'unconfirmed',
     });
+  });
+});
+
+describe('db migration lease delayed alarm cleanup window', () => {
+  it('drops a zero-attempt expired lease past the cleanup window when the alarm is delayed', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889401' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+    expect(await leaseRow()).toMatchObject({ state: 'active', drop_attempts: 0 });
+
+    // No alarm ran before the 24h cleanup window: the expired row still owes its first attempt.
+    vi.setSystemTime(start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+
+    expect(fakePg.dropped).toEqual([issued.body.roleName]);
+    expect(await leaseRow()).toMatchObject({
+      state: 'dropped',
+      drop_cause: null,
+      drop_attempts: 0,
+    });
+    expect(await droppedEvents()).toEqual(['success:expired']);
+  });
+
+  it('attempts a zero-attempt expired lease past the cleanup window before giving up next alarm', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889402' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    fakePg.dropResult = { status: 'unavailable', detail: 'SQLSTATE 08006' };
+    const giveUpAt = start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS;
+    vi.setSystemTime(giveUpAt);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+
+    expect(fakePg.dropped).toEqual([issued.body.roleName]);
+    expect(await leaseRow()).toMatchObject({
+      state: 'active',
+      drop_cause: 'expired',
+      drop_attempts: 1,
+    });
+    expect(await droppedEvents()).toEqual(['failure:drop_failed']);
+
+    // With one recorded attempt, the next alarm past the window gives up instead of retrying.
+    vi.setSystemTime(giveUpAt + 60_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toHaveLength(1);
+    expect(await leaseRow()).toMatchObject({
+      state: 'unconfirmed',
+      drop_cause: null,
+      drop_retry_at: null,
+      drop_attempts: 1,
+    });
+    expect(await droppedEvents()).toEqual(['failure:drop_failed', 'failure:unconfirmed']);
+  });
+
+  it('drops a zero-attempt crashed pending lease past the cleanup window as failed/late', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (instance, state) => {
+      const originalPut = state.storage.kv.put.bind(state.storage.kv);
+      const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {
+        if (key.startsWith('db-migration-lease:grant:')) throw new Error('kv unavailable');
+        return originalPut(key, value);
+      });
+      try {
+        await expect(
+          instance.issue({
+            environment: config.environment,
+            caller: {
+              workload: 'ci-db-migrate-app-test',
+              identity: 'github',
+              channel: 'http',
+              run: { jobWorkflowRef: TEST_APP_WF, runId: '889403', runAttempt: '1' },
+            },
+            grant: {
+              grant: 'db-migration-lease',
+              target: 'app',
+              ttlSeconds: 900,
+              maxPerRun: 2,
+              maxPerHour: 4,
+            },
+            ttlSeconds: 900,
+            requestedAt: Date.now(),
+          })
+        ).rejects.toThrow('kv unavailable');
+      } finally {
+        putSpy.mockRestore();
+      }
+    });
+    expect(fakePg.created).toHaveLength(1);
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'pending', drop_cause: null });
+
+    vi.setSystemTime(
+      start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_MIGRATION_LEASE_DROP_CLEANUP_MS + 1
+    );
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+
+    expect(fakePg.dropped).toEqual([fakePg.created[0]!.roleName]);
+    await expect(leaseRow()).resolves.toMatchObject({
+      state: 'failed',
+      drop_cause: null,
+      drop_attempts: 0,
+    });
+    expect(await droppedEvents()).toEqual(['success:late']);
+  });
+});
+
+describe('db migration lease grant withdrawal revocation', () => {
+  type IssuedLease = Extract<
+    Awaited<ReturnType<ReturnType<typeof getDbMigrationLeaseStub>['issue']>>,
+    { status: 'issued' }
+  >;
+  type LeasePolicy = NonNullable<ReturnType<typeof authority.policies.get>>;
+
+  async function issueLease(input: {
+    workload: string;
+    jobWorkflowRef: string;
+    grant: DbMigrationLeaseIssueRequest['grant'];
+    ttlSeconds: number;
+    statementTimeoutMs?: number;
+    runId: string;
+  }): Promise<IssuedLease> {
+    const result = await getDbMigrationLeaseStub(env, config).issue({
+      environment: config.environment,
+      caller: {
+        workload: input.workload,
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: input.jobWorkflowRef, runId: input.runId, runAttempt: '1' },
+      },
+      grant: input.grant,
+      ttlSeconds: input.ttlSeconds,
+      ...(input.statementTimeoutMs === undefined
+        ? {}
+        : { statementTimeoutMs: input.statementTimeoutMs }),
+      requestedAt: Date.now(),
+    });
+    if (result.status !== 'issued') {
+      throw new Error(`expected an issued lease, got ${result.status}`);
+    }
+    return result;
+  }
+
+  const issueAppLease = (runId: string) =>
+    issueLease({
+      workload: 'ci-db-migrate-app-test',
+      jobWorkflowRef: TEST_APP_WF,
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 4,
+      },
+      ttlSeconds: 900,
+      runId,
+    });
+
+  /**
+   * A policy index serving one workload's policy as cloned (and optionally mutated), or no
+   * policy at all when `mutate` is null: the compiled policy as it stands after a change.
+   */
+  function indexWithPolicy(
+    workload: string,
+    mutate: ((policy: LeasePolicy) => void) | null
+  ): typeof authority.policies {
+    if (mutate === null) {
+      return { get: () => null } as unknown as typeof authority.policies;
+    }
+    const original = authority.policies.get(config.environment, workload);
+    if (original === null) throw new Error(`no fixture policy for ${workload}`);
+    const policy = JSON.parse(JSON.stringify(original)) as LeasePolicy;
+    mutate(policy);
+    return {
+      get: (_environment: string, name: string) => (name === workload ? policy : null),
+    } as unknown as typeof authority.policies;
+  }
+
+  const grantSnapshotKeys = () =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      [...state.storage.kv.list({ prefix: 'db-migration-lease:grant:' })].map(([key]) => key)
+    );
+
+  async function expectGrantWithdrawn(roleName: string): Promise<void> {
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped.at(-1)).toBe(roleName);
+    const row = await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ state: string; drop_cause: string | null }>(
+          'SELECT state, drop_cause FROM db_migration_lease WHERE role_name = ?',
+          roleName
+        )
+        .one()
+    );
+    expect(row).toMatchObject({ state: 'dropped', drop_cause: null });
+    expect(await droppedEvents()).toContain('success:grant_withdrawn');
+    expect(await grantSnapshotKeys()).toEqual([]);
+  }
+
+  it('drops an active lease in the same alarm when its policy is removed', async () => {
+    const issued = await issueAppLease('990001');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', null);
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('drops an active lease when its grant is removed or its target changes', async () => {
+    const removed = await issueAppLease('990002');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      policy.dynamic = [];
+    });
+    await expectGrantWithdrawn(removed.roleName);
+
+    DbMigrationLeaseDO.policyIndexOverride = authority.policies;
+    const retargeted = await issueAppLease('990003');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      for (const entry of policy.dynamic) {
+        if (entry.grant === 'db-migration-lease') entry.target = 'uts';
+      }
+    });
+    await expectGrantWithdrawn(retargeted.roleName);
+    expect(fakePg.dropped).toEqual([removed.roleName, retargeted.roleName]);
+    expect(removed.roleName).not.toBe(retargeted.roleName);
+  });
+
+  it('drops an active lease when its policy identity or TTL ceiling narrows', async () => {
+    const identityLease = await issueAppLease('990004');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        // The issuing identity admitted only `workflow_dispatch`; dropping it narrows.
+        policy.identity.events = ['push'];
+      }
+    });
+    await expectGrantWithdrawn(identityLease.roleName);
+
+    DbMigrationLeaseDO.policyIndexOverride = authority.policies;
+    const ttlLease = await issueAppLease('990005');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      for (const entry of policy.dynamic) {
+        if (entry.grant === 'db-migration-lease') entry.ttlSeconds = 300;
+      }
+    });
+    await expectGrantWithdrawn(ttlLease.roleName);
+  });
+
+  it('keeps an active lease when its policy identity only widens', async () => {
+    const issued = await issueAppLease('990011');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.events = ['workflow_dispatch', 'push'];
+        policy.identity.refs = ['refs/heads/main', 'refs/heads/other'];
+        policy.identity.jobWorkflowRefs = [...policy.identity.jobWorkflowRefs, OTHER_WF];
+      }
+    });
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+    expect(await grantSnapshotKeys()).toHaveLength(1);
+
+    // Adding a caller-workflow restriction the issuing identity lacked narrows it again.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.callerWorkflowRefs = [OTHER_WF];
+      }
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('drops an active lease when its policy adds or removes the direct-workflow binding', async () => {
+    const added = await issueAppLease('990013');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') policy.identity.directWorkflow = true;
+    });
+    await expectGrantWithdrawn(added.roleName);
+
+    // Removing the binding stops admitting direct runs whose token omits `job_workflow_ref`.
+    const direct = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') policy.identity.directWorkflow = true;
+    });
+    DbMigrationLeaseDO.policyIndexOverride = direct;
+    const removed = await issueAppLease('990014');
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([added.roleName]);
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') delete policy.identity.directWorkflow;
+    });
+    await expectGrantWithdrawn(removed.roleName);
+    expect(fakePg.dropped).toEqual([added.roleName, removed.roleName]);
+  });
+
+  it('judges per-workflow event overrides by the events the issued workflow still admits', async () => {
+    const issued = await issueAppLease('990012');
+    // The base events no longer list `workflow_dispatch`, but the issued workflow's override does.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.events = ['push'];
+        policy.identity.jobWorkflowEvents = { [TEST_APP_WF]: ['workflow_dispatch', 'push'] };
+      }
+    });
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+
+    // The base events still list `workflow_dispatch`, but the override replacing them does not.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.jobWorkflowEvents = { [TEST_APP_WF]: ['push'] };
+      }
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('drops an active operator lease when its statement-timeout ceiling narrows', async () => {
+    const issued = await issueLease({
+      workload: 'ci-prod-operator-read-test',
+      jobWorkflowRef: OPERATOR_WF,
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app-readonly',
+        ttlSeconds: 1800,
+        maxPerRun: 2,
+        maxPerHour: 30,
+        defaultStatementTimeoutMs: 120000,
+        maxStatementTimeoutMs: 1800000,
+      },
+      ttlSeconds: 1800,
+      statementTimeoutMs: 60000,
+      runId: '990006',
+    });
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy(
+      'ci-prod-operator-read-test',
+      policy => {
+        for (const entry of policy.dynamic) {
+          if (entry.grant === 'db-migration-lease') entry.maxStatementTimeoutMs = 30000;
+        }
+      }
+    );
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('schedules a periodic revocation check while a lease stays active', async () => {
+    const issued = await issueAppLease('990007');
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+
+    const alarmAt = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) => state.storage.getAlarm()
+    );
+    expect(alarmAt).not.toBeNull();
+    expect(alarmAt!).toBeGreaterThan(Date.now());
+    expect(alarmAt!).toBeLessThanOrEqual(Date.now() + DB_MIGRATION_LEASE_REVOKE_CHECK_MS + 1_000);
+    expect(issued.expiresAt).toBeGreaterThan(Date.now() + DB_MIGRATION_LEASE_REVOKE_CHECK_MS);
+  });
+
+  it('revokes a lease whose grant snapshot is missing', async () => {
+    const issued = await issueAppLease('990008');
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (_instance, state) => {
+      const keys = [...state.storage.kv.list({ prefix: 'db-migration-lease:grant:' })].map(
+        ([key]) => key
+      );
+      await state.storage.delete(keys);
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('revokes a lease whose grant snapshot is unreadable', async () => {
+    const issued = await issueAppLease('990009');
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      const key = [...state.storage.kv.list({ prefix: 'db-migration-lease:grant:' })].map(
+        ([key]) => key
+      )[0]!;
+      state.storage.kv.put(key, 'not-a-grant-snapshot');
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('leaves a lease pending, not active, when its grant snapshot write fails', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    // The snapshot must land before the row turns active: if its write fails, the created role
+    // is still owed the deadline/late drop of a pending row, never an active lease without one.
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (instance, state) => {
+      const originalPut = state.storage.kv.put.bind(state.storage.kv);
+      const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {
+        if (key.startsWith('db-migration-lease:grant:')) throw new Error('kv unavailable');
+        return originalPut(key, value);
+      });
+      try {
+        await expect(
+          instance.issue({
+            environment: config.environment,
+            caller: {
+              workload: 'ci-db-migrate-app-test',
+              identity: 'github',
+              channel: 'http',
+              run: { jobWorkflowRef: TEST_APP_WF, runId: '990010', runAttempt: '1' },
+            },
+            grant: {
+              grant: 'db-migration-lease',
+              target: 'app',
+              ttlSeconds: 900,
+              maxPerRun: 2,
+              maxPerHour: 4,
+            },
+            ttlSeconds: 900,
+            requestedAt: Date.now(),
+          })
+        ).rejects.toThrow('kv unavailable');
+      } finally {
+        putSpy.mockRestore();
+      }
+    });
+    expect(fakePg.created).toHaveLength(1);
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'pending', drop_cause: null });
+    expect(await grantSnapshotKeys()).toEqual([]);
+
+    vi.setSystemTime(start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([fakePg.created[0]!.roleName]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'failed', drop_cause: null });
+    expect(await droppedEvents()).toEqual(['success:late']);
+  });
+});
+
+describe('db migration lease alarm and prune indexes', () => {
+  const leaseIndexes = () =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'db_migration_lease'"
+        )
+        .toArray()
+        .map(row => row.name)
+    );
+
+  const queryPlan = (sql: string) =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+        .toArray()
+        .map(row => row.detail)
+    );
+
+  const expectIndexPlan = (plan: string[], index: string) => {
+    const detail = plan.join('\n');
+    expect(detail).toContain(index);
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN db_migration_lease\b(?! USING)/);
+  };
+
+  it('creates the additive lease lookup indexes', async () => {
+    expect(await leaseIndexes()).toEqual(
+      expect.arrayContaining([
+        'db_migration_lease_state_expires',
+        'db_migration_lease_drop_retry',
+        'db_migration_lease_pending_drop_retry',
+        'db_migration_lease_prune',
+      ])
+    );
+  });
+
+  it('creates the pending-drop partial index once per schema version, not on every cold start', async () => {
+    expect(await leaseIndexes()).toContain('db_migration_lease_pending_drop_retry');
+
+    const schemaVersion = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) => {
+        state.storage.sql.exec('DROP INDEX db_migration_lease_pending_drop_retry');
+        return state.storage.kv.get<number>('schema-version');
+      }
+    );
+    expect(typeof schemaVersion).toBe('number');
+
+    // A cold start while schema-version is current skips the migration callback and executes no DDL.
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.abort('test restart')
+    ).catch(() => undefined);
+    expect(await leaseIndexes()).not.toContain('db_migration_lease_pending_drop_retry');
+
+    // Lowering schema-version commits before restart, then the next cold start recreates the index.
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.kv.put('schema-version', (schemaVersion as number) - 1);
+    });
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.abort('test migrate restart')
+    ).catch(() => undefined);
+    expect(await leaseIndexes()).toContain('db_migration_lease_pending_drop_retry');
+  });
+
+  it('uses index range scans for alarm expiry updates and scheduling', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        "UPDATE db_migration_lease SET state = 'failed', drop_cause = 'late', drop_retry_at = 0 WHERE state = 'pending' AND expires_at <= 0"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "UPDATE db_migration_lease SET drop_cause = 'expired', drop_retry_at = 0 WHERE state = 'active' AND drop_cause IS NULL AND expires_at <= 0"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "SELECT expires_at FROM db_migration_lease WHERE state = 'pending' AND drop_cause IS NULL ORDER BY expires_at ASC LIMIT 1"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "SELECT expires_at FROM db_migration_lease WHERE state = 'active' AND drop_cause IS NULL ORDER BY expires_at ASC LIMIT 1"
+      ),
+      'db_migration_lease_state_expires'
+    );
+  });
+
+  it('uses the partial drop index for owed drops and next retry', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT slot FROM db_migration_lease WHERE drop_cause IS NOT NULL AND (drop_retry_at IS NULL OR drop_retry_at <= 0) ORDER BY drop_retry_at ASC, slot ASC LIMIT 10'
+      ),
+      'db_migration_lease_drop_retry'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT drop_retry_at FROM db_migration_lease WHERE drop_cause IS NOT NULL ORDER BY drop_retry_at ASC LIMIT 1'
+      ),
+      'db_migration_lease_drop_retry'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT drop_retry_at FROM db_migration_lease WHERE pending_drop IS NOT NULL ORDER BY drop_retry_at ASC LIMIT 1'
+      ),
+      'db_migration_lease_pending_drop_retry'
+    );
+  });
+
+  it('uses the partial prune index for retention cleanup', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT slot, lease_id FROM db_migration_lease WHERE drop_cause IS NULL AND ended_at IS NOT NULL AND ended_at < 0'
+      ),
+      'db_migration_lease_prune'
+    );
   });
 });
 
@@ -1961,6 +3139,222 @@ describe('PgDbMigrationClient error classification', () => {
       );
       expect(outcome.status).toBe('unavailable');
       expect(ended).toEqual(['end']);
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('sends the operator access mode and validates statement timeouts before connecting', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const queries: { text: string; values: string[] }[] = [];
+    let created = 0;
+    PgDbMigrationClient.createClient = async () => {
+      created++;
+      return {
+        connect: async () => {},
+        query: async (config: { text: string; values: string[] }) => {
+          queries.push(config);
+          return { rows: [] };
+        },
+        end: async () => {},
+      } as unknown as Awaited<ReturnType<typeof PgDbMigrationClient.createClient>>;
+    };
+    try {
+      const connection = {
+        mode: 'direct',
+        host: '127.0.0.1',
+        port: 5432,
+        database: 'postgres',
+        user: 'kilo_lease_issuer',
+        password: 'issuer-password',
+      } as const;
+      const params = {
+        roleName: 'kilo_ro_42_ab12cd34ef56',
+        passwordVerifier: await scramVerifier('issuer-password'),
+        validUntil: new Date(),
+        target: 'app-readonly' as const,
+      };
+      const client = new PgDbMigrationClient();
+      expect(await client.createLease(connection, params)).toEqual({
+        status: 'refused',
+        detail: 'operator lease requires a statement timeout',
+      });
+      expect(
+        (
+          await client.createLease(connection, {
+            ...params,
+            statementTimeoutMs: DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS + 1,
+          })
+        ).status
+      ).toBe('refused');
+      expect(
+        await client.createLease(connection, {
+          ...params,
+          target: 'app',
+          statementTimeoutMs: 60000,
+        })
+      ).toEqual({ status: 'refused', detail: 'migration lease takes no statement timeout' });
+      expect(created).toBe(0);
+
+      expect(
+        (await client.createLease(connection, { ...params, statementTimeoutMs: 60000 })).status
+      ).toBe('ok');
+      const create = queries.find(query =>
+        query.text.startsWith('SELECT kilo_mig_lease.create_operator_lease')
+      );
+      expect(create?.values[3]).toBe('readonly');
+      expect(create?.values[4]).toBe('60000');
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  const stalledConnection: DbMigrationIssuerConnection = {
+    mode: 'direct',
+    host: '127.0.0.1',
+    port: 5432,
+    database: 'postgres',
+    user: 'kilo_lease_issuer',
+    password: 'issuer-password',
+  };
+
+  async function createLeaseParams() {
+    return {
+      roleName: 'kilo_mig_42_ab12cd34ef56',
+      passwordVerifier: await scramVerifier('issuer-password'),
+      validUntil: new Date(),
+      target: 'app' as const,
+    };
+  }
+
+  function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`operation did not settle within ${ms}ms`)), ms);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  }
+
+  function stubClient(client: {
+    connect: () => Promise<void>;
+    query: (config: { text: string; values?: string[] }) => Promise<{ rows: unknown[] }>;
+    end: () => Promise<void>;
+    connection: { stream: { destroy: () => void } };
+  }) {
+    PgDbMigrationClient.createClient = async () =>
+      client as unknown as Awaited<ReturnType<typeof PgDbMigrationClient.createClient>>;
+  }
+
+  it('bounds createLease cleanup when client.end() never settles after success', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    stubClient({
+      connect: async () => {},
+      query: async () => ({ rows: [] }),
+      end: () => new Promise<void>(() => {}),
+      connection: { stream: { destroy } },
+    });
+    try {
+      const outcome = await settleWithin(
+        new PgDbMigrationClient().createLease(stalledConnection, await createLeaseParams()),
+        DB_LEASE_CLOSE_TIMEOUT_MS * 3
+      );
+      expect(outcome).toEqual({ status: 'ok' });
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledWith();
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('bounds createLease cleanup when client.end() never settles after an error', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    stubClient({
+      connect: async () => {},
+      query: async config => {
+        if (config.text.startsWith('SELECT kilo_mig_lease.create_lease')) {
+          throw new Error('write failed');
+        }
+        return { rows: [] };
+      },
+      end: () => new Promise<void>(() => {}),
+      connection: { stream: { destroy } },
+    });
+    try {
+      const outcome = await settleWithin(
+        new PgDbMigrationClient().createLease(stalledConnection, await createLeaseParams()),
+        DB_LEASE_CLOSE_TIMEOUT_MS * 3
+      );
+      expect(outcome.status).toBe('unavailable');
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledWith();
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('bounds dropLease cleanup when client.end() never settles', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    stubClient({
+      connect: async () => {},
+      query: async config => {
+        if (config.text.includes('drop_lease($1) AS outcome')) {
+          return { rows: [{ outcome: 'dropped' }] };
+        }
+        return { rows: [] };
+      },
+      end: () => new Promise<void>(() => {}),
+      connection: { stream: { destroy } },
+    });
+    try {
+      const outcome = await settleWithin(
+        new PgDbMigrationClient().dropLease(stalledConnection, 'kilo_mig_42_ab12cd34ef56'),
+        DB_LEASE_CLOSE_TIMEOUT_MS * 3
+      );
+      expect(outcome).toEqual({ status: 'dropped' });
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledWith();
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('does not destroy the stream when client.end() settles cleanly or throws synchronously', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    const ended = vi.fn(async () => {});
+    stubClient({
+      connect: async () => {},
+      query: async () => ({ rows: [] }),
+      end: ended,
+      connection: { stream: { destroy } },
+    });
+    try {
+      const client = new PgDbMigrationClient();
+      expect(await client.createLease(stalledConnection, await createLeaseParams())).toEqual({
+        status: 'ok',
+      });
+      expect(ended).toHaveBeenCalledTimes(1);
+      expect(destroy).not.toHaveBeenCalled();
+
+      stubClient({
+        connect: async () => {},
+        query: async () => ({ rows: [] }),
+        end: () => {
+          throw new Error('synchronous close failure');
+        },
+        connection: { stream: { destroy } },
+      });
+      expect(await client.createLease(stalledConnection, await createLeaseParams())).toEqual({
+        status: 'ok',
+      });
+      expect(destroy).not.toHaveBeenCalled();
     } finally {
       PgDbMigrationClient.createClient = original;
     }

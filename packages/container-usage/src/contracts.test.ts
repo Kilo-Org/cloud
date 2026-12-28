@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  billingPolicyAdmissionSchema,
+  computeBillingPolicySchema,
   intervalId,
+  nonRetryableAdmissionCodes,
   recordHeartbeatInputSchema,
+  recordStartFailureCodeSchema,
   recordStartResultSchema,
   recordStopInputSchema,
   usageContextSchema,
@@ -140,5 +144,38 @@ describe('container usage contracts', () => {
         },
       })
     ).toMatchObject({ success: false, error: { code: 'insufficient_credits' } });
+  });
+
+  it('accepts the three compute billing policies and their admission result', () => {
+    expect(computeBillingPolicySchema.options).toEqual(['charged', 'exempt', 'shadow']);
+    expect(billingPolicyAdmissionSchema.parse({ policy: 'charged', admitted: true })).toEqual({
+      policy: 'charged',
+      admitted: true,
+    });
+    expect(billingPolicyAdmissionSchema.parse({ policy: 'exempt', admitted: true })).toEqual({
+      policy: 'exempt',
+      admitted: true,
+    });
+    expect(billingPolicyAdmissionSchema.parse({ policy: 'shadow', admitted: false })).toEqual({
+      policy: 'shadow',
+      admitted: false,
+    });
+    expect(
+      billingPolicyAdmissionSchema.safeParse({ policy: 'exempt', admitted: false, extra: true })
+        .success
+    ).toBe(false);
+  });
+
+  it('parses shadow_not_admitted as a non-retryable start failure', () => {
+    expect(nonRetryableAdmissionCodes).toContain('shadow_not_admitted');
+    expect(recordStartFailureCodeSchema.parse('shadow_not_admitted')).toBe('shadow_not_admitted');
+    const result = {
+      success: false as const,
+      error: {
+        code: 'shadow_not_admitted' as const,
+        message: 'Compute billing shadow admission is not allowed',
+      },
+    };
+    expect(recordStartResultSchema.parse(result)).toEqual(result);
   });
 });

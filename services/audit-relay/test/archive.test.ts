@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   ARCHIVE_READ_MAX_COMPRESSED_BYTES,
   ARCHIVE_READ_MAX_INFLATED_BYTES,
+  type ArchiveBucket,
   gzipJson,
   putImmutable,
   readArchivedObjectBounded,
 } from '../src/relay/archive';
-import { env } from './helpers';
+import { auditBatch, env } from './helpers';
 
 /** The legacy hot-copy drain still reads the old envelope under strict size limits. */
 describe('readArchivedObjectBounded', () => {
@@ -18,6 +19,78 @@ describe('readArchivedObjectBounded', () => {
       kind: 'corrupt',
       detail: 'compressed_size',
     });
+  });
+
+  it('cancels an oversized object body instead of leaving it unread', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const bucket = {
+      get: async () =>
+        ({
+          size: ARCHIVE_READ_MAX_COMPRESSED_BYTES + 1,
+          body,
+        }) as unknown as R2ObjectBody,
+    } as unknown as ArchiveBucket;
+    expect(
+      await readArchivedObjectBounded(bucket, 'streams/bounded-test/oversized.json.gz')
+    ).toEqual({
+      kind: 'corrupt',
+      detail: 'compressed_size',
+    });
+    expect(cancelled).toBe(true);
+  });
+
+  it('ignores a cancel failure when rejecting an oversized object body', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        return Promise.reject(new Error('cancel failed'));
+      },
+    });
+    const bucket = {
+      get: async () =>
+        ({
+          size: ARCHIVE_READ_MAX_COMPRESSED_BYTES + 1,
+          body,
+        }) as unknown as R2ObjectBody,
+    } as unknown as ArchiveBucket;
+    expect(
+      await readArchivedObjectBounded(bucket, 'streams/bounded-test/oversized.json.gz')
+    ).toEqual({
+      kind: 'corrupt',
+      detail: 'compressed_size',
+    });
+  });
+
+  it('accepts a strict archived envelope and reports malformed envelopes as corrupt', async () => {
+    const valid = {
+      batch: auditBatch(1, 2),
+      prevHash: 'a'.repeat(64),
+      hash: 'b'.repeat(64),
+    };
+    const acceptedKey = 'streams/bounded-test/valid-envelope.json.gz';
+    await putImmutable(env.AUDIT_ARCHIVE, acceptedKey, await gzipJson(valid), 'application/gzip');
+    expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, acceptedKey)).toMatchObject({
+      kind: 'ok',
+      object: valid,
+    });
+
+    for (const [name, body] of [
+      ['non-hex prevHash', { ...valid, prevHash: 'A'.repeat(64) }],
+      ['short hash', { ...valid, hash: 'a'.repeat(63) }],
+      ['extra field', { ...valid, extra: true }],
+      ['invalid batch', { ...valid, batch: { ...valid.batch, toSeq: 3 } }],
+    ] as const) {
+      const key = `streams/bounded-test/malformed-${name.replaceAll(' ', '-')}.json.gz`;
+      await putImmutable(env.AUDIT_ARCHIVE, key, await gzipJson(body), 'application/gzip');
+      expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, key)).toEqual({
+        kind: 'corrupt',
+        detail: 'schema',
+      });
+    }
   });
 
   it('rejects a gzip body that inflates past the cap', async () => {

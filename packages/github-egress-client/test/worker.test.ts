@@ -1,22 +1,20 @@
-import type * as ServiceTokenClientModule from '@kilocode/service-token-client';
-import type { MintBinding, ServiceTokens } from '@kilocode/service-token-client';
+import type {
+  BrokerProofOptions,
+  MintBinding,
+  ServiceTokens,
+} from '@kilocode/service-token-client';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { createWorkerGitHubEgressFetch } from '../src/worker';
-
-const createWorkerServiceTokensMock = vi.hoisted(() => vi.fn());
-vi.mock('@kilocode/service-token-client', async importOriginal => ({
-  ...(await importOriginal<typeof ServiceTokenClientModule>()),
-  createWorkerServiceTokens: createWorkerServiceTokensMock,
-}));
 
 const EGRESS_ORIGIN = 'https://egress.example.com';
 const CALLER = 'cloudflare-security-sync';
 const ORGANIZATION_ID = '11111111-2222-3333-4444-555555555555';
 const STS_TOKEN = 'sts-example-service-token';
-
-function binding(): MintBinding {
-  return { mintTokens: vi.fn() };
-}
+const BROKER_PROOF: BrokerProofOptions = {
+  key: 'egress-test-broker-key-that-is-long-enough-01234567890',
+  caller: CALLER,
+  environment: 'production',
+};
 
 function fakeTokens(): ServiceTokens {
   return { get: vi.fn(async () => STS_TOKEN) };
@@ -26,7 +24,6 @@ let logSpy: MockInstance<typeof console.log>;
 
 beforeEach(() => {
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-  createWorkerServiceTokensMock.mockReset();
 });
 
 afterEach(() => {
@@ -81,7 +78,10 @@ describe('createWorkerGitHubEgressFetch', () => {
       createWorkerGitHubEgressFetch(
         { GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
         CALLER,
-        ORGANIZATION_ID
+        ORGANIZATION_ID,
+        {
+          brokerProof: BROKER_PROOF,
+        }
       )
     ).toThrow('STS');
     expect(logSpy).toHaveBeenCalledWith(
@@ -94,29 +94,41 @@ describe('createWorkerGitHubEgressFetch', () => {
     expect(logSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps one service-token client per STS binding', async () => {
-    const client = fakeTokens();
-    createWorkerServiceTokensMock.mockReturnValue(client);
-    const sts = binding();
+  it('reuses one STS client and sends a caller proof', async () => {
+    const brokerProof = BROKER_PROOF;
+    const mintTokens = vi.fn<MintBinding['mintTokens']>(async request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued',
+        audience,
+        scope,
+        token: STS_TOKEN,
+        jti: 'jti-1',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const sts = { mintTokens };
     const transport = vi.fn(async () => Response.json({ id: 101 }));
     const first = createWorkerGitHubEgressFetch(
       { GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN, STS: sts },
       CALLER,
       ORGANIZATION_ID,
-      { transport }
+      { brokerProof, transport }
     );
     const second = createWorkerGitHubEgressFetch(
       { GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN, STS: sts },
       CALLER,
       ORGANIZATION_ID,
-      { transport }
+      { brokerProof, transport }
     );
 
     await first('https://api.github.com/repos/o/r');
     await second('https://api.github.com/repos/o/r');
 
-    expect(createWorkerServiceTokensMock).toHaveBeenCalledOnce();
-    expect(createWorkerServiceTokensMock).toHaveBeenCalledWith(sts);
-    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(mintTokens).toHaveBeenCalledOnce();
+    const request = {
+      tokens: [{ audience: 'github-egress-rest', scope: `github-egress-rest:${CALLER}` }],
+    };
+    expect(mintTokens).toHaveBeenCalledWith(request, expect.any(String));
   });
 });

@@ -1,15 +1,17 @@
 import 'server-only';
 
-import { z } from 'zod';
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+  CachedBitbucketRepositorySchema,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { fetchBitbucketCodeReviewSummaryFromTokenService } from '@/lib/integrations/platforms/bitbucket/token-service-client';
+import {
+  getBitbucketWorkspaceIdentity,
+  isEligibleBitbucketWorkspaceIntegration,
+} from '@/lib/integrations/platforms/bitbucket/workspace-integration-eligibility';
 import {
   verifyBitbucketReviewSummaryPublication,
   type BitbucketReviewSummaryUnknownReason,
@@ -39,52 +41,6 @@ export type BitbucketReviewSummaryCompletionVerification =
   | { kind: 'missing' }
   | { kind: 'unknown'; reason: BitbucketReviewSummaryUnverifiedReason };
 
-const WorkspaceUuidSchema = z.string().uuid();
-const WorkspaceSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[A-Za-z0-9_.-]+$/)
-  .refine(value => value !== '.' && value !== '..');
-const CachedRepositorySchema = z
-  .object({
-    id: z.string().uuid(),
-    full_name: z.string().min(3).max(511),
-  })
-  .passthrough();
-
-type BitbucketWorkspaceIdentity = { uuid: string; slug: string };
-
-/** Bitbucket sends workspace UUIDs with braces; the broker takes the canonical form. */
-function canonicalWorkspaceUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = WorkspaceUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
-}
-
-function isBitbucketWorkspaceIntegration(
-  integration: PlatformIntegration,
-  organizationId: string
-): boolean {
-  return (
-    integration.platform === BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM &&
-    integration.integration_type === BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE &&
-    integration.owned_by_organization_id === organizationId &&
-    integration.owned_by_user_id === null &&
-    integration.integration_status === 'active' &&
-    integration.suspended_at === null &&
-    integration.auth_invalid_at === null
-  );
-}
-
-function workspaceIdentity(integration: PlatformIntegration): BitbucketWorkspaceIdentity | null {
-  const uuid = canonicalWorkspaceUuid(integration.platform_account_id);
-  const slug = integration.platform_account_login;
-  if (!uuid || !slug || !WorkspaceSlugSchema.safeParse(slug).success) return null;
-  return { uuid, slug };
-}
-
 /**
  * The review's repository identity from the integration's cached repository
  * set. The cached UUID is what binds the broker request to the repository the
@@ -97,17 +53,20 @@ function repositoryIdentity(
   const providerRepositoryId = review.provider_repository_id;
   if (!providerRepositoryId) return null;
 
-  const repositories = z
-    .array(CachedRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(integration.repositories);
-  if (!repositories.success) return null;
+  const repositories: unknown = integration.repositories;
+  if (!Array.isArray(repositories)) return null;
+  if (repositories.length > BITBUCKET_MAX_REPOSITORY_ITEMS) return null;
 
-  const repository = repositories.data.find(
-    candidate =>
-      candidate.id === providerRepositoryId && candidate.full_name === review.repo_full_name
-  );
-  if (!repository) return null;
+  const matched = repositories.find((candidate: unknown) => {
+    if (candidate === null || typeof candidate !== 'object') return false;
+    const entry = candidate as Record<string, unknown>;
+    return entry.id === providerRepositoryId && entry.full_name === review.repo_full_name;
+  });
+  if (!matched) return null;
+
+  const parsed = CachedBitbucketRepositorySchema.safeParse(matched);
+  if (!parsed.success) return null;
+  const repository = parsed.data;
 
   const [workspaceSlug, repositorySlug, extraSegment] = repository.full_name.split('/');
   if (
@@ -186,10 +145,10 @@ async function verifyBitbucketReviewSummary(params: {
   const organizationId = params.review.owned_by_organization_id;
   if (!organizationId) return unknown('organization_unavailable');
 
-  if (!isBitbucketWorkspaceIntegration(params.integration, organizationId)) {
+  if (!isEligibleBitbucketWorkspaceIntegration(params.integration, organizationId)) {
     return unknown('integration_unavailable');
   }
-  const workspace = workspaceIdentity(params.integration);
+  const workspace = getBitbucketWorkspaceIdentity(params.integration);
   if (!workspace) return unknown('workspace_unavailable');
 
   const repository = repositoryIdentity(params.integration, params.review);

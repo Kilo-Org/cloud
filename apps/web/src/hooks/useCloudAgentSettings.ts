@@ -75,6 +75,14 @@ export function useInvalidateCloudAgentSettings(organizationId?: string) {
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.listRepoBindings.queryKey({ organizationId }),
       }),
+      queryClient.invalidateQueries({
+        queryKey:
+          organizationId !== undefined
+            ? trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
+                organizationId,
+              })
+            : trpc.cloudAgentNext.getSandboxSelectionOptions.queryKey(),
+      }),
     ]);
   };
 }
@@ -149,6 +157,48 @@ export function useSetModelContextLimitsMutation(organizationId?: string) {
       onSuccess: async ({ limits }) => {
         queryClient.setQueryData(trpc.cloudAgentSettings.getModelContextLimits.queryKey(), limits);
         await Promise.all([invalidateCurrent(), invalidatePersonal()]);
+      },
+    })
+  );
+}
+
+/**
+ * Automatic git settings are personal (user-scoped) even when the dialog shows
+ * organization settings. The switch must move at once, so the cached data of
+ * the current context and the personal context updates optimistically and goes
+ * back when the write fails.
+ */
+export function useSetAutoGitMutation(organizationId?: string) {
+  const queryClient = useQueryClient();
+  const trpc = useTRPC();
+  const currentKey = trpc.cloudAgentSettings.get.queryKey({ organizationId });
+  const personalKey = trpc.cloudAgentSettings.get.queryKey({});
+
+  return useMutation(
+    trpc.cloudAgentSettings.setAutoGit.mutationOptions({
+      onMutate: async settings => {
+        const previous = [currentKey, personalKey].map(
+          key => [key, queryClient.getQueryData<CloudAgentSettingsData>(key)] as const
+        );
+        for (const [key, data] of previous) {
+          if (data) {
+            queryClient.setQueryData(key, {
+              ...data,
+              autoGit: { ...data.autoGit, ...settings },
+            });
+          }
+        }
+        return { previous };
+      },
+      onError: (_error, _settings, context) => {
+        for (const [key, data] of context?.previous ?? []) {
+          if (data) queryClient.setQueryData(key, data);
+        }
+      },
+      onSuccess: async () => {
+        await Promise.all(
+          [currentKey, personalKey].map(key => queryClient.invalidateQueries({ queryKey: key }))
+        );
       },
     })
   );

@@ -362,14 +362,14 @@ function processEnv(cloudFetch: ReturnType<typeof vi.fn>) {
   return {
     HYPERDRIVE: { connectionString: 'postgres://test' },
     ENVIRONMENT: 'development',
-    SHARED_RESOURCE_TOKENS_ENABLED: false,
     KILOCODE_BACKEND_BASE_URL: 'https://app.example',
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
     INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
     STS: { mintTokens: vi.fn(mintPrepareToken) },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
-    SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
     SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.example',
+    SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
     CLOUD_AGENT_NEXT: { fetch: cloudFetch },
   } as unknown as CloudflareEnv;
 }
@@ -715,7 +715,10 @@ describe('remediation prelaunch claim recovery', () => {
 
       await expect(
         processRemediationAttempt({
-          env: { ...processEnv(cloudFetch), STS: { getBundle: vi.fn(), mintTokens } },
+          env: {
+            ...processEnv(cloudFetch),
+            STS: { getBundle: vi.fn(), mintTokens } as unknown as CloudflareEnv['STS'],
+          },
           attemptId: ATTEMPT_ID,
           dispatchId: 'dispatch-1',
         })
@@ -760,9 +763,22 @@ describe('remediation prelaunch claim recovery', () => {
           env:
             mode === 'binding'
               ? ({
+                  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
                   ...env,
-                  SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-                  SECURITY_CALLBACK_TARGET_AUTH: mode,
+                  ENVIRONMENT: 'production',
+                  STS: {
+                    ...env.STS,
+                    getBundle: async () => ({
+                      status: 'ok',
+                      workload: 'security-auto-analysis',
+                      environment: 'production',
+                      etag: '"remediation-test"',
+                      stale: false,
+                      fetchedAt: new Date().toISOString(),
+                      secrets: { NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 } },
+                      missing: [],
+                    }),
+                  },
                 } as CloudflareEnv)
               : env,
           attemptId: ATTEMPT_ID,
@@ -771,9 +787,10 @@ describe('remediation prelaunch claim recovery', () => {
       ).resolves.toBe('launched');
 
       expect(cloudFetch).toHaveBeenCalledTimes(2);
-      expect(env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
-        tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
-      });
+      expect(env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith(
+        { tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }] },
+        expect.any(String)
+      );
       const prepare = cloudFetch.mock.calls[0]?.[0];
       const initiate = cloudFetch.mock.calls[1]?.[0];
       expect(prepare?.headers.get('authorization')).toMatch(/^Bearer \S+$/);
@@ -795,8 +812,8 @@ describe('remediation prelaunch claim recovery', () => {
         execution_id: 'execution-1',
       });
       expect(state.remediation()).toMatchObject({ status: 'running' });
+      const body = (await cloudFetch.mock.calls[0]?.[0].json()) as { callbackTarget: unknown };
       if (mode === 'binding') {
-        const body = (await cloudFetch.mock.calls[0]?.[0].json()) as { callbackTarget: unknown };
         const target = z
           .object({
             url: z.literal('security-callback:binding'),
@@ -813,6 +830,13 @@ describe('remediation prelaunch claim recovery', () => {
         expect(cloudFetch.mock.calls.map(([request]) => request.url).join(' ')).not.toContain(
           proof
         );
+      } else {
+        expect(body.callbackTarget).toMatchObject({
+          url: expect.stringContaining(
+            `https://security-analysis.test/internal/security-remediation-callback/${ATTEMPT_ID}?attempt=`
+          ),
+          headers: { 'X-Callback-Token': expect.any(String) },
+        });
       }
     }
   );
@@ -912,6 +936,37 @@ describe('remediation prelaunch claim recovery', () => {
       last_error_redacted: message,
     });
     expect(state.remediation()).toMatchObject({ status: 'failed', failure_code: failureCode });
+  });
+
+  it('launches when the initiate response omits status', async () => {
+    const state = createRecordingDb({
+      attempts: [launchAttemptRow()],
+      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    const cloudFetch = vi.fn(async (request: Request) => {
+      if (request.url.endsWith('/prepareSession')) return prepareResponse();
+      if (request.url.endsWith('/initiateFromKilocodeSessionV2')) {
+        return Response.json({ result: { data: { executionId: 'execution-1' } } });
+      }
+      throw new Error(`unexpected Cloud Agent request: ${request.url}`);
+    });
+
+    await expect(
+      processRemediationAttempt({
+        env: processEnv(cloudFetch),
+        attemptId: ATTEMPT_ID,
+        dispatchId: 'dispatch-1',
+      })
+    ).resolves.toBe('launched');
+
+    expect(state.attempt()).toMatchObject({
+      status: 'running',
+      cloud_agent_session_id: 'prepared-session',
+      kilo_session_id: 'kilo-session',
+      execution_id: 'execution-1',
+    });
   });
 
   it('can requeue an owned running attempt after initiation fails', async () => {

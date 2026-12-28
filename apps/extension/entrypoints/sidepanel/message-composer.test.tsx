@@ -6,34 +6,49 @@ import { createElement } from 'react';
 import { Provider, createStore } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
-import { queuedMessageAtomFamily } from './agent-chat-atoms';
+import { draftAtomFamily, queuedMessageAtomFamily } from './agent-chat-atoms';
 import { MessageComposer } from './message-composer';
 
-const renderComposer = (
-  store: ReturnType<typeof createStore>,
-  props: {
-    readonly blockedReason?: string;
-    readonly isRunning: boolean;
-    readonly mode?: 'dangerous' | 'safe';
-    readonly onSubmit?: () => void;
-  }
-) =>
-  render(
-    createElement(
-      Provider,
-      { store },
-      createElement(MessageComposer, {
-        activeConversationId: 'conversation-1',
-        blockedReason: props.blockedReason,
-        canSend: true,
-        isHydrated: true,
-        isRunning: props.isRunning,
-        mode: props.mode ?? 'safe',
-        onStop: vi.fn(),
-        onSubmit: props.onSubmit ?? vi.fn(),
-      })
-    )
+const draftStorage = vi.hoisted(() => ({
+  flushStoredDrafts: vi.fn(async () => {}),
+  persistDraft: vi.fn(),
+  schedulePersistDraft: vi.fn(),
+}));
+
+vi.mock('./agent-draft-storage', () => draftStorage);
+
+const resetDraftStorageMocks = () => {
+  draftStorage.flushStoredDrafts.mockClear();
+  draftStorage.persistDraft.mockClear();
+  draftStorage.schedulePersistDraft.mockClear();
+};
+
+interface ComposerProps {
+  readonly activeConversationId?: string;
+  readonly blockedReason?: string;
+  readonly isRunning: boolean;
+  readonly mode?: 'dangerous' | 'safe';
+  readonly onSubmit?: () => void;
+}
+
+const createComposerElement = (store: ReturnType<typeof createStore>, props: ComposerProps) =>
+  createElement(
+    Provider,
+    { store },
+    createElement(MessageComposer, {
+      activeConversationId: props.activeConversationId ?? 'conversation-1',
+      blockedReason: props.blockedReason,
+      canSend: true,
+      isHydrated: true,
+      isRunning: props.isRunning,
+      mode: props.mode ?? 'safe',
+      onStop: vi.fn(),
+      onSubmit: props.onSubmit ?? vi.fn(),
+    })
   );
+
+const renderComposer = (store: ReturnType<typeof createStore>, props: ComposerProps) =>
+  render(createComposerElement(store, props));
 
 describe('message composer queue', () => {
   it('shows Stop and the queueing placeholder while a run is active', () => {
@@ -81,6 +96,80 @@ describe('message composer queue', () => {
     if (sendButton instanceof HTMLButtonElement) {
       expect(sendButton.disabled).toBe(true);
     }
+  });
+});
+
+describe('message composer draft persistence', () => {
+  it('schedules debounced persistence while typing and flushes on blur', () => {
+    resetDraftStorageMocks();
+    const store = createStore();
+    const { getByLabelText } = renderComposer(store, { isRunning: false });
+    const textarea = getByLabelText('Message agent');
+
+    fireEvent.change(textarea, { target: { value: 'h' } });
+    fireEvent.change(textarea, { target: { value: 'hi' } });
+
+    expect(store.get(draftAtomFamily('conversation-1'))).toBe('hi');
+    expect(draftStorage.schedulePersistDraft).toHaveBeenLastCalledWith('conversation-1', 'hi');
+    expect(draftStorage.persistDraft).not.toHaveBeenCalled();
+    expect(draftStorage.flushStoredDrafts).not.toHaveBeenCalled();
+
+    fireEvent.blur(textarea);
+
+    expect(draftStorage.flushStoredDrafts).toHaveBeenCalledOnce();
+  });
+
+  it('flushes pending drafts when the document becomes hidden', () => {
+    resetDraftStorageMocks();
+    const store = createStore();
+    renderComposer(store, { isRunning: false });
+
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(draftStorage.flushStoredDrafts).not.toHaveBeenCalled();
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(draftStorage.flushStoredDrafts).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('flushes pending drafts on pagehide', () => {
+    resetDraftStorageMocks();
+    const store = createStore();
+    renderComposer(store, { isRunning: false });
+
+    globalThis.dispatchEvent(new Event('pagehide'));
+
+    expect(draftStorage.flushStoredDrafts).toHaveBeenCalledOnce();
+  });
+
+  it('flushes pending drafts when the composer unmounts', () => {
+    resetDraftStorageMocks();
+    const store = createStore();
+    const { unmount } = renderComposer(store, { isRunning: false });
+
+    unmount();
+
+    expect(draftStorage.flushStoredDrafts).toHaveBeenCalledOnce();
+  });
+
+  it('flushes pending drafts when the active conversation changes', () => {
+    resetDraftStorageMocks();
+    const store = createStore();
+    const { rerender } = render(
+      createComposerElement(store, { activeConversationId: 'conversation-1', isRunning: false })
+    );
+
+    expect(draftStorage.flushStoredDrafts).not.toHaveBeenCalled();
+
+    rerender(
+      createComposerElement(store, { activeConversationId: 'conversation-2', isRunning: false })
+    );
+
+    expect(draftStorage.flushStoredDrafts).toHaveBeenCalledOnce();
   });
 });
 

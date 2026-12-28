@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach } from '@jest/globals';
+import { describe, test, expect, afterEach, jest } from '@jest/globals';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
@@ -14,6 +14,50 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrganizationSeatUsage } from './organization-seats';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+
+function createThenableTracker() {
+  let inFlight = 0;
+  let maxInFlight = 0;
+
+  const track = (query: object): object => {
+    return new Proxy(query, {
+      get(target, prop, receiver) {
+        if (prop === 'then') {
+          return (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            return (target as PromiseLike<unknown>).then(
+              value => {
+                inFlight -= 1;
+                return onFulfilled ? onFulfilled(value) : value;
+              },
+              reason => {
+                inFlight -= 1;
+                return onRejected ? onRejected(reason) : Promise.reject(reason);
+              }
+            );
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          const result: unknown = value.apply(target, args);
+          return result && typeof result === 'object' && 'then' in result ? track(result) : result;
+        };
+      },
+    });
+  };
+
+  return {
+    track,
+    get maxInFlight() {
+      return maxInFlight;
+    },
+  };
+}
 
 describe('getUserOrganizationsWithSeats', () => {
   afterEach(async () => {
@@ -826,6 +870,69 @@ describe('getOrganizationSeatUsage', () => {
       used: 3,
       total: 10,
     });
+  });
+
+  test('should not run overlapping queries on a transaction client', async () => {
+    const owner = await insertTestUser();
+    const organization = await createOrganization('Test Org', owner.id);
+
+    await db
+      .update(organizations)
+      .set({ seat_count: 5 })
+      .where(sql`${organizations.id} = ${organization.id}`);
+
+    const tracker = createThenableTracker();
+
+    const { result, maxInFlightOnTxn } = await db.transaction(async tx => {
+      const trackedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === 'select') {
+            return (...args: unknown[]) => {
+              const select = Reflect.get(target, 'select', target) as (
+                ...selectArgs: unknown[]
+              ) => object;
+              return tracker.track(select.apply(target, args));
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      const usage = await getOrganizationSeatUsage(
+        organization.id,
+        trackedTx as unknown as Parameters<typeof getOrganizationSeatUsage>[1]
+      );
+      return { result: usage, maxInFlightOnTxn: tracker.maxInFlight };
+    });
+
+    expect(result).toEqual({ used: 1, total: 5 });
+    expect(maxInFlightOnTxn).toBe(1);
+  });
+
+  test('should run pool queries concurrently when no transaction is provided', async () => {
+    const owner = await insertTestUser();
+    const organization = await createOrganization('Test Org', owner.id);
+
+    await db
+      .update(organizations)
+      .set({ seat_count: 5 })
+      .where(sql`${organizations.id} = ${organization.id}`);
+
+    const tracker = createThenableTracker();
+    const originalSelect = db.select.bind(db) as unknown as (...args: unknown[]) => object;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      return tracker.track(originalSelect(...args));
+    }) as unknown as typeof db.select);
+
+    try {
+      const usage = await getOrganizationSeatUsage(organization.id);
+      expect(usage).toEqual({ used: 1, total: 5 });
+    } finally {
+      selectSpy.mockRestore();
+    }
+
+    expect(tracker.maxInFlight).toBe(3);
   });
 });
 

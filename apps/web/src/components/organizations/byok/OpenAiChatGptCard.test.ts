@@ -10,7 +10,8 @@ jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
 // The dialog primitives are stubbed so the usage-limit content renders as
 // plain markup: Radix portals its content, which no server renderer emits.
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children }: { children: ReactNode }) => children,
+  Dialog: ({ children, open }: { children: ReactNode; open?: boolean }) => (open ? children : null),
+  DialogTrigger: 'button',
   DialogContent: ({ children }: { children: ReactNode }) => children,
   DialogHeader: ({ children }: { children: ReactNode }) => children,
   DialogTitle: ({ children }: { children: ReactNode }) => children,
@@ -20,9 +21,9 @@ jest.mock('@/components/ui/dialog', () => ({
 
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseHTML } from 'linkedom';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { OpenAiChatGptCardView, type OpenAiChatGptCardViewProps } from './OpenAiChatGptCard';
-import { OPENAI_TOKEN_SHARING_SCOPE } from '@kilocode/web-shared/lib/auth/openai/scopes';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 
@@ -36,45 +37,6 @@ function render(props: OpenAiChatGptCardViewProps): string {
 
 function renderStatus(status: OpenAiChatGptStatus): string {
   return render({ status });
-}
-
-/** The class attribute of the reserved-height body wrapper. */
-function bodyClass(html: string): string | undefined {
-  return html.match(/class="([^"]*min-h-\[7rem\][^"]*)"/)?.[1];
-}
-
-/** The opening tag of the reserved-height body wrapper. */
-const BODY_WRAPPER_OPEN = '<div class="flex min-h-[7rem] flex-col justify-center gap-3">';
-
-/** True when `needle` renders inside the element opened by `openTag`. */
-function containsElement(html: string, openTag: string, needle: string): boolean {
-  const start = html.indexOf(openTag);
-  const target = html.indexOf(needle);
-  if (start < 0 || target < start) return false;
-
-  const div = /<\/?div\b/g;
-  div.lastIndex = start;
-  let depth = 0;
-  let match: RegExpExecArray | null;
-  while ((match = div.exec(html))) {
-    if (match[0] === '</div') {
-      depth -= 1;
-      if (depth === 0) return target < match.index;
-    } else {
-      depth += 1;
-    }
-  }
-  return false;
-}
-
-/** The class attribute of the card container itself. */
-function cardClass(html: string): string | undefined {
-  return html.match(/^<div class="([^"]*)"/)?.[1];
-}
-
-/** The card header title text. `CardTitle` renders as `<div class="type-heading">`. */
-function cardTitle(html: string): string | undefined {
-  return html.match(/class="type-heading">([^<]*)</)?.[1];
 }
 
 const STATES: Array<{ label: string; html: string }> = [
@@ -160,7 +122,9 @@ const STATES: Array<{ label: string; html: string }> = [
 describe('OpenAiChatGptCard title', () => {
   it('names the ChatGPT connection so it never reads as the pasted OpenAI API key entry below it', () => {
     for (const state of STATES) {
-      expect(cardTitle(state.html)).toBe('OpenAI (ChatGPT subscription)');
+      expect(parseHTML(state.html).document.querySelector('h3')?.textContent).toBe(
+        'Your ChatGPT subscription'
+      );
     }
   });
 });
@@ -175,6 +139,16 @@ describe('OpenAiChatGptCard disconnected state', () => {
     expect(html.match(/Sign in with ChatGPT/g)).toHaveLength(1);
     expect(html).not.toContain('Disconnect');
   });
+
+  it('uses the outline variant for card actions so the page keeps one primary action', () => {
+    for (const state of STATES) {
+      const buttons = [...state.html.matchAll(/<button([^>]*)>/g)];
+      for (const [, attrs] of buttons) {
+        if (attrs.includes('role="switch"')) continue;
+        expect(attrs).not.toContain('bg-primary');
+      }
+    }
+  });
 });
 
 describe('OpenAiChatGptCard connected state', () => {
@@ -188,12 +162,12 @@ describe('OpenAiChatGptCard connected state', () => {
 
     expect(html).toContain('Connected');
     expect(html).toContain('Connected as user@example.com');
-    expect(html).toContain(new Date(CONNECTED_AT).toLocaleDateString());
+    expect(html).toContain('since 9/16/2026');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
-  it('shows the Use for requests switch beside the Connected badge while enabled', () => {
+  it('shows the Enabled switch beside the Connected badge while enabled', () => {
     const html = renderStatus({
       state: 'connected',
       email: 'user@example.com',
@@ -202,7 +176,7 @@ describe('OpenAiChatGptCard connected state', () => {
       enabled: true,
     });
 
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('role="switch"');
     expect(html).toContain('aria-checked="true"');
     expect(html).toContain('>Connected<');
@@ -219,7 +193,7 @@ describe('OpenAiChatGptCard connected state', () => {
     });
 
     expect(html).toContain('>Turned off<');
-    expect(html).toContain('Use for requests');
+    expect(html).toContain('Enabled');
     expect(html).toContain('aria-checked="false"');
     expect(html).not.toContain('>Connected<');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
@@ -233,7 +207,7 @@ describe('OpenAiChatGptCard connected state', () => {
       errorMessage: RECONNECT_MESSAGE,
     });
 
-    expect(html).not.toContain('Use for requests');
+    expect(html).not.toContain('Enabled');
   });
 
   it('falls back to the account subject when the token has no email claim', () => {
@@ -306,14 +280,71 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html).not.toContain(RECONNECT_MESSAGE);
   });
 
-  it('shows the generic copy with the stored status for any other code', () => {
-    const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode: 'server_error' });
+  it('shows the generic copy with the stored status for an unknown code', () => {
+    const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode: 'unexpected_error' });
 
     expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
     expect(html).toContain('Needs reconnect');
     expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
+
+  it.each(['SIGNUP-UNAVAILABLE', 'USER-NOT-FOUND', 'signup-unavailable', 'user-not-found'])(
+    'uses the connection failure copy instead of signup or account recovery copy for %s',
+    authErrorCode => {
+      const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
+      expect(html).not.toContain('complete your signup');
+      expect(html).not.toContain('could not find an account');
+      expect(html).toContain('Needs reconnect');
+      expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
+      expect(html.match(/>Disconnect</g)).toHaveLength(1);
+    }
+  );
+
+  it('shows specific guidance for a shared auth error with the stored status', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'ACCOUNT-ALREADY-LINKED',
+    });
+
+    expect(html).toContain('This account is or was linked to another Kilo account.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+    expect(html).toContain('Needs reconnect');
+    expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
+    expect(html.match(/>Disconnect</g)).toHaveLength(1);
+  });
+
+  it('shows specific guidance for a standard OAuth error', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'OAuthCallback',
+    });
+
+    expect(html).toContain('We could not complete sign-in with your provider.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+  });
+
+  it('shows specific guidance for a common provider OAuth error', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'server_error',
+    });
+
+    expect(html).toContain('OpenAI had a temporary problem completing the connection.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+  });
+
+  it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
+    'falls back to the generic copy for the object key %s',
+    authErrorCode => {
+      const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
+      expect(html).not.toContain('function');
+    }
+  );
 
   it('names the expired linking session instead of the generic connect failure', () => {
     const html = render({ status: { state: 'disconnected' }, authErrorCode: 'TURNSTILE_REQUIRED' });
@@ -349,27 +380,28 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html).not.toContain('>Try again<');
   });
 
-  it('reports the stored live connection when a declined attempt is reported late', () => {
+  it('shows the failure alert beside the live connection when a declined attempt is reported late', () => {
     const html = render({
       status: {
         state: 'connected',
         email: 'user@example.com',
         subject: 'subject-1',
         connectedAt: CONNECTED_AT,
+        enabled: true,
       },
       authErrorCode: 'access_denied',
     });
 
-    // A live connection has nothing to recover, and a failure alert beside
-    // 'Connected as ...' would contradict it: the card reports the connection.
-    expect(html).not.toContain('data-slot="alert"');
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
     expect(html).toContain('Connected as user@example.com');
+    expect(html).toContain('role="switch"');
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
 });
 
 describe('OpenAiChatGptCard loading state', () => {
-  it('renders the reserved-height skeleton instead of any action', () => {
+  it('renders a skeleton instead of connection actions', () => {
     const html = render({ status: undefined });
 
     expect(html).toContain('data-slot="skeleton"');
@@ -457,53 +489,44 @@ describe('OpenAiChatGptCard in-progress states', () => {
   });
 });
 
-describe('OpenAiChatGptCard layout', () => {
-  it('keeps the same card and body container classes in every state', () => {
-    const cardClasses = new Set(STATES.map(state => cardClass(state.html)));
-    const bodyClasses = new Set(STATES.map(state => bodyClass(state.html)));
-
-    expect(STATES).toHaveLength(11);
-    expect(cardClasses.size).toBe(1);
-    expect(bodyClasses.size).toBe(1);
-    expect([...cardClasses][0]).toBeDefined();
-    expect([...bodyClasses][0]).toContain('min-h-[7rem]');
-  });
-
-  it('keeps the same content padding in every state', () => {
-    for (const state of STATES) {
-      expect(state.html).toContain('class="p-6 pt-0"');
+describe('OpenAiChatGptCard organization scope', () => {
+  it.each([{ state: 'disconnected' }, { state: 'connected', email: 'user@example.com' }] as const)(
+    'makes clear that the $state subscription is personal',
+    status => {
+      const html = render({ status, isOrganization: true });
+      expect(html).toContain(
+        'For your requests only. Other members connect their own ChatGPT accounts.'
+      );
+      expect(html).toContain('View models');
     }
-  });
-
-  it('reserves the status column in every state so the title wraps the same with and without a badge', () => {
-    for (const state of STATES) {
-      expect(state.html).toContain('min-w-[7.625rem]');
-    }
-  });
-
-  it('renders the returned-error alert inside the reserved body height', () => {
-    const html = render({
-      status: { state: 'disconnected' },
-      authErrorCode: 'access_denied',
-    });
-    const wrapperOpen = html.indexOf(BODY_WRAPPER_OPEN);
-    const alert = html.indexOf('data-slot="alert"');
-
-    // Inside the wrapper the alert is covered by the reservation in every
-    // state; as a sibling above it the alert would add a row and push the key
-    // list below the card down when it mounts.
-    expect(alert).toBeGreaterThan(wrapperOpen);
-    expect(containsElement(html, BODY_WRAPPER_OPEN, 'data-slot="alert"')).toBe(true);
-  });
+  );
 });
 
 describe('startOpenAiChatGptConnect', () => {
+  const originalFetch = global.fetch;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const AUTHORIZE_URL = 'https://auth.openai.com/api/accounts/authorize?state=s1';
+  let mockFetch: jest.Mock<typeof fetch>;
+  let mockAssign: jest.Mock;
+  let testWindow: { location: { assign: jest.Mock; hostname: string } };
+
   beforeEach(() => {
-    // @swc/jest does not hoist `jest.mock` above the static imports, so the
-    // connect module has to be loaded after the mock is registered: drop the
-    // module registry and import both it and the mocked `signIn` per test.
     jest.resetModules();
     jest.clearAllMocks();
+    mockFetch = jest.fn<typeof fetch>();
+    mockAssign = jest.fn();
+    testWindow = { location: { assign: mockAssign, hostname: 'app.kilo.ai' } };
+    global.fetch = mockFetch as unknown as typeof fetch;
+    (globalThis as { window?: unknown }).window = testWindow;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
   });
 
   async function loadConnect() {
@@ -515,38 +538,67 @@ describe('startOpenAiChatGptConnect', () => {
     };
   }
 
-  it('creates the account-linking session before starting the OpenAI authorization', async () => {
+  it('navigates to the redirect URL returned by the linking session without a second request', async () => {
     const { startOpenAiChatGptConnect, signIn } = await loadConnect();
-    const createLinkingSession = jest.fn(async () => ({}));
+    const createLinkingSession = jest.fn(async () => ({
+      success: true,
+      redirectUrl: AUTHORIZE_URL,
+    }));
 
     await startOpenAiChatGptConnect(createLinkingSession);
 
     expect(createLinkingSession).toHaveBeenCalledTimes(1);
-    expect(signIn).toHaveBeenCalledWith(
-      'openai',
-      { callbackUrl: '/byok', openAiIntent: 'connect' },
-      { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
-    );
-    expect(createLinkingSession.mock.invocationCallOrder[0]).toBeLessThan(
-      signIn.mock.invocationCallOrder[0]
-    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockAssign).toHaveBeenCalledWith(AUTHORIZE_URL);
+    expect(signIn).not.toHaveBeenCalled();
   });
 
-  it('returns to the organization BYOK page when an organization is given', async () => {
-    const { startOpenAiChatGptConnect, signIn } = await loadConnect();
-    const createLinkingSession = jest.fn(async () => ({}));
+  it.each([
+    { label: 'missing', result: { success: true } },
+    { label: 'empty', result: { success: true, redirectUrl: '' } },
+    { label: 'not a URL', result: { success: true, redirectUrl: 'not a url' } },
+  ] as const)(
+    'throws and does not navigate when the redirect URL is $label',
+    async ({ result }) => {
+      const { startOpenAiChatGptConnect } = await loadConnect();
+      const createLinkingSession = jest.fn(async () => result);
 
-    await startOpenAiChatGptConnect(createLinkingSession, '00000000-0000-4000-8000-000000000001');
+      await expect(startOpenAiChatGptConnect(createLinkingSession)).rejects.toThrow(
+        'Invalid ChatGPT connection start response'
+      );
+      expect(mockAssign).not.toHaveBeenCalled();
+    }
+  );
 
-    expect(signIn).toHaveBeenCalledWith(
-      'openai',
-      {
-        callbackUrl: '/organizations/00000000-0000-4000-8000-000000000001/byok',
-        openAiIntent: 'connect',
-      },
-      { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
+  it('throws and does not navigate when the redirect URL is not https on a non-loopback host', async () => {
+    const { startOpenAiChatGptConnect } = await loadConnect();
+    const createLinkingSession = jest.fn(async () => ({
+      success: true,
+      redirectUrl: 'http://auth.openai.com/api/accounts/authorize?state=s1',
+    }));
+
+    await expect(startOpenAiChatGptConnect(createLinkingSession)).rejects.toThrow(
+      'Unexpected ChatGPT authorization URL'
     );
+    expect(mockAssign).not.toHaveBeenCalled();
   });
+
+  it.each(['localhost', ['127', '0', '0', '1'].join('.')])(
+    'allows an http redirect URL on the %s loopback host',
+    async host => {
+      const { startOpenAiChatGptConnect } = await loadConnect();
+      testWindow.location.hostname = host;
+      const loopbackUrl = `http://${host}:3000/api/accounts/authorize?state=s1`;
+      const createLinkingSession = jest.fn(async () => ({
+        success: true,
+        redirectUrl: loopbackUrl,
+      }));
+
+      await startOpenAiChatGptConnect(createLinkingSession);
+
+      expect(mockAssign).toHaveBeenCalledWith(loopbackUrl);
+    }
+  );
 
   it('does not start the OpenAI authorization when the linking session fails', async () => {
     const { startOpenAiChatGptConnect, signIn } = await loadConnect();
@@ -557,6 +609,8 @@ describe('startOpenAiChatGptConnect', () => {
     await expect(startOpenAiChatGptConnect(createLinkingSession)).rejects.toThrow(
       'linking session failed'
     );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockAssign).not.toHaveBeenCalled();
     expect(signIn).not.toHaveBeenCalled();
   });
 });

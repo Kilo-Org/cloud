@@ -1,28 +1,24 @@
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import { networkSecretPolicySchema } from './network-secrets';
+import {
+  isNetworkSecretAllowedTarget,
+  NETWORK_SECRET_LIMITS,
+  networkSecretKeyNameSchema,
+  networkSecretPolicySchema,
+  networkSecretValueSchema,
+} from './network-secrets';
 import { CAPABILITY_FAMILY_PATTERN_SOURCE } from './scm-capability-contract';
-
-const keySchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
 
 export const resolvedNetworkSecretSchema = networkSecretPolicySchema.extend({
   type: z.literal('network'),
-  key: keySchema,
-  value: z
-    .string()
-    .min(1)
-    .max(8192)
-    .refine(value => !/[\r\n\0]/.test(value)),
+  key: networkSecretKeyNameSchema,
+  value: networkSecretValueSchema,
 });
 export type ResolvedNetworkSecret = z.infer<typeof resolvedNetworkSecretSchema>;
 
 export const networkSecretDenialSchema = z.object({
   type: z.literal('network-denied'),
-  key: keySchema,
+  key: networkSecretKeyNameSchema,
   reason: z.enum(['host_mismatch', 'location_denied', 'policy_denied']),
 });
 
@@ -151,7 +147,7 @@ export async function substituteNetworkSecrets(
     ],
   });
   if (
-    presented.length > 20 ||
+    presented.length > NETWORK_SECRET_LIMITS.MAX_SECRETS ||
     carriesManagedCredential(locations) ||
     networkSecretAliases(unsupported).length > 0
   )
@@ -160,8 +156,22 @@ export async function substituteNetworkSecrets(
     ...headers.flatMap(([, value]) => exactTokens(value)),
     ...exactTokens(basic?.password ?? ''),
   ]);
-  if (presented.some(alias => deps.classify(alias) === null)) return deny('unknown');
+  const aliasKinds = new Map<string, NetworkSecretAliasKind>();
+  for (const alias of presented) {
+    const kind = deps.classify(alias);
+    if (kind === null) return deny('unknown');
+    aliasKinds.set(alias, kind);
+  }
   if (presented.some(alias => !tokens.has(alias))) return deny('location_denied');
+  const resolutionOutcomes = await Promise.all(
+    presented.map(async alias => {
+      try {
+        return { alias, ok: true as const, result: await deps.resolve(alias) };
+      } catch (error) {
+        return { alias, ok: false as const, error };
+      }
+    })
+  );
   const resolved = new Map<string, ResolvedNetworkSecret>();
   const unavailable = (error: unknown): NetworkSecretRouting => ({
     type: 'denied',
@@ -175,17 +185,14 @@ export async function substituteNetworkSecrets(
     ),
     audit: [{ credentialDecision: 'unavailable' }],
   });
-  for (const alias of presented) {
-    let result: unknown;
-    try {
-      result = await deps.resolve(alias);
-    } catch (error) {
-      return unavailable(error);
-    }
+  for (const outcome of resolutionOutcomes) {
+    const { alias } = outcome;
+    if (!outcome.ok) return unavailable(outcome.error);
+    const result = outcome.result;
     const parsed = networkSecretResolutionSchema.safeParse(result);
     if (!parsed.success) {
       if (result !== null) return unavailable(undefined);
-      if (deps.classify(alias) === 'build') {
+      if (aliasKinds.get(alias) === 'build') {
         return {
           ...deny('unknown'),
           response: Response.json(
@@ -203,13 +210,7 @@ export async function substituteNetworkSecrets(
     }
     const secret = parsed.data;
     if (secret.type === 'network-denied') return deny(secret.reason, secret.key);
-    if (
-      url.protocol !== 'https:' ||
-      url.port !== '' ||
-      url.username ||
-      url.password ||
-      !secret.allowedHosts.includes(url.hostname)
-    )
+    if (!isNetworkSecretAllowedTarget(url, secret.allowedHosts))
       return deny('host_mismatch', secret.key);
     if (!secret.locations.includes('header')) return deny('location_denied', secret.key);
     resolved.set(alias, secret);

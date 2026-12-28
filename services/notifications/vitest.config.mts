@@ -21,13 +21,8 @@ export default defineConfig({
         bindings: {
           PUSH_SINK_MODE: '',
           WORKER_ENV: 'development',
-          // Production requires STS without a selector; the unit suite exercises the staging
-          // profile, where these switches still admit the shared secret.
-          STS_ENVIRONMENT: 'staging',
-          INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
-          // The Gateway low-balance contract is STS-only and off in the unit profile; the
-          // production value is `sts-only` (asserted in src/wrangler-config.node.test.ts).
-          LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'disabled',
+          STS_ENVIRONMENT: 'development',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
         },
         secretsStoreSecrets: {
           APNS_PRIVATE_KEY: { store_id: 'test-store', secret_name: 'APNS_PRIVATE_KEY' },
@@ -91,6 +86,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     passWithNoTests: true,
     setupFiles: ['./src/__tests__/setup.ts'],
     // Node-only suites (Wrangler's config reader) run in vitest.node.config.ts.

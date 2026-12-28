@@ -17,7 +17,7 @@ import {
   sendImpactConversionPayload,
 } from '@/lib/impact';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   kilocode_users,
   type AffiliateEventPayloadJson,
@@ -31,7 +31,7 @@ import type {
   AffiliateEventType,
   AffiliateProvider,
 } from '@kilocode/db/schema-types';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 
 const logInfo = sentryLogger('affiliate-events', 'info');
 const logWarning = sentryLogger('affiliate-events', 'warning');
@@ -42,8 +42,18 @@ const STALE_CLAIM_WINDOW_MS = 15 * 60 * 1000;
 const MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 const INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
 const IMPACT_PARENT_PROCESSING_DELAY_MS = 5 * 60 * 1000;
+const PENDING_SALE_REVERSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PENDING_SALE_REVERSAL_BATCH_LIMIT = 100;
+const AFFILIATE_EVENT_DISPATCH_CONCURRENCY = 10;
 
 type DatabaseClient = typeof db | DrizzleTransaction;
+
+type AffiliateEventInsertValues = Omit<
+  typeof user_affiliate_events.$inferInsert,
+  'delivery_state'
+> & {
+  delivery_state?: AffiliateEventDeliveryState | SQL;
+};
 
 type AffiliateEventDispatchSummary = {
   reclaimed: number;
@@ -259,19 +269,87 @@ function getImpactSubmissionUri(event: AffiliateEventRow): string | null {
   return event.impact_submission_uri ?? event.payload_json.impactSubmissionUri ?? null;
 }
 
-async function getEventByDedupeKey(
-  database: DatabaseClient,
-  dedupeKey: string
-): Promise<AffiliateEventRow> {
-  const event = await database.query.user_affiliate_events.findFirst({
-    where: eq(user_affiliate_events.dedupe_key, dedupeKey),
-  });
+function buildAffiliateEventReturningWithInsertedFlag() {
+  return {
+    id: user_affiliate_events.id,
+    user_id: user_affiliate_events.user_id,
+    provider: user_affiliate_events.provider,
+    event_type: user_affiliate_events.event_type,
+    dedupe_key: user_affiliate_events.dedupe_key,
+    parent_event_id: user_affiliate_events.parent_event_id,
+    delivery_state: user_affiliate_events.delivery_state,
+    payload_json: user_affiliate_events.payload_json,
+    stripe_charge_id: user_affiliate_events.stripe_charge_id,
+    impact_action_id: user_affiliate_events.impact_action_id,
+    impact_submission_uri: user_affiliate_events.impact_submission_uri,
+    attempt_count: user_affiliate_events.attempt_count,
+    next_retry_at: user_affiliate_events.next_retry_at,
+    claimed_at: user_affiliate_events.claimed_at,
+    created_at: user_affiliate_events.created_at,
+    inserted: sql<boolean>`(xmax = 0)`,
+  };
+}
 
-  if (!event) {
-    throw new Error(`Affiliate event missing after upsert: ${dedupeKey}`);
+async function upsertAffiliateEventByDedupeKey(
+  database: DatabaseClient,
+  values: AffiliateEventInsertValues
+): Promise<{ event: AffiliateEventRow; inserted: boolean }> {
+  const [row] = await database
+    .insert(user_affiliate_events)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [user_affiliate_events.dedupe_key],
+      set: { dedupe_key: sql`${user_affiliate_events.dedupe_key}` },
+    })
+    .returning(buildAffiliateEventReturningWithInsertedFlag());
+
+  if (!row) {
+    throw new Error(`Affiliate event missing after upsert: ${values.dedupe_key}`);
   }
 
-  return event;
+  const { inserted, ...event } = row;
+  return { event, inserted };
+}
+
+function buildSaleReversalInsertValues(params: {
+  parentSaleEvent: AffiliateEventRow;
+  dedupeKey: string;
+  stripeChargeId: string;
+  disputeId: string;
+  amount: number;
+  currency: string;
+  eventDate: Date;
+}): {
+  mappingAvailable: boolean;
+  values: AffiliateEventInsertValues;
+} {
+  const { parentSaleEvent } = params;
+  const mappingAvailable = eventHasImpactMapping(parentSaleEvent);
+  return {
+    mappingAvailable,
+    values: {
+      user_id: parentSaleEvent.user_id,
+      provider: 'impact',
+      event_type: 'sale_reversal',
+      dedupe_key: params.dedupeKey,
+      parent_event_id: parentSaleEvent.id,
+      delivery_state: mappingAvailable ? 'queued' : 'blocked',
+      payload_json: buildAffiliateEventPayload({
+        trackingId: parentSaleEvent.payload_json.trackingId ?? '',
+        customerId: parentSaleEvent.payload_json.customerId ?? parentSaleEvent.user_id,
+        customerEmailHash: parentSaleEvent.payload_json.customerEmailHash ?? '',
+        orderId: parentSaleEvent.payload_json.orderId,
+        eventDate: params.eventDate,
+        amount: params.amount,
+        currencyCode: params.currency,
+        stripeChargeId: params.stripeChargeId,
+        impactActionId: getImpactActionId(parentSaleEvent) ?? undefined,
+        disputeId: params.disputeId,
+      }),
+      stripe_charge_id: params.stripeChargeId,
+      impact_action_id: getImpactActionId(parentSaleEvent),
+    },
+  };
 }
 
 async function markAffiliateEventDelivered(
@@ -715,17 +793,6 @@ function buildImpactConversionPayloadForEvent(event: AffiliateEventRow): ImpactC
   );
 }
 
-async function getAffiliateEventById(
-  database: DatabaseClient,
-  eventId: string
-): Promise<AffiliateEventRow | null> {
-  const event = await database.query.user_affiliate_events.findFirst({
-    where: eq(user_affiliate_events.id, eventId),
-  });
-
-  return event ?? null;
-}
-
 async function getImpactSaleEventByChargeId(
   database: DatabaseClient,
   stripeChargeId: string
@@ -786,28 +853,20 @@ export async function findOrCreateParentEvent(
   const database = getDatabaseClient(params.database);
   const dedupeKey = buildParentEventDedupeKey(params.userId, params.provider);
 
-  const [inserted] = await database
-    .insert(user_affiliate_events)
-    .values({
-      user_id: params.userId,
-      provider: params.provider,
-      event_type: getParentEventType(params.provider),
-      dedupe_key: dedupeKey,
-      delivery_state: 'queued',
-      payload_json: buildAffiliateEventPayload({
-        trackingId: params.trackingId,
-        customerId: params.userId,
-        customerEmailHash: params.customerEmailHash,
-        eventDate: params.eventDate,
-        orderId: IMPACT_ORDER_ID_MACRO,
-      }),
-    })
-    .onConflictDoNothing({
-      target: [user_affiliate_events.dedupe_key],
-    })
-    .returning();
-
-  const event = inserted ?? (await getEventByDedupeKey(database, dedupeKey));
+  const { event, inserted } = await upsertAffiliateEventByDedupeKey(database, {
+    user_id: params.userId,
+    provider: params.provider,
+    event_type: getParentEventType(params.provider),
+    dedupe_key: dedupeKey,
+    delivery_state: 'queued',
+    payload_json: buildAffiliateEventPayload({
+      trackingId: params.trackingId,
+      customerId: params.userId,
+      customerEmailHash: params.customerEmailHash,
+      eventDate: params.eventDate,
+      orderId: IMPACT_ORDER_ID_MACRO,
+    }),
+  });
   logInfo(inserted ? 'Enqueued affiliate parent event' : 'Affiliate parent event already exists', {
     ...buildAffiliateEventLogFields(event),
   });
@@ -869,8 +928,19 @@ export async function enqueueAffiliateEventForUser(
 ): Promise<AffiliateEventRow | null> {
   const database = getDatabaseClient(params.database);
   const [userRow] = await database
-    .select({ google_user_email: kilocode_users.google_user_email })
+    .select({
+      google_user_email: kilocode_users.google_user_email,
+      attribution_tracking_id: user_affiliate_attributions.tracking_id,
+      attribution_created_at: user_affiliate_attributions.created_at,
+    })
     .from(kilocode_users)
+    .leftJoin(
+      user_affiliate_attributions,
+      and(
+        eq(user_affiliate_attributions.user_id, kilocode_users.id),
+        eq(user_affiliate_attributions.provider, params.provider)
+      )
+    )
     .where(eq(kilocode_users.id, params.userId))
     .limit(1);
 
@@ -890,21 +960,9 @@ export async function enqueueAffiliateEventForUser(
     return null;
   }
 
-  const [attribution] = await database
-    .select({
-      tracking_id: user_affiliate_attributions.tracking_id,
-      created_at: user_affiliate_attributions.created_at,
-    })
-    .from(user_affiliate_attributions)
-    .where(
-      and(
-        eq(user_affiliate_attributions.user_id, params.userId),
-        eq(user_affiliate_attributions.provider, params.provider)
-      )
-    )
-    .limit(1);
-
-  if (!attribution) {
+  const attributionTrackingId = userRow.attribution_tracking_id;
+  const attributionCreatedAt = userRow.attribution_created_at;
+  if (attributionTrackingId === null || attributionCreatedAt === null) {
     logImpactReferralDebug('Skipped affiliate child enqueue because attribution row was missing', {
       userId: params.userId,
       affiliateProvider: params.provider,
@@ -914,62 +972,57 @@ export async function enqueueAffiliateEventForUser(
     return null;
   }
 
+  const customerEmailHash = hashEmailForImpact(userRow.google_user_email);
+
   const parentEvent = await findOrCreateParentEvent({
     database,
     userId: params.userId,
     provider: params.provider,
-    trackingId: attribution.tracking_id,
-    customerEmailHash: hashEmailForImpact(userRow.google_user_email),
-    eventDate: new Date(attribution.created_at),
+    trackingId: attributionTrackingId,
+    customerEmailHash,
+    eventDate: new Date(attributionCreatedAt),
   });
 
-  const [inserted] = await database
-    .insert(user_affiliate_events)
-    .values({
-      user_id: params.userId,
-      provider: params.provider,
-      event_type: params.eventType,
-      dedupe_key: params.dedupeKey,
-      parent_event_id: parentEvent.id,
-      delivery_state: sql<AffiliateEventDeliveryState>`
-        CASE
-          WHEN EXISTS (
-            SELECT 1
-            FROM ${user_affiliate_events}
-            WHERE ${user_affiliate_events.id} = ${parentEvent.id}::uuid
-              AND ${user_affiliate_events.delivery_state} = 'delivered'
-              AND (
-                ${user_affiliate_events.provider} <> 'impact'
-                OR ${user_affiliate_events.event_type} <> 'signup'
-                OR ${user_affiliate_events.claimed_at} IS NOT NULL
-              )
-          )
-          THEN 'queued'
-          ELSE 'blocked'
-        END
-      `,
-      payload_json: buildAffiliateEventPayload({
-        trackingId: attribution.tracking_id,
-        customerId: params.userId,
-        customerEmailHash: hashEmailForImpact(userRow.google_user_email),
-        eventDate: params.eventDate,
-        orderId: params.orderId,
-        amount: params.amount,
-        currencyCode: params.currencyCode,
-        itemCategory: params.itemCategory,
-        itemName: params.itemName,
-        itemSku: params.itemSku,
-        promoCode: params.promoCode,
-        stripeChargeId: params.stripeChargeId,
-      }),
-      stripe_charge_id: params.stripeChargeId ?? null,
-    })
-    .onConflictDoNothing({
-      target: [user_affiliate_events.dedupe_key],
-    })
-    .returning();
+  const { event, inserted } = await upsertAffiliateEventByDedupeKey(database, {
+    user_id: params.userId,
+    provider: params.provider,
+    event_type: params.eventType,
+    dedupe_key: params.dedupeKey,
+    parent_event_id: parentEvent.id,
+    delivery_state: sql<AffiliateEventDeliveryState>`
+      CASE
+        WHEN EXISTS (
+          SELECT 1
+          FROM ${user_affiliate_events}
+          WHERE ${user_affiliate_events.id} = ${parentEvent.id}::uuid
+            AND ${user_affiliate_events.delivery_state} = 'delivered'
+            AND (
+              ${user_affiliate_events.provider} <> 'impact'
+              OR ${user_affiliate_events.event_type} <> 'signup'
+              OR ${user_affiliate_events.claimed_at} IS NOT NULL
+            )
+        )
+        THEN 'queued'
+        ELSE 'blocked'
+      END
+    `,
+    payload_json: buildAffiliateEventPayload({
+      trackingId: attributionTrackingId,
+      customerId: params.userId,
+      customerEmailHash,
+      eventDate: params.eventDate,
+      orderId: params.orderId,
+      amount: params.amount,
+      currencyCode: params.currencyCode,
+      itemCategory: params.itemCategory,
+      itemName: params.itemName,
+      itemSku: params.itemSku,
+      promoCode: params.promoCode,
+      stripeChargeId: params.stripeChargeId,
+    }),
+    stripe_charge_id: params.stripeChargeId ?? null,
+  });
 
-  const event = inserted ?? (await getEventByDedupeKey(database, params.dedupeKey));
   logInfo(inserted ? 'Enqueued affiliate child event' : 'Affiliate child event already exists', {
     ...buildAffiliateEventLogFields(event),
   });
@@ -1017,36 +1070,18 @@ export async function enqueueImpactSaleReversalForCharge(
     return null;
   }
 
-  const [inserted] = await database
-    .insert(user_affiliate_events)
-    .values({
-      user_id: parentSaleEvent.user_id,
-      provider: 'impact',
-      event_type: 'sale_reversal',
-      dedupe_key: dedupeKey,
-      parent_event_id: parentSaleEvent.id,
-      delivery_state: mappingAvailable ? 'queued' : 'blocked',
-      payload_json: buildAffiliateEventPayload({
-        trackingId: parentSaleEvent.payload_json.trackingId ?? '',
-        customerId: parentSaleEvent.payload_json.customerId ?? parentSaleEvent.user_id,
-        customerEmailHash: parentSaleEvent.payload_json.customerEmailHash ?? '',
-        orderId: parentSaleEvent.payload_json.orderId,
-        eventDate: params.eventDate,
-        amount: params.amount,
-        currencyCode: params.currency,
-        stripeChargeId: params.stripeChargeId,
-        impactActionId: getImpactActionId(parentSaleEvent) ?? undefined,
-        disputeId: params.disputeId,
-      }),
-      stripe_charge_id: params.stripeChargeId,
-      impact_action_id: getImpactActionId(parentSaleEvent),
-    })
-    .onConflictDoNothing({
-      target: [user_affiliate_events.dedupe_key],
-    })
-    .returning();
-
-  const event = inserted ?? (await getEventByDedupeKey(database, dedupeKey));
+  const { event, inserted } = await upsertAffiliateEventByDedupeKey(
+    database,
+    buildSaleReversalInsertValues({
+      parentSaleEvent,
+      dedupeKey,
+      stripeChargeId: params.stripeChargeId,
+      disputeId: params.disputeId,
+      amount: params.amount,
+      currency: params.currency,
+      eventDate: params.eventDate,
+    }).values
+  );
   logInfo(
     inserted ? 'Enqueued Impact sale reversal event' : 'Impact sale reversal event already exists',
     {
@@ -1077,22 +1112,70 @@ async function persistPendingSaleReversal(
 async function reconcilePendingSaleReversals(
   database: DatabaseClient
 ): Promise<{ materialized: number }> {
-  const pendingRows = await database.query.pending_impact_sale_reversals.findMany();
-  let materialized = 0;
+  const expiredBefore = new Date(Date.now() - PENDING_SALE_REVERSAL_TTL_MS).toISOString();
+  await database
+    .delete(pending_impact_sale_reversals)
+    .where(lt(pending_impact_sale_reversals.created_at, expiredBefore));
+
+  const backoffMs = sql`least(
+    ${INITIAL_RETRY_BACKOFF_MS} * power(2, least(${pending_impact_sale_reversals.attempt_count}, 30)),
+    ${MAX_RETRY_BACKOFF_MS}
+  )`;
+  const pendingRows = await database
+    .select()
+    .from(pending_impact_sale_reversals)
+    .where(
+      or(
+        isNull(pending_impact_sale_reversals.last_attempt_at),
+        sql`${pending_impact_sale_reversals.last_attempt_at} <= now() - (${backoffMs} * interval '1 millisecond')`
+      )
+    )
+    .orderBy(asc(pending_impact_sale_reversals.created_at))
+    .limit(PENDING_SALE_REVERSAL_BATCH_LIMIT);
+  if (pendingRows.length === 0) {
+    return { materialized: 0 };
+  }
+
+  const chargeIds = pendingRows.map(pending => pending.stripe_charge_id);
+
+  const saleEvents = await database
+    .select()
+    .from(user_affiliate_events)
+    .where(
+      and(
+        eq(user_affiliate_events.provider, 'impact'),
+        eq(user_affiliate_events.event_type, 'sale'),
+        inArray(user_affiliate_events.stripe_charge_id, chargeIds)
+      )
+    )
+    .orderBy(asc(user_affiliate_events.created_at), asc(user_affiliate_events.id));
+  const saleEventByChargeId = new Map<string, AffiliateEventRow>();
+  for (const saleEvent of saleEvents) {
+    if (saleEvent.stripe_charge_id) {
+      saleEventByChargeId.set(saleEvent.stripe_charge_id, saleEvent);
+    }
+  }
+
+  await database
+    .update(pending_impact_sale_reversals)
+    .set({
+      attempt_count: sql`${pending_impact_sale_reversals.attempt_count} + 1`,
+      last_attempt_at: new Date().toISOString(),
+    })
+    .where(inArray(pending_impact_sale_reversals.stripe_charge_id, chargeIds));
+
+  const materializableReversals: Array<{
+    dedupeKey: string;
+    values: AffiliateEventInsertValues;
+  }> = [];
+  const resolvedChargeIds: string[] = [];
 
   for (const pending of pendingRows) {
-    const parentSaleEvent = await getImpactSaleEventByChargeId(database, pending.stripe_charge_id);
-
-    await database
-      .update(pending_impact_sale_reversals)
-      .set({
-        attempt_count: sql`${pending_impact_sale_reversals.attempt_count} + 1`,
-        last_attempt_at: new Date().toISOString(),
-      })
-      .where(eq(pending_impact_sale_reversals.stripe_charge_id, pending.stripe_charge_id));
+    const parentSaleEvent = saleEventByChargeId.get(pending.stripe_charge_id);
 
     if (!parentSaleEvent) {
-      logWarning('Pending Impact sale reversal still waiting for sale row', {
+      warnExceptInTest('Pending Impact sale reversal still waiting for sale row', {
+        source: 'affiliate-events',
         affiliate_provider: 'impact',
         affiliate_event_type: 'sale_reversal',
         stripe_charge_id: pending.stripe_charge_id,
@@ -1101,8 +1184,10 @@ async function reconcilePendingSaleReversals(
       continue;
     }
 
-    const reversal = await enqueueImpactSaleReversalForCharge({
-      database,
+    const dedupeKey = `affiliate:impact:sale_reversal:${pending.stripe_charge_id}`;
+    const { mappingAvailable, values } = buildSaleReversalInsertValues({
+      parentSaleEvent,
+      dedupeKey,
       stripeChargeId: pending.stripe_charge_id,
       disputeId: pending.dispute_id,
       amount: pending.amount,
@@ -1110,12 +1195,61 @@ async function reconcilePendingSaleReversals(
       eventDate: new Date(pending.event_date),
     });
 
-    if (reversal) {
-      await database
-        .delete(pending_impact_sale_reversals)
-        .where(eq(pending_impact_sale_reversals.stripe_charge_id, pending.stripe_charge_id));
-      materialized += 1;
+    if (parentSaleEvent.delivery_state === 'delivered' && !mappingAvailable) {
+      logWarning(
+        'Impact sale reversal requires manual follow-up because delivered sale mapping is missing',
+        {
+          ...buildAffiliateEventLogFields(parentSaleEvent),
+          affiliate_event_type: 'sale_reversal',
+          affiliate_dedupe_key: dedupeKey,
+          stripe_charge_id: pending.stripe_charge_id,
+          dispute_id: pending.dispute_id,
+        }
+      );
+      resolvedChargeIds.push(pending.stripe_charge_id);
+      continue;
     }
+
+    materializableReversals.push({ dedupeKey, values });
+    resolvedChargeIds.push(pending.stripe_charge_id);
+  }
+
+  let materialized = 0;
+  if (materializableReversals.length > 0) {
+    const upsertedRows = await database
+      .insert(user_affiliate_events)
+      .values(materializableReversals.map(reversal => reversal.values))
+      .onConflictDoUpdate({
+        target: [user_affiliate_events.dedupe_key],
+        set: { dedupe_key: sql`${user_affiliate_events.dedupe_key}` },
+      })
+      .returning(buildAffiliateEventReturningWithInsertedFlag());
+    const upsertedByDedupeKey = new Map(upsertedRows.map(row => [row.dedupe_key, row]));
+
+    for (const reversal of materializableReversals) {
+      const row = upsertedByDedupeKey.get(reversal.dedupeKey);
+      if (!row) {
+        continue;
+      }
+      const { inserted, ...event } = row;
+      materialized += 1;
+      logInfo(
+        inserted
+          ? 'Enqueued Impact sale reversal event'
+          : 'Impact sale reversal event already exists',
+        {
+          ...buildAffiliateEventLogFields(event),
+        }
+      );
+    }
+  }
+
+  if (resolvedChargeIds.length > 0) {
+    // Delete the placeholders for materialized reversals and terminal parent states as well,
+    // so a delivered sale with missing Impact mapping does not re-trigger the follow-up warning.
+    await database
+      .delete(pending_impact_sale_reversals)
+      .where(inArray(pending_impact_sale_reversals.stripe_charge_id, resolvedChargeIds));
   }
 
   return { materialized };
@@ -1184,12 +1318,9 @@ async function handlePermanentFailure(
 
 async function dispatchSaleReversalEvent(
   database: DatabaseClient,
-  event: AffiliateEventRow
+  event: AffiliateEventRow,
+  parentEvent: AffiliateEventRow | null
 ): Promise<'delivered' | 'retried' | 'failed'> {
-  const parentEvent = event.parent_event_id
-    ? await getAffiliateEventById(database, event.parent_event_id)
-    : null;
-
   if (!parentEvent) {
     await handlePermanentFailure(database, event, 'submission_failed', {
       error: 'Parent sale event missing for reversal',
@@ -1313,6 +1444,99 @@ async function dispatchSaleReversalEvent(
   return 'retried';
 }
 
+async function processClaimedAffiliateEvent(
+  database: DatabaseClient,
+  event: AffiliateEventRow,
+  summary: AffiliateEventDispatchSummary,
+  parentSaleEvent: AffiliateEventRow | null
+): Promise<void> {
+  if (event.event_type === 'sale_reversal') {
+    const reversalOutcome = await dispatchSaleReversalEvent(database, event, parentSaleEvent);
+    if (reversalOutcome === 'delivered') {
+      summary.delivered += 1;
+    } else if (reversalOutcome === 'retried') {
+      summary.retried += 1;
+    } else {
+      summary.failed += 1;
+    }
+    return;
+  }
+
+  const impactPayload = buildImpactConversionPayloadForEvent(event);
+  const result: ImpactDispatchResult = await sendImpactConversionPayload(impactPayload);
+  if (result.ok) {
+    const impactMapping =
+      event.event_type === 'sale' && result.delivery === 'immediate'
+        ? { impactActionId: result.actionId, impactSubmissionUri: null }
+        : event.event_type === 'sale' && result.delivery === 'queued'
+          ? { impactSubmissionUri: result.submissionUri }
+          : undefined;
+
+    const deliveredEvent = await markAffiliateEventDelivered(database, event, {
+      clearClaimedAt: result.skipped === 'unconfigured',
+      impactMapping,
+    });
+    summary.delivered += 1;
+
+    logInfo(
+      result.skipped === 'unconfigured'
+        ? 'Skipped affiliate event delivery because Impact is unconfigured'
+        : 'Delivered affiliate event',
+      {
+        ...buildAffiliateEventLogFields(deliveredEvent),
+        dispatch_source: 'cron',
+      }
+    );
+    logImpactReferralDebug(
+      result.skipped === 'unconfigured'
+        ? 'Skipped affiliate event delivery because Impact is unconfigured'
+        : 'Delivered affiliate event',
+      {
+        ...buildAffiliateEventLogFields(deliveredEvent),
+        dispatch_source: 'cron',
+        delivery: result.skipped ?? result.delivery ?? null,
+      }
+    );
+
+    if (event.event_type === getParentEventType(event.provider) || event.event_type === 'sale') {
+      const unblockedChildren = await promoteBlockedChildren(database, event.id);
+      summary.unblocked += unblockedChildren.length;
+      for (const childEvent of unblockedChildren) {
+        logInfo('Unblocked affiliate child event', {
+          ...buildAffiliateEventLogFields(childEvent),
+          dispatch_source: 'cron',
+        });
+      }
+    }
+
+    return;
+  }
+
+  if (result.failureKind === 'http_4xx' || result.failureKind === 'submission_failed') {
+    logImpactReferralDebug('Affiliate event delivery failed permanently', {
+      ...buildAffiliateEventLogFields(event),
+      dispatch_source: 'cron',
+      failureKind: result.failureKind,
+      statusCode: result.statusCode ?? null,
+    });
+    await handlePermanentFailure(database, event, result.failureKind, {
+      statusCode: result.statusCode,
+      error: result.error,
+    });
+    summary.failed += 1;
+    return;
+  }
+
+  logImpactReferralDebug('Affiliate event delivery scheduled for retry', {
+    ...buildAffiliateEventLogFields(event),
+    dispatch_source: 'cron',
+    failureKind: result.failureKind,
+    statusCode: result.statusCode ?? null,
+  });
+  await handleRetryableFailure(database, event, result.failureKind, result.statusCode);
+  summary.retried += 1;
+}
+
 export async function dispatchQueuedAffiliateEvents(params?: {
   database?: DatabaseClient;
   limit?: number;
@@ -1396,96 +1620,45 @@ export async function dispatchQueuedAffiliateEvents(params?: {
         ...buildAffiliateEventLogFields(event),
         dispatch_source: 'cron',
       });
-
-      if (event.event_type === 'sale_reversal') {
-        const reversalOutcome = await dispatchSaleReversalEvent(database, event);
-        if (reversalOutcome === 'delivered') {
-          summary.delivered += 1;
-        } else if (reversalOutcome === 'retried') {
-          summary.retried += 1;
-        } else {
-          summary.failed += 1;
-        }
-        continue;
-      }
-
-      const impactPayload = buildImpactConversionPayloadForEvent(event);
-      const result: ImpactDispatchResult = await sendImpactConversionPayload(impactPayload);
-      if (result.ok) {
-        const impactMapping =
-          event.event_type === 'sale' && result.delivery === 'immediate'
-            ? { impactActionId: result.actionId, impactSubmissionUri: null }
-            : event.event_type === 'sale' && result.delivery === 'queued'
-              ? { impactSubmissionUri: result.submissionUri }
-              : undefined;
-
-        const deliveredEvent = await markAffiliateEventDelivered(database, event, {
-          clearClaimedAt: result.skipped === 'unconfigured',
-          impactMapping,
-        });
-        summary.delivered += 1;
-
-        logInfo(
-          result.skipped === 'unconfigured'
-            ? 'Skipped affiliate event delivery because Impact is unconfigured'
-            : 'Delivered affiliate event',
-          {
-            ...buildAffiliateEventLogFields(deliveredEvent),
-            dispatch_source: 'cron',
-          }
-        );
-        logImpactReferralDebug(
-          result.skipped === 'unconfigured'
-            ? 'Skipped affiliate event delivery because Impact is unconfigured'
-            : 'Delivered affiliate event',
-          {
-            ...buildAffiliateEventLogFields(deliveredEvent),
-            dispatch_source: 'cron',
-            delivery: result.skipped ?? result.delivery ?? null,
-          }
-        );
-
-        if (
-          event.event_type === getParentEventType(event.provider) ||
-          event.event_type === 'sale'
-        ) {
-          const unblockedChildren = await promoteBlockedChildren(database, event.id);
-          summary.unblocked += unblockedChildren.length;
-          for (const childEvent of unblockedChildren) {
-            logInfo('Unblocked affiliate child event', {
-              ...buildAffiliateEventLogFields(childEvent),
-              dispatch_source: 'cron',
-            });
-          }
-        }
-
-        continue;
-      }
-
-      if (result.failureKind === 'http_4xx' || result.failureKind === 'submission_failed') {
-        logImpactReferralDebug('Affiliate event delivery failed permanently', {
-          ...buildAffiliateEventLogFields(event),
-          dispatch_source: 'cron',
-          failureKind: result.failureKind,
-          statusCode: result.statusCode ?? null,
-        });
-        await handlePermanentFailure(database, event, result.failureKind, {
-          statusCode: result.statusCode,
-          error: result.error,
-        });
-        summary.failed += 1;
-        continue;
-      }
-
-      logImpactReferralDebug('Affiliate event delivery scheduled for retry', {
-        ...buildAffiliateEventLogFields(event),
-        dispatch_source: 'cron',
-        failureKind: result.failureKind,
-        statusCode: result.statusCode ?? null,
-      });
-      await handleRetryableFailure(database, event, result.failureKind, result.statusCode);
-      summary.retried += 1;
     }
+
+    const parentSaleEventByReversalId = new Map<string, AffiliateEventRow>();
+    const reversalParentIds = [
+      ...new Set(
+        claimedEvents.flatMap(event =>
+          event.event_type === 'sale_reversal' && event.parent_event_id
+            ? [event.parent_event_id]
+            : []
+        )
+      ),
+    ];
+    if (reversalParentIds.length > 0) {
+      const parentEvents = await database
+        .select()
+        .from(user_affiliate_events)
+        .where(inArray(user_affiliate_events.id, reversalParentIds));
+      for (const parentEvent of parentEvents) {
+        parentSaleEventByReversalId.set(parentEvent.id, parentEvent);
+      }
+    }
+
+    const workerCount = Math.min(AFFILIATE_EVENT_DISPATCH_CONCURRENCY, claimedEvents.length);
+    let nextEventIndex = 0;
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextEventIndex < claimedEvents.length) {
+        const event = claimedEvents[nextEventIndex];
+        nextEventIndex += 1;
+        if (!event) {
+          continue;
+        }
+        const parentSaleEvent =
+          event.event_type === 'sale_reversal' && event.parent_event_id
+            ? (parentSaleEventByReversalId.get(event.parent_event_id) ?? null)
+            : null;
+        await processClaimedAffiliateEvent(database, event, summary, parentSaleEvent);
+      }
+    });
+    await Promise.all(workers);
   }
 
   return summary;

@@ -1,28 +1,145 @@
 'use client';
 
 import { useCallback, type ReactNode } from 'react';
+import dynamic from 'next/dynamic';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
-import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { cn } from '@/lib/utils';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SyncProvidersContent } from '@/app/admin/sync-providers/SyncProvidersContent';
-import { CustomLlmsContent } from '@/app/admin/custom-llms/CustomLlmsContent';
-import { RoutingContent } from '@/app/admin/gateway/RoutingContent';
-import { AutoFreeContent } from '@/app/admin/gateway/AutoFreeContent';
-import { GatewayModelListContent } from '@/app/admin/gateway/GatewayModelListContent';
-import { VercelModelIdOverridesContent } from '@/app/admin/gateway/VercelModelIdOverridesContent';
-import { PreferredProviderOrderContent } from '@/app/admin/gateway/PreferredProviderOrderContent';
-import { ByokOnlyProvidersContent } from '@/app/admin/gateway/ByokOnlyProvidersContent';
-import { CustomPricingContent } from '@/app/admin/gateway/CustomPricingContent';
-import { OrganizationFeaturesContent } from '@/app/admin/gateway/OrganizationFeaturesContent';
-import { AnthropicUserProfilesContent } from '@/app/admin/gateway/AnthropicUserProfilesContent';
-import ApiRequestLogPage from '@/app/admin/api-request-log/page';
-import { ProviderMetadataContent } from '@/app/admin/gateway/ProviderMetadataContent';
-import RequestLoggingOptInsContent from '@/app/admin/request-logging-opt-ins/RequestLoggingOptInsContent';
-import { EnkryptCallsContent } from '@/app/admin/gateway/EnkryptCallsContent';
-import { EnkryptLimitsContent } from '@/app/admin/gateway/EnkryptLimitsContent';
+
+function TabLoading() {
+  return (
+    <div className="text-muted-foreground py-8 text-sm" role="status">
+      Loading…
+    </div>
+  );
+}
+
+const CustomLlmsContent = dynamic(
+  () =>
+    import('@/app/admin/custom-llms/CustomLlmsContent').then(module => ({
+      default: module.CustomLlmsContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const RoutingContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/RoutingContent').then(module => ({
+      default: module.RoutingContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const AutoFreeContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/AutoFreeContent').then(module => ({
+      default: module.AutoFreeContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const GatewayModelListContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/GatewayModelListContent').then(module => ({
+      default: module.GatewayModelListContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ModelAliasesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ModelAliasesContent').then(module => ({
+      default: module.ModelAliasesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const VercelModelIdOverridesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/VercelModelIdOverridesContent').then(module => ({
+      default: module.VercelModelIdOverridesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const PreferredProviderOrderContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/PreferredProviderOrderContent').then(module => ({
+      default: module.PreferredProviderOrderContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ByokOnlyProvidersContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ByokOnlyProvidersContent').then(module => ({
+      default: module.ByokOnlyProvidersContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const CustomPricingContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/CustomPricingContent').then(module => ({
+      default: module.CustomPricingContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const OrganizationFeaturesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/OrganizationFeaturesContent').then(module => ({
+      default: module.OrganizationFeaturesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const AnthropicUserProfilesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/AnthropicUserProfilesContent').then(module => ({
+      default: module.AnthropicUserProfilesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ClaudeBillingContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ClaudeBillingContent').then(module => ({
+      default: module.ClaudeBillingContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ApiRequestLogPage = dynamic(
+  () => import('@/app/admin/api-request-log/page').then(module => ({ default: module.default })),
+  { ssr: false, loading: TabLoading }
+);
+const ProviderMetadataContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ProviderMetadataContent').then(module => ({
+      default: module.ProviderMetadataContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const RequestLoggingOptInsContent = dynamic(
+  () =>
+    import('@/app/admin/request-logging-opt-ins/RequestLoggingOptInsContent').then(module => ({
+      default: module.default,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const EnkryptCallsContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/EnkryptCallsContent').then(module => ({
+      default: module.EnkryptCallsContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const EnkryptLimitsContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/EnkryptLimitsContent').then(module => ({
+      default: module.EnkryptLimitsContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const UsageBackfillContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/UsageBackfillContent').then(module => ({
+      default: module.UsageBackfillContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
 
 type GatewayTab = {
   value: string;
@@ -42,11 +159,11 @@ const GROUPS: readonly GatewayGroup[] = [
     value: 'providers',
     label: 'Providers',
     tabs: [
-      { value: 'sync-providers', label: 'Sync Providers', content: () => <SyncProvidersContent /> },
+      { value: 'sync-providers', label: 'Sync providers', content: () => <SyncProvidersContent /> },
       { value: 'custom-llms', label: 'Custom LLMs', content: () => <CustomLlmsContent /> },
       {
         value: 'provider-order',
-        label: 'Provider Order',
+        label: 'Provider order',
         content: () => <PreferredProviderOrderContent />,
       },
       {
@@ -56,7 +173,7 @@ const GROUPS: readonly GatewayGroup[] = [
       },
       {
         value: 'routing',
-        label: 'Vercel Routing',
+        label: 'Vercel routing',
         className: 'flex flex-col gap-y-6',
         content: () => (
           <>
@@ -77,12 +194,12 @@ const GROUPS: readonly GatewayGroup[] = [
         content: () => (
           <GatewayModelListContent
             list="preferred_models"
-            title="Preferred Models"
+            title="Preferred models"
             ordered
             description={
               <>
-                The model catalog lists these models first, in this order. Model stats and health
-                checks monitor every listed model except <code>kilo-auto/*</code>.
+                Choose which models appear first in the catalog and in what order. Kilo tracks stats
+                and checks the health of each listed model except <code>kilo-auto/*</code>.
               </>
             }
           />
@@ -94,13 +211,13 @@ const GROUPS: readonly GatewayGroup[] = [
         content: () => (
           <GatewayModelListContent
             list="unavailable_models"
-            title="Unavailable Models"
+            title="Unavailable models"
             ordered={false}
             description={
               <>
-                The gateway hides these models from the catalog and rejects direct requests for
-                them; <code>kilo-auto</code> can still route to them.{' '}
-                <code>{AUTO_SMALL_TARGET_MODELS.free}</code> is always treated as unavailable.
+                Hide models from the catalog and block both direct and routed requests to them.
+                Entries match exact IDs, so add each variant you want to block, such as{' '}
+                <code>:free</code>, separately.
               </>
             }
           />
@@ -108,9 +225,10 @@ const GROUPS: readonly GatewayGroup[] = [
       },
       {
         value: 'custom-pricing',
-        label: 'Free & Expensive Models',
+        label: 'Free and expensive models',
         content: () => <CustomPricingContent />,
       },
+      { value: 'aliases', label: 'Aliases', content: () => <ModelAliasesContent /> },
       { value: 'auto-free', label: 'Auto Free', content: () => <AutoFreeContent /> },
     ],
   },
@@ -120,13 +238,18 @@ const GROUPS: readonly GatewayGroup[] = [
     tabs: [
       {
         value: 'organization-features',
-        label: 'Organization Features',
+        label: 'Organization features',
         content: () => <OrganizationFeaturesContent />,
       },
       {
         value: 'anthropic-user-profiles',
-        label: 'Anthropic Profiles',
+        label: 'Anthropic profiles',
         content: () => <AnthropicUserProfilesContent />,
+      },
+      {
+        value: 'claude-billing',
+        label: 'Claude billing',
+        content: () => <ClaudeBillingContent />,
       },
     ],
   },
@@ -136,7 +259,7 @@ const GROUPS: readonly GatewayGroup[] = [
     tabs: [
       {
         value: 'api-request-log',
-        label: 'API Request Log',
+        label: 'API request log',
         className: '[&>div]:mx-0 [&>div]:py-0 [&>header]:hidden',
         content: () => (
           <>
@@ -149,8 +272,13 @@ const GROUPS: readonly GatewayGroup[] = [
       },
       {
         value: 'provider-metadata',
-        label: 'Provider Metadata',
+        label: 'Provider metadata',
         content: () => <ProviderMetadataContent />,
+      },
+      {
+        value: 'usage-backfill',
+        label: 'Usage backfill',
+        content: () => <UsageBackfillContent />,
       },
       {
         value: 'enkrypt-calls',
@@ -241,7 +369,7 @@ export default function AdminGatewayPage() {
                     value={tab.value}
                     className={cn('mt-4', tab.className)}
                   >
-                    {tab.content()}
+                    {tab.value === activeTab ? tab.content() : null}
                   </TabsContent>
                 ))}
               </Tabs>

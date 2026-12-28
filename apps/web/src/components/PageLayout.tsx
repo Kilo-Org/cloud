@@ -15,8 +15,8 @@ export function PageLayout({ title, subtitle, children, headerActions }: PageLay
     <PageContainer>
       {typeof title === 'string' ? <SetPageTitle title={title} /> : title}
       {hasSubtitleOrActions && (
-        <div className="flex items-start justify-between">
-          <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+          <div className="flex min-w-0 flex-col gap-2">
             {subtitle &&
               (typeof subtitle === 'string' ? (
                 <p className="text-muted-foreground">{subtitle}</p>
@@ -24,7 +24,7 @@ export function PageLayout({ title, subtitle, children, headerActions }: PageLay
                 subtitle
               ))}
           </div>
-          {headerActions && <div className="shrink-0">{headerActions}</div>}
+          {headerActions && <div className="shrink-0 self-start">{headerActions}</div>}
         </div>
       )}
       {children}

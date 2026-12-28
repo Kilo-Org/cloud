@@ -110,11 +110,26 @@ async function expectRetriedWithoutWrite(
 describe('usage writer credential', () => {
   it('sends only an STS_USAGE_RECORD token, never a shared secret', async () => {
     const sts = binding(issued);
-    const { env, sentHeaders } = setup({ STS: sts });
+    const { env, fetch, sentHeaders } = setup({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts,
+    });
+    fetch.mockResolvedValue(
+      Response.json({
+        results: [0, 1].map(() => ({
+          status: 'recorded',
+          result: {
+            usageId: usage.core.id,
+            createdAt: usage.core.created_at,
+            newMicrodollarsUsed: 1,
+          },
+        })),
+      })
+    );
     const delivered = [message(), message('queue-2')];
     await worker.queue(batch(delivered), env, context());
     for (const each of delivered) expect(each.ack).toHaveBeenCalledOnce();
-    expect(sentHeaders()).toHaveLength(2);
+    expect(sentHeaders()).toHaveLength(1);
     for (const headers of sentHeaders()) {
       expect(headers).not.toHaveProperty('x-internal-api-key');
       expect(headers).toMatchObject({
@@ -122,18 +137,25 @@ describe('usage writer credential', () => {
         'x-usage-write-source': 'queue',
       });
     }
-    // One mint serves the batch: the second write reuses the isolate's token.
+    // One mint serves the batch write.
     expect(sts.mintTokens).toHaveBeenCalledOnce();
-    expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [STS_USAGE_RECORD] });
+    expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [STS_USAGE_RECORD] }, expect.any(String));
   });
 
   it('retries without writing when STS denies the token, logging once per batch', async () => {
     const messages = [message(), message('queue-2')];
-    await expectRetriedWithoutWrite({ STS: binding(denied) }, 'writer_token_unavailable', messages);
+    await expectRetriedWithoutWrite(
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: binding(denied) },
+      'writer_token_unavailable',
+      messages
+    );
   });
 
   it('logs the denial reason once per batch', async () => {
-    const { env, credentialWarnings } = setup({ STS: binding(denied) });
+    const { env, credentialWarnings } = setup({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: binding(denied),
+    });
     await worker.queue(batch([message(), message('queue-2')]), env, context());
     expect(credentialWarnings()).toEqual([
       expect.objectContaining({ reason: 'denied', denied_reason: 'scope_not_allowed' }),
@@ -142,17 +164,25 @@ describe('usage writer credential', () => {
 
   it('retries without writing when STS is unavailable or the binding fails', async () => {
     await expectRetriedWithoutWrite(
-      { STS: binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 })) },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 })),
+      },
       'writer_token_unavailable'
     );
     await expectRetriedWithoutWrite(
-      { STS: binding(() => Promise.reject(new Error('binding failed'))) },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: binding(() => Promise.reject(new Error('binding failed'))),
+      },
       'writer_token_unavailable'
     );
   });
 
   it('retries without writing when the STS binding is missing', async () => {
-    const { env, fetch, processing, credentialWarnings } = setup({});
+    const { env, fetch, processing, credentialWarnings } = setup({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    });
     const delivered = message();
     await worker.queue(batch([delivered]), env, context());
     expect(delivered.ack).not.toHaveBeenCalled();
@@ -174,7 +204,10 @@ describe('usage writer credential', () => {
       now += 700_000;
       return issued(request);
     });
-    await expectRetriedWithoutWrite({ STS: slow }, 'invocation_budget');
+    await expectRetriedWithoutWrite(
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: slow },
+      'invocation_budget'
+    );
     expect(slow.mintTokens).toHaveBeenCalledOnce();
   });
 });

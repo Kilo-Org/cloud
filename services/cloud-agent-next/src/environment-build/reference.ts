@@ -52,7 +52,7 @@ export const environmentScopeRepositorySchema = z.object(scopeRepositoryFields).
 
 /** One repository of a V2 session: the environment's repository and its resolved branch. */
 export const environmentReferenceRepositorySchema = z
-  .object({ ...scopeRepositoryFields, branch: branchNameSchema })
+  .object({ ...scopeRepositoryFields, branch: branchNameSchema.optional() })
   .strict();
 
 const referenceBaseFields = {
@@ -111,8 +111,8 @@ export type _RepositoryMatchesProfilePackage = AssertAssignable<
  * branch.
  */
 export type SessionReferenceBranches = {
-  /** The generated `kilo/<slug>` branch of this session. */
-  generatedBranch: string;
+  /** The generated `kilo/<slug>` branch of this session, when it uses one. */
+  generatedBranch: string | undefined;
   /** The identity of the repository the session launched on. */
   launch: EnvironmentRepositoryIdentity;
   /** `repository.branch` of the launch repository. */

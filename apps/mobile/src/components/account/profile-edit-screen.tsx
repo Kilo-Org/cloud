@@ -185,9 +185,10 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
  * behind skeletons sized to the two fields, a failed read keeps its retry, the
  * form is the happy path, and a refused save reports the server's own message.
  *
- * The name a person signed up with is not editable here: `updateProfile` has no
- * name field, and the account's name comes from the identity provider that
- * created it.
+ * This screen only edits the profile links (`linkedin_url` and `github_url`),
+ * so the account name is not editable here. `updateProfile` does accept and
+ * persist `display_name`, updating `google_user_name` and
+ * `display_name_edited_at`; a name field could be exposed separately.
  */
 export function ProfileEditScreen() {
   const { t } = useTranslation();

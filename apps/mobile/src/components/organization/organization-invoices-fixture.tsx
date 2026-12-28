@@ -1,10 +1,16 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createTRPCClient, httpLink } from '@trpc/client';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import {
+  createReadOnlyInvoicesFixtureClient,
+  createReadOnlyInvoicesFixtureQueryClient,
+  invoicesFixtureResponse,
+  type InvoicesFixtureState,
+  parseInvoicesFixtureState,
+} from '@/components/invoices-fixture-client';
 import { OrganizationInvoicesScreen } from '@/components/organization/invoices-screen';
 import { Text } from '@/components/ui/text';
 import { useOrganization } from '@/lib/organization-context';
@@ -32,17 +38,14 @@ import { TRPCProvider } from '@/lib/trpc';
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type InvoicesPage = RouterOutputs['organizations']['invoicesPage'];
 type OrganizationList = RouterOutputs['organizations']['list'];
-type FixtureReadData = InvoicesPage | OrganizationList;
 
-export type OrganizationInvoicesFixtureState = 'listed' | 'empty' | 'error';
-
-const FIXTURE_STATES: readonly OrganizationInvoicesFixtureState[] = ['listed', 'empty', 'error'];
+export type OrganizationInvoicesFixtureState = InvoicesFixtureState;
 
 /** The fixture state a `?state=` value names; anything else opens `listed`. */
 export function organizationInvoicesFixtureState(
   value: string | undefined
 ): OrganizationInvoicesFixtureState {
-  return FIXTURE_STATES.find(state => state === value) ?? 'listed';
+  return parseInvoicesFixtureState(value);
 }
 
 const EMPTY_PAGE: InvoicesPage = { entries: [], hasMore: false, nextCursor: null };
@@ -60,7 +63,7 @@ const INVOICES: InvoicesPage['entries'] = [
     status: 'open',
     amount_due: 4900,
     currency: 'usd',
-    created: Date.parse('2026-06-01T12:00:00Z') / 1000,
+    created: Date.UTC(2026, 5, 1, 12) / 1000,
     hosted_invoice_url: 'https://billing.example.com/in_fixture_open',
     invoice_pdf: null,
     invoice_type: 'seats',
@@ -72,7 +75,7 @@ const INVOICES: InvoicesPage['entries'] = [
     status: 'paid',
     amount_due: 4900,
     currency: 'usd',
-    created: Date.parse('2026-05-01T12:00:00Z') / 1000,
+    created: Date.UTC(2026, 4, 1, 12) / 1000,
     hosted_invoice_url: 'https://billing.example.com/in_fixture_paid',
     invoice_pdf: 'https://billing.example.com/in_fixture_paid.pdf',
     invoice_type: 'seats',
@@ -84,21 +87,13 @@ const INVOICES: InvoicesPage['entries'] = [
     status: 'void',
     amount_due: 1900,
     currency: 'usd',
-    created: Date.parse('2026-04-01T12:00:00Z') / 1000,
+    created: Date.UTC(2026, 3, 1, 12) / 1000,
     hosted_invoice_url: null,
     invoice_pdf: null,
     invoice_type: 'topup',
     description: 'Top-up',
   },
 ];
-
-function fixtureResponse(data: FixtureReadData): Response {
-  // eslint-disable-next-line unicorn/prefer-response-static-json -- React Native's fetch polyfill has no static Response.json.
-  return new Response(JSON.stringify({ result: { data } }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
-}
 
 /**
  * One membership row for the selected organization, shaped like the router's
@@ -132,37 +127,29 @@ function createFixtureClient(
   selected: { readonly organizationId: string | null },
   state: OrganizationInvoicesFixtureState
 ) {
-  return createTRPCClient<MobileRouter>({
-    links: [
-      httpLink({
-        url: 'http://organization-invoices-fixture.invalid/api/trpc',
-        fetch: async (input, init) => {
-          await Promise.resolve();
-          const url = input instanceof Request ? input.url : input.toString();
-          if (init?.method !== 'GET') {
-            throw new Error('Organization invoices fixture does not allow writes');
-          }
-          if (url.includes('/organizations.invoicesPage')) {
-            if (state === 'error') {
-              // A plain rejection, not an error response, so the screen
-              // classifies the failure by cause and keeps its retryable neutral
-              // variant.
-              throw new Error('Read failed');
-            }
-            return fixtureResponse(
-              state === 'listed' ? { ...EMPTY_PAGE, entries: INVOICES } : EMPTY_PAGE
-            );
-          }
-          if (url.includes('/organizations.list')) {
-            const organizationId = selected.organizationId;
-            return fixtureResponse(
-              organizationId === null ? [] : [organizationEntry(organizationId)]
-            );
-          }
-          throw new Error('Read not provided by the organization invoices fixture');
-        },
-      }),
-    ],
+  return createReadOnlyInvoicesFixtureClient({
+    url: 'http://organization-invoices-fixture.invalid/api/trpc',
+    writeError: 'Organization invoices fixture does not allow writes',
+    read: url => {
+      if (url.includes('/organizations.invoicesPage')) {
+        if (state === 'error') {
+          // A plain rejection, not an error response, so the screen
+          // classifies the failure by cause and keeps its retryable neutral
+          // variant.
+          throw new Error('Read failed');
+        }
+        return invoicesFixtureResponse(
+          state === 'listed' ? { ...EMPTY_PAGE, entries: INVOICES } : EMPTY_PAGE
+        );
+      }
+      if (url.includes('/organizations.list')) {
+        const organizationId = selected.organizationId;
+        return invoicesFixtureResponse(
+          organizationId === null ? [] : [organizationEntry(organizationId)]
+        );
+      }
+      throw new Error('Read not provided by the organization invoices fixture');
+    },
   });
 }
 
@@ -184,16 +171,8 @@ function OrganizationInvoicesFixtureBody({ state }: { state: OrganizationInvoice
   const { organizationId } = useOrganization();
   const selected = useState(() => ({ organizationId }))[0];
   selected.organizationId = organizationId;
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-        mutationCache: new MutationCache({
-          onMutate: () => {
-            throw new Error('Organization invoices fixture does not allow writes');
-          },
-        }),
-      })
+  const [queryClient] = useState(() =>
+    createReadOnlyInvoicesFixtureQueryClient('Organization invoices fixture does not allow writes')
   );
   const [client] = useState(() => createFixtureClient(selected, state));
 

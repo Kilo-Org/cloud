@@ -12,22 +12,19 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import {
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
-  privateProviderClientProviderLabel,
   setPrivateModelFlag,
   type PrivateModelRow,
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import {
+  PRIVATE_PROVIDER_ENDPOINT_LABELS,
+  PRIVATE_PROVIDER_ENDPOINTS,
   countModelOverrides,
-  getModelApiKinds,
+  getModelEndpoint,
   getModelFieldVisibility,
-  withModelApiKinds,
-  type PrivateProviderKind,
 } from '@/lib/byok/private-provider-kind';
-import { requestFormatCopy } from './ConnectionFields';
 import {
   AdvancedSection,
   ApiKindCheckboxes,
@@ -37,15 +34,16 @@ import {
   EXTRA_BODY_PLACEHOLDER,
   FieldHint,
   HeaderRowsEditor,
-  InheritableSelect,
+  OptionSelect,
+  OverrideSelect,
   REMOVE_FROM_BODY_PLACEHOLDER,
   ReasoningOptionsField,
-  clientProviderOptions,
 } from './fields';
 import { REASONING_FORMAT_OPTIONS } from './ProviderAdvancedSettings';
+import { ModelPricing } from './ModelPricing';
+import { editTier, parseModelPricing, type PriceDraft } from '@/lib/byok/private-model-pricing';
 
-/** An override that replaces the private provider's setting while its checkbox is on. */
-function ReplaceField({
+function RequestOverride({
   label,
   overridden,
   onToggle,
@@ -60,7 +58,7 @@ function ReplaceField({
     <div className="space-y-2">
       <label className="flex items-center gap-2 text-sm">
         <Checkbox checked={overridden} onCheckedChange={onToggle} />
-        Replace {label}
+        Customize {label}
       </label>
       {overridden ? <div className="pl-6">{children}</div> : null}
     </div>
@@ -70,140 +68,43 @@ function ReplaceField({
 function ModelOverrides({
   row,
   form,
-  kind,
   keyCatalogMode,
   canChangeCatalogMode,
   onChange,
 }: {
   row: PrivateModelRow;
   form: PrivateProviderForm;
-  kind: PrivateProviderKind;
   keyCatalogMode: boolean;
   canChangeCatalogMode: boolean;
   onChange: (update: Partial<PrivateModelRow>) => void;
 }) {
-  const visible = getModelFieldVisibility(row, form, kind);
-  const apiKinds = getModelApiKinds(row, form);
-  const formatCopy = requestFormatCopy(kind);
+  const visible = getModelFieldVisibility(row, form);
   const idPrefix = `private-model-${row.rowKey}`;
   const showCatalogMode = canChangeCatalogMode || row.serve_catalog_models !== null;
-  const catalogLabel = (on: boolean) => (on ? 'Kilo catalog ID only' : 'private-…/<model ID> only');
+  const catalogMode = row.serve_catalog_models ?? keyCatalogMode;
+  const catalogLabel = (on: boolean) => (on ? 'Kilo catalog ID' : 'Private model ID');
 
   return (
     <AdvancedSection
       label="Overrides"
-      setCount={countModelOverrides(row)}
-      description="Settings that differ from the private provider's for this model."
+      setCount={countModelOverrides(row, form)}
+      description="This model follows the provider defaults unless you choose a different value."
     >
-      <div className="grid gap-4 sm:grid-cols-2">
-        {visible.requestFormats ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-request-format`}>{formatCopy.modelLabel}</Label>
-            <InheritableSelect
-              id={`${idPrefix}-request-format`}
-              value={row.request_format}
-              options={visible.requestFormats.map(value => ({
-                value,
-                label: formatCopy.labels[value],
-              }))}
-              inheritLabel={`Inherit (${formatCopy.labels[form.request_format]})`}
-              onChange={request_format => onChange({ request_format })}
-            />
-          </div>
-        ) : null}
-        <div className="space-y-2 sm:col-span-2">
-          <Label htmlFor={`${idPrefix}-base-url`}>Base URL</Label>
-          <Input
-            id={`${idPrefix}-base-url`}
-            value={row.base_url}
-            onChange={e => onChange({ base_url: e.target.value })}
-            placeholder={form.base_url.trim() || 'Private provider base URL'}
-            inputMode="url"
-            className="font-mono text-xs"
+      {form.type === 'standard' && (form.api_kinds.length > 1 || row.api_kinds !== null) ? (
+        <RequestOverride
+          label="supported APIs"
+          overridden={row.api_kinds !== null}
+          onToggle={enabled => onChange({ api_kinds: enabled ? form.api_kinds : null })}
+        >
+          <ApiKindCheckboxes
+            idPrefix={`${idPrefix}-api-kind`}
+            options={form.api_kinds}
+            value={visible.apiKinds ?? form.api_kinds}
+            onChange={api_kinds => onChange({ api_kinds })}
           />
-          <FieldHint>
-            Empty uses the private provider's. The saved credentials go here too.
-          </FieldHint>
-        </div>
-        {visible.apiKinds ? (
-          <div className="space-y-2 sm:col-span-2">
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={row.api_kinds !== null}
-                onCheckedChange={checked =>
-                  onChange(withModelApiKinds(row, form, checked ? form.api_kinds : null))
-                }
-              />
-              Replace supported APIs
-            </label>
-            {row.api_kinds ? (
-              <div className="pl-6">
-                <ApiKindCheckboxes
-                  idPrefix={`${idPrefix}-api`}
-                  options={visible.apiKinds}
-                  value={row.api_kinds}
-                  onChange={api_kinds => onChange(withModelApiKinds(row, form, api_kinds))}
-                />
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        {visible.clientProvider ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-client`}>Preferred client API</Label>
-            <InheritableSelect
-              id={`${idPrefix}-client`}
-              value={row.client_provider}
-              options={clientProviderOptions(apiKinds)}
-              inheritLabel={`Inherit (${privateProviderClientProviderLabel(form.client_provider)})`}
-              onChange={client_provider => onChange({ client_provider })}
-            />
-          </div>
-        ) : null}
-        {visible.reasoningFormat ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-reasoning`}>Reasoning format</Label>
-            <InheritableSelect
-              id={`${idPrefix}-reasoning`}
-              value={row.reasoning_format}
-              options={REASONING_FORMAT_OPTIONS}
-              inheritLabel={`Inherit (${PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[form.reasoning_format]})`}
-              onChange={reasoning_format => onChange({ reasoning_format })}
-            />
-          </div>
-        ) : null}
-        {visible.promptCacheKey ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-prompt-cache-key`}>Prompt cache key</Label>
-            <BooleanOverrideSelect
-              id={`${idPrefix}-prompt-cache-key`}
-              value={row.send_prompt_cache_key}
-              inheritedValue={form.send_prompt_cache_key}
-              onLabel="Send"
-              offLabel="Do not send"
-              onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
-            />
-          </div>
-        ) : null}
-        {visible.fullRequestUrl ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-full-url`}>Base URL as full request URL</Label>
-            <BooleanOverrideSelect
-              id={`${idPrefix}-full-url`}
-              value={row.disable_url_suffix}
-              inheritedValue={form.disable_url_suffix}
-              onLabel="On"
-              offLabel="Off"
-              onChange={disable_url_suffix => onChange({ disable_url_suffix })}
-            />
-            {apiKinds.length !== 1 ? (
-              <FieldHint>
-                Needs exactly one supported API ({apiKinds.map(k => API_KIND_LABELS[k]).join(', ')}{' '}
-                now).
-              </FieldHint>
-            ) : null}
-          </div>
-        ) : null}
+        </RequestOverride>
+      ) : null}
+      <div className="grid gap-4 sm:grid-cols-2">
         {showCatalogMode ? (
           <div className="space-y-2">
             <Label htmlFor={`${idPrefix}-catalog`}>Served as</Label>
@@ -218,62 +119,122 @@ function ModelOverrides({
               />
             ) : (
               <p id={`${idPrefix}-catalog`} className="text-sm">
-                {catalogLabel(row.serve_catalog_models ?? keyCatalogMode)}
+                {catalogLabel(catalogMode)}
                 <span className="text-muted-foreground"> · set by an owner or admin</span>
               </p>
             )}
+            <FieldHint>
+              {catalogMode
+                ? 'Use the Kilo catalog ID. Model access rules apply.'
+                : 'Use private-…/ followed by the model ID.'}
+            </FieldHint>
+          </div>
+        ) : null}
+        {visible.reasoningFormat ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-format`}>Reasoning format</Label>
+            <OverrideSelect
+              id={`${idPrefix}-format`}
+              value={row.reasoning_format}
+              inheritedLabel={PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[form.reasoning_format]}
+              options={REASONING_FORMAT_OPTIONS}
+              onChange={reasoning_format => onChange({ reasoning_format })}
+            />
+            <FieldHint>How Chat Completions returns reasoning.</FieldHint>
+          </div>
+        ) : null}
+        {visible.maxCompletionTokens ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-token-field`}>Output token field</Label>
+            <BooleanOverrideSelect
+              id={`${idPrefix}-token-field`}
+              value={row.send_max_completion_tokens}
+              inheritedValue={form.send_max_completion_tokens}
+              onLabel="max_completion_tokens"
+              offLabel="max_tokens"
+              onChange={send_max_completion_tokens => onChange({ send_max_completion_tokens })}
+            />
+            <FieldHint>How Chat Completions sends the output limit.</FieldHint>
+          </div>
+        ) : null}
+        {visible.promptCacheKey ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-cache`}>Prompt cache key</Label>
+            <BooleanOverrideSelect
+              id={`${idPrefix}-cache`}
+              value={row.send_prompt_cache_key}
+              inheritedValue={form.send_prompt_cache_key}
+              onLabel="Send"
+              offLabel="Omit"
+              onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
+            />
+            <FieldHint>For Chat Completions and Responses.</FieldHint>
           </div>
         ) : null}
       </div>
-      <ReplaceField
-        label="extra headers"
-        overridden={row.extra_headers !== null}
-        onToggle={overridden => onChange({ extra_headers: overridden ? [] : null })}
-      >
-        <HeaderRowsEditor
-          idPrefix={`${idPrefix}-header`}
-          rows={row.extra_headers ?? []}
-          names={visible.extraHeaderNames}
-          onChange={extra_headers => onChange({ extra_headers })}
-        />
-      </ReplaceField>
-      <ReplaceField
-        label="extra body fields"
-        overridden={row.extra_body !== null}
-        onToggle={overridden => onChange({ extra_body: overridden ? '' : null })}
-      >
-        <CodeTextarea
-          id={`${idPrefix}-extra-body`}
-          value={row.extra_body ?? ''}
-          placeholder={EXTRA_BODY_PLACEHOLDER}
-          rows={4}
-          onChange={extra_body => onChange({ extra_body })}
-        />
-      </ReplaceField>
-      <ReplaceField
-        label="fields removed from the body"
-        overridden={row.remove_from_body !== null}
-        onToggle={overridden => onChange({ remove_from_body: overridden ? '' : null })}
-      >
-        <CodeTextarea
-          id={`${idPrefix}-remove-from-body`}
-          value={row.remove_from_body ?? ''}
-          placeholder={REMOVE_FROM_BODY_PLACEHOLDER}
-          onChange={remove_from_body => onChange({ remove_from_body })}
-        />
-      </ReplaceField>
-      {visible.reasoningEffortMap ? (
-        <ReplaceField
-          label="reasoning effort map"
-          overridden={row.reasoning_effort_map !== null}
-          onToggle={overridden => onChange({ reasoning_effort_map: overridden ? [] : null })}
+      <div className="space-y-3">
+        <FieldHint>
+          Check a setting to copy the provider’s values. Clear the values to disable that setting
+          for this model, or uncheck to use the provider defaults again.
+        </FieldHint>
+        <RequestOverride
+          label="extra headers"
+          overridden={row.extra_headers !== null}
+          onToggle={overridden =>
+            onChange({ extra_headers: overridden ? form.extra_headers : null })
+          }
         >
-          <EffortMapEditor
-            rows={row.reasoning_effort_map ?? []}
-            onChange={reasoning_effort_map => onChange({ reasoning_effort_map })}
+          <HeaderRowsEditor
+            idPrefix={`${idPrefix}-header`}
+            rows={row.extra_headers ?? []}
+            onChange={extra_headers => onChange({ extra_headers })}
           />
-        </ReplaceField>
-      ) : null}
+        </RequestOverride>
+        <RequestOverride
+          label="extra body fields"
+          overridden={row.extra_body !== null}
+          onToggle={overridden => onChange({ extra_body: overridden ? form.extra_body : null })}
+        >
+          <CodeTextarea
+            id={`${idPrefix}-extra-body`}
+            label="Extra body fields (JSON)"
+            value={row.extra_body ?? ''}
+            placeholder={EXTRA_BODY_PLACEHOLDER}
+            rows={4}
+            onChange={extra_body => onChange({ extra_body })}
+          />
+        </RequestOverride>
+        <RequestOverride
+          label="body fields to remove"
+          overridden={row.remove_from_body !== null}
+          onToggle={overridden =>
+            onChange({ remove_from_body: overridden ? form.remove_from_body : null })
+          }
+        >
+          <CodeTextarea
+            id={`${idPrefix}-remove-from-body`}
+            label="Body fields to remove"
+            value={row.remove_from_body ?? ''}
+            placeholder={REMOVE_FROM_BODY_PLACEHOLDER}
+            onChange={remove_from_body => onChange({ remove_from_body })}
+          />
+          <FieldHint>One path per line. Use * to match any key or item.</FieldHint>
+        </RequestOverride>
+        {visible.reasoningEffortMap ? (
+          <RequestOverride
+            label="reasoning effort map"
+            overridden={row.reasoning_effort_map !== null}
+            onToggle={overridden =>
+              onChange({ reasoning_effort_map: overridden ? form.reasoning_effort_map : null })
+            }
+          >
+            <EffortMapEditor
+              rows={row.reasoning_effort_map ?? []}
+              onChange={reasoning_effort_map => onChange({ reasoning_effort_map })}
+            />
+          </RequestOverride>
+        ) : null}
+      </div>
     </AdvancedSection>
   );
 }
@@ -283,7 +244,6 @@ export function ModelEditorDialog({
   initialRow,
   isNew,
   form,
-  kind,
   keyCatalogMode,
   canChangeCatalogMode,
   onSave,
@@ -292,7 +252,6 @@ export function ModelEditorDialog({
   initialRow: PrivateModelRow;
   isNew: boolean;
   form: PrivateProviderForm;
-  kind: PrivateProviderKind;
   keyCatalogMode: boolean;
   canChangeCatalogMode: boolean;
   onSave: (row: PrivateModelRow) => void;
@@ -301,9 +260,32 @@ export function ModelEditorDialog({
   const [row, setRow] = useState(initialRow);
   const update = (change: Partial<PrivateModelRow>) =>
     setRow(current => ({ ...current, ...change }));
-  const visible = getModelFieldVisibility(row, form, kind);
+  const visible = getModelFieldVisibility(row, form);
   const idPrefix = `private-model-${row.rowKey}`;
-  const save = () => onSave({ ...row, internal_id: row.internal_id.trim() || row.id.trim() });
+  const endpoint = getModelEndpoint(row, form.type);
+  // An empty upstream id saves as the model id, which also picks the suggested endpoint.
+  const savedRow = { ...row, internal_id: row.internal_id.trim() || row.id.trim() };
+  const [editedPrices, setEditedPrices] = useState<PriceDraft[] | null>(null);
+  const [showPricingErrors, setShowPricingErrors] = useState(false);
+  const prices =
+    editedPrices ??
+    (row.pricing?.internalId === savedRow.internal_id ? row.pricing.tiers.map(editTier) : []);
+  const pricing = parseModelPricing(prices);
+  const save = () => {
+    if (!pricing.success) {
+      setShowPricingErrors(true);
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLInputElement>(`[id^="${idPrefix}-pricing-"][aria-invalid=true]`)
+          ?.focus()
+      );
+      return;
+    }
+    onSave({
+      ...savedRow,
+      pricing: pricing.data ? { internalId: savedRow.internal_id, tiers: pricing.data } : null,
+    });
+  };
 
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
@@ -319,7 +301,11 @@ export function ModelEditorDialog({
                 id={`${idPrefix}-id`}
                 value={row.id}
                 onChange={e => update({ id: e.target.value })}
-                placeholder={keyCatalogMode ? 'anthropic/claude-sonnet-4.5' : 'my-model'}
+                placeholder={
+                  (row.serve_catalog_models ?? keyCatalogMode)
+                    ? 'anthropic/claude-sonnet-4.5'
+                    : 'my-model'
+                }
                 className="font-mono text-xs"
                 autoFocus={isNew}
               />
@@ -365,6 +351,30 @@ export function ModelEditorDialog({
                 className="tabular-nums"
               />
             </div>
+            {endpoint ? (
+              <div className="space-y-2 sm:col-span-2">
+                <Label htmlFor={`${idPrefix}-endpoint`}>Endpoint</Label>
+                <OptionSelect
+                  id={`${idPrefix}-endpoint`}
+                  value={endpoint}
+                  options={PRIVATE_PROVIDER_ENDPOINTS[form.type].map(value => ({
+                    value,
+                    label: PRIVATE_PROVIDER_ENDPOINT_LABELS[value],
+                  }))}
+                  onChange={endpoint => update({ endpoint })}
+                />
+                <FieldHint>
+                  {row.endpoint !== endpoint ? 'Suggested from the upstream model ID. ' : null}
+                  {endpoint === 'raw-predict-messages'
+                    ? 'Uses the anthropic publisher path.'
+                    : null}
+                  {endpoint === 'raw-predict-chat' ? 'Uses the mistralai publisher path.' : null}
+                  {endpoint === 'openapi-chat-and-generate-content'
+                    ? 'Uses the google publisher path for generateContent.'
+                    : null}
+                </FieldHint>
+              </div>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-x-6 gap-y-2">
             <label className="flex items-center gap-2 text-sm">
@@ -393,10 +403,15 @@ export function ModelEditorDialog({
               onChange={reasoning_options => update({ reasoning_options })}
             />
           ) : null}
+          <ModelPricing
+            id={`${idPrefix}-pricing`}
+            tiers={prices}
+            onChange={setEditedPrices}
+            error={showPricingErrors ? pricing.error?.issues[0] : undefined}
+          />
           <ModelOverrides
             row={row}
             form={form}
-            kind={kind}
             keyCatalogMode={keyCatalogMode}
             canChangeCatalogMode={canChangeCatalogMode}
             onChange={update}
@@ -406,7 +421,7 @@ export function ModelEditorDialog({
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={save} disabled={row.id.trim() === ''}>
+          <Button onClick={save} disabled={row.id.trim() === '' || visible.apiKinds?.length === 0}>
             {isNew ? 'Add model' : 'Done'}
           </Button>
         </DialogFooter>

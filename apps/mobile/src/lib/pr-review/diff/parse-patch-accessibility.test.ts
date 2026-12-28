@@ -1,12 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  buildDiffLineAccessibilityLabel,
-  diffLineMarker,
-  diffLineNumber,
-  diffLineStatusWord,
-  type ParsedDiffLine,
-} from './parse-patch';
+import { diffLineMarker, diffLineNumber, type ParsedDiffLine } from './parse-patch';
+import { buildDiffLineAccessibilityLabel, diffLineStatusWord } from './parse-patch-accessibility';
 
 describe('diffLineStatusWord', () => {
   it('maps every line type to its screen-reader status word', () => {

@@ -300,6 +300,26 @@ async function getRoot(serverUrl, kiloSessionId, directory = request.directory) 
   return { id: root.id, directory: root.directory, parentID: null };
 }
 
+async function fetchMessageEntries(serverUrl, root) {
+  const endpoint = new URL(
+    '/session/' + encodeURIComponent(root.id) + '/message',
+    serverUrl
+  );
+  endpoint.searchParams.set('directory', root.directory);
+  const response = await fetch(endpoint, {
+    headers: kiloHeaders(serverUrl),
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!response.ok) {
+    return { ok: false, reason: 'Kilo messages returned HTTP ' + response.status };
+  }
+  const entries = await response.json();
+  if (!Array.isArray(entries)) {
+    return { ok: false, reason: 'Kilo messages response was not an array' };
+  }
+  return entries;
+}
+
 async function run() {
   if (request.action === 'discover') {
     const matches = [];
@@ -390,22 +410,8 @@ async function run() {
   }
 
   if (request.action === 'completion') {
-    const endpoint = new URL(
-      '/session/' + encodeURIComponent(root.id) + '/message',
-      request.serverUrl
-    );
-    endpoint.searchParams.set('directory', root.directory);
-    const response = await fetch(endpoint, {
-      headers: kiloHeaders(request.serverUrl),
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) {
-      return { ok: false, reason: 'Kilo messages returned HTTP ' + response.status };
-    }
-    const entries = await response.json();
-    if (!Array.isArray(entries)) {
-      return { ok: false, reason: 'Kilo messages response was not an array' };
-    }
+    const entries = await fetchMessageEntries(request.serverUrl, root);
+    if (!Array.isArray(entries)) return entries;
     const assistants = entries.filter(entry =>
       entry?.info?.role === 'assistant' &&
       entry.info.sessionID === root.id &&
@@ -450,22 +456,8 @@ async function run() {
     if (typeof request.userMessageId !== 'string' || request.userMessageId.length === 0) {
       return { ok: false, reason: 'message-parts requires userMessageId' };
     }
-    const endpoint = new URL(
-      '/session/' + encodeURIComponent(root.id) + '/message',
-      request.serverUrl
-    );
-    endpoint.searchParams.set('directory', root.directory);
-    const response = await fetch(endpoint, {
-      headers: kiloHeaders(request.serverUrl),
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) {
-      return { ok: false, reason: 'Kilo messages returned HTTP ' + response.status };
-    }
-    const entries = await response.json();
-    if (!Array.isArray(entries)) {
-      return { ok: false, reason: 'Kilo messages response was not an array' };
-    }
+    const entries = await fetchMessageEntries(request.serverUrl, root);
+    if (!Array.isArray(entries)) return entries;
     const entry = entries.find(
       candidate =>
         candidate?.info?.role === 'user' &&
@@ -493,22 +485,8 @@ async function run() {
   }
 
   if (request.action === 'summary-count') {
-    const endpoint = new URL(
-      '/session/' + encodeURIComponent(root.id) + '/message',
-      request.serverUrl
-    );
-    endpoint.searchParams.set('directory', root.directory);
-    const response = await fetch(endpoint, {
-      headers: kiloHeaders(request.serverUrl),
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) {
-      return { ok: false, reason: 'Kilo messages returned HTTP ' + response.status };
-    }
-    const entries = await response.json();
-    if (!Array.isArray(entries)) {
-      return { ok: false, reason: 'Kilo messages response was not an array' };
-    }
+    const entries = await fetchMessageEntries(request.serverUrl, root);
+    if (!Array.isArray(entries)) return entries;
     const summaries = entries.filter(entry => entry?.info?.summary === true);
     return { ok: true, summaryCount: summaries.length };
   }

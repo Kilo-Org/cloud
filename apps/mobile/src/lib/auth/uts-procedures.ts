@@ -1,4 +1,7 @@
-import { MOBILE_UTS_PROCEDURE_SCOPES } from './uts-procedure-scopes';
+import {
+  MOBILE_UTS_ORG_BOUND_PROCEDURES,
+  MOBILE_UTS_PROCEDURE_SCOPES,
+} from './uts-procedure-scopes';
 
 /** The mobile link's opted-in procedures, grouped by the scope its grant holds. */
 export function mobileUtsProcedureScopes(): ReadonlyMap<string, ReadonlySet<string>> {
@@ -22,4 +25,4 @@ export function mobileUtsRoutedProcedures(): ReadonlySet<string> {
   return paths;
 }
 
-export { MOBILE_UTS_PROCEDURE_SCOPES };
+export { MOBILE_UTS_ORG_BOUND_PROCEDURES, MOBILE_UTS_PROCEDURE_SCOPES };

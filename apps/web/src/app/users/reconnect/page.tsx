@@ -2,7 +2,11 @@ import React from 'react';
 import { headers } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { hasNextAuthSessionCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  hasNextAuthSessionCookie,
+  hasUtsBrowserCookie,
+  SessionCheckUnavailableError,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
@@ -27,13 +31,14 @@ export default async function ReconnectPage({
   const cookieHeader = (await headers()).get('cookie');
   if (!servesUtsBrowserSignIn()) redirect('/users/sign_in');
 
-  // A browser with no legacy credential has nothing to reconnect; an app-bound session that
-  // already resolves stays signed in. Both go back to the requested page.
-  if (!hasNextAuthSessionCookie(cookieHeader)) {
-    const state = await getBrowserSessionState().catch(() => null);
-    if (state?.status === 'signed_in') redirect(callbackPath);
-    redirect('/users/sign_in');
+  const hasLegacyCookie = hasNextAuthSessionCookie(cookieHeader);
+  if (!hasLegacyCookie || hasUtsBrowserCookie(cookieHeader)) {
+    const state = await getBrowserSessionState();
+    if (state.status === 'unavailable')
+      throw new SessionCheckUnavailableError(state.retryAfterSeconds);
+    if (state.status === 'signed_in') redirect(callbackPath);
   }
+  if (!hasLegacyCookie) redirect('/users/sign_in');
 
   const startPath = `/api/auth/uts/start?${new URLSearchParams({
     callbackPath: getSignInCallbackUrl(params),

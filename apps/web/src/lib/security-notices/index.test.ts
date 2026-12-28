@@ -479,7 +479,7 @@ describe('securityNoticeRequestFromHeaders', () => {
   it('reads the address, approximate location and browser from the request', () => {
     const occurredAt = new Date('2026-01-01T00:00:00.000Z');
     const headers = new Headers({
-      'x-vercel-forwarded-for': '203.0.113.7',
+      'x-forwarded-for': '203.0.113.7',
       'x-vercel-ip-city': 'San%20Francisco',
       'x-vercel-ip-country': 'US',
       'user-agent':

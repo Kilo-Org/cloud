@@ -2,8 +2,17 @@ import { createServer as createHttpServer, type IncomingMessage } from 'node:htt
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { createServer as createTlsServer } from 'node:tls';
-import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
-import { incomingRequest, sendHttpResponse } from './http-message.js';
+import {
+  closeAfterResponseWithUnreadBody,
+  incomingRequest,
+  sendHttpResponse,
+} from './http-message.js';
+import {
+  recordDohFailure,
+  recordLeaseFailure,
+  recordUpstreamFailure,
+  type EgressDiagnostics,
+} from './egress-diagnostics.js';
 import { intercepted, permitted, type EgressLease, type EgressPolicy } from './egress-lease.js';
 import type { HostTlsMaterial } from './host-certificates.js';
 
@@ -14,6 +23,7 @@ type AuthorizedTls = {
   lease: EgressLease;
   signal: AbortSignal;
   tls: HostTlsMaterial;
+  diagnostics?: EgressDiagnostics;
 };
 
 export function acceptScmTls(input: AuthorizedTls) {
@@ -27,13 +37,27 @@ export function acceptAuthorizedTls(
   input: AuthorizedTls,
   transport: {
     authorized(policy: EgressPolicy): boolean;
-    forward(request: Request): Promise<Response>;
-    upgrade?(this: void, request: IncomingMessage, target: URL, socket: Duplex, head: Buffer): void;
+    forward(request: Request, policy: EgressPolicy): Promise<Response>;
+    upgrade?(
+      this: void,
+      request: IncomingMessage,
+      target: URL,
+      policy: EgressPolicy,
+      socket: Duplex,
+      head: Buffer
+    ): void | Promise<void>;
+    /** Keep strict CNSA-only curves/cipher for Kilo SCM git; allow standard TLS 1.3 fallbacks for customer sandbox tools. */
+    strictTls?: boolean;
   }
 ) {
-  const { client, head, hostname, lease, signal } = input;
+  const { client, head, hostname, lease, signal, diagnostics } = input;
   client.setTimeout(120_000);
   let busy = false;
+  const recordForwardFailure = (error: unknown) => {
+    if (!diagnostics) return;
+    recordUpstreamFailure(error, signal, diagnostics, hostname, 'https');
+    recordDohFailure(error, signal, diagnostics, hostname, 'https');
+  };
   async function admit(request: IncomingMessage) {
     const host = request.headers.host?.toLowerCase();
     if (
@@ -53,47 +77,58 @@ export function acceptAuthorizedTls(
     )
       return null;
     busy = true;
-    const policy = await lease.refresh();
+    let policy: EgressPolicy;
+    try {
+      policy = await lease.refresh();
+    } catch (error) {
+      if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
+      throw error;
+    }
     if (!transport.authorized(policy) || !permitted(policy, hostname) || client.destroyed)
       return null;
     const target = new URL(request.url, `https://${hostname}`);
     if (target.hostname !== hostname) return null;
-    if (policy.audit && !intercepted(policy, hostname)) {
-      await lease.audit(
-        buildEgressAuditRequest({
-          requestId: crypto.randomUUID(),
-          allocationRef: policy.allocationRef,
-          timestamp: new Date().toISOString(),
-          method: request.method ?? 'GET',
-          url: target,
-          decision: 'allowed',
-        }),
-        signal
-      );
+    try {
+      lease.policy();
+    } catch (error) {
+      if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
+      throw error;
     }
-    lease.policy();
-    return target;
+    return { target, policy };
   }
   const inner = createHttpServer(
     { maxHeaderSize: 32_768, insecureHTTPParser: false },
     (request, response) => {
+      const hasBody =
+        request.headers['transfer-encoding'] !== undefined ||
+        Number(request.headers['content-length']) > 0;
       void (async () => {
-        const target = await admit(request);
-        if (!target) {
+        const admitted = await admit(request);
+        if (!admitted) {
           response.writeHead(403, { Connection: 'close' }).end();
           client.destroy();
           return;
         }
-        const outbound = incomingRequest(request, target, signal);
+        const outbound = incomingRequest(request, admitted.target, signal);
         if (!outbound) {
           response.writeHead(400, { Connection: 'close' }).end();
           return;
         }
-        const upstream = await transport.forward(outbound);
+        const upstream = await transport.forward(outbound, admitted.policy);
+        if (upstream.status >= 400 && outbound.body !== null && !request.readableEnded) {
+          closeAfterResponseWithUnreadBody(request, response);
+        }
         sendHttpResponse(upstream, response, signal);
-      })().catch(() => {
-        if (!response.headersSent) response.writeHead(503, { Connection: 'close' }).end();
-        else response.destroy();
+      })().catch(error => {
+        recordForwardFailure(error);
+        if (!response.headersSent) {
+          if (hasBody && !request.readableEnded) {
+            closeAfterResponseWithUnreadBody(request, response);
+          }
+          response.writeHead(503, { Connection: 'close' }).end();
+        } else {
+          response.destroy();
+        }
       });
       response.once('finish', () => {
         busy = false;
@@ -114,17 +149,24 @@ export function acceptAuthorizedTls(
     socket.pause();
     const upgrade = transport.upgrade;
     void admit(request)
-      .then(target => {
-        if (!target) socket.destroy();
-        else upgrade(request, target, socket, firstBytes);
+      .then(async admitted => {
+        if (!admitted) socket.destroy();
+        else await upgrade(request, admitted.target, admitted.policy, socket, firstBytes);
       })
       .catch(() => socket.destroy());
   });
+  const strictTls = transport.strictTls ?? true;
   const tls = createTlsServer(
     {
       key: input.tls.privateKey,
       cert: input.tls.certificate,
-      minVersion: 'TLSv1.2',
+      minVersion: 'TLSv1.3',
+      ecdhCurve: strictTls
+        ? 'SecP384r1MLKEM1024:secp384r1'
+        : 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
+      ciphers: strictTls
+        ? 'TLS_AES_256_GCM_SHA384'
+        : 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256',
       ALPNProtocols: ['http/1.1'],
       handshakeTimeout: 10_000,
     },

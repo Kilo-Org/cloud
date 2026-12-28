@@ -2,7 +2,6 @@
 
 import { Calendar, ExternalLink, Info, Settings } from 'lucide-react';
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { SubscriptionStatusBadge } from '@/components/subscriptions/SubscriptionStatusBadge';
@@ -13,8 +12,6 @@ import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/util
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
-import { useTRPC } from '@/lib/trpc/utils';
-import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 
 import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralButton';
 
@@ -25,7 +22,8 @@ import {
   useKiloPassSubscriptionInfo,
 } from './useKiloPassSubscriptionInfo';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import {
   computeCurrentPeriodBonusModel,
   computeNextBillingDateRowDateLabel,
@@ -62,20 +60,13 @@ export function KiloPassActiveSubscriptionCard(props: { subscription: KiloPassSu
 
 function RenewInfoRow() {
   const { subscription, view } = useKiloPassSubscriptionInfo();
-  const trpc = useTRPC();
-  const providerManagement = getKiloPassProviderManagementModel(subscription.paymentProvider);
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: providerManagement.canUseScheduledChanges,
-  });
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange;
 
   const rows = computeRenewInfoRowModel({
     subscription,
     isPendingCancellation: Boolean(view.pendingCancellation),
     isPaused: subscription.status === 'paused',
     resumesAtIso: subscription.resumesAt,
-    scheduledChange: scheduledChange ?? null,
+    scheduledChange: subscription.scheduledChange,
   });
 
   if (rows.length === 0) return null;
@@ -311,52 +302,34 @@ function UsageProgressOrBonusUnlocked() {
 
 function NextBillingDateRow() {
   const { subscription, view } = useKiloPassSubscriptionInfo();
-  const trpc = useTRPC();
-  const providerManagement = getKiloPassProviderManagementModel(subscription.paymentProvider);
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: providerManagement.canUseScheduledChanges,
-  });
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange;
+  const scheduledChange = subscription.scheduledChange;
   const nextBillingDateLabel = view.dates.nextBillingDateLabel;
 
   if (subscription.cadence !== KiloPassCadence.Yearly || !nextBillingDateLabel) return null;
   if (view.pendingCancellation || subscription.status === 'paused') return null;
 
-  const changeTierLabel = scheduledChange?.toTier ? getTierName(scheduledChange.toTier) : null;
+  const changeTierLabel = scheduledChange?.toTier
+    ? getKiloPassTierDisplayName(scheduledChange.toTier)
+    : null;
   const changeCadenceLabel = scheduledChange?.toCadence
-    ? scheduledChange.toCadence === KiloPassCadence.Monthly
-      ? 'Monthly'
-      : 'Yearly'
+    ? formatKiloPassCadenceLabel(scheduledChange.toCadence)
     : null;
   const changeSuffix =
     scheduledChange && !view.pendingCancellation && changeTierLabel && changeCadenceLabel
       ? `(change to ${changeTierLabel} ${changeCadenceLabel})`
       : null;
 
-  const fromMonthlyUsd = getMonthlyPriceUsd(scheduledChange?.fromTier ?? subscription.tier);
-  const toMonthlyUsd = scheduledChange?.toTier ? getMonthlyPriceUsd(scheduledChange.toTier) : null;
-  const isYearlyTierUpgrade =
-    scheduledChange?.fromCadence === KiloPassCadence.Yearly &&
-    scheduledChange.toCadence === KiloPassCadence.Yearly &&
-    typeof toMonthlyUsd === 'number' &&
-    toMonthlyUsd > fromMonthlyUsd;
-
-  const effectiveAtLabel =
-    isYearlyTierUpgrade && scheduledChange?.effectiveAt
-      ? formatIsoDateString_UsaDateOnlyFormat(scheduledChange.effectiveAt)
-      : null;
   const dateLabelIso = computeNextBillingDateRowDateLabel({
     subscriptionCadence: subscription.cadence,
     isPendingCancellation: Boolean(view.pendingCancellation),
     nextBillingDateLabel,
     subscriptionTier: subscription.tier,
-    scheduledChange: scheduledChange ?? null,
+    scheduledChange,
   });
   const dateLabel =
     dateLabelIso && dayjs(dateLabelIso).utc().isValid()
       ? formatIsoDateString_UsaDateOnlyFormat(dateLabelIso)
-      : (effectiveAtLabel ?? nextBillingDateLabel);
+      : nextBillingDateLabel;
 
   return (
     <div className="bg-muted/20 border-border/60 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">

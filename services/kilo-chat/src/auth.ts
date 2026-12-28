@@ -7,7 +7,8 @@ import {
 } from '@kilocode/worker-utils/kilo-token-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
+import { createUtsUserGate, stsFeedAuthFromEnv, type UtsUserGate } from '@kilocode/worker-uts-auth';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { logger } from './util/logger';
@@ -50,7 +51,11 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
     const ctx = honoExecutionCtx(c);
     const decision = await gate.decide(
       token,
-      { environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED },
+      {
+        environment: c.env.WORKER_ENV,
+        feed: c.env.UTS_FEED,
+        feedAuth: stsFeedAuthFromEnv(c.env, c.env.WORKER_ENV, 'kilo-chat'),
+      },
       'chat',
       promise => ctx?.waitUntil(promise)
     );
@@ -71,6 +76,7 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
         });
       }
       if (!account || account.blocked) return c.json({ error: 'Unauthorized' }, 401);
+      observeUserAuth('kilo-chat', 'chat.use', 'uts');
       c.set('callerId', userId);
       c.set('callerKind', 'user');
       logger.setTags({ callerId: userId, callerKind: 'user' });
@@ -117,6 +123,7 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
         return c.json({ error: 'Unauthorized' }, 401);
       }
 
+      observeUserAuth('kilo-chat', 'chat.use', 'legacy');
       c.set('callerId', auth.userId);
       c.set('callerKind', 'user');
       logger.setTags({ callerId: auth.userId, callerKind: 'user' });

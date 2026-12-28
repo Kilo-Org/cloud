@@ -10,20 +10,22 @@ import {
   readCloudAgentErrorFields,
   WRAPPER_SOCKET_LOSS_ERROR_CODE,
 } from '@kilocode/app-shared/cloud-agent-error';
+import { readTrpcErrorEnvelopeData } from '@kilocode/app-shared/control-plane';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { isExpectedSessionIngestCredentialFailure } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
-import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
+import { isSessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   SESSION_MESSAGES_PAGE_PROCEDURE,
   isSessionMessagesPageTimeout,
-} from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
+  isSessionMessagesPageUnavailable,
+} from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import { scrubSentryEvent } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
 import {
-  dropTraceTransactionName,
-  scrubSentryBreadcrumb,
-  scrubSentryEvent,
-} from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+  attachSentryBaseHooks,
+  createSentryBaseOptions,
+} from '@kilocode/web-shared/lib/observability/sentry-base-options';
 import {
   getUtsOrgMembershipDenialTags,
   UTS_ORG_AUTH_DENIAL_MESSAGE,
@@ -40,14 +42,18 @@ type DrizzleQueryError = Error & {
 const GENERIC_ERROR_TYPE_NAMES = new Set(['Error', 'error']);
 
 /**
- * The web tRPC procedures that dispatch a Cloud Agent message. A credential mint that fails
- * transiently here never reaches the Worker, so its retryable answer is not a defect: the sender
- * already logs the closed reason. A refused sender configuration does not match and keeps its
- * report.
+ * The web tRPC procedures that dispatch a Cloud Agent turn. A credential mint that fails
+ * transiently here never reaches the Worker, so its retryable answer is not a defect: the
+ * procedure answers a retryable error and the sender already logs the closed reason. A refused
+ * sender configuration does not match and keeps its report.
  */
-const CLOUD_AGENT_SEND_PROCEDURES: ReadonlySet<string> = new Set([
+const CLOUD_AGENT_DISPATCH_PROCEDURES: ReadonlySet<string> = new Set([
   'cloudAgentNext.sendMessage',
   'organizations.cloudAgentNext.sendMessage',
+  'cloudAgentNext.prepareSession',
+  'organizations.cloudAgentNext.prepareSession',
+  'cloudAgentNext.initiateFromPreparedSession',
+  'organizations.cloudAgentNext.initiateFromPreparedSession',
 ]);
 
 function isDrizzleQueryError(error: unknown): error is DrizzleQueryError {
@@ -149,12 +155,10 @@ const CLOUD_AGENT_READ_PROCEDURES = new Set([
 
 function cloudAgentWorkerErrorData(error: unknown): Record<string, unknown> | undefined {
   const cause = error instanceof Error ? error.cause : undefined;
-  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
+  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError') {
     return undefined;
   }
-  return typeof cause.data === 'object' && cause.data !== null
-    ? (cause.data as Record<string, unknown>)
-    : undefined;
+  return readTrpcErrorEnvelopeData(cause);
 }
 
 function groupCloudAgentWorkerError(event: Event, error: unknown): void {
@@ -201,31 +205,11 @@ export function initServerSentry(): void {
   }
 
   const client = init({
-    dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-
-    // Tracing is fully disabled.
-    tracesSampleRate: 0,
-    // An incoming `sentry-trace` header with a positive decision outranks the
-    // rate; a sampler outranks the header, so no transaction or span is built.
-    // Spans stream by default and skip beforeSend, so every span name is also
-    // ignored in case one is still started.
-    tracesSampler: () => 0,
-    ignoreSpans: [/.*/],
-
-    // Setting this option to true will print useful information to the console while you're setting up Sentry.
-    debug: false,
-    normalizeDepth: 5,
-
-    // SDK 11 attaches a synthetic stack trace to captureMessage events by default, which
-    // groups them by minified call site instead of by message and splits every existing
-    // message issue into new ones.
-    attachStacktrace: false,
+    ...createSentryBaseOptions(),
 
     // The Vercel OTel setup in node-instrumentation.ts owns the tracer provider, so Sentry
     // must not install one of its own.
     enableOpenTelemetrySetup: false,
-
-    dataCollection: RESTRICTED_DATA_COLLECTION,
 
     // No consoleLoggingIntegration: the SDK formats console arguments into the log
     // body before beforeSendLog runs, so the body keeps any credential passed as an
@@ -245,6 +229,15 @@ export function initServerSentry(): void {
         return null;
       }
 
+      // A session read the router deliberately answered as retryable: a worker
+      // outage or a transport deadline (for example the web client's upstream
+      // budget) is counted in one structured line and the app retries. Only
+      // this typed class is dropped; the same code or copy from another error
+      // still reports, and so does an unclassified failure on these procedures.
+      if (isSessionReadUnavailableError(hint.originalException)) {
+        return null;
+      }
+
       // An answer-budget expiry is a retryable overload signal, not a defect:
       // the phase that raised it reported it in its own structured Axiom event.
       // Capturing it here turns one slow read into an unhandled issue per
@@ -253,14 +246,15 @@ export function initServerSentry(): void {
         return null;
       }
 
-      // A send whose service credential could not be minted never reached the
-      // Worker: the sender logged the closed reason and the app answers with a
-      // retryable error. During an STS stall every retry otherwise becomes an
-      // unhandled issue even though the request is expected to succeed later.
-      const sendProcedure = event.contexts?.trpc?.procedure_path;
+      // A dispatch whose service credential could not be minted never reached
+      // the Worker: the client logged the closed reason and the procedure
+      // answers with a retryable error. During an STS stall every retry
+      // otherwise becomes an unhandled issue even though the request is
+      // expected to succeed later.
+      const dispatchProcedure = event.contexts?.trpc?.procedure_path;
       if (
-        typeof sendProcedure === 'string' &&
-        CLOUD_AGENT_SEND_PROCEDURES.has(sendProcedure) &&
+        typeof dispatchProcedure === 'string' &&
+        CLOUD_AGENT_DISPATCH_PROCEDURES.has(dispatchProcedure) &&
         retryableServiceCredentialFailure(hint.originalException) !== undefined
       ) {
         return null;
@@ -275,10 +269,20 @@ export function initServerSentry(): void {
         return null;
       }
 
+      if (isTRPC4xxError(hint.originalException)) {
+        return null;
+      }
+
+      // The two deliberate retryable answers of the session messages page
+      // read: a control-plane budget expiry, and a worker 503 that names its
+      // retry window while a cold key set loads. The route counts both in one
+      // structured line, so the app retries them and the error tracker files
+      // no defect. An unexpected worker answer on the same procedure keeps its
+      // report.
       if (
-        isTRPC4xxError(hint.originalException) ||
-        (event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
-          isSessionMessagesPageTimeout(hint.originalException))
+        event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
+        (isSessionMessagesPageTimeout(hint.originalException) ||
+          isSessionMessagesPageUnavailable(hint.originalException))
       ) {
         return null;
       }
@@ -362,8 +366,6 @@ export function initServerSentry(): void {
 
       return scrubSentryEvent(event);
     },
-
-    beforeBreadcrumb: scrubSentryBreadcrumb,
   });
-  client?.on('createDsc', dropTraceTransactionName);
+  attachSentryBaseHooks(client);
 }

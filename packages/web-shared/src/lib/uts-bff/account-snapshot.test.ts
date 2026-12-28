@@ -22,36 +22,23 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { utsAccountOperator } from './account-operator';
 import {
-  isUtsAccountCanary,
   loadUtsAccountSnapshot,
   loadWebAccountMirror,
   loadWebAccountMirrors,
   type WebMirrorAccountRead,
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
-import type { UtsImportContinuityReader } from './account-import-provider-registration';
+import {
+  invalidateUtsImportContinuityCache,
+  type UtsImportContinuityReader,
+} from './account-import-provider-registration';
 
 jest.mock('./account-operator', () => ({
   utsAccountOperator: { readImportContinuity: jest.fn() },
 }));
 
-it('only enables the configured user on the production deployment and target', () => {
-  const env = {
-    VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
-    UTS_ACCOUNT_IMPORT_CANARY_ID: 'owned-fixture',
-  };
-  expect(isUtsAccountCanary('owned-fixture', env)).toBe(true);
-  expect(isUtsAccountCanary('another-user', env)).toBe(false);
-  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_ENV: 'preview' })).toBe(false);
-  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_TARGET_ENV: 'staging' })).toBe(false);
-  expect(
-    isUtsAccountCanary('owned-fixture', {
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-    })
-  ).toBe(false);
-});
+beforeEach(() => invalidateUtsImportContinuityCache());
+afterEach(() => invalidateUtsImportContinuityCache());
 
 it('reads one snapshot from Web and preserves mailbox spelling, verified subjects and passkey fields', async () => {
   const user = await insertTestUserAndGoogleAuth({
@@ -138,6 +125,35 @@ it('reads one snapshot from Web and preserves mailbox spelling, verified subject
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
     }
+  }
+});
+
+it('treats a compatibility-spelled claim as SSO authority for the canonical address', async () => {
+  const suffix = randomUUID();
+  const canonicalDomain = `snapshot-sso-${suffix}.example.com`;
+  const compatibilityDomain = `snapshot-sso-${suffix}.ｅｘａｍｐｌｅ.com`;
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: `member@${canonicalDomain}`,
+    normalized_email: `member@${canonicalDomain}`,
+    hosted_domain: canonicalDomain,
+  });
+  const [organization] = await db
+    .insert(organizations)
+    .values({ name: `Compatibility SSO ${suffix}` })
+    .returning({ id: organizations.id });
+  try {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: compatibilityDomain,
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'sso_domain_required',
+    });
+  } finally {
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
 
@@ -266,7 +282,6 @@ it('composes live OpenAI registration and production origin with the durable mai
     'VERCEL_TARGET_ENV',
     'UTS_ACCOUNT_IMPORT_PROVIDERS',
     'OPENAI_CLIENT_ID',
-    'UTS_ACCOUNT_IMPORT_RECORD_PROOF',
     'UTS_ACCOUNT_IMPORT_LAZY',
   ] as const;
   const saved = names.map(name => [name, process.env[name]] as const);
@@ -277,7 +292,6 @@ it('composes live OpenAI registration and production origin with the durable mai
     VERCEL_TARGET_ENV: 'production',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: 'oaiapp_fixture',
-    UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'off',
     UTS_ACCOUNT_IMPORT_LAZY: 'off',
   });
   const legacy = { issuer: proof.issuer, clientId: proof.clientId, teamId: null };
@@ -311,6 +325,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       },
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({
       status: 'read',
       registrations: { openai: { status: 'mismatch' } },
@@ -320,11 +335,13 @@ it('composes live OpenAI registration and production origin with the durable mai
       reason: 'uts_registration_mismatch',
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({ status: 'invalid' });
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'unsupported_snapshot',
       reason: 'uts_registration_evidence_invalid',
     });
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({ status: 'unavailable', retryAfterMs: 2000 });
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'temporarily_unavailable',
@@ -338,7 +355,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       .where(eq(user_auth_provider.kilo_user_id, user.id));
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'unsupported_snapshot',
-      reason: 'proof_environment_mismatch',
+      reason: 'mailbox_proof_refresh_required',
     });
 
     await db
@@ -398,6 +415,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       },
     });
 
+    invalidateUtsImportContinuityCache();
     const correction = randomUUID();
     read.mockImplementationOnce(async () => {
       await db.insert(uts_mailbox_proof_corrections).values({
@@ -499,6 +517,77 @@ it('defers a mirror snapshot until a pending session end settles', async () => {
   }
 });
 
+it('defers a mirror snapshot until a pending credential reset settles', async () => {
+  const user = await insertTestUserAndGoogleAuth({ hosted_domain: 'example.test' });
+  const operationId = randomUUID();
+  try {
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: operationId,
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      kind: 'credential-reset',
+      body: { actor: 'system:account-recovery', primary_email: user.google_user_email },
+    });
+    expect(await loadWebAccountMirror(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'authority_effect_pending',
+    });
+    expect(await loadWebAccountMirrors([user.id])).toEqual([
+      { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
+    ]);
+    // A reset UTS settled dead (quarantined) can never be delivered, so it holds nothing back.
+    await db
+      .update(uts_web_authority_outbox)
+      .set({ dead_reason: 'credential_recovery_required' })
+      .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+  } finally {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('defers a mirror snapshot until a pending WorkOS relink settles', async () => {
+  const user = await insertTestUserAndGoogleAuth({ hosted_domain: 'example.test' });
+  const operationId = randomUUID();
+  try {
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: operationId,
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      kind: 'workos-relink',
+      body: {
+        actor: 'system:workos-relink',
+        provider_subject: 'user_01relink',
+        verified_email: user.google_user_email,
+        workos_connection_id: 'conn_01relink',
+        delete_passkeys: true,
+      },
+    });
+    expect(await loadWebAccountMirror(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'authority_effect_pending',
+    });
+    expect(await loadWebAccountMirrors([user.id])).toEqual([
+      { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
+    ]);
+    await db
+      .update(uts_web_authority_outbox)
+      .set({ dead_reason: 'credential_recovery_required' })
+      .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+  } finally {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it('copies Apple and LinkedIn rows without a proof when UTS attests Web registration', async () => {
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: 'registration-proof@example.test',
@@ -589,6 +678,7 @@ it('copies Apple and LinkedIn rows without a proof when UTS attests Web registra
       snapshot: { verified_identities: expected },
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({
       status: 'read',
       registrations: { apple, linkedin: { status: 'unattested' } },
@@ -941,6 +1031,16 @@ it.each([
   ['Google legacy Gmail', 'google', 'exact+login@gmail.com', null, undefined, undefined, true],
   ['Google fresh negative', 'google', 'exact+login@gmail.com', null, null, null, false],
   [
+    'Google legacy Googlemail',
+    'google',
+    'exact+login@googlemail.com',
+    null,
+    undefined,
+    undefined,
+    true,
+  ],
+  ['Google Googlemail negative', 'google', 'exact+login@googlemail.com', null, null, null, false],
+  [
     'Google fresh Workspace',
     'google',
     'exact+login@example.test',
@@ -1021,7 +1121,6 @@ function stageMirrorBatchEnvironment(clientId: string): () => void {
     VERCEL: '1',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    UTS_WEB_ACCOUNT_COPY: 'on',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: clientId,
   };
@@ -1274,16 +1373,13 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
         passkeys: [expect.objectContaining({ name: 'Parity passkey' })],
       },
     });
-    expect(byId.get(ids.sso)).toMatchObject({
-      outcome: 'snapshot',
-      snapshot: {
-        sso_authority: {
-          app_organization_id: organization.id,
-          role: 'owner',
-          workos_connection_id: `connection-${suffix}`,
-          workos_organization_id: `organization-${suffix}`,
-        },
-      },
+    const sso = byId.get(ids.sso);
+    if (sso?.outcome !== 'snapshot' || sso.snapshot.status === 'deleted')
+      throw new Error('Expected a live SSO mirror snapshot');
+    expect(sso.snapshot.sso_authority).toEqual({
+      app_organization_id: organization.id,
+      workos_connection_id: `connection-${suffix}`,
+      workos_organization_id: `organization-${suffix}`,
     });
     expect(byId.get(ids.registration)).toMatchObject({
       outcome: 'snapshot',
@@ -1403,6 +1499,99 @@ it.each(['budget_exhausted', 'unavailable', 'invalid'] as const)(
   }
 );
 
+it.each(['budget_exhausted', 'unavailable', 'invalid'] as const)(
+  'translates a continuity readback %s identically for legacy and mirror snapshot reads',
+  async status => {
+    const suffix = randomUUID().slice(0, 8);
+    const clientId = `readback-parity-${suffix}`;
+    const restoreEnvironment = stageMirrorBatchEnvironment(clientId);
+    const users: string[] = [];
+    try {
+      const registration = await insertTestUserAndGoogleAuth({
+        google_user_email: `readback-${suffix}@readback-${suffix}.example.test`,
+        hosted_domain: `readback-${suffix}.example.test`,
+      });
+      users.push(registration.id);
+      const { proof } = openaiProofFixture(registration.google_user_email, clientId, suffix);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: registration.id,
+        provider: 'openai',
+        provider_account_id: proof.providerAccountId,
+        email: registration.google_user_email,
+        avatar_url: '',
+        uts_import_proof: proof,
+      });
+      const readback =
+        status === 'unavailable'
+          ? { status, retryAfterMs: 2_000 }
+          : status === 'invalid'
+            ? { status }
+            : { status };
+      const read: UtsImportContinuityReader = async () => readback;
+      const expected =
+        status === 'unavailable'
+          ? {
+              outcome: 'temporarily_unavailable',
+              reason: 'uts_registration_unavailable',
+              retryAfterMs: 2_000,
+            }
+          : status === 'invalid'
+            ? {
+                outcome: 'unsupported_snapshot',
+                reason: 'uts_registration_evidence_invalid',
+              }
+            : { outcome: 'budget_exhausted' };
+      expect(await loadUtsAccountSnapshot(registration.id, 'manual', read)).toEqual(expected);
+      expect(await loadWebAccountMirror(registration.id, read)).toEqual(expected);
+      expect(await loadWebAccountMirrors([registration.id], read)).toEqual([expected]);
+    } finally {
+      restoreEnvironment();
+      await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+    }
+  }
+);
+
+it('isolates a continuity readback throw to accounts that need registration', async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const clientId = `readback-throw-${suffix}`;
+  const restoreEnvironment = stageMirrorBatchEnvironment(clientId);
+  const users: string[] = [];
+  try {
+    const plain = await insertTestUserAndGoogleAuth({
+      google_user_email: `plain-${suffix}@plain-${suffix}.example.test`,
+      hosted_domain: `plain-${suffix}.example.test`,
+    });
+    const registration = await insertTestUserAndGoogleAuth({
+      google_user_email: `needs-${suffix}@needs-${suffix}.example.test`,
+      hosted_domain: `needs-${suffix}.example.test`,
+    });
+    users.push(plain.id, registration.id);
+    const { proof } = openaiProofFixture(registration.google_user_email, clientId, suffix);
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: registration.id,
+      provider: 'openai',
+      provider_account_id: proof.providerAccountId,
+      email: registration.google_user_email,
+      avatar_url: '',
+      uts_import_proof: proof,
+    });
+    const error = new Error('continuity readback failed');
+    const read: UtsImportContinuityReader = async () => {
+      throw error;
+    };
+    const batch = await loadWebAccountMirrors([plain.id, registration.id], read);
+    expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
+    expect(batch[1]).toEqual({ outcome: 'read_failed', error });
+    await expect(loadWebAccountMirror(registration.id, read)).rejects.toBe(error);
+    await expect(loadUtsAccountSnapshot(registration.id, 'manual', read)).rejects.toBe(error);
+  } finally {
+    restoreEnvironment();
+    await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+  }
+});
+
 it('loads ten mirror accounts with a constant number of statements, not one set each', async () => {
   const suffix = randomUUID().slice(0, 8);
   const domain = `mirror-query-${suffix}.example.test`;
@@ -1429,7 +1618,7 @@ it('loads ten mirror accounts with a constant number of statements, not one set 
     const batched = query.mock.calls.length - before;
     query.mockRestore();
     expect(results.every(result => result.outcome === 'snapshot')).toBe(true);
-    expect(batched).toBeLessThanOrEqual(12);
+    expect(batched).toBeLessThanOrEqual(5);
 
     const single = jest.spyOn(Client.prototype, 'query');
     const singleBefore = single.mock.calls.length;
@@ -1438,7 +1627,8 @@ it('loads ten mirror accounts with a constant number of statements, not one set 
     }
     const individual = single.mock.calls.length - singleBefore;
     single.mockRestore();
-    expect(individual).toBeGreaterThanOrEqual(users.length * 7);
+    expect(individual).toBeGreaterThanOrEqual(users.length);
+    expect(batched).toBeLessThan(individual);
   } finally {
     await db.delete(user_auth_provider).where(
       inArray(
@@ -1606,16 +1796,16 @@ it('caps provider methods and passkeys per account in one read', async () => {
       passkeysOverLimit.id,
     ];
     // Capture the batched read's query results, then group the transferred rows by owner.
-    const query = jest.spyOn(Client.prototype, 'query');
+    const execute = jest.spyOn(db, 'execute');
     let batch: WebMirrorAccountRead[] = [];
     const settled: unknown[] = [];
     try {
       batch = await loadWebAccountMirrors(inputs, read);
-      for (const entry of query.mock.results) {
+      for (const entry of execute.mock.results) {
         if (entry.type === 'return') settled.push(await Promise.resolve(entry.value));
       }
     } finally {
-      query.mockRestore();
+      execute.mockRestore();
     }
     expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
     expect(batch[1]).toEqual({
@@ -1635,13 +1825,14 @@ it('caps provider methods and passkeys per account in one read', async () => {
     });
     const owners = new Map<string, { methods: number; passkeys: number }>();
     for (const row of transferred) {
-      if (typeof row !== 'object' || row === null || !('kilo_user_id' in row)) continue;
-      const owner = row.kilo_user_id;
-      if (typeof owner !== 'string') continue;
-      const counts = owners.get(owner) ?? { methods: 0, passkeys: 0 };
-      if ('provider_account_id' in row) counts.methods++;
-      if ('credential_id' in row) counts.passkeys++;
-      owners.set(owner, counts);
+      if (typeof row !== 'object' || row === null) continue;
+      if ('owner_id' in row && typeof row.owner_id === 'string') {
+        const counts = owners.get(row.owner_id) ?? { methods: 0, passkeys: 0 };
+        if ('methods' in row && Array.isArray(row.methods)) counts.methods += row.methods.length;
+        if ('passkeys' in row && Array.isArray(row.passkeys))
+          counts.passkeys += row.passkeys.length;
+        owners.set(row.owner_id, counts);
+      }
     }
     expect(owners.get(methodsOverLimit.id)?.methods).toBe(33);
     expect(owners.get(passkeysOverLimit.id)?.passkeys).toBe(UTS_WEB_MIRROR_PASSKEY_LIMIT + 1);

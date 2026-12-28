@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets';
 import type { MintBinding, ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { STS_CLOUD_AGENT_NEXT_SESSION_PREPARE } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
@@ -18,11 +19,13 @@ export class CloudAgentPrepareAuthError extends Error {
 }
 
 export async function cloudAgentPrepareHeaders(
-  binding: MintBinding | undefined,
+  env: StsBrokerEnv & { STS?: MintBinding },
   controlToken: string,
   ctx?: ServiceTokensExecutionContext
 ): Promise<HeadersInit> {
-  const read = await readStsToken(binding, STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, ctx);
+  const read = await readStsToken(env.STS, STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, ctx, {
+    brokerProof: stsBrokerProof(env),
+  });
   if (read.kind === 'token') {
     return {
       'Content-Type': 'application/json',

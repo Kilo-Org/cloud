@@ -1,4 +1,10 @@
-import { testSts } from './sts-test-fixture';
+import {
+  createEd25519KeyPair,
+  signStsTestToken,
+  stsTestJwks,
+  testSts,
+  type Ed25519TestKeyPair,
+} from './sts-test-fixture';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleClient } from '@kilocode/db/client';
@@ -7,7 +13,7 @@ import {
   user_github_app_tokens,
   user_github_forge_grants,
 } from '@kilocode/db/schema';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
@@ -35,20 +41,6 @@ vi.mock('../../cloud-agent-next/src/container-usage.js', () => ({ MeteredSandbox
 import worker from './index.js';
 
 const encoder = new TextEncoder();
-const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
-
-async function ed25519() {
-  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-  if (!('privateKey' in pair)) throw new Error('no key pair');
-  const exported = await crypto.subtle.exportKey('jwk', pair.privateKey);
-  if (!('x' in exported) || !('d' in exported)) throw new Error('no JWK');
-  const { x, d } = exported;
-  return {
-    pair,
-    publicJwk: { kty: 'OKP', crv: 'Ed25519', x },
-    privateJwk: { kty: 'OKP', crv: 'Ed25519', x, d },
-  };
-}
 
 const TOKEN_PATH = '/internal/github-user-authorizations/token';
 const ORIGIN = 'http://127.0.0.1:8802';
@@ -72,37 +64,19 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
   });
   let database: ReturnType<typeof createDrizzleClient>;
   let uts: UtsFixture;
-  let stsKey: Awaited<ReturnType<typeof ed25519>>;
-  let webKey: Awaited<ReturnType<typeof ed25519>>;
+  let stsKey: Ed25519TestKeyPair;
+  let webKey: Ed25519TestKeyPair;
   let env: Record<string, unknown>;
   const authorizations = new Map<string, string>();
   let oauthResponse: (() => Promise<Response>) | undefined;
 
-  async function stsToken() {
-    const now = Math.floor(Date.now() / 1000);
-    const input = [
-      { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
-      {
-        iss: STS_ISSUERS.staging,
-        aud: 'git-token-service',
-        sub: 'service:web',
-        client_id: 'web',
-        iat: now,
-        exp: now + 300,
-        jti: randomUUID(),
-        scope: STS_GIT_TOKEN_SERVICE_ROUTES[TOKEN_PATH].scope,
-        req: 'web',
-        env: 'staging',
-      },
-    ]
-      .map(part => base64Url(encoder.encode(JSON.stringify(part))))
-      .join('.');
-    const signature = await crypto.subtle.sign(
-      'Ed25519',
-      stsKey.pair.privateKey,
-      encoder.encode(input)
-    );
-    return `${input}.${base64Url(new Uint8Array(signature))}`;
+  function stsToken() {
+    return signStsTestToken({
+      privateKey: stsKey.pair.privateKey,
+      kid: 'fixture-sts-key',
+      audience: 'git-token-service',
+      scope: STS_GIT_TOKEN_SERVICE_ROUTES[TOKEN_PATH].scope,
+    });
   }
 
   /** A token as UTS mints it from the web app's `git-forge` grant `grant` of `sub`. */
@@ -190,8 +164,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       });
     }
     uts = await createUtsFixture();
-    stsKey = await ed25519();
-    webKey = await ed25519();
+    stsKey = await createEd25519KeyPair();
+    webKey = await createEd25519KeyPair();
   });
 
   beforeEach(async () => {
@@ -208,30 +182,28 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     await connect(owner, '7001');
     await connect(other, '7002');
     env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: databaseUrl },
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
-      GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
-        keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
-      }),
+      GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify(
+        stsTestJwks(webKey.publicJwk, 'fixture-web-key', {})
+      ),
       GITHUB_APP_CLIENT_ID: 'fixture-client',
       GITHUB_OAUTH_BASE_URL: 'http://127.0.0.1:8890',
-      STS: testSts({
-        GITHUB_APP_CLIENT_SECRET: 'fixture-app-client-secret',
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString('base64'),
-      }),
+      STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'fixture-app-client-secret' }),
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString('base64'),
       USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
       USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
     };
-    const jwks = { keys: [{ ...stsKey.publicJwk, kid: 'fixture-sts-key' }] };
+    const jwks = stsTestJwks(stsKey.publicJwk, 'fixture-sts-key', {});
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input instanceof Request ? input.url : input);
-        if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) return Response.json(jwks);
         if (url === 'http://127.0.0.1:8890/login/oauth/access_token' && oauthResponse)
           return oauthResponse();
         throw new Error('Unexpected network destination');
@@ -416,7 +388,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     expect((await release(token)).body).toEqual({ connected: false, reason: 'revoked' });
   });
 
-  it('runs no binding SQL off the UTS arm and keeps the web assertion release', async () => {
+  it('releases to the web assertion only while the generation carries no grant', async () => {
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -424,24 +396,20 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const assertion = await signGitUserAssertion(
       key,
       { kiloUserId: owner },
-      { route: TOKEN_PATH, environment: 'staging' },
+      { route: TOKEN_PATH, environment: 'development' },
       bytes
     );
-    // With the binding table gone, only a path that never reads it can still answer.
-    await database.db.execute(
-      sql`ALTER TABLE user_github_forge_grants RENAME TO user_github_forge_grants_hidden`
-    );
-    try {
-      expect(await release(assertion)).toMatchObject({
-        status: 200,
-        body: { connected: true, token: credential },
-      });
-      expect((await release(await workflowToken(owner, randomUUID()))).status).toBe(503);
-    } finally {
-      await database.db.execute(
-        sql`ALTER TABLE user_github_forge_grants_hidden RENAME TO user_github_forge_grants`
-      );
-    }
+    expect(await release(assertion)).toMatchObject({
+      status: 200,
+      body: { connected: true, token: credential },
+    });
+
+    // An enrollment against the same live generation closes the legacy arm at the receiver.
+    await bind(owner, randomUUID());
+    expect(await release(assertion)).toEqual({
+      status: 403,
+      body: { error: 'grant_not_bound' },
+    });
   });
 
   it('refuses an already-issued bearer once a refreshed head lists its grant', async () => {

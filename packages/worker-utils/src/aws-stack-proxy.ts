@@ -1,20 +1,90 @@
 import { z } from 'zod';
-import { awsEc2InstanceIdSchema } from './aws-ec2';
+import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
+import { awsRegionSchema } from './aws-byoc';
+import {
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+} from './aws-stack-proxy-env';
+import { awsEc2AccountIdSchema, awsEc2InstanceIdSchema } from './aws-ec2';
 import { egressDomainSchema } from './egress-allowlist';
 import { EgressAuditRequestSchema } from './egress-audit';
 import {
   awsNetworkSecretRefSchema,
   NETWORK_SECRET_LIMITS,
+  networkSecretKeyNameSchema,
   networkSecretStoredPolicySchema,
 } from './network-secrets';
-import { STANDARD_SCM_HOSTS } from './scm-capability-contract';
+import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
+import { isNetworkSecretAlias } from './network-secret-substitution';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from './aws-stack-proxy-constants.mjs';
+
+export { AWS_STACK_PROXY_VM_ADDRESS, AWS_STACK_PROXY_VM_PORT };
+
+export {
+  AWS_STACK_PROXY_ENV_HEADER_PREFIX,
+  awsStackProxyEnvFilePathSchema,
+  awsStackProxyEnvKeySchemas,
+  awsStackProxyEnvV1Schema,
+  awsStackProxyEnvV2Schema,
+  awsStackProxyEnvVersions,
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+  type AwsStackProxyEnvKey,
+  type AwsStackProxyEnvVersion,
+} from './aws-stack-proxy-env';
 
 /**
  * Link between the per-stack egress proxy and the Worker. The proxy opens one WebSocket, proves its
  * instance role, then mirrors the Worker's grants. The Worker owns the address-to-allocation map
  * and sends changes in order on that one socket, so the proxy applies them as a replica.
  */
-export const AWS_STACK_PROXY_PROTOCOL_VERSION = 1;
+export const AWS_STACK_PROXY_MIN_PROTOCOL_VERSION = 1;
+/** Protocol 3 adds the signing-only `git_sign` message pair. */
+export const AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION = 3;
+/** Protocol 4 adds bounded egress failure diagnostics from the proxy. */
+export const AWS_STACK_PROXY_PROTOCOL_VERSION = 4;
+/** The first protocol that sends `egress_diagnostics`. Older proxies never send it. */
+export const AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION = 4;
+/** The stack proxy's bounded egress failure reasons. Never carries payloads or identifiers. */
+export const awsStackProxyEgressFailureReasonSchema = z.enum([
+  'listener_max_connections',
+  'tls_client_hello_timeout',
+  'grant_connection_limit',
+  'grant_unavailable',
+  'audit_failed',
+  'doh_resolution_failed',
+  'upstream_connect_or_tls_failed',
+  'tunnel_closed_before_response',
+]);
+/** The stack proxy's bounded destination host families. */
+export const awsStackProxyEgressDestinationBucketSchema = z.enum([
+  'kilo_worker',
+  'models_dev',
+  'scm',
+  'other',
+  'unknown',
+]);
+export const awsStackProxyEgressProtocolSchema = z.enum(['http', 'https']);
+export const awsStackProxyEgressCountSchema = z
+  .object({
+    reason: awsStackProxyEgressFailureReasonSchema,
+    destinationBucket: awsStackProxyEgressDestinationBucketSchema,
+    protocol: awsStackProxyEgressProtocolSchema,
+    count: z.number().int().min(1).max(1_000_000),
+  })
+  .strict();
+export type AwsStackProxyEgressCount = z.infer<typeof awsStackProxyEgressCountSchema>;
+export const awsStackProxyEgressDiagnosticsSchema = z
+  .object({
+    intervalMs: z.number().int().min(1).max(3_600_000),
+    endedAt: z.iso.datetime({ precision: 3 }),
+    counts: z.array(awsStackProxyEgressCountSchema).max(64),
+  })
+  .strict();
+export type AwsStackProxyEgressDiagnostics = z.infer<typeof awsStackProxyEgressDiagnosticsSchema>;
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
 /** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
@@ -22,19 +92,61 @@ export const AWS_STACK_PROXY_FRESHNESS_MS = 30_000;
 /** One sandbox subnet holds at most this many instances. */
 export const AWS_STACK_PROXY_MAX_GRANTS = 256;
 export const AWS_STACK_PROXY_NONCE_HEADER = 'x-kilo-proxy-nonce';
-/** Sandbox VMs reach the proxy's plain HTTP endpoints (`/ca.pem`, `/launch`, `/stopped`) on this port. */
-export const AWS_STACK_PROXY_VM_PORT = 3129;
+/** Where a sandbox posts personal commit-signing bytes through its stack proxy. */
+export function awsStackProxyGitSignUrl(): string {
+  return `http://${AWS_STACK_PROXY_VM_ADDRESS}:${AWS_STACK_PROXY_VM_PORT}/git-sign`;
+}
 /** Request headers that can carry a managed SCM credential alias. Only these go to the Worker. */
 export const AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS = ['authorization', 'private-token'] as const;
+/** Request headers that can override an SCM request's HTTP method. Forward decisions clear them. */
+export const AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS = [
+  'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
+] as const;
+/**
+ * The largest GitHub GraphQL body the link carries with an SCM decision. The token service's
+ * `kgh2` policy inspects that body, so the cap matches the one the managed forwarding path uses.
+ */
+export const AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES = MAX_GITHUB_LEGACY_GRAPHQL_BYTES;
+/** Base64 turns three bytes into four characters, so the JSON wire form is bounded here. */
+export const AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS =
+  Math.ceil(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES / 3) * 4;
+/** The largest raw commit object one signing request may carry. */
+export const AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES = 1_048_576;
+/** Base64 turns three bytes into four characters, so the JSON wire form is bounded here. */
+export const AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BASE64_CHARS =
+  Math.ceil(AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES / 3) * 4;
+/** One SSHSIG armor for a commit object is far below this. */
+export const AWS_STACK_PROXY_MAX_GIT_SIGN_SIGNATURE_CHARS = 16_384;
 
-export const awsStackProxyInstallationIdSchema = z.uuid();
+/** Whether a proxy at this protocol answers `git_sign`; older proxies fail closed. */
+export function awsStackProxySupportsGitSigning(protocolVersion: number): boolean {
+  return protocolVersion >= AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION;
+}
+
+/** The one AWS stack identity contract shared by the proxy route, its DO, and its clients. */
+export const awsStackProxyStackSchema = z
+  .object({ region: awsRegionSchema, accountId: awsEc2AccountIdSchema })
+  .strict();
+export type AwsStackProxyStack = z.infer<typeof awsStackProxyStackSchema>;
+
+/** The release-health route's wire payload, derived from the canonical stack identity. */
+export const awsStackProxyReleaseHealthRequestSchema = z.object({
+  installation: awsStackProxyInstallationIdSchema,
+  account: awsStackProxyStackSchema.shape.accountId,
+  region: awsStackProxyStackSchema.shape.region,
+});
+export type AwsStackProxyReleaseHealthRequest = z.infer<
+  typeof awsStackProxyReleaseHealthRequestSchema
+>;
 
 /** The template gives the proxy instance role this name, so its STS identity is predictable. */
 export function awsStackProxyRoleName(installationId: string): string {
   return `kilo-proxy-${awsStackProxyInstallationIdSchema.parse(installationId)}`;
 }
 
-const sandboxIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
+const sandboxIdSchema = cloudAgentSandboxIdSchema;
 const freshForMsSchema = z.number().int().positive().max(AWS_STACK_PROXY_FRESHNESS_MS);
 const requestIdSchema = z.uuid();
 const headerValueSchema = z
@@ -42,11 +154,7 @@ const headerValueSchema = z
   .max(16_384)
   .refine(value => !/[\r\n\0]/.test(value));
 const headerNameSchema = z.string().regex(/^[a-z0-9-]{1,64}$/);
-const secretKeySchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const secretKeySchema = networkSecretKeyNameSchema;
 
 /** One sandbox instance's egress authority, selected by its primary private IPv4 address. */
 export const awsStackProxyGrantSchema = z
@@ -148,6 +256,33 @@ export const awsStackProxyWorkerMessageSchema = z.discriminatedUnion('type', [
       ]),
     })
     .strict(),
+  /** The SSHSIG armor for one admitted commit, or the status the sandbox shim reports. */
+  z
+    .object({
+      type: z.literal('git_sign_result'),
+      id: requestIdSchema,
+      result: z.discriminatedUnion('kind', [
+        z
+          .object({
+            kind: z.literal('signed'),
+            signature: z.string().min(1).max(AWS_STACK_PROXY_MAX_GIT_SIGN_SIGNATURE_CHARS),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('deny'),
+            status: z.union([
+              z.literal(400),
+              z.literal(401),
+              z.literal(403),
+              z.literal(429),
+              z.literal(503),
+            ]),
+          })
+          .strict(),
+      ]),
+    })
+    .strict(),
 ]);
 export type AwsStackProxyWorkerMessage = z.infer<typeof awsStackProxyWorkerMessageSchema>;
 
@@ -155,11 +290,27 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('proof'),
-      protocolVersion: z.literal(AWS_STACK_PROXY_PROTOCOL_VERSION),
+      protocolVersion: z
+        .number()
+        .int()
+        .min(AWS_STACK_PROXY_MIN_PROTOCOL_VERSION)
+        .max(AWS_STACK_PROXY_PROTOCOL_VERSION),
       proof: awsStackProxyProofSchema,
+      proxyVersion: awsStackProxyVersionSchema.optional(),
+      generation: z.uuid().optional(),
     })
     .strict(),
   z.object({ type: z.literal('heartbeat') }).strict(),
+  /**
+   * One interval of bounded egress failure counters. Distinct from the request/reply messages:
+   * the Worker only logs it, and the proxy sends it only while a link is ready.
+   */
+  z
+    .object({
+      type: z.literal('egress_diagnostics'),
+      diagnostics: awsStackProxyEgressDiagnosticsSchema,
+    })
+    .strict(),
   /**
    * Sent after every revoke, also when nothing matched, once the grant's connections have closed.
    * The Worker may reuse or terminate the address only after this, or after the link is stale.
@@ -174,7 +325,10 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       request: EgressAuditRequestSchema,
     })
     .strict(),
-  /** One intercepted SCM request. Only the credential headers go to the Worker, never the body. */
+  /**
+   * One intercepted SCM request. The credential headers and, for a GitHub GraphQL POST, the JSON
+   * body the token service's `kgh2` policy inspects. No other body crosses the link.
+   */
   z
     .object({
       type: z.literal('scm'),
@@ -186,6 +340,21 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       headers: z
         .array(z.tuple([z.enum(AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS), headerValueSchema]))
         .max(2),
+      /**
+       * The GitHub GraphQL JSON body, base64-encoded, bounded to the policy cap. Absent for a
+       * request whose policy reads no body, including one whose body exceeds the cap.
+       */
+      body: z
+        .object({
+          contentType: z
+            .string()
+            .min(1)
+            .max(256)
+            .refine(value => !/[\r\n\0]/.test(value)),
+          base64: z.string().max(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
   /** One network secret placeholder in a request to a bound host. Only the alias and target go. */
@@ -195,9 +364,32 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       id: requestIdSchema,
       sandboxId: sandboxIdSchema,
       allocationId: z.uuid(),
-      credential: z.string().regex(/^kcp\d+\.[A-Za-z0-9_-]{1,256}\.secret\.[0-9a-f]{64}$/),
+      credential: z.string().refine(isNetworkSecretAlias),
       method: z.string().regex(/^[A-Z]{1,16}$/),
       url: z.url({ protocol: /^https$/ }).max(8192),
+    })
+    .strict(),
+  /**
+   * One personal commit-signing request from a sandbox. It carries the sandbox's runtime handle
+   * and the raw commit bytes; no key material crosses the link. The Worker answers with SSHSIG
+   * armor or a fixed refusal status.
+   */
+  z
+    .object({
+      type: z.literal('git_sign'),
+      id: requestIdSchema,
+      sandboxId: sandboxIdSchema,
+      allocationId: z.uuid(),
+      handle: z
+        .string()
+        .min(1)
+        .max(4096)
+        .refine(value => !/[\r\n\0]/.test(value)),
+      commit: z
+        .object({
+          base64: z.string().min(1).max(AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BASE64_CHARS),
+        })
+        .strict(),
     })
     .strict(),
 ]);

@@ -59,6 +59,15 @@ describe('automation execution source', () => {
     expect(sameAutomationRun(launch, verified({ ...review, org }))).toBe(false);
   });
 
+  it('refuses an uppercase case variant of the Review attempt', () => {
+    expect(
+      readAutomationRuntimeSource(
+        { ...review, target: `review-attempt:${firstRequest.toUpperCase()}` },
+        undefined
+      )
+    ).toBeNull();
+  });
+
   it('requires the Security finding attempt and its exact workload and root', () => {
     const securityActor = 'security-auto-analysis';
     const security = {
@@ -75,6 +84,15 @@ describe('automation execution source', () => {
     ).toBeNull();
     expect(
       readAutomationRuntimeSource({ ...security, target: `finding:${firstRequest}` }, undefined)
+    ).toBeNull();
+    expect(
+      readAutomationRuntimeSource(
+        {
+          ...security,
+          target: `finding:11111111-1111-1111-1111-111111111111:${'a'.repeat(64)}`,
+        },
+        undefined
+      )
     ).toBeNull();
   });
 

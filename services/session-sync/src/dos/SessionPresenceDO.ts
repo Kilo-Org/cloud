@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
+import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { hostedRunnerInstanceIDSchema } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { asc, count, eq, lt, lte, or } from 'drizzle-orm';
+import { asc, count, eq, inArray, isNull, lt, lte, or } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -11,23 +12,31 @@ import {
   presenceCommandRates,
   presenceCommandRoutes,
 } from '../db/presence-sqlite-schema';
+import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../env';
-import { closeSocketQuietly } from '../live/close';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
   liveMetric,
   reconnectHint,
-  sameTicket,
-  send,
+  sendEnvelope,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import {
-  isBoundedJson,
+  sameTicket,
+  ticketSchema,
+  verifyLiveTicket,
+  verifyTicket,
+  type LiveTicket,
+} from '../live/ticket';
+import {
+  liveCommandIDSchema,
+  liveCommandBodySchema,
+  liveCommandSchema,
+  liveInstanceIDSchema,
   sessionIDSchema,
   tenantSchema,
-  userIDSchema,
   type Tenant,
 } from '../protocol';
 import { migrationsCurrent } from './migrations';
@@ -43,6 +52,7 @@ const ATTACHMENT_BYTES = 1_536;
 const ADVERTISEMENT_BYTES = 8_192;
 const COMMAND_TIMEOUT_MS = 10_000;
 const COMMAND_ROUTE_LIMIT = 1_000;
+const ORPHAN_QUERY_CHUNK = 32;
 const encoder = new TextEncoder();
 const text = z.string().max(256);
 
@@ -65,30 +75,13 @@ export type Instance = {
   lastHeartbeatAt: number;
 };
 
-const ticketSchema = z
-  .strictObject({
-    version: z.literal(1),
-    aud: z.literal('session-presence'),
-    env: z.string(),
-    tenant: tenantSchema,
-    userID: userIDSchema,
-    role: z.enum(['runner', 'viewer', 'controller']),
-    sid: z.uuid().optional(),
-    runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
-    exp: z.number().int(),
-    iat: z.number().int(),
-  })
-  .refine(
-    ticket =>
-      ticket.runnerInstanceID === undefined ||
-      (ticket.role === 'runner' && ticket.sid === undefined)
-  );
+const presenceTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-presence');
 const attachmentSchema = z.strictObject({
   connectionID: z.uuid(),
-  ticket: ticketSchema,
+  ticket: presenceTicketSchema,
   subscribed: z.boolean(),
   lastHeartbeatAt: z.number(),
-  instanceID: z.string().min(1).max(128).optional(),
+  instanceID: liveInstanceIDSchema.optional(),
   rateAt: z.number(),
   rateCount: z.number().int().nonnegative(),
   seq: z.number().int().nonnegative(),
@@ -112,12 +105,9 @@ const watchSchema = z.strictObject({
 });
 type Watch = z.infer<typeof watchSchema>;
 const watchInputSchema = watchSchema.omit({ expiresAt: true }).extend({ watching: z.boolean() });
-const commandSchema = z.strictObject({
+const commandSchema = liveCommandSchema.extend({
   channel: z.literal('commands'),
-  type: z.string().min(1).max(256),
-  commandID: z.string().min(1).max(256),
-  instanceID: z.string().min(1).max(128),
-  body: z.unknown().default(null).refine(isBoundedJson),
+  instanceID: liveInstanceIDSchema,
 });
 type CommandFailure = {
   ok: false;
@@ -141,13 +131,13 @@ const frameSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('subscribe') }),
   z.strictObject({
     type: z.literal('heartbeat'),
-    instanceID: z.string().min(1).max(128),
+    instanceID: liveInstanceIDSchema,
     advertisement: advertisementSchema,
   }),
   z.strictObject({
     type: z.literal('reply'),
-    commandID: z.string().min(1).max(256),
-    body: z.unknown().default(null).refine(isBoundedJson),
+    commandID: liveCommandIDSchema,
+    body: liveCommandBodySchema,
   }),
 ]);
 
@@ -165,8 +155,47 @@ function byteLength(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).byteLength;
 }
 
+type SnapshotEntry = {
+  instanceID: string;
+  tenant: Tenant;
+  advertisementBytes: number;
+  online: boolean;
+  lastHeartbeatAt: number;
+};
+
+const SNAPSHOT_PREFIX_BYTES = encoder.encode('{"instances":[').byteLength;
+const SNAPSHOT_SUFFIX_BYTES = encoder.encode(']}').byteLength;
+const ADVERTISEMENT_FIELD_BYTES = encoder.encode(',"advertisement":').byteLength;
+
+/** Exact JSON.stringify({ instances }) bytes without re-serializing advertisements. */
+function snapshotByteLength(instances: readonly SnapshotEntry[]): number {
+  let bytes = SNAPSHOT_PREFIX_BYTES + SNAPSHOT_SUFFIX_BYTES;
+  let first = true;
+  for (const instance of instances) {
+    if (!first) bytes++;
+    first = false;
+    bytes +=
+      encoder.encode(JSON.stringify({ instanceID: instance.instanceID, tenant: instance.tenant }))
+        .byteLength -
+      1 +
+      ADVERTISEMENT_FIELD_BYTES +
+      instance.advertisementBytes +
+      encoder.encode(
+        `,"online":${instance.online ? 'true' : 'false'},"lastHeartbeatAt":${instance.lastHeartbeatAt}}`
+      ).byteLength;
+  }
+  return bytes;
+}
+
 function presenceName(userID: string): string {
   return JSON.stringify(['presence', userID]);
+}
+
+function chunks<T>(items: readonly T[]): T[][] {
+  const result: T[][] = [];
+  for (let index = 0; index < items.length; index += ORPHAN_QUERY_CHUNK)
+    result.push(items.slice(index, index + ORPHAN_QUERY_CHUNK));
+  return result;
 }
 
 /** One user's process advertisements; heartbeat state lives only in hibernation attachments. */
@@ -175,7 +204,10 @@ export class SessionPresenceDO extends DurableObject<Env> {
   private alarmAt: number | null = null;
   private db;
   private attachments = new Map<WebSocket, Attachment>();
-  private advertisements = new Map<string, { value: InstanceAdvertisement; encoded: string }>();
+  private advertisements = new Map<
+    string,
+    { value: InstanceAdvertisement; encoded: string; bytes: number }
+  >();
   private httpWaiters = new Map<string, HTTPWaiter>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -221,6 +253,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
             this.advertisements.set(row.connection_id, {
               value: advertisement.data,
               encoded: row.advertisement,
+              bytes: encoder.encode(row.advertisement).byteLength,
             });
           } else {
             this.db
@@ -232,23 +265,61 @@ export class SessionPresenceDO extends DurableObject<Env> {
         const saved = await ctx.storage.get<unknown>('watches');
         if (saved !== undefined) this.watches = z.array(watchSchema).max(WATCH_LIMIT).parse(saved);
         this.alarmAt = await ctx.storage.getAlarm();
-        // One bounded scan finishes both expired and orphaned command routes. An object with
-        // no route pays a single LIMIT 1 probe instead of walking the table on every wake.
+        // An object with no routes pays a single LIMIT 1 probe instead of running the
+        // indexed bulk cleanup on every wake.
         const now = Date.now();
-        const hasRoutes = this.db
-          .select({ commandID: presenceCommandRoutes.command_id })
-          .from(presenceCommandRoutes)
-          .limit(1)
-          .get();
-        if (hasRoutes !== undefined) {
-          for (const route of this.db.select().from(presenceCommandRoutes).all()) {
-            if (
-              route.expires_at <= now ||
-              !active.has(route.runner_connection_id) ||
-              route.controller_connection_id === null ||
-              !active.has(route.controller_connection_id)
-            )
-              this.finishUnknown(route);
+        const hasRoutes =
+          this.db
+            .select({ commandID: presenceCommandRoutes.command_id })
+            .from(presenceCommandRoutes)
+            .limit(1)
+            .get() !== undefined;
+        if (hasRoutes) {
+          if (active.size === 0) {
+            // No active sockets means no waiters or controllers to notify.
+            this.db.delete(presenceCommandRoutes).run();
+          } else {
+            const removed = [
+              ...this.db
+                .delete(presenceCommandRoutes)
+                .where(lte(presenceCommandRoutes.expires_at, now))
+                .returning()
+                .all(),
+              ...this.db
+                .delete(presenceCommandRoutes)
+                .where(isNull(presenceCommandRoutes.controller_connection_id))
+                .returning()
+                .all(),
+            ];
+            const orphanedRunners = this.db
+              .selectDistinct({ id: presenceCommandRoutes.runner_connection_id })
+              .from(presenceCommandRoutes)
+              .all()
+              .map(row => row.id)
+              .filter(id => !active.has(id));
+            const orphanedControllers = this.db
+              .selectDistinct({ id: presenceCommandRoutes.controller_connection_id })
+              .from(presenceCommandRoutes)
+              .all()
+              .map(row => row.id)
+              .filter((id): id is string => id !== null && !active.has(id));
+            for (const chunk of chunks(orphanedRunners))
+              removed.push(
+                ...this.db
+                  .delete(presenceCommandRoutes)
+                  .where(inArray(presenceCommandRoutes.runner_connection_id, chunk))
+                  .returning()
+                  .all()
+              );
+            for (const chunk of chunks(orphanedControllers))
+              removed.push(
+                ...this.db
+                  .delete(presenceCommandRoutes)
+                  .where(inArray(presenceCommandRoutes.controller_connection_id, chunk))
+                  .returning()
+                  .all()
+              );
+            this.notifyUnknown(removed);
           }
         }
         this.db
@@ -288,7 +359,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
         { status: 503, headers: { 'retry-after': String(Math.ceil(reconnectHint() / 1000)) } }
       );
     }
-    const parsed = ticketSchema.safeParse(ticket);
+    const parsed = presenceTicketSchema.safeParse(ticket);
     if (!parsed.success) return new Response('Invalid presence ticket', { status: 401 });
     const now = Date.now();
     const state: Attachment = {
@@ -309,13 +380,23 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
-    this.saveAttachment(pair[1], state);
-    this.emit(pair[1], state, 'hello', {
-      heartbeatMs: LIVE_LIMITS.heartbeatMs,
-      reconnectAfterMs: reconnectHint(),
-      expiresAt: new Date(ticket.exp * 1000).toISOString(),
-      reauthAt: new Date(Math.max(now, ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs)).toISOString(),
-    });
+    if (
+      !this.saveAttachment(pair[1], state) ||
+      !this.emit(pair[1], state, 'hello', {
+        heartbeatMs: LIVE_LIMITS.heartbeatMs,
+        reconnectAfterMs: reconnectHint(),
+        expiresAt: new Date(ticket.exp * 1000).toISOString(),
+        reauthAt: new Date(
+          Math.max(now, ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs)
+        ).toISOString(),
+      })
+    ) {
+      this.close(pair[1], state, 1011, 'Transport unavailable');
+      return Response.json(
+        { error: { code: 'service_unavailable', message: 'Presence transport unavailable' } },
+        { status: 503, headers: { 'retry-after': String(Math.ceil(reconnectHint() / 1000)) } }
+      );
+    }
     await this.schedule();
     liveMetric(this.env, { route: 'presence_connect', role: ticket.role });
     const protocol = socketProtocol(request);
@@ -355,7 +436,10 @@ export class SessionPresenceDO extends DurableObject<Env> {
       state.rateCount = 0;
     }
     state.rateCount++;
-    this.saveAttachment(ws, state);
+    if (!this.saveAttachment(ws, state)) {
+      this.closeAndBroadcast(ws, state, 1011, 'Transport unavailable', 'socket_error');
+      return;
+    }
     if (state.rateCount > LIVE_LIMITS.rates[state.ticket.role]) {
       this.closeAndBroadcast(ws, state, 1008, 'Rate limit exceeded', 'rate_limited');
       return;
@@ -398,16 +482,34 @@ export class SessionPresenceDO extends DurableObject<Env> {
     const frame = parsed.data;
     if (frame.type === 'reauth') {
       const expected = state.ticket;
-      const renewed = await verifyLiveTicket(frame.ticket, this.env, expected, this.ctx);
+      const verified = await verifyLiveTicket(frame.ticket, this.env, expected, this.ctx);
       state = this.attachment(ws);
       if (!state || state.closed || state.ticket !== expected) return;
-      const fresh = ticketSchema.safeParse(renewed);
-      if (
-        !fresh.success ||
-        !sameTicket(state.ticket, fresh.data) ||
-        fresh.data.exp * 1000 <= Date.now() ||
-        state.ticket.exp * 1000 <= Date.now()
-      ) {
+      const now = Date.now();
+      if (state.ticket.exp * 1000 <= now) {
+        this.closeAndBroadcast(ws, state, 4001, 'Ticket expired', 'ticket_expired');
+        return;
+      }
+      if (!verified.ok) {
+        if (verified.retryable) {
+          this.emit(ws, state, 'error', {
+            code: 'auth_unavailable',
+            message: 'Authentication is temporarily unavailable',
+          });
+          await this.schedule();
+          return;
+        }
+        this.closeAndBroadcast(
+          ws,
+          state,
+          4001,
+          'Invalid reauthorization',
+          'reauthorization_failed'
+        );
+        return;
+      }
+      const fresh = presenceTicketSchema.safeParse(verified.ticket);
+      if (!fresh.success || !sameTicket(state.ticket, fresh.data) || fresh.data.exp * 1000 <= now) {
         this.closeAndBroadcast(
           ws,
           state,
@@ -456,19 +558,55 @@ export class SessionPresenceDO extends DurableObject<Env> {
       }
       const instanceID = state.ticket.runnerInstanceID ?? frame.instanceID;
       const tenant = state.ticket.tenant;
-      const connections = this.connections();
-      const replaced = connections.filter(
-        ([other, attachment]) =>
+      const encoded = JSON.stringify(frame.advertisement);
+      const encodedBytes = encoder.encode(encoded).byteLength;
+      const previous = this.advertisements.get(state.connectionID);
+      const advertisementChanged = previous?.encoded !== encoded;
+      let snapshotBudgetNeeded =
+        advertisementChanged ||
+        !this.contributesToInstances(state) ||
+        String(now).length !== String(state.lastHeartbeatAt).length;
+
+      const replaced: [WebSocket, Attachment][] = [];
+      let advertisedRunners = 0;
+      const candidate: SnapshotEntry[] = [];
+      // One pass finds replaced sockets, counts advertised runners and collects the
+      // tenant's next snapshot entries. Offline peers also need a budget recheck
+      // because `false` is one byte longer than `true` for each of them.
+      for (const [other, attachment] of this.connections()) {
+        const otherAdvertisedID = advertisedRunnerID(attachment);
+        if (
           other !== ws &&
-          advertisedRunnerID(attachment) === instanceID &&
+          otherAdvertisedID === instanceID &&
           sameTenant(attachment.ticket.tenant, tenant)
-      );
+        ) {
+          replaced.push([other, attachment]);
+          if (this.contributesToInstances(attachment)) snapshotBudgetNeeded = true;
+        }
+        if (attachment.ticket.role === 'runner' && attachment.instanceID !== undefined)
+          advertisedRunners++;
+        if (
+          !sameTenant(attachment.ticket.tenant, tenant) ||
+          otherAdvertisedID === undefined ||
+          otherAdvertisedID === instanceID
+        )
+          continue;
+        const advertisement = this.advertisements.get(attachment.connectionID);
+        if (!advertisement) continue;
+        const online = this.online(attachment, now);
+        if (!online) snapshotBudgetNeeded = true;
+        candidate.push({
+          instanceID: otherAdvertisedID,
+          tenant: attachment.ticket.tenant,
+          advertisementBytes: advertisement.bytes,
+          online,
+          lastHeartbeatAt: attachment.lastHeartbeatAt,
+        });
+      }
       if (
         state.instanceID === undefined &&
         replaced.length === 0 &&
-        connections.filter(
-          ([, saved]) => saved.ticket.role === 'runner' && saved.instanceID !== undefined
-        ).length >= INSTANCE_LIMIT
+        advertisedRunners >= INSTANCE_LIMIT
       ) {
         this.close(ws, state, 1013, 'Presence instance limit reached');
         return;
@@ -478,20 +616,19 @@ export class SessionPresenceDO extends DurableObject<Env> {
         instanceID: frame.instanceID,
         lastHeartbeatAt: now,
       };
-      const candidate = this.instances(state.ticket.tenant).filter(
-        instance => instance.instanceID !== instanceID
-      );
-      candidate.push({
-        instanceID,
-        tenant: state.ticket.tenant,
-        advertisement: frame.advertisement,
-        online: true,
-        lastHeartbeatAt: now,
-      });
+      if (snapshotBudgetNeeded) {
+        candidate.push({
+          instanceID,
+          tenant: state.ticket.tenant,
+          advertisementBytes: encodedBytes,
+          online: true,
+          lastHeartbeatAt: now,
+        });
+      }
       if (
         byteLength(next) > ATTACHMENT_BYTES ||
-        byteLength(frame.advertisement) > ADVERTISEMENT_BYTES ||
-        byteLength({ instances: candidate }) > LIVE_LIMITS.messageBytes - 512
+        encodedBytes > ADVERTISEMENT_BYTES ||
+        (snapshotBudgetNeeded && snapshotByteLength(candidate) > LIVE_LIMITS.messageBytes - 512)
       ) {
         this.emit(ws, state, 'error', {
           code: 'invalid_request',
@@ -501,9 +638,25 @@ export class SessionPresenceDO extends DurableObject<Env> {
       }
       // Viewers only need a new snapshot when this heartbeat changes what they can
       // see; a heartbeat that refreshes the timestamp alone must not fan out.
-      const signatureBefore = this.presenceSignature(tenant);
-      const encoded = JSON.stringify(frame.advertisement);
-      if (this.advertisements.get(next.connectionID)?.encoded !== encoded) {
+      const before: string[] = [];
+      if (this.contributesToInstances(state)) {
+        before.push(
+          JSON.stringify([advertisedRunnerID(state), previous?.encoded, this.online(state, now)])
+        );
+      }
+      for (const [, old] of replaced) {
+        if (!this.contributesToInstances(old)) continue;
+        before.push(
+          JSON.stringify([
+            advertisedRunnerID(old),
+            this.advertisements.get(old.connectionID)?.encoded,
+            this.online(old, now),
+          ])
+        );
+      }
+      const after = JSON.stringify([instanceID, encoded, true]);
+      const snapshotChanged = before.length !== 1 || before[0] !== after;
+      if (advertisementChanged) {
         this.db
           .insert(presenceAdvertisements)
           .values({
@@ -515,13 +668,20 @@ export class SessionPresenceDO extends DurableObject<Env> {
             set: { advertisement: encoded },
           })
           .run();
-        this.advertisements.set(next.connectionID, { value: frame.advertisement, encoded });
+        this.advertisements.set(next.connectionID, {
+          value: frame.advertisement,
+          encoded,
+          bytes: encodedBytes,
+        });
       }
       for (const [oldSocket, oldState] of replaced) {
         this.close(oldSocket, oldState, 4009, 'Instance reconnected');
       }
-      this.saveAttachment(ws, next);
-      this.emit(ws, next, 'heartbeat_ack', { lastHeartbeatAt: now });
+      if (!this.saveAttachment(ws, next)) {
+        this.closeAndBroadcast(ws, next, 1011, 'Transport unavailable', 'socket_error');
+        return;
+      }
+      if (!this.emit(ws, next, 'heartbeat_ack', { lastHeartbeatAt: now })) return;
       for (const watch of this.watches) {
         if (
           watch.expiresAt > now &&
@@ -535,7 +695,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
           });
         }
       }
-      if (this.presenceSignature(tenant) !== signatureBefore) this.broadcast('heartbeat');
+      if (snapshotChanged) this.broadcast('heartbeat');
       await this.schedule();
     } else {
       this.emit(ws, state, 'error', {
@@ -675,15 +835,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
     };
     if (
       byteLength(command) > LIVE_LIMITS.messageBytes ||
-      byteLength({
-        v: 1,
-        channel: 'commands',
-        seq: Number.MAX_SAFE_INTEGER,
-        from: ticket.userID,
-        at: now,
-        type: command.type,
-        body,
-      }) > LIVE_LIMITS.messageBytes
+      encoder.encode(
+        encodeLiveEnvelope(
+          {
+            channel: 'commands',
+            seq: Number.MAX_SAFE_INTEGER,
+            from: ticket.userID,
+            at: now,
+            type: command.type,
+          },
+          body
+        )
+      ).byteLength > LIVE_LIMITS.messageBytes
     ) {
       return {
         ok: false,
@@ -776,15 +939,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const body = { commandID, instanceID: route.instance_id, payload };
     if (
-      byteLength({
-        v: 1,
-        channel: 'control',
-        seq: Number.MAX_SAFE_INTEGER,
-        from: state.ticket.userID,
-        at: now,
-        type: 'reply',
-        body,
-      }) > LIVE_LIMITS.messageBytes
+      encoder.encode(
+        encodeLiveEnvelope(
+          {
+            channel: 'control',
+            seq: Number.MAX_SAFE_INTEGER,
+            from: state.ticket.userID,
+            at: now,
+            type: 'reply',
+          },
+          body
+        )
+      ).byteLength > LIVE_LIMITS.messageBytes
     ) {
       this.emit(ws, state, 'error', {
         code: 'message_too_large',
@@ -822,37 +988,44 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
   }
 
-  private finishUnknown(route: CommandRoute): void {
-    const removed = this.db
-      .delete(presenceCommandRoutes)
-      .where(eq(presenceCommandRoutes.command_id, route.command_id))
-      .returning()
-      .get();
-    if (!removed) return;
-    const waiter = this.httpWaiters.get(route.command_id);
-    if (waiter) {
-      this.httpWaiters.delete(route.command_id);
-      waiter.cancel();
-      waiter.resolve(
-        Response.json(
-          {
-            commandID: route.command_id,
-            instanceID: route.instance_id,
-            status: 'unknown',
-          },
-          { status: 202 }
-        )
-      );
-    } else if (route.controller_connection_id !== null) {
-      const controller = this.connections().find(
-        ([, saved]) =>
-          saved.connectionID === route.controller_connection_id &&
-          saved.ticket.role === 'controller' &&
-          saved.ticket.exp * 1000 > Date.now() &&
-          saved.ticket.tenant.type === route.tenant_type &&
-          saved.ticket.tenant.id === route.tenant_id
-      );
-      if (controller)
+  private notifyUnknown(routes: CommandRoute[]): void {
+    if (routes.length === 0) return;
+    const now = Date.now();
+    let controllers: Map<string, [WebSocket, Attachment]> | undefined;
+    for (const route of routes) {
+      const waiter = this.httpWaiters.get(route.command_id);
+      if (waiter) {
+        this.httpWaiters.delete(route.command_id);
+        waiter.cancel();
+        waiter.resolve(
+          Response.json(
+            {
+              commandID: route.command_id,
+              instanceID: route.instance_id,
+              status: 'unknown',
+            },
+            { status: 202 }
+          )
+        );
+        continue;
+      }
+      if (route.controller_connection_id === null) continue;
+      if (!controllers) {
+        controllers = new Map();
+        for (const entry of this.connections()) {
+          const [, saved] = entry;
+          if (saved.ticket.role === 'controller' && saved.ticket.exp * 1000 > now)
+            controllers.set(saved.connectionID, entry);
+        }
+      }
+      const controller = controllers.get(route.controller_connection_id);
+      if (
+        controller &&
+        !controller[1].closed &&
+        controller[1].ticket.exp * 1000 > now &&
+        controller[1].ticket.tenant.type === route.tenant_type &&
+        controller[1].ticket.tenant.id === route.tenant_id
+      )
         this.emit(controller[0], controller[1], 'command_status', {
           commandID: route.command_id,
           instanceID: route.instance_id,
@@ -862,12 +1035,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   private expireCommands(now: number): void {
-    for (const route of this.db
-      .select()
-      .from(presenceCommandRoutes)
-      .where(lte(presenceCommandRoutes.expires_at, now))
-      .all())
-      this.finishUnknown(route);
+    this.notifyUnknown(
+      this.db
+        .delete(presenceCommandRoutes)
+        .where(lte(presenceCommandRoutes.expires_at, now))
+        .returning()
+        .all()
+    );
     this.db
       .delete(presenceCommandRates)
       .where(lt(presenceCommandRates.window, Math.floor(now / 60_000)))
@@ -929,9 +1103,9 @@ export class SessionPresenceDO extends DurableObject<Env> {
     await phase(this.env, 'relayWatch', 'schedule', () => this.schedule(), tenant.type);
   }
 
-  async list(): Promise<Instance[]> {
+  async list(tenant?: Tenant): Promise<Instance[]> {
     await this.sweep();
-    return this.instances();
+    return this.instances(tenant);
   }
 
   async alarm(): Promise<void> {
@@ -944,9 +1118,17 @@ export class SessionPresenceDO extends DurableObject<Env> {
     return this.attachments.get(ws);
   }
 
-  private saveAttachment(ws: WebSocket, state: Attachment): void {
-    ws.serializeAttachment(state);
-    this.attachments.set(ws, state);
+  private saveAttachment(ws: WebSocket, state: Attachment): boolean {
+    let saved = false;
+    try {
+      ws.serializeAttachment(state);
+      saved = true;
+    } catch {
+      saved = false;
+    }
+    if (state.closed) this.attachments.delete(ws);
+    else if (saved) this.attachments.set(ws, state);
+    return saved;
   }
 
   private connections(): [WebSocket, Attachment][] {
@@ -1001,16 +1183,6 @@ export class SessionPresenceDO extends DurableObject<Env> {
     return result;
   }
 
-  /** What a subscribed viewer would receive, excluding the per-heartbeat timestamp. */
-  private presenceSignature(tenant: Tenant): string {
-    const now = Date.now();
-    const entries: string[] = [];
-    for (const { instanceID, state, encoded } of this.advertisedInstances(tenant)) {
-      entries.push(JSON.stringify([instanceID, encoded, this.online(state, now)]));
-    }
-    return entries.sort().join('\n');
-  }
-
   /** Only an advertised runner appears in a viewer's instance list. */
   private contributesToInstances(state: Attachment): boolean {
     return advertisedRunnerID(state) !== undefined && this.advertisements.has(state.connectionID);
@@ -1024,18 +1196,21 @@ export class SessionPresenceDO extends DurableObject<Env> {
     channel: 'commands' | 'control' = 'control',
     from = 'server'
   ): boolean {
+    if (state.closed) return false;
     state.seq++;
-    this.saveAttachment(ws, state);
     if (
-      !send(ws, {
-        v: 1,
-        channel,
-        seq: state.seq,
-        from,
-        at: Date.now(),
-        type,
-        body,
-      })
+      !this.saveAttachment(ws, state) ||
+      !sendEnvelope(
+        ws,
+        {
+          channel,
+          seq: state.seq,
+          from,
+          at: Date.now(),
+          type,
+        },
+        body
+      )
     ) {
       this.closeAndBroadcast(ws, state, 1011, 'Transport unavailable', 'socket_error');
       return false;
@@ -1044,25 +1219,30 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   private close(ws: WebSocket, state: Attachment, code: number, reason: string): void {
+    if (state.closed) {
+      this.attachments.delete(ws);
+      return;
+    }
     state.closed = true;
-    this.saveAttachment(ws, state);
     this.attachments.delete(ws);
+    this.saveAttachment(ws, state);
     this.db
       .delete(presenceAdvertisements)
       .where(eq(presenceAdvertisements.connection_id, state.connectionID))
       .run();
     this.advertisements.delete(state.connectionID);
-    for (const route of this.db
-      .select()
-      .from(presenceCommandRoutes)
-      .where(
-        or(
-          eq(presenceCommandRoutes.runner_connection_id, state.connectionID),
-          eq(presenceCommandRoutes.controller_connection_id, state.connectionID)
+    this.notifyUnknown(
+      this.db
+        .delete(presenceCommandRoutes)
+        .where(
+          or(
+            eq(presenceCommandRoutes.runner_connection_id, state.connectionID),
+            eq(presenceCommandRoutes.controller_connection_id, state.connectionID)
+          )
         )
-      )
-      .all())
-      this.finishUnknown(route);
+        .returning()
+        .all()
+    );
     closeSocketQuietly(ws, code, reason);
   }
 
@@ -1073,6 +1253,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
     closeReason: string,
     reason: BroadcastReason
   ): void {
+    if (state.closed) return;
     const visible = this.contributesToInstances(state);
     this.close(ws, state, code, closeReason);
     if (visible) this.broadcast(reason);
@@ -1083,6 +1264,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
     const snapshots = new Map<string, Instance[]>();
     for (const [ws, state] of this.connections()) {
       if (
+        !state.closed &&
         state.ticket.role !== 'runner' &&
         state.subscribed &&
         state.ticket.exp * 1000 > Date.now()
@@ -1093,8 +1275,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
           instances = this.instances(state.ticket.tenant);
           snapshots.set(key, instances);
         }
-        this.emit(ws, state, 'instances', { instances });
-        fanout++;
+        if (this.emit(ws, state, 'instances', { instances })) fanout++;
       }
     }
     liveMetric(this.env, { route: 'presence_broadcast', role: 'viewer', reason, fanout });
@@ -1170,7 +1351,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
         this.alarmAt = null;
         await this.ctx.storage.deleteAlarm();
       }
-    } else if (this.alarmAt === null || this.alarmAt > due) {
+    } else if (this.alarmAt === null || this.alarmAt > due || isStalePastAlarm(this.alarmAt)) {
       this.alarmAt = Math.max(Date.now() + 1, due);
       await this.ctx.storage.setAlarm(this.alarmAt);
     }

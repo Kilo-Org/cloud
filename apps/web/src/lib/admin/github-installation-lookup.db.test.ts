@@ -1,11 +1,17 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
+import {
+  github_app_installations,
+  kilocode_users,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import { asc, inArray } from 'drizzle-orm';
 import { findGitHubOrganizationInstallationRecords } from './github-installation-lookup';
 
 const createdIntegrationIds: string[] = [];
+const createdCanonicalIds: string[] = [];
 const createdOrganizationIds: string[] = [];
 const createdUserIds: string[] = [];
 
@@ -43,6 +49,11 @@ afterEach(async () => {
       .delete(platform_integrations)
       .where(inArray(platform_integrations.id, createdIntegrationIds));
   }
+  if (createdCanonicalIds.length > 0) {
+    await db
+      .delete(github_app_installations)
+      .where(inArray(github_app_installations.id, createdCanonicalIds));
+  }
   if (createdOrganizationIds.length > 0) {
     await db.delete(organizations).where(inArray(organizations.id, createdOrganizationIds));
   }
@@ -50,6 +61,7 @@ afterEach(async () => {
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
   }
   createdIntegrationIds.length = 0;
+  createdCanonicalIds.length = 0;
   createdOrganizationIds.length = 0;
   createdUserIds.length = 0;
 });
@@ -143,6 +155,68 @@ describe('findGitHubOrganizationInstallationRecords', () => {
         organization: 'acme-tools',
         installationIds: ['live-installation-id'],
         accountIds: ['live-account-id'],
+      })
+    ).resolves.toMatchObject({ records: [expect.objectContaining({ id: integration.id })] });
+  });
+
+  test('prefers canonical installation identity and matches the canonical login and IDs', async () => {
+    const organization = await createOrganization();
+    const canonicalInstallationId = String(Math.floor(Math.random() * 1e12) + 1e11);
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'lite',
+        installation_id: canonicalInstallationId,
+        account_id: null,
+        account_login: 'Canonical-Account',
+        lifecycle_state: 'active',
+      })
+      .returning();
+    createdCanonicalIds.push(canonical.id);
+    const integration = await insertIntegration({
+      owned_by_organization_id: organization.id,
+      platform: 'github',
+      integration_type: 'app',
+      github_installation_id: canonical.id,
+      github_app_type: 'standard',
+      platform_installation_id: `stale-installation-${crypto.randomUUID()}`,
+      platform_account_id: 'canonical-account',
+      platform_account_login: 'stale-login',
+      integration_status: 'suspended',
+      suspended_at: '2026-09-03 15:00:00+00',
+      auth_invalid_at: '2026-09-04 15:00:00+00',
+    });
+
+    const result = await findGitHubOrganizationInstallationRecords({
+      organization: 'canonical-account',
+      installationIds: [],
+      accountIds: [],
+    });
+
+    expect(result).toEqual({
+      recordsTruncated: false,
+      records: [
+        {
+          id: integration.id,
+          appType: 'lite',
+          installationId: canonicalInstallationId,
+          accountLogin: 'Canonical-Account',
+          accountId: 'canonical-account',
+          status: 'suspended',
+          suspendedAt: '2026-09-03T15:00:00.000Z',
+          authInvalid: true,
+          updatedAt: new Date(integration.updated_at).toISOString(),
+          owner: { type: 'organization', id: organization.id, name: organization.name },
+          association: 'candidate',
+        },
+      ],
+    });
+
+    await expect(
+      findGitHubOrganizationInstallationRecords({
+        organization: 'unrelated-name',
+        installationIds: [canonicalInstallationId],
+        accountIds: [],
       })
     ).resolves.toMatchObject({ records: [expect.objectContaining({ id: integration.id })] });
   });

@@ -259,6 +259,7 @@ function sourceHarness(
   );
   const storeGet = vi.fn(async () => STORE_CALLBACK_SECRET);
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...base,
     ENVIRONMENT: environment,
     STS_ENVIRONMENT: 'production',

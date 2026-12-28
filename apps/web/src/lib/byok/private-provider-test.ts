@@ -10,9 +10,14 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import {
+  getChatApiBody,
+  getChatApiPath,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { toGeminiThinkingLevel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import {
   ByokPrivateProviderRequestError,
   describeByokPrivateProviderError,
@@ -23,9 +28,11 @@ const TEST_PROMPT = 'Say hi';
 const TEST_MAX_TOKENS = 256;
 /** Stands in for the task id clients send, so the request carries what a client's request would. */
 const TEST_TASK_ID = 'byok-private-provider-test';
+/** Bounds the preflight and request of a private provider key test. */
+export const BYOK_PRIVATE_PROVIDER_TEST_TIMEOUT_MS = 30_000;
 
 /** The first effort clients offer for the model, which they send as OpenRouter's `reasoning`. */
-function testReasoningEffort(model: DirectByokModel): ReasoningEffort | undefined {
+function testReasoningEffort(model: DirectByokModel): Exclude<ReasoningEffort, 'none'> | undefined {
   for (const option of model.reasoning_options ?? []) {
     if (option.type !== 'effort') continue;
     for (const value of option.values) {
@@ -38,7 +45,7 @@ function testReasoningEffort(model: DirectByokModel): ReasoningEffort | undefine
 function testRequest(
   apiKind: GatewayChatApiKind,
   model: string,
-  effort: ReasoningEffort | undefined
+  effort: Exclude<ReasoningEffort, 'none'> | undefined
 ): GatewayRequest {
   const messages = [{ role: 'user' as const, content: TEST_PROMPT }];
   const reasoning = effort && { reasoning: { effort } };
@@ -54,6 +61,18 @@ function testRequest(
       return {
         kind: apiKind,
         body: { model, input: TEST_PROMPT, max_output_tokens: TEST_MAX_TOKENS, ...reasoning },
+      };
+    case 'generate_content':
+      return {
+        kind: apiKind,
+        body: {
+          model,
+          contents: [{ role: 'user', parts: [{ text: TEST_PROMPT }] }],
+          generationConfig: {
+            maxOutputTokens: TEST_MAX_TOKENS,
+            ...(effort && { thinkingConfig: { thinkingLevel: toGeminiThinkingLevel(effort) } }),
+          },
+        },
       };
   }
 }
@@ -74,6 +93,8 @@ export async function testByokPrivateProvider({
   modelId,
   userId,
   organizationId,
+  signal,
+  timeoutMs = BYOK_PRIVATE_PROVIDER_TEST_TIMEOUT_MS,
 }: {
   /** The private provider, as `directByokProviderForKey` builds it. */
   provider: DirectByokProvider;
@@ -82,61 +103,87 @@ export async function testByokPrivateProvider({
   modelId?: string;
   userId: string;
   organizationId: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<ByokPrivateProviderTestResult> {
-  const models = await provider.models();
-  const model = modelId ? models.find(candidate => candidate.id === modelId) : models[0];
-  const name = provider.private_provider?.name ?? provider.id;
-  if (!model)
-    return { outcome: 'failed', detail: `Private provider ${name} has no model ${modelId}.` };
-
-  // A private provider names the API clients use for each model; Chat Completions is the default.
-  const apiKind = provider.getModelChatApi?.(model) ?? 'chat_completions';
-  let upstream: Awaited<ReturnType<DirectByokProvider['resolveUpstream']>>;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
   try {
-    upstream = await provider.resolveUpstream({ credential, model, stream: false });
-  } catch (error) {
-    if (error instanceof InvalidByokPrivateProviderCredentialsError) {
-      return { outcome: 'failed', detail: 'the stored private provider configuration is invalid.' };
-    }
-    throw error;
-  }
-  const gatewayProvider = createDirectByokGatewayProvider(provider, model, upstream);
-  const apiUrl = upstream.apiUrlOverrides[apiKind] ?? upstream.apiUrl;
-  const url = upstream.disableUrlSuffix ? apiUrl : apiUrl + CHAT_API_PATHS[apiKind];
-  const requestedModel = formatDirectByokModelId(provider, model);
-  const request = testRequest(apiKind, requestedModel, testReasoningEffort(model));
-  const extraHeaders: Record<string, string> = {};
-  await applyProviderSpecificLogic({
-    provider: gatewayProvider,
-    requestedModel,
-    requestToMutate: request,
-    extraHeaders,
-    userByok: [{ decryptedAPIKey: credential, providerId: provider.id }],
-    originalHeaders: EmptyFraudDetectionHeaders,
-    userId,
-    organizationId,
-    sessionId: null,
-    taskId: TEST_TASK_ID,
-    // Both only shape routes Kilo pays for.
-    isNonTrialEnterprise: false,
-    dataRegion: null,
-  });
+    const models = await untilAborted(provider.models(), requestSignal);
+    const model = modelId ? models.find(candidate => candidate.id === modelId) : models[0];
+    const name = provider.private_provider?.name ?? provider.id;
+    if (!model)
+      return { outcome: 'failed', detail: `Private provider ${name} has no model ${modelId}.` };
 
-  try {
-    const response = await fetchByokPrivateProvider({
-      url,
-      method: 'POST',
-      body: JSON.stringify(request.body),
-      auth: upstream,
-      headers: extraHeaders,
-    });
-    if (!response.ok) {
-      return { outcome: 'failed', detail: describeByokPrivateProviderError(response) };
+    // Test the first API in the model's effective list, the one advertised to clients.
+    const apiKind = provider.getModelChatApi?.(model) ?? 'chat_completions';
+    let upstream: Awaited<ReturnType<DirectByokProvider['resolveUpstream']>>;
+    try {
+      upstream = await untilAborted(
+        provider.resolveUpstream({ credential, model, stream: false }),
+        requestSignal
+      );
+    } catch (error) {
+      if (error instanceof InvalidByokPrivateProviderCredentialsError) {
+        return {
+          outcome: 'failed',
+          detail: 'the stored private provider configuration is invalid.',
+        };
+      }
+      throw error;
     }
-    return { outcome: 'ok', provider: name, model: model.id };
+    const gatewayProvider = createDirectByokGatewayProvider(provider, model, upstream);
+    const requestedModel = formatDirectByokModelId(provider, model);
+    const request = testRequest(apiKind, requestedModel, testReasoningEffort(model));
+    const extraHeaders: Record<string, string> = {};
+    await untilAborted(
+      applyProviderSpecificLogic({
+        provider: gatewayProvider,
+        requestedModel,
+        requestToMutate: request,
+        extraHeaders,
+        userByok: [{ decryptedAPIKey: credential, providerId: provider.id }],
+        originalHeaders: EmptyFraudDetectionHeaders,
+        userId,
+        organizationId,
+        sessionId: null,
+        taskId: TEST_TASK_ID,
+        // Both only shape routes Kilo pays for.
+        isNonTrialEnterprise: false,
+        dataRegion: null,
+      }),
+      requestSignal
+    );
+    // After the request transforms: `generateContent` names the upstream model in the path.
+    const apiUrl = upstream.apiUrlOverrides[apiKind] ?? upstream.apiUrl;
+    const url = upstream.disableUrlSuffix ? apiUrl : apiUrl + getChatApiPath(request);
+
+    try {
+      const response = await fetchByokPrivateProvider({
+        url,
+        method: 'POST',
+        body: JSON.stringify(getChatApiBody(request)),
+        auth: upstream,
+        headers: extraHeaders,
+        signal: requestSignal,
+      });
+      if (!response.ok) {
+        return { outcome: 'failed', detail: describeByokPrivateProviderError(response) };
+      }
+      return { outcome: 'ok', provider: name, model: model.id };
+    } catch (error) {
+      if (error instanceof ByokPrivateProviderRequestError) {
+        return { outcome: 'failed', detail: error.message };
+      }
+      throw error;
+    }
   } catch (error) {
-    if (error instanceof ByokPrivateProviderRequestError) {
-      return { outcome: 'failed', detail: error.message };
+    if (signal?.aborted) throw error;
+    if (timeoutSignal.aborted) {
+      return {
+        outcome: 'failed',
+        detail: `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`,
+      };
     }
     throw error;
   }

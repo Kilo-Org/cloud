@@ -2,13 +2,26 @@ import 'server-only';
 
 import { z } from 'zod';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositorySchema,
+  type BitbucketRepository,
+  type BitbucketRepositoryListResult,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
-import { mintGitForgeToken } from '../git-forge-grants';
+import { readBoundedGitTokenServiceJson } from '../git-token-service-response';
 import {
-  liveBitbucketCodeReviewGrant,
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '../git-forge-grants';
+import {
+  resolveBitbucketCodeReviewGrant,
+  type BitbucketCodeReviewGrantRepository,
+  type BitbucketCodeReviewGrantResolution,
   type BitbucketCodeReviewWorkspaceIdentity,
 } from './code-review-grant';
 import {
@@ -19,33 +32,12 @@ import {
 
 export type { BitbucketCodeReviewWorkspaceIdentity };
 
-export const BitbucketRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    workspaceUuid: z.uuid(),
-    name: z.string().min(1),
-    fullName: z.string().min(3),
-    private: z.boolean(),
-    defaultBranch: z.string().min(1).optional(),
-  })
-  .strict();
-
-export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-    })
-    .strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('insufficient_permissions') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-]);
-
-export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
-export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryListResultSchema>;
+export {
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositorySchema,
+  type BitbucketRepository,
+  type BitbucketRepositoryListResult,
+};
 
 /**
  * A listing answer with its provenance: `refusal` is true only when the UTS arm refused the call
@@ -135,7 +127,7 @@ async function fetchBitbucketRepositoriesOutcome(
 
   try {
     const parsed = BitbucketRepositoryListResultSchema.safeParse(
-      await readBoundedTokenServiceJson(response, BITBUCKET_REPOSITORY_LIST_RESPONSE_MAX_BYTES)
+      await readBoundedGitTokenServiceJson(response, BITBUCKET_REPOSITORY_LIST_RESPONSE_MAX_BYTES)
     );
     return parsed.success ? { result: parsed.data, refusal: false } : unavailable;
   } catch {
@@ -314,6 +306,8 @@ type TokenServiceCallOptions<Result> = {
   actorUserId: string;
   organizationId: string;
   workspace: BitbucketCodeReviewWorkspaceIdentity;
+  /** The repository the operation is scoped to; omitted for webhook ensure/delete. */
+  repository?: BitbucketCodeReviewGrantRepository;
   path: GitTokenRoute;
   /** The one scope this operation mints under the UTS issuer. */
   scope: (typeof BITBUCKET_CODE_REVIEW_SCOPES)[keyof typeof BITBUCKET_CODE_REVIEW_SCOPES];
@@ -321,52 +315,11 @@ type TokenServiceCallOptions<Result> = {
   resultSchema: z.ZodType<Result>;
 };
 
-async function readBoundedTokenServiceJson(response: Response, maxBytes: number): Promise<unknown> {
-  if (!response.body) throw new Error('invalid_response');
-  const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-  if (contentType !== 'application/json') throw new Error('invalid_response');
-  const contentLength = response.headers.get('Content-Length');
-  if (contentLength && (!/^[0-9]+$/.test(contentLength) || Number(contentLength) > maxBytes)) {
-    throw new Error('invalid_response');
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      if (!(chunk.value instanceof Uint8Array)) throw new Error('invalid_response');
-      totalBytes += chunk.value.byteLength;
-      if (totalBytes > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {
-          // The response remains rejected when cancellation itself fails.
-        }
-        throw new Error('invalid_response');
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body));
-}
-
 /**
  * One Code Reviewer operation. Under the UTS issuer each call mints a fresh token for its own
- * scope from the organization's live grant and acts as the grant's subject; a missing grant or a
- * refusal by UTS or the service is final (`authorization_required`), never retried on the legacy
- * token.
+ * scope from the organization's live grant and acts as the grant's subject; a refused mint, a
+ * revoked grant or a service refusal is final (`authorization_required`), never retried on the
+ * legacy token. A connection that never enrolled keeps the STS + Ed25519 web user assertion.
  */
 async function callBitbucketCodeReviewTokenService<Result>(
   options: TokenServiceCallOptions<Result>
@@ -377,23 +330,36 @@ async function callBitbucketCodeReviewTokenService<Result>(
     return TEMPORARILY_UNAVAILABLE;
   }
 
-  let grant;
+  let resolution: BitbucketCodeReviewGrantResolution;
   try {
-    grant = await liveBitbucketCodeReviewGrant(options);
+    resolution = await resolveBitbucketCodeReviewGrant(options);
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
-  if (!grant) return AUTHORIZATION_REQUIRED;
-  const minted = await mintGitForgeToken({
-    grantId: grant.grantId,
-    scope: options.scope,
-    userId: options.actorUserId,
-    org: options.organizationId,
-    destination: GIT_TOKEN_SERVICE_API_URL,
-  });
-  if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
-  if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
-  const utsBearer: string = minted.token;
+  // A revoked or refused grant state is final. A connection that never enrolled keeps the Web STS
+  // caller token plus the Ed25519 web user assertion, with no UTS bearer.
+  if (resolution.kind === 'revoked' || resolution.kind === 'refused') return AUTHORIZATION_REQUIRED;
+  let utsBearer: string | undefined;
+  let unenrolledFallback = false;
+  if (resolution.kind === 'bound') {
+    const minted = await mintGitForgeToken({
+      grantId: resolution.grantId,
+      scope: options.scope,
+      userId: options.actorUserId,
+      org: options.organizationId,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
+    if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
+    utsBearer = minted.token;
+  } else {
+    if (!isUnenrolledGitForgeFallbackEnabled()) return AUTHORIZATION_REQUIRED;
+    logUnenrolledGitForgeFallback({
+      platform: 'bitbucket_code_review',
+      resourceId: options.workspace.integrationId,
+    });
+    unenrolledFallback = true;
+  }
 
   let response: Response;
   try {
@@ -402,19 +368,25 @@ async function callBitbucketCodeReviewTokenService<Result>(
       options.actorUserId,
       options.organizationId,
       requestBody,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${options.path}`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        ...headers,
-        'Content-Type': 'application/json',
-      },
-      body: requestBody,
-      redirect: redirect ?? 'manual',
-      signal: AbortSignal.timeout(30_000),
-    });
+    response = await fetch(
+      `${GIT_TOKEN_SERVICE_API_URL}${
+        unenrolledFallback ? toUnenrolledGitTokenPath(options.path) : options.path
+      }`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: requestBody,
+        redirect: redirect ?? 'manual',
+        signal: AbortSignal.timeout(30_000),
+      }
+    );
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
@@ -423,7 +395,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
 
   try {
     const parsed = options.resultSchema.safeParse(
-      await readBoundedTokenServiceJson(response, BITBUCKET_CODE_REVIEW_RESPONSE_MAX_BYTES)
+      await readBoundedGitTokenServiceJson(response, BITBUCKET_CODE_REVIEW_RESPONSE_MAX_BYTES)
     );
     return parsed.success ? parsed.data : TEMPORARILY_UNAVAILABLE;
   } catch {
@@ -442,6 +414,7 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
     workspace: params.workspace,
+    repository: params.repository,
     path: '/internal/bitbucket/code-review/pull-request',
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
@@ -468,6 +441,7 @@ export async function fetchBitbucketCodeReviewSummaryFromTokenService(params: {
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
     workspace: params.workspace,
+    repository: params.repository,
     path: '/internal/bitbucket/code-review/pull-request-summary',
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },

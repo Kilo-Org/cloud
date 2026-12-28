@@ -10,10 +10,14 @@
  * place through any provider's table.
  */
 
+import type { MergeMethod } from '../pr-review/mutation-schemas';
 import type { ProviderPrPlatform } from './contracts';
 
+/** The canonical review events a provider can let a reviewer submit, in display order. */
+export const PROVIDER_REVIEW_EVENTS = ['approve', 'request_changes', 'comment'] as const;
+
 /** The review events a provider lets a reviewer submit. */
-export type ProviderReviewEvent = 'approve' | 'request_changes' | 'comment';
+export type ProviderReviewEvent = (typeof PROVIDER_REVIEW_EVENTS)[number];
 
 /**
  * A capability that may be absent on a provider. The union makes the rule
@@ -40,6 +44,8 @@ export type ProviderReviewCapabilities = {
   readonly canResolveThreads: ProviderReviewCapability;
   /** Whether the viewer can merge the PR/MR at all. */
   readonly canMerge: ProviderReviewCapability;
+  /** The merge methods the provider accepts, in display order. */
+  readonly mergeMethods: readonly MergeMethod[];
   /** Whether the provider can merge when its required gates pass later. */
   readonly autoMerge: ProviderReviewCapability;
   /** Whether the provider stores reactions on review comments. */
@@ -52,19 +58,23 @@ const SUPPORTED: ProviderReviewCapability = { supported: true, reason: '' };
 
 export const GITHUB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   canComment: SUPPORTED,
-  reviewEvents: ['approve', 'request_changes', 'comment'],
+  reviewEvents: PROVIDER_REVIEW_EVENTS,
   canResolveThreads: SUPPORTED,
   canMerge: SUPPORTED,
+  mergeMethods: ['merge', 'squash', 'rebase'],
   autoMerge: SUPPORTED,
   reactions: SUPPORTED,
   reviewStatus: SUPPORTED,
 };
 
+const GITLAB_REVIEW_EVENTS = PROVIDER_REVIEW_EVENTS.filter(event => event !== 'request_changes');
+
 export const GITLAB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   canComment: SUPPORTED,
-  reviewEvents: ['approve', 'request_changes', 'comment'],
+  reviewEvents: GITLAB_REVIEW_EVENTS,
   canResolveThreads: SUPPORTED,
   canMerge: SUPPORTED,
+  mergeMethods: ['merge', 'squash'],
   autoMerge: SUPPORTED,
   reactions: SUPPORTED,
   reviewStatus: SUPPORTED,
@@ -72,9 +82,10 @@ export const GITLAB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
 
 export const BITBUCKET_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   canComment: SUPPORTED,
-  reviewEvents: ['approve', 'request_changes', 'comment'],
+  reviewEvents: PROVIDER_REVIEW_EVENTS,
   canResolveThreads: SUPPORTED,
   canMerge: SUPPORTED,
+  mergeMethods: ['merge'],
   autoMerge: {
     supported: false,
     reason: 'Bitbucket Cloud does not expose auto-merge in its API',

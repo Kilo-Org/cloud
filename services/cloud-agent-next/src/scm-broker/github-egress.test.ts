@@ -53,12 +53,25 @@ describe('createGitHubEgressFetchForOrganization', () => {
     }
   });
 
-  it('fails closed without the STS binding', () => {
-    expect(() =>
-      createGitHubEgressFetchForOrganization({ GITHUB_EGRESS_ORIGIN: ORIGIN }, ORGANIZATION, {
-        transport: vi.fn(),
-      })
-    ).toThrow('The STS service binding is missing');
+  it('fails closed without the STS binding and logs the shared egress client failure', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(() =>
+        createGitHubEgressFetchForOrganization({ GITHUB_EGRESS_ORIGIN: ORIGIN }, ORGANIZATION, {
+          transport: vi.fn(),
+        })
+      ).toThrow('The STS service binding is missing');
+      const lines = log.mock.calls.map(([line]) => JSON.parse(String(line)) as object);
+      expect(lines).toEqual([
+        {
+          event: 'github_egress_client_failed',
+          code: 'egress_sts_binding_missing',
+          duration_ms: 0,
+        },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('logs github_egress_denied for an egress refusal', async () => {

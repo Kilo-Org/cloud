@@ -1,5 +1,5 @@
 import { Fragment, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { View, type ViewProps } from 'react-native';
 
 import { cn } from '@/lib/utils';
 
@@ -125,6 +125,8 @@ type RowGroupItemProps = {
   /** The row leads with a 30pt tile, so its separator starts after it. */
   leadingTile?: boolean;
   className?: string;
+  /** Reports the cell's laid-out height, hairline included, to a measuring list. */
+  onLayout?: ViewProps['onLayout'];
   children: ReactNode;
 };
 
@@ -140,11 +142,13 @@ export function RowGroupItem({
   position,
   leadingTile = false,
   className,
+  onLayout,
   children,
 }: Readonly<RowGroupItemProps>) {
   return (
     <View
       className={cn('overflow-hidden bg-secondary', GROUPED_SURFACE_CLASS[position], className)}
+      onLayout={onLayout}
     >
       {children}
       {position === 'first' || position === 'middle' ? (

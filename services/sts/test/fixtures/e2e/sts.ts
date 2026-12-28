@@ -24,27 +24,38 @@ export { DenialDO, SignerDO, TokenKeySetDO, TokenSignerDO } from '../../../src/i
 const E2E_PINS: CloudflareDeployPins = {
   forbiddenGroupIds: ['e2e0000000000000000000000000f001'],
   allowedGroups: [
-    { id: 'e2e0000000000000000000000000a001', scope: 'account' },
-    { id: 'e2e0000000000000000000000000a002', scope: 'account' },
-    { id: 'e2e0000000000000000000000000a003', scope: 'zone' },
+    { id: 'e2e0000000000000000000000000a001', name: 'D1 Write', scope: 'account' },
+    { id: 'e2e0000000000000000000000000a002', name: 'Containers Write', scope: 'account' },
+    { id: 'e2e0000000000000000000000000a003', name: 'Workers Routes Write', scope: 'zone' },
   ],
-  allowedZones: { staging: ['e2e0000000000000000000000000c001'], production: [] },
+  allowedZones: { development: ['e2e0000000000000000000000000c001'], production: [] },
+  namedZones: {
+    'kilo-sts.dev': 'e2e0000000000000000000000000c002',
+    'pinchbench.com': 'e2e0000000000000000000000000c003',
+  },
+  scriptsWriteGroupId: 'e2e0000000000000000000000000a008',
+  perWorkerScriptsGroup: {
+    id: 'e2e0000000000000000000000000a009',
+    name: 'Individual Workers Editor',
+  },
+  reservedScriptTags: {
+    e2e0000000000000000000000000b001: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+  },
 };
 
 const E2E_POLICIES = loadPolicies(
   {
     'secrets-broker-e2e-probe.yaml': `
 workload: secrets-broker-e2e-probe
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [e2e-alpha, e2e-beta]
 scopes: ['e2e-alpha:probe.read', 'e2e-beta:probe.read']
 `,
     'ci-e2e-release.yaml': `
 workload: ci-e2e-release
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: kilo-e2e/ci-fixture
@@ -59,7 +70,7 @@ secrets: [E2E_RELEASE_KEY, E2E_SHARED_WEBHOOK]
 `,
     'ci-e2e-deploy.yaml': `
 workload: ci-e2e-deploy
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: kilo-e2e/ci-fixture
@@ -73,7 +84,7 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: e2e-deploy
     permissionGroups:
-      - { id: 'e2e0000000000000000000000000a001', name: Workers Scripts Write, scope: account }
+      - { id: 'e2e0000000000000000000000000a001', name: D1 Write, scope: account }
       - { id: 'e2e0000000000000000000000000a002', name: Containers Write, scope: account }
       - { id: 'e2e0000000000000000000000000a003', name: Workers Routes Write, scope: zone }
     zones: ['e2e0000000000000000000000000c001']
@@ -84,7 +95,7 @@ dynamic:
 `,
     'ci-e2e-deploy-short.yaml': `
 workload: ci-e2e-deploy-short
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: kilo-e2e/other-fixture
@@ -98,7 +109,7 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: e2e-short
     permissionGroups:
-      - { id: 'e2e0000000000000000000000000a001', name: Workers Scripts Write, scope: account }
+      - { id: 'e2e0000000000000000000000000a001', name: D1 Write, scope: account }
     intendedScripts: [e2e-other-worker]
     ttlSeconds: 300
     maxActive: 1

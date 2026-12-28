@@ -6,14 +6,6 @@ export type SecretsExecutionContext = {
   waitUntil(promise: Promise<unknown>): void;
 };
 
-export type SecretsSnapshot = {
-  /** True when STS reported its copy stale, or when this client is past the fresh window. */
-  stale: boolean;
-  /** The time STS built the bundle, ISO-8601. */
-  fetchedAt: string;
-  etag: string;
-};
-
 /** One bundle version's metadata and the values it holds for the requested names. */
 export type SecretsValues = {
   /** The bundle version every value and field of this read comes from. */
@@ -40,6 +32,4 @@ export type Secrets = {
    * names the ones the bundle marks granted-but-unpublished.
    */
   getMany(names: Iterable<string>, ctx?: SecretsExecutionContext): Promise<SecretsValues>;
-  /** Metadata for the bundle currently held in memory. */
-  snapshot(ctx?: SecretsExecutionContext): Promise<SecretsSnapshot>;
 };

@@ -96,8 +96,15 @@ describe('selectFixReviewComments', () => {
           authorType: 'Bot',
           authorId: 240665456,
         }),
-        comment({ id: 12, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
+        comment({
+          id: 12,
+          authorLogin: 'kiloconnect-lite[bot]',
+          authorType: 'Bot',
+          authorId: 257753004,
+        }),
         comment({ id: 13, authorLogin: 'some-app[bot]', authorType: 'Bot', authorId: 2 }),
+        // Another app that took over a Kilo login has a different immutable user id.
+        comment({ id: 14, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
       ],
       initiator: null,
       settledCommentIds: NO_SETTLED,
@@ -108,15 +115,36 @@ describe('selectFixReviewComments', () => {
   });
 
   it('rejects a human account that imitates a Kilo bot login', async () => {
-    const lookupPermission = jest.fn(permissionTable({ 'kiloconnect[bot]': 'read' }));
+    const lookupPermission = jest.fn(permissionTable({ 'kilo-code-bot[bot]': 'read' }));
 
     const selected = await selectFixReviewComments({
       comments: [
         comment({
           id: 21,
-          authorLogin: 'kiloconnect[bot]',
+          authorLogin: 'kilo-code-bot[bot]',
           authorType: 'User',
           authorId: 999,
+        }),
+      ],
+      initiator: null,
+      settledCommentIds: NO_SETTLED,
+      lookupPermission,
+    });
+
+    expect(selected).toEqual([]);
+    expect(lookupPermission).toHaveBeenCalledWith('kilo-code-bot[bot]');
+  });
+
+  it('requires repository permission for the reassigned third-party kiloconnect[bot]', async () => {
+    const lookupPermission = jest.fn(permissionTable({ 'kiloconnect[bot]': 'read' }));
+
+    const selected = await selectFixReviewComments({
+      comments: [
+        comment({
+          id: 22,
+          authorLogin: 'kiloconnect[bot]',
+          authorType: 'Bot',
+          authorId: 280893899,
         }),
       ],
       initiator: null,

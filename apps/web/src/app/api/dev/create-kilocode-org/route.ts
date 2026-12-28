@@ -12,6 +12,7 @@ import {
   DEV_ORG_NAME,
   hosted_domain_specials,
 } from '@kilocode/web-shared/lib/auth/constants';
+import { defaultOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 import { authorizeDevFixture } from '../auth';
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
@@ -31,10 +32,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         created_by_kilo_user_id: user.id,
         free_trial_end_at: '9999-12-31T23:59:59.000Z',
         plan: 'enterprise',
-        settings: {
-          enable_usage_limits: false,
-          code_indexing_enabled: true,
-        },
+        settings: defaultOrganizationSettings(),
       });
       await tx.insert(organization_sso_domains).values({
         organization_id: DEV_ORG_ID,

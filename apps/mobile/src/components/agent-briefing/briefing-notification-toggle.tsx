@@ -11,6 +11,11 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { type BriefingPreferences, useBriefingPreferences } from '@/lib/agent-briefing';
+import { BRIEFING_PREFERENCES_GENERATION_KEY } from '@/lib/agent-briefing-preferences-key';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
 import { useBriefingLocale } from './briefing-locale';
@@ -26,6 +31,7 @@ function useBriefingNotificationSwitch() {
     trpc.agentBriefing.updatePreferences.mutationOptions({
       onMutate: async input => {
         await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+        const generation = nextMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY);
         const previous = client.getQueriesData<BriefingPreferences>({
           queryKey: trpc.agentBriefing.preferences.pathKey(),
         });
@@ -33,11 +39,16 @@ function useBriefingNotificationSwitch() {
           { queryKey: trpc.agentBriefing.preferences.pathKey() },
           data => (data ? { ...data, ...input } : data)
         );
-        return { previous };
+        return { previous, generation };
       },
       onError: (_error, _input, context) => {
-        for (const [key, value] of context?.previous ?? []) {
-          client.setQueryData(key, value);
+        if (
+          context &&
+          isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
+        ) {
+          for (const [key, value] of context.previous) {
+            client.setQueryData(key, value);
+          }
         }
         toast.error(t('common.couldNotSaveSetting'));
       },
@@ -75,10 +86,12 @@ function useBriefingNotificationSwitch() {
  * The notification switch for the agent brief on its own settings screen, plus
  * the way to the device's notification permission.
  *
- * While the preferences read is pending the value is unknown, so the switch
- * row is the shared row skeleton with its switch slot: the row the value lands
- * in keeps the height already on screen, and assistive tech never meets a
- * switch nothing has read yet.
+ * While the preferences read is pending and the device is online the value is
+ * unknown, so the switch row is the shared row skeleton with its switch slot:
+ * the row the value lands in keeps the height already on screen, and assistive
+ * tech never meets a switch nothing has read yet. An offline-paused pending
+ * read stays pending indefinitely, so it renders a disabled switch instead of
+ * a skeleton.
  */
 export function BriefingNotificationToggle() {
   const router = useRouter();
@@ -129,9 +142,11 @@ export function BriefingNotificationToggle() {
  * The agent brief as one row of the Notifications categories. `disabled` is the
  * screen's device-notification gate, which disables every category row.
  *
- * While the preferences read is pending the row is the shared row skeleton, so
- * the row that will carry the value is the one already on screen, at the same
- * height, and assistive tech never meets a switch nothing has read yet.
+ * While the preferences read is pending and the device is online the row is
+ * the shared row skeleton, so the row that will carry the value is the one
+ * already on screen, at the same height, and assistive tech never meets a
+ * switch nothing has read yet. An offline-paused pending read stays pending
+ * indefinitely, so it renders a disabled switch instead of a skeleton.
  */
 export function BriefingNotificationCategoryRow({ disabled }: Readonly<{ disabled: boolean }>) {
   const { t } = useTranslation();

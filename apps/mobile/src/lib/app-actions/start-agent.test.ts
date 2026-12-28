@@ -7,6 +7,8 @@ import { i18n } from '@/i18n';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { resolveStartAgentRepository, startAgent } from './start-agent';
 
 const SESSION_ID = 'ses_12345678901234567890123456';
@@ -17,16 +19,24 @@ const writeOutboxRow = vi.hoisted(() => vi.fn());
 const removeOutboxRow = vi.hoisted(() => vi.fn());
 const recentRepositoriesQuery = vi.hoisted(() => vi.fn());
 const getMeQuery = vi.hoisted(() => vi.fn());
+const getModelPreferencesQuery = vi.hoisted(() => vi.fn());
 const getItemAsync = vi.hoisted(() => vi.fn());
+const setItemAsync = vi.hoisted(() => vi.fn());
+const deleteItemAsync = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
 const cryptoMock = vi.hoisted(() => ({ next: 0 }));
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  E2E_SECURE_STORE_FAULT_MS: 0,
   WEB_BASE_URL: 'https://api.example.com',
 }));
 
-vi.mock('expo-secure-store', () => ({ getItemAsync }));
+vi.mock('expo-secure-store', () => ({ getItemAsync, setItemAsync, deleteItemAsync }));
+
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: vi.fn() },
+}));
 
 // One deterministic UUID per intent, so a retained key and a rotated key are
 // distinct values the assertions can name without reaching into the module.
@@ -58,6 +68,7 @@ vi.mock('@/lib/trpc', () => ({
     organizations: { cloudAgentNext: { prepareSession: { mutate: prepareSessionMutate } } },
     cliSessionsV2: { recentRepositories: { query: recentRepositoriesQuery } },
     user: { getMe: { query: getMeQuery } },
+    modelPreferences: { get: { query: getModelPreferencesQuery } },
   },
   useTRPC: () => ({}),
 }));
@@ -106,6 +117,26 @@ function badRequestError(): Error {
   return Object.assign(new Error('session_creation_failed'), { data: { code: 'BAD_REQUEST' } });
 }
 
+/**
+ * A rejection that starts sign-out while the prepare handles it and clears it
+ * again before the action resumes, mirroring a sign-out that clears without an
+ * epoch change. The prepare observes sign-out active and aborts; the action's
+ * own post-prepare check then observes it cleared.
+ */
+function signOutClearingRejection(error: Error): Promise<never> {
+  setSignOutActive(true);
+  return new Promise((_resolve, reject) => {
+    queueMicrotask(() => {
+      reject(error);
+      // Queue the clear after the prepare's rejection handler has observed
+      // sign-out active.
+      queueMicrotask(() => {
+        setSignOutActive(false);
+      });
+    });
+  });
+}
+
 /** The organization subscription gate's rejection of a create. */
 function trialRefusalError(): Error {
   return Object.assign(new Error(ORGANIZATION_TRIAL_EXPIRED_MESSAGE), {
@@ -125,11 +156,15 @@ function writtenRow(index = 0): OutboxRow {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   cryptoMock.next = 0;
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   recentRepositoriesQuery.mockResolvedValue({ repositories: [] });
   getMeQuery.mockResolvedValue({ id: 'user-1' });
+  getModelPreferencesQuery.mockResolvedValue({ favorites: [], lastSelected: null });
   getItemAsync.mockResolvedValue(null);
+  setItemAsync.mockResolvedValue(undefined);
+  deleteItemAsync.mockResolvedValue(undefined);
   listOutboxRows.mockResolvedValue([]);
   writeOutboxRow.mockResolvedValue(undefined);
   removeOutboxRow.mockResolvedValue(undefined);
@@ -254,20 +289,56 @@ describe('startAgent happy path', () => {
     );
   });
 
-  it('restores the persisted model preference', async () => {
-    getItemAsync.mockResolvedValue(
-      JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } })
+  it('starts the user lookup while the model catalogue fetch is still pending', async () => {
+    let resolveFetch: (value: unknown) => void = () => undefined;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFetch = resolve;
+        })
     );
 
-    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    const pending = startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    try {
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalled();
+      });
+      expect(getMeQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveFetch({ ok: true, json: async () => ({ data: [CATALOG_MODEL] }) });
+    }
 
+    await expect(pending).resolves.toMatchObject({ ok: true });
+  });
+
+  it('skips the model catalogue while looking up the user for an explicit model', async () => {
+    let resolveMe: (value: { id: string }) => void = () => undefined;
+    getMeQuery.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveMe = resolve;
+        })
+    );
+
+    const pending = startAgent({
+      prompt: 'fix the failing build',
+      repository: 'owner/repo',
+      model: 'anthropic/claude',
+      variant: 'high',
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(getMeQuery).toHaveBeenCalledTimes(1);
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      resolveMe({ id: 'user-1' });
+    }
+
+    await expect(pending).resolves.toMatchObject({ ok: true });
     expect(prepareSessionMutate).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
     );
-    // One cross-platform read: the preference key goes through the shared
-    // SecureStore entry point, which is what `expo-secure-store` backs on both
-    // iOS and Android.
-    expect(getItemAsync.mock.calls[0]?.[0]).toBe(AGENT_MODEL_PREFERENCE_KEY);
   });
 });
 
@@ -311,6 +382,21 @@ describe('startAgent retry semantics', () => {
 
     const keys = usedOperationKeys();
     expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it('rotates the in-process key when the intent fingerprint changes', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    runtime.rotateKey();
+    prepareSessionMutate.mockRejectedValue(serviceUnavailableError());
+
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    await startAgent({ prompt: 'fix the failing test', repository: 'owner/repo' });
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    const keys = usedOperationKeys();
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
   });
 
   it('refuses the intent when the stored rows could not be read', async () => {
@@ -434,6 +520,39 @@ describe('startAgent failure codes', () => {
     expect(prepareSessionMutate).not.toHaveBeenCalled();
   });
 
+  it('prefers the terminal model failure when the user lookup also rejects', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 500 });
+    getMeQuery.mockRejectedValueOnce(new Error('user lookup failed'));
+
+    const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'start-failed',
+      retryable: false,
+      message: i18n.t('agentChat.newSession.failedToCreate'),
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('reports a retryable start-failed when the user lookup rejects', async () => {
+    getMeQuery.mockRejectedValueOnce(new Error('user lookup failed'));
+
+    const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('reports a retryable start-failed when the user lookup returns no user', async () => {
+    getMeQuery.mockResolvedValueOnce({ id: null });
+
+    const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
   it('reports the trial refusal in its reader copy with the flag the caller adds the step from', async () => {
     prepareSessionMutate.mockRejectedValueOnce(trialRefusalError());
 
@@ -512,5 +631,212 @@ describe('startAgent continue variant', () => {
 
     expect(result.ok).toBe(true);
     expect(prepareSessionMutate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('startAgent auth fencing', () => {
+  it('returns start-cancelled without creating when the auth epoch changes while resolving the user', async () => {
+    getMeQuery.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return { id: 'user-1' };
+    });
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(writeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('returns start-cancelled without creating when sign-out starts while resolving the repository', async () => {
+    recentRepositoriesQuery.mockImplementationOnce(async () => {
+      setSignOutActive(true);
+      return { repositories: [{ gitUrl: 'https://github.com/owner/recent.git' }] };
+    });
+
+    await expect(startAgent({ prompt: 'fix the failing build' })).resolves.toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('returns start-cancelled when a resolution rejects after the account changed', async () => {
+    getMeQuery.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      throw new Error('network_down');
+    });
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(writeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('maps an auth-aborted prepare to start-cancelled instead of a retryable failure', async () => {
+    listOutboxRows.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return [];
+    });
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('maps an aborted prepare to start-cancelled when sign-out clears before the action resumes', async () => {
+    prepareSessionMutate.mockImplementationOnce(() => signOutClearingRejection(badRequestError()));
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(removeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('mints a fresh operation key after the auth epoch changes', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    runtime.rotateKey();
+    prepareSessionMutate.mockRejectedValueOnce(serviceUnavailableError());
+
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    const firstKey = usedOperationKeys()[0];
+
+    bumpAuthEpoch();
+    prepareSessionMutate.mockResolvedValueOnce({ kiloSessionId: SESSION_ID });
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    const secondKey = usedOperationKeys()[1];
+    expect(secondKey).toBeDefined();
+    expect(secondKey).not.toBe(firstKey);
+  });
+});
+
+describe('startAgent canonical model preference', () => {
+  /** Fresh canonical store: the module reads disk at evaluation, so reset first. */
+  function diskPreference(raw: string): void {
+    getItemAsync.mockImplementation(async (key: string) =>
+      key === AGENT_MODEL_PREFERENCE_KEY ? raw : null
+    );
+  }
+
+  it('restores the persisted model preference through the canonical store', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } }));
+    vi.resetModules();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+    expect(getItemAsync.mock.calls[0]?.[0]).toBe(AGENT_MODEL_PREFERENCE_KEY);
+  });
+
+  it('uses the server canonical last-selected value over a stale local entry', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } }));
+    getModelPreferencesQuery.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'anthropic/claude', variant: 'high' },
+    });
+    vi.resetModules();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+    await vi.waitFor(() => {
+      expect(setItemAsync).toHaveBeenCalledWith(
+        AGENT_MODEL_PREFERENCE_KEY,
+        JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } })
+      );
+    });
+  });
+
+  it('falls back to the local preference when the server read fails', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } }));
+    getModelPreferencesQuery.mockRejectedValueOnce(new Error('offline'));
+    vi.resetModules();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+  });
+
+  it('does not mirror a late server preference after the account changes', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } }));
+    vi.resetModules();
+    const { bumpAuthEpoch: bumpFreshAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+    const { getStoredModelPreference } = await import('@/lib/hooks/use-persisted-agent-model');
+    getModelPreferencesQuery.mockImplementationOnce(async () => {
+      bumpFreshAuthEpoch();
+      return { favorites: [], lastSelected: { model: 'anthropic/claude', variant: 'high' } };
+    });
+
+    await expect(
+      freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(getStoredModelPreference(undefined)).toEqual({
+      model: 'anthropic/claude',
+      variant: 'low',
+    });
+    expect(setItemAsync).not.toHaveBeenCalledWith(
+      AGENT_MODEL_PREFERENCE_KEY,
+      expect.stringContaining('high')
+    );
+  });
+
+  it('uses a pending preference while disk still holds the old value', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } }));
+    vi.resetModules();
+    const { setDefaultModelForContext } = await import('@/lib/hooks/use-persisted-agent-model');
+    setDefaultModelForContext(undefined, { model: 'anthropic/claude', variant: 'high' });
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+  });
+
+  it('ignores stale disk bytes after the canonical preference is cleared', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } }));
+    vi.resetModules();
+    const { clearAgentModelPreference } = await import('@/lib/hooks/use-persisted-agent-model');
+    clearAgentModelPreference();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    // Cleared preference falls back to the catalogue's auto-selected variant.
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'low' })
+    );
   });
 });

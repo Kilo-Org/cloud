@@ -1,48 +1,14 @@
-import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
-import {
-  MAX_MCP_COMMAND_ARGS,
-  MAX_MCP_COMMAND_ARG_LENGTH,
-  MAX_MCP_ENV_OR_HEADER_KEY_LENGTH,
-  MAX_MCP_ENV_OR_HEADERS_PER_SERVER,
-  MAX_MCP_PLAINTEXT_BYTES,
-  MAX_MCP_REMOTE_URL_LENGTH,
-  MAX_MCP_SECRET_VALUE_LENGTH,
-  MAX_MCP_SERVERS,
-  MAX_MCP_SERVER_NAME_LENGTH,
-} from './prepare-session-limits.js';
+import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection';
+import { cloudAgentWorktreeIdSchema, sessionIdSchema } from './kilo-session-id';
+import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
+import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script';
+import * as mcpLimits from './prepare-session-limits';
 import {
   findReservedEnvVarName,
   MAX_ATTACH_ENV_KEYS,
   RESERVED_ENV_VARS_MESSAGE,
-} from './runtime-environment.js';
+} from './runtime-environment';
 import { z } from 'zod';
-
-export {
-  MAX_WORKTREE_CHANGES_BYTES,
-  MAX_WORKTREE_CHANGES_FILES,
-  WORKTREE_FILE_SCHEMA_VERSION,
-  MAX_WORKTREE_FILE_BYTES,
-  MAX_WORKTREE_SNAPSHOT_BYTES,
-  MAX_WORKTREE_PATCH_LINES,
-  MAX_WORKTREE_CONTENT_BYTES,
-  MAX_WORKTREE_CONTENT_LINES,
-  worktreeChangesFileSchema,
-  worktreeFileOmissionReasonSchema,
-  worktreeFileRecordSchema,
-  worktreeSnapshotCaptureSchema,
-  sessionGitSummaryPayloadSchema,
-  sessionGitSummaryResultSchema,
-  sessionGitSnapshotPayloadSchema,
-  sessionGitSnapshotResultSchema,
-  type WorktreeChangesFile,
-  type WorktreeFileOmissionReason,
-  type WorktreeFileRecord,
-  type WorktreeSnapshotCapture,
-  type SessionGitSummaryPayload,
-  type SessionGitSummaryResult,
-  type SessionGitSnapshotPayload,
-  type SessionGitSnapshotResult,
-} from './worktree-changes-wire.js';
 
 export const MAX_SANDBOX_CONTROL_FRAME_BYTES = 12 * 1024 * 1024;
 
@@ -101,6 +67,12 @@ export const terminalPtyIdSchema = z
   .max(128)
   .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid PTY ID format');
 
+export const TERMINAL_SIZE_PAIR_ERROR_MESSAGE = 'cols and rows must be provided together';
+
+export function hasCompleteTerminalSizePair(data: { cols?: number; rows?: number }): boolean {
+  return (data.cols === undefined) === (data.rows === undefined);
+}
+
 export const sessionRequestIdentitySchema = z.object({
   sessionId: z.string().min(1),
   kiloSessionId: z.string().min(1),
@@ -118,23 +90,23 @@ export type SessionEventIdentity = z.infer<typeof sessionEventIdentitySchema>;
 
 export const worktreeDeletePayloadSchema = z
   .object({
-    worktreeId: z.templateLiteral(['worktree_', z.uuid()]),
+    worktreeId: cloudAgentWorktreeIdSchema,
     directory: z.string().min(1).max(1024),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
 export const worktreePrepareDeletionResultSchema = z
   .object({
     prepared: z.literal(true),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
 export const worktreeDeleteResultSchema = z
   .object({
     deleted: z.literal(true),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
@@ -148,41 +120,19 @@ export const gitAuthorSchema = z
   })
   .strict();
 
-const sessionAttachMcpValueSchema = z.string().max(MAX_MCP_SECRET_VALUE_LENGTH);
-const sessionAttachMcpValuesSchema = z
-  .record(z.string().min(1).max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH), sessionAttachMcpValueSchema)
-  .refine(values => Object.keys(values).length <= MAX_MCP_ENV_OR_HEADERS_PER_SERVER, {
-    message: `An MCP server can have at most ${MAX_MCP_ENV_OR_HEADERS_PER_SERVER} environment variables or headers`,
-  });
-const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.literal('local'),
-      command: z.array(z.string().max(MAX_MCP_COMMAND_ARG_LENGTH)).min(1).max(MAX_MCP_COMMAND_ARGS),
-      environment: sessionAttachMcpValuesSchema.optional(),
-      enabled: z.boolean().optional(),
-      timeout: z.number().int().positive().max(3_600_000).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('remote'),
-      url: z.string().url().max(MAX_MCP_REMOTE_URL_LENGTH),
-      headers: sessionAttachMcpValuesSchema.optional(),
-      enabled: z.boolean().optional(),
-      timeout: z.number().int().positive().max(3_600_000).optional(),
-    })
-    .strict(),
-]);
+const sessionAttachMcpServerSchema = mcpLimits.mcpServerConfigSchema(
+  mcpLimits.mcpPlainSecretValueSchema
+);
 export const sessionAttachMcpServersSchema = z
-  .record(z.string().min(1).max(MAX_MCP_SERVER_NAME_LENGTH), sessionAttachMcpServerSchema)
-  .refine(servers => Object.keys(servers).length <= MAX_MCP_SERVERS, {
-    message: `A session can have at most ${MAX_MCP_SERVERS} MCP servers`,
+  .record(z.string().min(1).max(mcpLimits.MAX_MCP_SERVER_NAME_LENGTH), sessionAttachMcpServerSchema)
+  .refine(servers => Object.keys(servers).length <= mcpLimits.MAX_MCP_SERVERS, {
+    message: mcpLimits.MAX_MCP_SERVERS_MESSAGE,
   })
   .refine(
     servers =>
-      new TextEncoder().encode(JSON.stringify(servers)).byteLength <= MAX_MCP_PLAINTEXT_BYTES,
-    { message: 'Serialized MCP configuration exceeds the 80 KiB limit' }
+      new TextEncoder().encode(JSON.stringify(servers)).byteLength <=
+      mcpLimits.MAX_MCP_PLAINTEXT_BYTES,
+    { message: mcpLimits.MAX_MCP_SERIALIZED_SIZE_MESSAGE }
   );
 
 /**
@@ -200,17 +150,33 @@ const sessionAttachEnvSchema = z
     message: RESERVED_ENV_VARS_MESSAGE,
   });
 
+/**
+ * Branch selection shared by the route spec, a workspace root and an attach
+ * payload. `branch` is absent when the session works on the repository default
+ * branch; `requestedBranch` keeps the branch asked for at admission, so the
+ * auto-commit main/master guard does not treat an observed switch as consent.
+ */
+export const branchSelectionFields = {
+  branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+  requestedBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+  /** `working`: the generated branch; `default`: the repository default; `observed`: the branch the agent switched to. */
+  branchMode: z.enum(CONTROL_PLANE_BRANCH_MODES).optional(),
+  /** Stacked workspace base branch, when the session starts from one. */
+  baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+  baseSha: z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+    .optional(),
+};
+
 export const sessionAttachPayloadSchema = z
   .object({
     captureNativeRuntimeId: z.literal(true).optional(),
     snapshotIdentity: z.string().min(1).max(512).optional(),
     directory: z.string().min(1).max(1024).optional(),
-    branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
-    /** Stacked workspace base: the branch the working branch starts from. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    /** The resolved commit the working branch starts from. */
-    baseSha: z
+    ...branchSelectionFields,
+    /** Exact head commit recorded for a synthetic review checkout. */
+    expectedHeadSha: z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),
@@ -258,19 +224,35 @@ export const sessionAttachPayloadSchema = z
   })
   .strict();
 
-const terminalSizeSchema = z.object({
+export const terminalSizeSchema = z.object({
   cols: z.number().int().min(2).max(500),
   rows: z.number().int().min(2).max(200),
 });
 
-const terminalPtySchema = z.object({
+export type TerminalSize = z.infer<typeof terminalSizeSchema>;
+
+export const terminalPtyStatusSchema = z.enum(['running', 'exited']);
+
+export type TerminalPtyStatus = z.infer<typeof terminalPtyStatusSchema>;
+
+export const terminalPtySchema = z.object({
   id: terminalPtyIdSchema,
   title: z.string(),
   command: z.string(),
   args: z.array(z.string()),
   cwd: z.string(),
-  status: z.enum(['running', 'exited']),
+  status: terminalPtyStatusSchema,
   pid: z.number().int(),
+});
+
+export type TerminalPty = z.infer<typeof terminalPtySchema>;
+
+export const terminalPtyResultSchema = z.object({
+  pty: terminalPtySchema,
+});
+
+export const terminalCloseResultSchema = z.object({
+  success: z.boolean(),
 });
 
 export const sessionTerminalCreatePayloadSchema = z
@@ -279,15 +261,11 @@ export const sessionTerminalCreatePayloadSchema = z
   })
   .extend(terminalSizeSchema.partial().shape)
   .strict()
-  .refine(data => (data.cols === undefined) === (data.rows === undefined), {
-    message: 'cols and rows must be provided together',
+  .refine(hasCompleteTerminalSizePair, {
+    message: TERMINAL_SIZE_PAIR_ERROR_MESSAGE,
   });
 
-export const sessionTerminalCreateResultSchema = z
-  .object({
-    pty: terminalPtySchema,
-  })
-  .strict();
+export const sessionTerminalCreateResultSchema = terminalPtyResultSchema.strict();
 
 export const sessionTerminalResizePayloadSchema = z
   .object({
@@ -296,11 +274,7 @@ export const sessionTerminalResizePayloadSchema = z
   .extend(terminalSizeSchema.shape)
   .strict();
 
-export const sessionTerminalResizeResultSchema = z
-  .object({
-    pty: terminalPtySchema,
-  })
-  .strict();
+export const sessionTerminalResizeResultSchema = terminalPtyResultSchema.strict();
 
 export const sessionTerminalClosePayloadSchema = z
   .object({
@@ -308,11 +282,7 @@ export const sessionTerminalClosePayloadSchema = z
   })
   .strict();
 
-export const sessionTerminalCloseResultSchema = z
-  .object({
-    success: z.boolean(),
-  })
-  .strict();
+export const sessionTerminalCloseResultSchema = terminalCloseResultSchema.strict();
 
 export const sessionTerminalConnectPayloadSchema = z
   .object({

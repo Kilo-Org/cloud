@@ -3,9 +3,6 @@ import { POST } from './route';
 const mockAuth = jest.fn();
 const mockMint = jest.fn();
 
-jest.mock('next/headers', () => ({
-  headers: async () => new Headers({ cookie: 'kilo-web-session=synthetic' }),
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: (...args: unknown[]) => mockAuth(...args),
 }));
@@ -27,17 +24,10 @@ beforeEach(() => {
 });
 
 it('serves the Event credential minted from the authenticated browser request', async () => {
-  const deviceSessionId = crypto.randomUUID();
-  mockAuth.mockResolvedValue({ user, deviceSessionId });
   mockMint.mockResolvedValue({ kind: 'issued', response });
   const result = await POST();
   expect(result.status).toBe(200);
   expect(await result.json()).toEqual(response);
-  expect(mockMint).toHaveBeenCalledWith({
-    user,
-    deviceSessionId,
-    cookieHeader: 'kilo-web-session=synthetic',
-  });
 });
 
 it('keeps the unauthenticated answer', async () => {

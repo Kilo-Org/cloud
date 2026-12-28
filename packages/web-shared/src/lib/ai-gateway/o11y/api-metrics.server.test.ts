@@ -2,12 +2,19 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as ApiMetricsSender from './api-metrics-sender';
 import { after } from 'next/server';
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
   GatewayRequest,
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { emitApiMetricsForResponse, getToolsAvailable, getToolsUsed } from './api-metrics.server';
+import {
+  deriveStreamOutcome,
+  emitApiMetricsForResponse,
+  getToolsAvailable,
+  getToolsUsed,
+  type StreamUsageStats,
+} from './api-metrics.server';
 import { parseMessagesMicrodollarUsageFromStream } from '../processUsage.messages';
 import { parseResponsesMicrodollarUsageFromStream } from '../processUsage.responses';
 import type { ProviderType } from '../providers/types';
@@ -18,7 +25,6 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   O11Y_SERVICE_URL: 'https://o11y.kiloapps.io',
-  O11Y_API_METRICS_SENDER_AUTH: 'sts',
   STS_URL: '',
 }));
 jest.mock('./api-metrics-sender', () => {
@@ -32,8 +38,9 @@ jest.mock('./api-metrics-sender', () => {
       }),
   };
 });
-jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
-  stsIssuerOfDeployment: () => 'https://sts.kiloapps.io',
+jest.mock('@kilocode/web-shared/lib/sts-deployment', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/sts-deployment'),
+  stsIssuerOfDeployment: () => 'https://sts.kilo-sts.dev',
 }));
 // The sender reads only a held STS token; these tests exercise the metric body, not the mint.
 jest.mock('./api-metrics-sts', () => ({
@@ -138,6 +145,90 @@ describe('getToolsAvailable', () => {
         })
       )
     ).toEqual(['function:read_file']);
+  });
+});
+
+function generateContentRequest(
+  overrides: Partial<GatewayGenerateContentRequest> = {}
+): GatewayRequest {
+  return { kind: 'generate_content', body: { model: 'test-model', contents: [], ...overrides } };
+}
+
+describe('generate_content tools', () => {
+  test('labels function declarations and built-in tools as available', () => {
+    expect(
+      getToolsAvailable(
+        generateContentRequest({
+          tools: [
+            null as never,
+            {
+              functionDeclarations: [{ name: '  search  ' }, { name: 'fetch' }, null as never],
+            },
+            { googleSearch: {} },
+            { codeExecution: {} },
+            {},
+          ],
+        })
+      )
+    ).toEqual([
+      'function:search',
+      'function:fetch',
+      'googleSearch',
+      'codeExecution',
+      'unknown:unknown',
+    ]);
+  });
+
+  test('returns empty when tools are missing', () => {
+    expect(getToolsAvailable(generateContentRequest())).toEqual([]);
+  });
+
+  test('labels built-in tools a Tool object enables next to its function declarations', () => {
+    expect(
+      getToolsAvailable(
+        generateContentRequest({
+          tools: [{ functionDeclarations: [{ name: 'fetch' }], googleSearch: {} }],
+        })
+      )
+    ).toEqual(['function:fetch', 'googleSearch']);
+  });
+
+  test('labels code execution as used', () => {
+    expect(
+      getToolsUsed(
+        generateContentRequest({
+          contents: [{ role: 'model', parts: [{ executableCode: { code: 'print(1)' } }] }],
+        })
+      )
+    ).toEqual(['codeExecution']);
+  });
+
+  test('labels function calls of model turns as used', () => {
+    expect(
+      getToolsUsed(
+        generateContentRequest({
+          contents: [
+            null as never,
+            { role: 'user', parts: [{ functionCall: { name: 'ignored' } }] },
+            {
+              role: 'model',
+              parts: [
+                { text: 'hi' },
+                { functionCall: { name: 'search' } },
+                { functionCall: { name: 'fetch' } },
+                null as never,
+              ],
+            },
+            { role: 'model' },
+          ],
+        })
+      )
+    ).toEqual(['function:search', 'function:fetch']);
+  });
+
+  test('returns empty when contents is not an array', () => {
+    expect(getToolsUsed(generateContentRequest({ contents: 'x' as never }))).toEqual([]);
+    expect(getToolsUsed(generateContentRequest({ contents: undefined }))).toEqual([]);
   });
 });
 
@@ -260,7 +351,7 @@ describe('emitApiMetricsForResponse', () => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token');
     const body = init?.body as string;
     expect(JSON.parse(body)).toMatchObject({
-      inferenceProvider: 'Fireworks',
+      inferenceProvider: 'fireworks',
       completeRequestMs: 225,
     });
     expect(JSON.parse(body)).not.toHaveProperty('clientSecret');
@@ -268,12 +359,33 @@ describe('emitApiMetricsForResponse', () => {
   });
 
   test.each([
-    { kind: 'messages', provider: 'openrouter', inferenceProvider: 'Anthropic' },
-    { kind: 'messages', provider: 'vercel', inferenceProvider: 'bedrock' },
-    { kind: 'responses', provider: 'vercel', inferenceProvider: 'anthropic' },
-  ] satisfies { kind: string; provider: ProviderType; inferenceProvider: string }[])(
+    {
+      kind: 'messages',
+      provider: 'openrouter',
+      inferenceProvider: 'Anthropic',
+      expected: 'anthropic',
+    },
+    {
+      kind: 'messages',
+      provider: 'openrouter',
+      inferenceProvider: 'Amazon Bedrock',
+      expected: 'bedrock',
+    },
+    { kind: 'messages', provider: 'vercel', inferenceProvider: 'bedrock', expected: 'bedrock' },
+    {
+      kind: 'responses',
+      provider: 'vercel',
+      inferenceProvider: 'anthropic',
+      expected: 'anthropic',
+    },
+  ] satisfies {
+    kind: string;
+    provider: ProviderType;
+    inferenceProvider: string;
+    expected: string;
+  }[])(
     'reports $kind stream provider from $provider usage parsing without cloning',
-    async ({ kind, provider, inferenceProvider }) => {
+    async ({ kind, provider, inferenceProvider, expected }) => {
       const clone = jest.spyOn(Response.prototype, 'clone');
       const now = jest.spyOn(performance, 'now').mockReturnValue(150);
       const encoder = new TextEncoder();
@@ -345,7 +457,7 @@ describe('emitApiMetricsForResponse', () => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token');
       const body = init?.body as string;
       expect(JSON.parse(body)).toMatchObject({
-        inferenceProvider,
+        inferenceProvider: expected,
         completeRequestMs: 250,
       });
       expect(JSON.parse(body)).not.toHaveProperty('clientSecret');
@@ -353,14 +465,158 @@ describe('emitApiMetricsForResponse', () => {
     }
   );
 
-  test('emits metrics for a missing body without a provider', async () => {
+  test.each([
+    {
+      name: 'in-stream 502 overwrites the initial HTTP 200',
+      stats: {
+        status_code: 502,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 502, streamOutcome: 'upstream_error' },
+    },
+    {
+      name: 'out-of-range in-stream 999 keeps the HTTP status but flags upstream_error',
+      stats: {
+        status_code: 999,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+    {
+      name: 'non-integer in-stream status keeps the HTTP status but flags upstream_error',
+      stats: {
+        status_code: 502.5,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+
+    {
+      name: 'error finish reason keeps the HTTP status',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: 'content_filter',
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'error_finish' },
+    },
+    {
+      name: 'cancelled stream is aborted',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: 'partial',
+        cancelled: true,
+      },
+      expected: { statusCode: 200, streamOutcome: 'aborted' },
+    },
+    {
+      // The real stream-parser shape for a client abort: parsers hardcode
+      // `cancelled: null` and surface the abort via `wasAborted`.
+      name: 'wasAborted parser stats are aborted, not an upstream error',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: 'partial',
+        cancelled: null,
+        wasAborted: true,
+      },
+      expected: { statusCode: 200, streamOutcome: 'aborted' },
+    },
+    {
+      name: 'no content and no finish reason is empty',
+      stats: {
+        status_code: 200,
+        hasError: false,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'empty' },
+    },
+    {
+      name: 'content with a stop finish is completed',
+      stats: {
+        status_code: 200,
+        hasError: false,
+        finish_reason: 'stop',
+        responseContent: 'hello',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'completed' },
+    },
+    {
+      name: 'reported error without a numeric code is an upstream error',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+  ])('stream outcome: $name', async ({ stats, expected }) => {
+    const fullStats: StreamUsageStats = { inference_provider: 'Fireworks', ...stats };
+    expect(deriveStreamOutcome(fullStats, params.statusCode, params.isStreaming)).toEqual(expected);
+
+    emitApiMetricsForResponse(params, Promise.resolve(fullStats), performance.now());
+    await jest.mocked(after).mock.calls[0]?.[0];
+
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).toMatchObject(expected);
+  });
+
+  test('stream outcome: missing stats keep the HTTP status and omit the outcome', () => {
+    expect(deriveStreamOutcome(null, 429, true)).toEqual({ statusCode: 429 });
+  });
+
+  test('stream outcome: non-streamed responses omit the outcome instead of reporting empty', async () => {
+    // Embeddings/transcriptions succeed with no response text and no finish reason.
+    const stats: StreamUsageStats = {
+      inference_provider: 'Fireworks',
+      status_code: 200,
+      hasError: false,
+      finish_reason: null,
+      responseContent: '',
+      cancelled: null,
+    };
+    expect(deriveStreamOutcome(stats, params.statusCode, false)).toEqual({ statusCode: 200 });
+
+    emitApiMetricsForResponse(
+      { ...params, isStreaming: false },
+      Promise.resolve(stats),
+      performance.now()
+    );
+    await jest.mocked(after).mock.calls[0]?.[0];
+
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(mockedFetch.mock.calls[0][1]?.body as string);
+    expect(body).toMatchObject({ statusCode: 200, isStreaming: false });
+    expect(body).not.toHaveProperty('streamOutcome');
+  });
+
+  test('emits metrics for a missing body with the schema-defaulted provider', async () => {
     emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
     await jest.mocked(after).mock.calls[0]?.[0];
 
     expect(mockedFetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).not.toHaveProperty(
-      'inferenceProvider'
-    );
+    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).toMatchObject({
+      inferenceProvider: '',
+    });
   });
 
   test('emits metrics without a provider when usage parsing fails', async () => {
@@ -374,15 +630,18 @@ describe('emitApiMetricsForResponse', () => {
 
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const body = JSON.parse(mockedFetch.mock.calls[0][1]?.body as string);
-    expect(body).toMatchObject({ statusCode: 200, ttfbMs: 10, completeRequestMs: 300 });
-    expect(body).not.toHaveProperty('inferenceProvider');
+    expect(body).toMatchObject({
+      statusCode: 200,
+      ttfbMs: 10,
+      completeRequestMs: 300,
+      inferenceProvider: '',
+    });
   });
 
   test('sends nothing for an endpoint that is not https or loopback', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       O11Y_SERVICE_URL: 'http://o11y.example.test',
-      O11Y_API_METRICS_SENDER_AUTH: 'sts',
       STS_URL: '',
     }));
     // The endpoint is read when the module loads, so the check needs a second module instance.

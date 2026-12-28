@@ -1,6 +1,6 @@
-import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import {
   user_deletion_activity,
@@ -17,7 +17,8 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { createSoftDeletedEmail } from '@kilocode/db/user-soft-delete-reasons';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   addAdminAuditMetadata,
@@ -28,19 +29,32 @@ import {
   type AdminActionContext,
   type AdminActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
-import { USER_DELETION_STALE_REQUEST_MS } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  catalogEntryFor,
+  catalogForVersion,
+  isCatalogEntryUnlocked,
+} from '@/lib/user/deletion-queue/deletion-catalog';
+import {
+  USER_DELETION_BULK_RETRY_MAX,
+  USER_DELETION_CATALOG_VERSION,
+  USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
+  USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
+  USER_DELETION_STALE_REQUEST_MS,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   cancelPendingDeletionRequest,
   enqueueUserDeletionTargets,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
   enqueueHistoricalUserDeletion,
+  previewHistoricalUserDeletions,
   type BackfillResult,
 } from '@/lib/user/deletion-queue/deletion-legacy-backfill';
 import { inspectDeletionTargets } from '@/lib/user/deletion-queue/deletion-preview';
 import {
+  bulkRetryAttentionTasks,
   markTaskManuallyVerified,
   retryAttentionTask,
   retryBlockedPreflight,
@@ -53,34 +67,23 @@ import {
   testStoredSubstackCredential,
   testSubstackCredentialMaterial,
 } from '@/lib/user/deletion-queue/deletion-substack-credential';
-import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
+import {
+  ACTIVE_REQUEST_STATUSES,
+  ATTENTION_TASK_STATUSES,
+  DELETION_QUEUE_TAB_VALUES,
+  isTerminalRequestStatus,
+  SUCCESSFUL_TASK_STATUSES,
+  type DeletionQueueTab,
+} from '@/lib/user/deletion-queue/deletion-types';
 
 const ACTIVE_STATUS_CONDITION = inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES);
+const ATTENTION_TASK_STATUS_SQL = sql.join(
+  ATTENTION_TASK_STATUSES.map(status => sql`${status}`),
+  sql`, `
+);
 
-const ListTabSchema = z.enum([
-  'open',
-  'needs_attention',
-  'rate_limited',
-  'in_progress',
-  'completed',
-  'cancelled',
-]);
-
-const StepKeySchema = z.enum([
-  UserDeletionStepKey.KiloclawDestroy,
-  UserDeletionStepKey.Customerio,
-  UserDeletionStepKey.CliV1Blobs,
-  UserDeletionStepKey.CliV2Sessions,
-  UserDeletionStepKey.UsagePromptPrefixes,
-  UserDeletionStepKey.Posthog,
-  UserDeletionStepKey.Substack,
-  UserDeletionStepKey.Anonymize,
-  UserDeletionStepKey.PylonReply,
-  UserDeletionStepKey.PylonFinalize,
-  UserDeletionStepKey.CompletionEmail,
-  UserDeletionStepKey.PylonContact,
-  UserDeletionStepKey.CsaSupportDb,
-]);
+const ListTabSchema = z.enum(DELETION_QUEUE_TAB_VALUES);
+const StepKeySchema = z.enum(UserDeletionStepKey);
 
 const EntrySchema = z
   .object({
@@ -105,14 +108,14 @@ const HistoricalUserIdSchema = z
   )
   .trim()
   .min(1)
-  .max(1024);
+  .max(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH);
 
 const HistoricalUsersInputSchema = z
   .object({
     userIds: z
       .array(HistoricalUserIdSchema)
       .min(1)
-      .max(100)
+      .max(USER_DELETION_HISTORICAL_MAX_BATCH_SIZE)
       .transform(userIds => [...new Set(userIds)]),
   })
   .strict();
@@ -130,6 +133,26 @@ const RetryTaskInputSchema = z.object({
   requestId: z.string().uuid(),
   stepKey: StepKeySchema,
   reason: z.string().trim().min(1).max(500),
+});
+
+const BulkRetryTasksInputSchema = z.object({
+  stepKey: StepKeySchema,
+  errorCode: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(
+      /^[a-z0-9_-]+$/,
+      'Error code must contain only lowercase letters, digits, underscores, and hyphens'
+    ),
+  reason: z.string().trim().min(1).max(500),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(USER_DELETION_BULK_RETRY_MAX)
+    .default(USER_DELETION_BULK_RETRY_MAX),
 });
 
 const RetryPreflightInputSchema = z.object({
@@ -150,8 +173,9 @@ const ReplaceCredentialInputSchema = z.object({
 });
 
 const COMPLETED_WINDOW_DAYS = 7;
+const HISTORICAL_SUBMIT_CONCURRENCY = 5;
 
-type ListTab = z.infer<typeof ListTabSchema>;
+type ListTab = DeletionQueueTab;
 type HistoricalUserResult = { userId: string } & (BackfillResult | { status: 'failed' });
 
 async function processHistoricalUsers(params: {
@@ -159,19 +183,40 @@ async function processHistoricalUsers(params: {
   adminUserId: string;
   execute: boolean;
 }): Promise<HistoricalUserResult[]> {
-  const results: HistoricalUserResult[] = [];
-  for (const userId of params.userIds) {
-    try {
-      const result = await enqueueHistoricalUserDeletion({
-        userId,
-        adminUserId: params.adminUserId,
-        execute: params.execute,
-      });
-      results.push({ userId, ...result });
-    } catch {
-      results.push({ userId, status: 'failed' });
+  // Case variants share a normalized synthetic-email advisory lock, so group
+  // them to run sequentially in input order. Distinct groups still run
+  // concurrently; each user keeps its own isolated transaction.
+  const groups = new Map<string, Array<{ index: number; userId: string }>>();
+  params.userIds.forEach((userId, index) => {
+    const lockKey = normalizeDeletionEmail(createSoftDeletedEmail(userId));
+    const group = groups.get(lockKey);
+    if (group) {
+      group.push({ index, userId });
+    } else {
+      groups.set(lockKey, [{ index, userId }]);
     }
-  }
+  });
+
+  const results = new Array<HistoricalUserResult>(params.userIds.length);
+  const limit = pLimit(HISTORICAL_SUBMIT_CONCURRENCY);
+  await Promise.all(
+    [...groups.values()].map(group =>
+      limit(async () => {
+        for (const { index, userId } of group) {
+          try {
+            const result = await enqueueHistoricalUserDeletion({
+              userId,
+              adminUserId: params.adminUserId,
+              execute: params.execute,
+            });
+            results[index] = { userId, ...result };
+          } catch {
+            results[index] = { userId, status: 'failed' };
+          }
+        }
+      })
+    )
+  );
   return results;
 }
 
@@ -179,25 +224,6 @@ function statusCounts(results: readonly { status: string }[]): Record<string, nu
   const counts: Record<string, number> = {};
   for (const { status } of results) counts[status] = (counts[status] ?? 0) + 1;
   return counts;
-}
-
-/**
- * The subject user of each committed deletion request, for its audit row. The
- * requests are already queued, so a failed lookup is reported and the rows
- * fall back to the request ids rather than failing the call.
- */
-async function deletionSubjectUserIds(requestIds: string[]): Promise<Map<string, string | null>> {
-  if (requestIds.length === 0) return new Map();
-  try {
-    const subjects = await db
-      .select({ id: user_deletion_requests.id, userId: user_deletion_requests.user_id })
-      .from(user_deletion_requests)
-      .where(inArray(user_deletion_requests.id, requestIds));
-    return new Map(subjects.map(subject => [subject.id, subject.userId]));
-  } catch (error) {
-    captureException(error, { tags: { operation: 'admin_deletion_audit_subject_lookup' } });
-    return new Map();
-  }
 }
 
 /** One admin row per deletion request the call created, or one summary row when none. */
@@ -256,12 +282,6 @@ function decodeCursor(cursor: string): { createdAt: string; id: string } | null 
   }
 }
 
-function isTerminalStatus(status: UserDeletionRequestStatus): boolean {
-  return (
-    status === UserDeletionRequestStatus.Completed || status === UserDeletionRequestStatus.Cancelled
-  );
-}
-
 function isStaleRequest(lastProgressAt: string, asOf: string): boolean {
   return (
     new Date(asOf).getTime() - new Date(lastProgressAt).getTime() >= USER_DELETION_STALE_REQUEST_MS
@@ -295,7 +315,7 @@ function serializeTaskSummary(step: UserDeletionStep) {
 }
 
 function serializeRequest(request: UserDeletionRequest, tasks: UserDeletionStep[], asOf: string) {
-  const terminal = isTerminalStatus(request.status);
+  const terminal = isTerminalRequestStatus(request.status);
   const catalog = catalogForVersion(request.catalog_version);
   const byKey = new Map(tasks.map(task => [task.step_key, task]));
   return {
@@ -374,13 +394,13 @@ function tabCondition(tab: ListTab) {
     return ACTIVE_STATUS_CONDITION;
   }
   if (tab === 'in_progress') {
-    return sql`${user_deletion_requests.status} = 'in_progress'`;
+    return sql`${user_deletion_requests.status} = ${UserDeletionRequestStatus.InProgress}`;
   }
   if (tab === 'completed') {
-    return sql`${user_deletion_requests.status} = 'completed'`;
+    return sql`${user_deletion_requests.status} = ${UserDeletionRequestStatus.Completed}`;
   }
   if (tab === 'cancelled') {
-    return sql`${user_deletion_requests.status} = 'cancelled'`;
+    return sql`${user_deletion_requests.status} = ${UserDeletionRequestStatus.Cancelled}`;
   }
   if (tab === 'needs_attention') {
     return sql`${ACTIVE_STATUS_CONDITION}
@@ -390,7 +410,7 @@ function tabCondition(tab: ListTab) {
           SELECT 1 FROM user_deletion_steps s
           WHERE s.request_id = ${user_deletion_requests.id}
             AND s.step_key <> ${UserDeletionStepKey.CsaSupportDb}
-            AND s.status IN ('needs_attention', 'manual_action_required')
+            AND s.status IN (${ATTENTION_TASK_STATUS_SQL})
         )
       )`;
   }
@@ -401,7 +421,7 @@ function tabCondition(tab: ListTab) {
         AND s.step_key <> ${UserDeletionStepKey.CsaSupportDb}
         AND (
           s.rate_limited_since IS NOT NULL
-          OR (s.status = 'retry_wait' AND s.last_error_code = 'rate_limited')
+          OR (s.status = ${UserDeletionStepStatus.RetryWait} AND s.last_error_code = 'rate_limited')
         )
     )`;
 }
@@ -429,24 +449,29 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
       const results = await enqueueUserDeletionTargets({
         actor: { kiloUserId: ctx.user.id, email: ctx.user.google_user_email },
         targets: input.entries,
-        catalogVersion: 2,
+        catalogVersion: USER_DELETION_CATALOG_VERSION,
       });
-      const createdIds = results.flatMap(result =>
-        result.status === 'enqueued' ? [result.requestId] : []
-      );
-      const subjectUserIds = await deletionSubjectUserIds(createdIds);
       await recordDeletionRequestsCreated(
         ctx,
-        createdIds.map(requestId => {
-          const userId = subjectUserIds.get(requestId);
-          return {
-            target: userId ? userActionTarget(userId) : { type: 'other' as const, id: requestId },
-            requestId,
-          };
-        }),
+        results.flatMap(result =>
+          result.status === 'enqueued'
+            ? [
+                {
+                  target: result.userId
+                    ? userActionTarget(result.userId)
+                    : { type: 'other' as const, id: result.requestId },
+                  requestId: result.requestId,
+                },
+              ]
+            : []
+        ),
         results
       );
-      return results;
+      return results.map(result =>
+        result.status === 'enqueued'
+          ? { status: result.status, requestId: result.requestId }
+          : result
+      );
     }),
 
   previewHistoricalUsers: adminProcedure
@@ -457,12 +482,19 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
       },
     })
     .input(HistoricalUsersInputSchema)
-    .mutation(({ ctx, input }) => {
-      return processHistoricalUsers({
-        userIds: input.userIds,
-        adminUserId: ctx.user.id,
-        execute: false,
-      });
+    .mutation(async ({ ctx, input }): Promise<HistoricalUserResult[]> => {
+      try {
+        const results = await previewHistoricalUserDeletions({
+          userIds: input.userIds,
+          adminUserId: ctx.user.id,
+        });
+        return results.map((result, index) => ({
+          userId: input.userIds[index],
+          ...result,
+        }));
+      } catch {
+        return input.userIds.map(userId => ({ userId, status: 'failed' as const }));
+      }
     }),
 
   submitHistoricalUsers: adminProcedure
@@ -574,14 +606,30 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
     ]);
 
     const serialized = serializeRequest(request, tasks, asOf);
+    const materializedStepKeys = new Set(tasks.map(row => row.step_key));
+    const successfulStepKeys = new Set(
+      tasks
+        .filter(row => (SUCCESSFUL_TASK_STATUSES as readonly string[]).includes(row.status))
+        .map(row => row.step_key)
+    );
     return {
       asOf,
       request: serialized,
       tasks: serialized.tasks.map(task => {
         const step = tasks.find(row => row.step_key === task.stepKey);
+        const entry = catalogEntryFor(request.catalog_version, task.stepKey);
         const evidence = step?.manual_evidence_json;
         return {
           ...task,
+          phase: entry.phase,
+          unlocked:
+            step !== undefined &&
+            isCatalogEntryUnlocked({
+              entry,
+              requestStatus: request.status,
+              materializedStepKeys,
+              successfulStepKeys,
+            }),
           manualEvidence: evidence
             ? {
                 reason: evidence.reason,
@@ -628,6 +676,41 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
     };
   }),
 
+  attentionGroups: adminProcedure.query(async () => {
+    const countExpr = sql<number>`count(*)::int`;
+    const rows = await readDb
+      .select({
+        stepKey: user_deletion_steps.step_key,
+        errorCode: user_deletion_steps.last_error_code,
+        count: countExpr,
+      })
+      .from(user_deletion_steps)
+      .innerJoin(
+        user_deletion_requests,
+        eq(user_deletion_requests.id, user_deletion_steps.request_id)
+      )
+      .where(
+        and(
+          ACTIVE_STATUS_CONDITION,
+          ne(user_deletion_steps.step_key, UserDeletionStepKey.CsaSupportDb),
+          inArray(user_deletion_steps.status, ATTENTION_TASK_STATUSES),
+          isNotNull(user_deletion_steps.last_error_code)
+        )
+      )
+      .groupBy(user_deletion_steps.step_key, user_deletion_steps.last_error_code)
+      .orderBy(
+        desc(countExpr),
+        asc(user_deletion_steps.step_key),
+        asc(user_deletion_steps.last_error_code)
+      );
+
+    return rows.flatMap(row =>
+      row.errorCode
+        ? [{ stepKey: row.stepKey, errorCode: row.errorCode, count: Number(row.count) || 0 }]
+        : []
+    );
+  }),
+
   cancel: adminProcedure
     .meta({
       adminAudit: {
@@ -671,6 +754,45 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
         return { retried: true as const };
       } catch (error) {
         if (error instanceof Error && error.message === 'Retry reason is required') {
+          failClosed('BAD_REQUEST', error.message);
+        }
+        throw error;
+      }
+    }),
+
+  bulkRetryTasks: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'user_deletion.task.bulk_retry',
+      },
+    })
+    .input(BulkRetryTasksInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      addAdminAuditMetadata({
+        stepKey: input.stepKey,
+        taskErrorCode: input.errorCode,
+      });
+      try {
+        const result = await bulkRetryAttentionTasks({
+          stepKey: input.stepKey,
+          errorCode: input.errorCode,
+          actorKiloUserId: ctx.user.id,
+          reason: input.reason,
+          limit: input.limit,
+        });
+        addAdminAuditMetadata({
+          retriedCount: result.retriedCount,
+          remainingCount: result.remainingCount,
+        });
+        return result;
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.message === 'Retry reason is required' ||
+            error.message === 'Error code is required' ||
+            error.message === 'Error code is invalid')
+        ) {
           failClosed('BAD_REQUEST', error.message);
         }
         throw error;

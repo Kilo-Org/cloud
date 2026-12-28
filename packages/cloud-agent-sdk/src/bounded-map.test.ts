@@ -1,4 +1,9 @@
-import { addBoundedKeeping, setBounded, setBoundedKeeping } from './bounded-map';
+import {
+  addBoundedKeeping,
+  setBounded,
+  setBoundedExpiring,
+  setBoundedKeeping,
+} from './bounded-map';
 
 describe('setBounded', () => {
   it('evicts the oldest entry once the map grows past the bound', () => {
@@ -17,6 +22,26 @@ describe('setBounded', () => {
     setBounded(map, 'c', 4, 2);
     expect([...map.keys()]).toEqual(['a', 'c']);
     expect(map.get('a')).toBe(3);
+  });
+});
+
+describe('setBoundedExpiring', () => {
+  it('drops expired entries from the front on insert and keeps fresh ones', () => {
+    const map = new Map<string, { expiresAt: number }>();
+    setBoundedExpiring(map, 'expired-1', { expiresAt: 100 }, 10, 0);
+    setBoundedExpiring(map, 'expired-2', { expiresAt: 200 }, 10, 50);
+    setBoundedExpiring(map, 'fresh', { expiresAt: 1_000 }, 10, 100);
+    expect([...map.keys()]).toEqual(['expired-2', 'fresh']);
+    setBoundedExpiring(map, 'next', { expiresAt: 2_000 }, 10, 300);
+    expect([...map.keys()]).toEqual(['fresh', 'next']);
+  });
+
+  it('still enforces the size bound alongside expiry', () => {
+    const map = new Map<string, { expiresAt: number }>();
+    setBoundedExpiring(map, 'a', { expiresAt: 100 }, 2, 0);
+    setBoundedExpiring(map, 'b', { expiresAt: 200 }, 2, 10);
+    setBoundedExpiring(map, 'c', { expiresAt: 300 }, 2, 20);
+    expect([...map.keys()]).toEqual(['b', 'c']);
   });
 });
 

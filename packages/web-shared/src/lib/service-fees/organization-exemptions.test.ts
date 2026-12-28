@@ -1,10 +1,16 @@
 import { describe, expect, test } from '@jest/globals';
 
 import {
-  OrganizationServiceFeeExemptionError,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH as CANONICAL_REASON_MAX_LENGTH,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH as CANONICAL_REASON_MIN_LENGTH,
+} from '@kilocode/web-shared/lib/service-fees/constants';
+import {
   getEffectiveOrganizationServiceFeeExemption,
   getOrganizationServiceFeeExemption,
   normalizeOrganizationServiceFeeExemptionReason,
+  OrganizationServiceFeeExemptionError,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH,
   organizationServiceFeeExemptionLockKey,
   setOrganizationServiceFeeExemption,
   type OrganizationServiceFeeExemptionRecord,
@@ -72,15 +78,38 @@ describe('organization service fee exemptions', () => {
     expect(toIsoTimestamp('2026-04-29 01:16:12.945+00', 'organization exemption')).toBe(
       '2026-04-29T01:16:12.945Z'
     );
+    expect(ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH).toBe(CANONICAL_REASON_MIN_LENGTH);
+    expect(ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH).toBe(CANONICAL_REASON_MAX_LENGTH);
+    expect(ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH).toBe(3);
+    expect(ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH).toBe(500);
     expect(normalizeOrganizationServiceFeeExemptionReason('  granted for nonprofit  ')).toBe(
       'granted for nonprofit'
     );
+    expect(normalizeOrganizationServiceFeeExemptionReason('abc')).toBe('abc');
+    expect(normalizeOrganizationServiceFeeExemptionReason('x'.repeat(500))).toBe('x'.repeat(500));
     expect(() => normalizeOrganizationServiceFeeExemptionReason('no')).toThrow(
       OrganizationServiceFeeExemptionError
     );
-    expect(() => normalizeOrganizationServiceFeeExemptionReason('x'.repeat(501))).toThrow(
-      /3 to 500/
+    expect(() => normalizeOrganizationServiceFeeExemptionReason('no')).toThrow(
+      'reason must be 3 to 500 characters after trimming'
     );
+    expect(() => normalizeOrganizationServiceFeeExemptionReason('x'.repeat(501))).toThrow(
+      OrganizationServiceFeeExemptionError
+    );
+    expect(() => normalizeOrganizationServiceFeeExemptionReason('x'.repeat(501))).toThrow(
+      'reason must be 3 to 500 characters after trimming'
+    );
+    let invalidReasonError: unknown;
+    try {
+      normalizeOrganizationServiceFeeExemptionReason('no');
+    } catch (error) {
+      invalidReasonError = error;
+    }
+    expect(invalidReasonError).toBeInstanceOf(OrganizationServiceFeeExemptionError);
+    expect(invalidReasonError).toMatchObject({
+      code: 'invalid_reason',
+      message: 'reason must be 3 to 500 characters after trimming',
+    });
     expect(organizationServiceFeeExemptionLockKey(ORG_A)).toBe(`service-fee-exemption:${ORG_A}`);
   });
 

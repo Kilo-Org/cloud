@@ -1,6 +1,15 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import {
+  slackBotStatsResponseSchema,
+  type DailyStats,
+  type ErrorSummary,
+  type OverviewStats,
+  type RequestLog,
+  type UsageByOrg,
+  type UsageByUser,
+} from '@/lib/admin/slack-bot-stats';
 
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -25,80 +34,45 @@ import {
 import { format, parseISO } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
 
-type OverviewStats = {
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  successRate: number;
-  avgResponseTimeMs: number;
-  uniqueTeams: number;
-  uniqueUsers: number;
-  cloudAgentSessions: number;
-  requestsLast24h: number;
-  requestsLast7d: number;
-  weeklyActiveUsers: number;
+type TooltipPayload = {
+  dataKey: string;
+  value: number;
 };
 
-type DailyStats = {
-  date: string;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  avgResponseTimeMs: number;
+type CustomTooltipProps = {
+  active?: boolean;
+  payload?: TooltipPayload[];
+  label?: string;
 };
 
-type UsageByOrg = {
-  organizationId: string;
-  organizationName: string;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  uniqueUsers: number;
-  lastRequestAt: string;
-};
+function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
+  if (active && payload && payload.length) {
+    const total = payload.find(p => p.dataKey === 'successfulRequests')?.value || 0;
+    const failed = payload.find(p => p.dataKey === 'failedRequests')?.value || 0;
+    const avgTime = payload.find(p => p.dataKey === 'avgResponseTimeMs')?.value || 0;
 
-type UsageByUser = {
-  slackUserId: string;
-  slackTeamId: string;
-  slackTeamName: string | null;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  lastRequestAt: string;
-};
-
-type RequestLog = {
-  id: string;
-  createdAt: string;
-  slackTeamId: string;
-  slackTeamName: string | null;
-  slackChannelId: string;
-  slackUserId: string;
-  eventType: string;
-  userMessageTruncated: string | null;
-  status: string;
-  errorMessage: string | null;
-  responseTimeMs: number | null;
-  modelUsed: string | null;
-  toolCallsMade: string[] | null;
-  cloudAgentSessionId: string | null;
-  organizationName: string | null;
-};
-
-type ErrorSummary = {
-  errorMessage: string;
-  count: number;
-  lastOccurrence: string;
-};
-
-type SlackBotStatsResponse = {
-  overview: OverviewStats;
-  dailyStats: DailyStats[];
-  usageByOrg: UsageByOrg[];
-  usageByUser: UsageByUser[];
-  recentRequests: RequestLog[];
-  errorSummary: ErrorSummary[];
-};
+    return (
+      <div className="bg-background rounded-lg border p-3 shadow-sm">
+        <p className="text-sm font-medium">{label}</p>
+        <div className="mt-2 space-y-1">
+          <p className="text-sm">
+            <span className="text-muted-foreground">Successful:</span>{' '}
+            <span className="font-medium">{total}</span>
+          </p>
+          <p className="text-sm">
+            <span className="text-muted-foreground">Failed:</span>{' '}
+            <span className="font-medium">{failed}</span>
+          </p>
+          <p className="text-sm">
+            <span className="text-muted-foreground">Avg Response:</span>{' '}
+            <span className="font-medium">{avgTime}ms</span>
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
 
 function OverviewStatsCards({ data }: { data: OverviewStats }) {
   return (
@@ -166,46 +140,6 @@ function DailyChart({ data }: { data: DailyStats[] }) {
     failedRequests: item.failedRequests,
     avgResponseTimeMs: item.avgResponseTimeMs,
   }));
-
-  type TooltipPayload = {
-    dataKey: string;
-    value: number;
-  };
-
-  type CustomTooltipProps = {
-    active?: boolean;
-    payload?: TooltipPayload[];
-    label?: string;
-  };
-
-  const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
-    if (active && payload && payload.length) {
-      const total = payload.find(p => p.dataKey === 'successfulRequests')?.value || 0;
-      const failed = payload.find(p => p.dataKey === 'failedRequests')?.value || 0;
-      const avgTime = payload.find(p => p.dataKey === 'avgResponseTimeMs')?.value || 0;
-
-      return (
-        <div className="bg-background rounded-lg border p-3 shadow-sm">
-          <p className="text-sm font-medium">{label}</p>
-          <div className="mt-2 space-y-1">
-            <p className="text-sm">
-              <span className="text-muted-foreground">Successful:</span>{' '}
-              <span className="font-medium">{total}</span>
-            </p>
-            <p className="text-sm">
-              <span className="text-muted-foreground">Failed:</span>{' '}
-              <span className="font-medium">{failed}</span>
-            </p>
-            <p className="text-sm">
-              <span className="text-muted-foreground">Avg Response:</span>{' '}
-              <span className="font-medium">{avgTime}ms</span>
-            </p>
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
 
   const maxRequests = Math.max(...chartData.map(d => d.successfulRequests + d.failedRequests));
   const maxResponseTime = Math.max(...chartData.map(d => d.avgResponseTimeMs));
@@ -541,7 +475,7 @@ export function SlackBotContent() {
         throw new Error('Failed to fetch Slack bot statistics');
       }
 
-      return (await response.json()) as SlackBotStatsResponse;
+      return slackBotStatsResponseSchema.parse(await response.json());
     },
     refetchInterval: 60000,
   });

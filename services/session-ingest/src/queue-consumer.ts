@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 
 import type { Env } from './env';
 import { SessionItemSchema, type SessionDataItem } from './types/session-sync';
@@ -13,6 +14,7 @@ import {
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
 import { confirmPersonalDiffUpload, hasDiffOrganizationHint } from './services/session-access';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
+import { closedTurnsFromItems, recordClosedTurns, type ClosedTurn } from './ingest/closed-turns';
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
 import { toRpcBody } from './ingest/stage-and-enqueue';
@@ -24,10 +26,15 @@ import { getUserConnectionDO } from './dos/UserConnectionDO';
 import type { AttentionSignal } from './dos/session-ingest-attention';
 import {
   dispatchRemoteSessionAttentionSignal,
+  type ExcerptAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
 import { resolveAccessibleKiloSession } from './services/session-access';
-import { decodeIngestQueueMessage, type IngestQueueMessage } from './ingest/queue-message';
+import {
+  decodeIngestQueueMessage,
+  isValidStagedIngestKey,
+  type IngestQueueMessage,
+} from './ingest/queue-message';
 import { stripScopedUploadMutations } from './ingest/scoped-upload';
 
 export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
@@ -53,6 +60,10 @@ async function processMessage(
   msg: IngestQueueMessage,
   ctx: ExecutionContext
 ): Promise<void> {
+  if (!isValidStagedIngestKey(msg.kiloUserId, msg.sessionId, msg.r2Key)) {
+    console.error('Refusing staged ingest queue message with mismatched R2 key identity');
+    return;
+  }
   const object = await env.SESSION_INGEST_R2.get(msg.r2Key);
   if (!object) {
     // The source can expire before a retry lands. Retire the replayable copies it staged
@@ -73,16 +84,23 @@ async function processMessage(
   }
   const mergedChanges = new Map<string, string | null>();
   const mergedAttentionSignals: AttentionSignal[] = [];
+  const mergedClosedTurns = new Map<string, ClosedTurn>();
 
   let replayableDiffs = false;
+  let refusal: ChunkRefusal | undefined;
   try {
-    const { accepted, hasReplayableDiffs } = await ingestStagedSessionItems(
+    const {
+      accepted,
+      refusal: refusedAs,
+      hasReplayableDiffs,
+    } = await ingestStagedSessionItems(
       env,
       msg,
       // R2's binding declares the body generically; staging stores byte streams.
       object.body as ReadableStream<Uint8Array>,
       mergedChanges,
-      mergedAttentionSignals
+      mergedAttentionSignals,
+      mergedClosedTurns
     );
     replayableDiffs = hasReplayableDiffs;
     if (accepted) {
@@ -92,18 +110,19 @@ async function processMessage(
       } else {
         await applyMetadataChanges(...args, undefined, undefined, msg.expectedOrganizationId);
       }
+      // Retry the staged upload if this write fails; the replay maps its closes again.
+      await recordMergedClosedTurns(env, msg, mergedClosedTurns);
     } else if (msg.expectedOrganizationId !== undefined) {
-      await deleteStagedObject(env, msg, true);
-      return;
+      refusal = refusedAs ?? 'staging_refused';
     }
   } catch (err) {
     // An earlier chunk may have committed to the DO before a later chunk (or the
-    // JSON parse) failed. The DO reports a metadata change only when its stored
-    // value differs, so on retry those already-persisted values won't be
-    // re-emitted — Postgres would never catch up. Flush what we have now so the
-    // two stores stay in sync. Best-effort: never mask the original error.
+    // JSON parse) failed. The DO emits every extracted metadata value on every
+    // delivery and Postgres diffs it against the locked row, so replaying the
+    // already-committed values is idempotent. Flush what we have now so a partial
+    // batch converges promptly. Best-effort: never mask the original error.
     await flushPartialMetadataChanges(env, msg, mergedChanges, ctx);
-    // Same reasoning for attention signals: a committed status transition won't
+    // Attention signals are different: a committed local status transition won't
     // re-emit on retry, so dispatch what was collected before the failure.
     scheduleAttentionSignalDispatch(
       env,
@@ -113,17 +132,51 @@ async function processMessage(
       mergedAttentionSignals,
       ctx
     );
+    // A malformed payload is acked without a replay, so closes from chunks the DO already
+    // committed are written now, after the same metadata flush. A failed write throws
+    // instead, and the retry replays those chunks.
+    if (err instanceof MalformedIngestPayloadError) {
+      await recordMergedClosedTurns(env, msg, mergedClosedTurns);
+    }
     throw err;
+  }
+
+  if (refusal !== undefined) {
+    // A refused scoped upload is acked without a replay, so closes from chunks the DO
+    // committed before the scope changed are written now. The write rechecks the scope under
+    // its lock, so a moved session or a revoked membership records nothing. A deleted session or
+    // a refused staging records nothing. A failed write retries the upload.
+    if (refusal === 'scope_changed') await recordMergedClosedTurns(env, msg, mergedClosedTurns);
+    await deleteStagedObject(env, msg, true);
+    return;
   }
 
   scheduleAttentionSignalDispatch(env, msg, sessionRow, mergedChanges, mergedAttentionSignals, ctx);
   await deleteStagedObject(env, msg, replayableDiffs);
 }
 
+function recordMergedClosedTurns(
+  env: Env,
+  msg: IngestQueueMessage,
+  mergedClosedTurns: Map<string, ClosedTurn>
+): Promise<number> {
+  return recordClosedTurns(
+    env.HYPERDRIVE.connectionString,
+    msg.kiloUserId,
+    msg.sessionId,
+    [...mergedClosedTurns.values()],
+    msg.expectedOrganizationId
+  );
+}
+
+/** Why the DO refused a chunk, or that it refused to stage an offloaded item. */
+type ChunkRefusal = Extract<IngestResult, { accepted: false }>['reason'] | 'staging_refused';
+
 type IngestSessionRow = {
   session_id: string;
   parent_session_id: string | null;
   created_on_platform: string | null;
+  organization_id: string | null;
 };
 
 /**
@@ -147,6 +200,7 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
       session_id: cli_sessions_v2.session_id,
       parent_session_id: cli_sessions_v2.parent_session_id,
       created_on_platform: cli_sessions_v2.created_on_platform,
+      organization_id: cli_sessions_v2.organization_id,
     })
     .from(cli_sessions_v2)
     .where(
@@ -162,7 +216,19 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
     )
     .limit(1);
 
-  return sessionRows[0] ?? null;
+  const sessionRow = sessionRows[0] ?? null;
+  if (!sessionRow) return null;
+  if (
+    expectedOrganizationId === undefined &&
+    typeof sessionRow.organization_id === 'string' &&
+    !(await hasEffectiveOrganizationAccess(db, {
+      kiloUserId,
+      organizationId: sessionRow.organization_id,
+    }))
+  ) {
+    return null;
+  }
+  return sessionRow;
 }
 
 async function ingestStagedSessionItems(
@@ -170,9 +236,16 @@ async function ingestStagedSessionItems(
   msg: IngestQueueMessage,
   body: ReadableStream<Uint8Array>,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[]
-): Promise<{ accepted: boolean; hasReplayableDiffs: boolean }> {
-  const chunker = createIngestChunker(env, msg, mergedChanges, mergedAttentionSignals);
+  mergedAttentionSignals: AttentionSignal[],
+  mergedClosedTurns: Map<string, ClosedTurn>
+): Promise<{ accepted: boolean; refusal?: ChunkRefusal; hasReplayableDiffs: boolean }> {
+  const chunker = createIngestChunker(
+    env,
+    msg,
+    mergedChanges,
+    mergedAttentionSignals,
+    mergedClosedTurns
+  );
   const { parseError, complete } = await streamSessionItems(msg.r2Key, body, rawItem =>
     chunker.stage(rawItem)
   );
@@ -186,7 +259,11 @@ async function ingestStagedSessionItems(
   // Handle any remaining items not flushed yet.
   await chunker.flushChunkToSessionDO();
   await chunker.publishPersonalDiff(complete);
-  return { accepted: chunker.wasAccepted(), hasReplayableDiffs: chunker.hasReplayableDiffs() };
+  return {
+    accepted: chunker.wasAccepted(),
+    refusal: chunker.refusal(),
+    hasReplayableDiffs: chunker.hasReplayableDiffs(),
+  };
 }
 
 async function streamSessionItems(
@@ -215,6 +292,7 @@ async function streamSessionItems(
         if (!(await onItem(rawItem))) return { parseError: null, complete: false };
       }
 
+      if (extractor.getParseError()) break;
       if (result.done) break;
     }
 
@@ -288,8 +366,7 @@ function projectItemForRpc(item: SessionDataItem): SessionDataItem | null {
     case 'session_open':
       return { type: 'session_open', data: {} };
     case 'session_close': {
-      const { reason } = item.data;
-      return { type: 'session_close', data: { reason } };
+      return { type: 'session_close', data: item.data };
     }
     case 'session_status': {
       const { status, scheduledAt, occurredAt, previousStatus, transitionId } = item.data;
@@ -337,7 +414,8 @@ function createIngestChunker(
   env: Env,
   msg: IngestQueueMessage,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[]
+  mergedAttentionSignals: AttentionSignal[],
+  mergedClosedTurns: Map<string, ClosedTurn>
 ) {
   const { r2Key, kiloUserId, sessionId, ingestVersion, ingestedAt } = msg;
   const encoder = new TextEncoder();
@@ -346,6 +424,7 @@ function createIngestChunker(
   let chunkR2References: Record<string, string> = {};
   let chunkBytes = 0;
   let accepted = true;
+  let refusal: ChunkRefusal | undefined;
   let eligible = true;
   let candidate: { receipt: string; version: string } | undefined;
   let itemIndex = 0;
@@ -389,6 +468,7 @@ function createIngestChunker(
           );
     if (ingestResult.accepted === false) {
       accepted = false;
+      refusal = ingestResult.reason;
       return;
     }
     if (diff) candidate = ingestResult.personalDiff;
@@ -396,6 +476,11 @@ function createIngestChunker(
       mergedChanges.set(change.name, change.value);
     }
     mergedAttentionSignals.push(...(ingestResult.attentionSignals ?? []));
+    for (const turn of closedTurnsFromItems(items, ingestedAt)) {
+      if (!mergedClosedTurns.has(turn.turnMessageId)) {
+        mergedClosedTurns.set(turn.turnMessageId, turn);
+      }
+    }
   };
 
   const stage = async (rawItem: Record<string, unknown>): Promise<boolean> => {
@@ -501,6 +586,7 @@ function createIngestChunker(
       );
       if (!staged) {
         accepted = false;
+        refusal = 'staging_refused';
         return false;
       }
       chunkR2References[item_id] = itemR2Key;
@@ -550,6 +636,7 @@ function createIngestChunker(
     flushChunkToSessionDO,
     publishPersonalDiff,
     wasAccepted: () => accepted,
+    refusal: () => refusal,
     hasReplayableDiffs: () => replayableDiffs,
   };
 }
@@ -678,7 +765,9 @@ async function dispatchRemoteSessionAttentionSignals(
     (s): s is Extract<AttentionSignal, { kind: 'agent_notification' }> =>
       s.kind === 'agent_notification'
   );
-  const legacySignals = signals.filter(s => s.kind !== 'agent_notification');
+  const legacySignals = signals.filter(
+    (s): s is ExcerptAttentionSignal => s.kind !== 'agent_notification'
+  );
 
   // Dispatch legacy signals first, independently; per-signal errors are logged but do not
   // prevent remaining legacy signals or agent notifications from proceeding.
@@ -692,8 +781,6 @@ async function dispatchRemoteSessionAttentionSignals(
             return stub.hasActiveCliSession(sessionId);
           },
           sendPush: pushParams => env.NOTIFICATIONS.sendCloudAgentSessionNotification(pushParams),
-          sendAgentSessionNotification: pushParams =>
-            env.NOTIFICATIONS.sendAgentSessionNotification(pushParams),
         }
       );
     } catch (error) {
@@ -790,8 +877,8 @@ export async function queue(
   }
 }
 
-/** `max_retries` 3 means the fourth delivery is the last one before the dead-letter queue. */
-const QUEUE_DELIVERY_ATTEMPTS = 4;
+/** `max_retries` 10 means the eleventh delivery is the last one before the dead-letter queue. */
+const QUEUE_DELIVERY_ATTEMPTS = 11;
 
 async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promise<void> {
   await getSessionIngestDO(env, {

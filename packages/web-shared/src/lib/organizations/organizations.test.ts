@@ -1,9 +1,12 @@
-import { describe, test, expect, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, afterEach, beforeEach } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
+  cli_sessions_v2,
+  kiloclaw_instances,
   organizations,
+  organization_service_accounts,
   organization_sso_domains,
   external_side_effect_outbox,
   organization_audit_logs,
@@ -12,18 +15,33 @@ import {
   organization_membership_removals,
   organization_seats_purchases,
   organization_user_limits,
+  shared_cloud_agent_sessions,
   kilocode_users,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, asc, inArray } from 'drizzle-orm';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  AUTHORITY_HOLD_CHUNK_SIZE,
+  SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  serviceAccountEmail,
+  serviceAccountUserId,
+} from '@kilocode/uts-contracts';
 import {
   getUserOrganizationsWithSeats,
   getProfileOrganizations,
   createOrganization,
+  defaultOrganizationSettings,
   addUserToOrganization,
   addSsoUserToOrganization,
+  OrganizationRoleUpdateLimitError,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
+  hashOrganizationInviteToken,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   CHILD_ORGANIZATION_ACCEPT_REQUIRES_PARENT_MEMBER,
   getOrganizationMembers,
@@ -34,11 +52,44 @@ import {
   markOrganizationAsDeleted,
 } from './organizations';
 import { getOrganizationGroupPolicyContext } from './organization-group-policy-context.server';
-import type { OrganizationSettings } from './organization-types';
+import type { OrganizationRole, OrganizationSettings } from './organization-types';
 import { bumpOrganizationGroupPolicyRevision } from './organization-groups';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { lockOrganizationServiceAccountMutations } from './service-account-teardown';
+
+// The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
+// stand-in that prepares every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
 
 /**
  * Resolves once `reportBlocked` sees a lock waiter row (same bounded poll the
@@ -68,10 +119,29 @@ describe('Organizations', () => {
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_seats_purchases);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(kiloclaw_instances);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(shared_cloud_agent_sessions);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(cli_sessions_v2);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(sql`${organizations.parent_organization_id} IS NOT NULL`);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organizations);
   });
 
   describe('createOrganization', () => {
+    test('returns fresh base default settings on every call', () => {
+      const first = defaultOrganizationSettings();
+      const second = defaultOrganizationSettings();
+
+      expect(first).toEqual({ enable_usage_limits: false, code_indexing_enabled: true });
+      expect(second).toEqual(first);
+      expect(first).not.toBe(second);
+    });
+
     test('enables recommendations digest for new enterprise organizations only', async () => {
       const user = await insertTestUser();
 
@@ -169,6 +239,232 @@ describe('Organizations', () => {
         personal: true,
         [organization.id]: false,
       });
+    });
+
+    test('tears down live service accounts and skips already soft-deleted ones idempotently', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Deleted service accounts', owner.id);
+
+      const liveAccountId = randomUUID();
+      const liveUserId = serviceAccountUserId(liveAccountId);
+      const initialPepper = 'live-service-account-pepper';
+      await insertTestUser({
+        id: liveUserId,
+        google_user_email: serviceAccountEmail(liveAccountId),
+        normalized_email: serviceAccountEmail(liveAccountId),
+        email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+        is_bot: true,
+        google_user_name: 'Live Bot',
+        api_token_pepper: initialPepper,
+        stripe_customer_id: `bot_stripe_${liveUserId}`,
+      });
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: liveUserId,
+        role: 'member',
+      });
+      await db.insert(organization_service_accounts).values({
+        id: liveAccountId,
+        organization_id: organization.id,
+        kilo_user_id: liveUserId,
+        name: 'Live Bot',
+        status: 'active',
+        created_by_user_id: owner.id,
+      });
+
+      const deletedAccountId = randomUUID();
+      const deletedUserId = serviceAccountUserId(deletedAccountId);
+      await insertTestUser({
+        id: deletedUserId,
+        google_user_email: serviceAccountEmail(deletedAccountId),
+        normalized_email: serviceAccountEmail(deletedAccountId),
+        email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+        is_bot: true,
+        google_user_name: 'Already Deleted Bot',
+        api_token_pepper: 'already-deleted-pepper',
+        stripe_customer_id: `bot_stripe_${deletedUserId}`,
+      });
+      await db.insert(organization_service_accounts).values({
+        id: deletedAccountId,
+        organization_id: organization.id,
+        kilo_user_id: deletedUserId,
+        name: 'Already Deleted Bot',
+        status: 'suspended',
+        created_by_user_id: owner.id,
+        deleted_at: new Date(Date.now() - 60_000).toISOString(),
+      });
+
+      try {
+        await markOrganizationAsDeleted(organization.id);
+
+        const [liveAccount] = await db
+          .select()
+          .from(organization_service_accounts)
+          .where(eq(organization_service_accounts.id, liveAccountId));
+        expect(liveAccount?.deleted_at).not.toBeNull();
+        expect(liveAccount?.status).toBe('suspended');
+
+        const [liveUser] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, liveUserId));
+        expect(liveUser?.api_token_pepper).not.toBe(initialPepper);
+        expect(liveUser?.blocked_at).not.toBeNull();
+        expect(liveUser?.blocked_reason).toBe('service-account-deleted');
+
+        expect(
+          await db
+            .select()
+            .from(organization_memberships)
+            .where(eq(organization_memberships.kilo_user_id, liveUserId))
+        ).toEqual([]);
+
+        const liveEvents = await db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, liveUserId));
+        expect(liveEvents.map(event => event.kind).sort()).toEqual([
+          'membership-removed',
+          'revoke',
+        ]);
+
+        const [deletedUser] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, deletedUserId));
+        expect(deletedUser?.api_token_pepper).toBe('already-deleted-pepper');
+        expect(deletedUser?.blocked_at).toBeNull();
+        expect(
+          await db
+            .select()
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, deletedUserId))
+        ).toEqual([]);
+
+        await markOrganizationAsDeleted(organization.id);
+
+        const [liveUserAfterRepeat] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, liveUserId));
+        expect(liveUserAfterRepeat?.api_token_pepper).toBe(liveUser?.api_token_pepper);
+        expect(
+          await db
+            .select()
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, liveUserId))
+        ).toHaveLength(2);
+      } finally {
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, [liveUserId, deletedUserId]));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, [liveUserId, deletedUserId]));
+      }
+    });
+
+    test('batches teardown across multiple service accounts with distinct peppers', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Deleted multiple service accounts', owner.id);
+
+      const accounts = [randomUUID(), randomUUID(), randomUUID()].map(accountId => {
+        const userId = serviceAccountUserId(accountId);
+        return { accountId, userId, initialPepper: `initial-pepper-${accountId}` };
+      });
+      for (const account of accounts) {
+        await insertTestUser({
+          id: account.userId,
+          google_user_email: serviceAccountEmail(account.accountId),
+          normalized_email: serviceAccountEmail(account.accountId),
+          email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+          is_bot: true,
+          google_user_name: `Bot ${account.accountId}`,
+          api_token_pepper: account.initialPepper,
+          stripe_customer_id: `bot_stripe_${account.userId}`,
+        });
+        await db.insert(organization_memberships).values({
+          organization_id: organization.id,
+          kilo_user_id: account.userId,
+          role: 'member',
+        });
+        await db.insert(organization_service_accounts).values({
+          id: account.accountId,
+          organization_id: organization.id,
+          kilo_user_id: account.userId,
+          name: `Bot ${account.accountId}`,
+          status: 'active',
+          created_by_user_id: owner.id,
+        });
+      }
+
+      const userIds = accounts.map(account => account.userId);
+      try {
+        await markOrganizationAsDeleted(organization.id);
+
+        const users = await db
+          .select()
+          .from(kilocode_users)
+          .where(inArray(kilocode_users.id, userIds));
+        expect(users).toHaveLength(accounts.length);
+        for (const account of accounts) {
+          const user = users.find(candidate => candidate.id === account.userId);
+          expect(user?.api_token_pepper).not.toBe(account.initialPepper);
+          expect(user?.blocked_at).not.toBeNull();
+          expect(user?.blocked_reason).toBe('service-account-deleted');
+        }
+        expect(new Set(users.map(user => user.api_token_pepper)).size).toBe(accounts.length);
+
+        expect(
+          await db
+            .select()
+            .from(organization_memberships)
+            .where(inArray(organization_memberships.kilo_user_id, userIds))
+        ).toEqual([]);
+
+        for (const userId of userIds) {
+          const events = await db
+            .select()
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, userId));
+          expect(events.map(event => event.kind).sort()).toEqual(['membership-removed', 'revoke']);
+          const membershipRemoved = events.find(event => event.kind === 'membership-removed');
+          expect(membershipRemoved?.body).toMatchObject({
+            org_id: organization.id,
+            change: 'removed',
+            notify: [owner.id],
+          });
+        }
+      } finally {
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, userIds));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, userIds));
+      }
+    });
+
+    test('soft-delete does not queue behind the service-account advisory lock', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Advisory lock ordering', owner.id);
+
+      const { outcome, deletion } = await db.transaction(async tx => {
+        await lockOrganizationServiceAccountMutations(tx, organization.id);
+        const deletion = markOrganizationAsDeleted(organization.id);
+        let timeout: NodeJS.Timeout | undefined;
+        const outcome = await Promise.race([
+          deletion.then(() => 'done' as const),
+          new Promise<'blocked'>(resolve => {
+            timeout = setTimeout(() => resolve('blocked'), 2_000);
+          }),
+        ]);
+        clearTimeout(timeout);
+        return { outcome, deletion };
+      });
+      await deletion;
+
+      expect(outcome).toBe('done');
     });
   });
 
@@ -537,6 +833,10 @@ describe('Organizations', () => {
       expect(organization.updated_at).toBeDefined();
       expect(organization.total_microdollars_acquired - organization.microdollars_used).toBe(0);
       expect(organization.auto_top_up_enabled).toBe(false);
+      expect(organization.settings).toMatchObject({
+        enable_usage_limits: false,
+        code_indexing_enabled: true,
+      });
 
       const userOrgs = await getUserOrganizationsWithSeats(user.id);
 
@@ -637,35 +937,21 @@ describe('Organizations', () => {
   });
 
   describe('addSsoUserToOrganization', () => {
-    test('an SSO re-login with an existing membership does not wait for readiness', async () => {
+    test('an SSO re-login with an existing membership is a no-op', async () => {
       const member = await insertTestUser();
       const organization = await createOrganization('SSO Org', member.id);
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
+        UTS_WEB_AUTHORITY_HOLD: 'on',
       });
-      const renewalId = randomUUID();
       try {
-        await db.execute(sql`
-          INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
-          VALUES (${renewalId}::uuid, clock_timestamp() + interval '10 seconds')
-        `);
         await expect(addSsoUserToOrganization(organization.id, member.id)).resolves.toBe(false);
-        const { rows } = await db.execute<{ live: boolean }>(sql`
-          SELECT held_until > clock_timestamp() AS live
-          FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid
-        `);
-        expect(rows).toEqual([{ live: true }]);
         expect(await isOrganizationMember(db, organization.id, member.id)).toBe(true);
       } finally {
         flags.restore();
-        await db.execute(sql`
-          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
-          WHERE renewal_id = ${renewalId}::uuid
-        `);
       }
-    }, 15_000);
+    });
 
     test('disables the personal account for a brand-new user provisioned via SSO', async () => {
       const owner = await insertTestUser();
@@ -681,6 +967,79 @@ describe('Organizations', () => {
         where: eq(kilocode_users.id, member.id),
       });
       expect(updatedMember?.personal_account_disabled).toBe(true);
+    });
+
+    test('commits afterJoin in the same transaction and rolls back membership when afterJoin fails', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      const organization = await createOrganization('SSO Audit Org', owner.id);
+
+      await expect(
+        addSsoUserToOrganization(organization.id, member.id, {
+          isNewUser: true,
+          afterJoin: async tx => {
+            await tx.insert(organization_audit_logs).values({
+              action: 'organization.sso.auto_provision',
+              actor_email: member.google_user_email,
+              actor_id: member.id,
+              actor_name: member.google_user_name,
+              message: 'User joined organization via SSO',
+              organization_id: organization.id,
+            });
+            throw new Error('simulated afterJoin failure');
+          },
+        })
+      ).rejects.toThrow('simulated afterJoin failure');
+
+      expect(await isOrganizationMember(db, organization.id, member.id)).toBe(false);
+      const afterRollbackUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, member.id),
+      });
+      expect(afterRollbackUser?.personal_account_disabled).toBe(false);
+      const rolledBackLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.sso.auto_provision')
+          )
+        );
+      expect(rolledBackLogs).toHaveLength(0);
+
+      const added = await addSsoUserToOrganization(organization.id, member.id, {
+        isNewUser: true,
+        afterJoin: async tx => {
+          await tx.insert(organization_audit_logs).values({
+            action: 'organization.sso.auto_provision',
+            actor_email: member.google_user_email,
+            actor_id: member.id,
+            actor_name: member.google_user_name,
+            message: 'User joined organization via SSO',
+            organization_id: organization.id,
+          });
+        },
+      });
+      expect(added).toBe(true);
+      expect(await isOrganizationMember(db, organization.id, member.id)).toBe(true);
+      const committedLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.sso.auto_provision')
+          )
+        );
+      expect(committedLogs).toHaveLength(1);
+
+      const afterJoinOnExisting = jest.fn(async () => {});
+      await expect(
+        addSsoUserToOrganization(organization.id, member.id, {
+          afterJoin: afterJoinOnExisting,
+        })
+      ).resolves.toBe(false);
+      expect(afterJoinOnExisting).not.toHaveBeenCalled();
     });
 
     test.each([
@@ -1415,6 +1774,665 @@ describe('Organizations', () => {
 
       expect(membership.role).toBe('owner');
     });
+
+    describe('membership-removed demotion authority', () => {
+      const subjects: string[] = [];
+      let previousEnv: NodeJS.ProcessEnv;
+
+      beforeEach(() => {
+        previousEnv = process.env;
+        process.env = {
+          ...previousEnv,
+          UTS_BROWSER_SESSIONS: 'on',
+          UTS_WEB_AUTHORITY_HOLD: 'on',
+        };
+      });
+
+      afterEach(async () => {
+        process.env = previousEnv;
+        const ids = subjects.splice(0);
+        if (ids.length === 0) return;
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, ids));
+        await db
+          .delete(uts_web_authority_intents)
+          .where(inArray(uts_web_authority_intents.subject, ids));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, ids));
+      });
+
+      function authorityRows(subject: string) {
+        return db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, subject))
+          .orderBy(asc(uts_web_authority_outbox.source_version));
+      }
+
+      async function roleOf(organizationId: string, userId: string) {
+        const [membership] = await db
+          .select({ role: organization_memberships.role })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organizationId),
+              eq(organization_memberships.kilo_user_id, userId)
+            )
+          );
+        return membership?.role;
+      }
+
+      async function memberWithRole(from: OrganizationRole) {
+        const owner = await insertTestUser();
+        const member = await insertTestUser();
+        subjects.push(member.id, owner.id);
+        const organization = await createOrganization('Demotion Org', owner.id);
+        await addUserToOrganization(organization.id, member.id, from);
+        return { owner, member, organization };
+      }
+
+      test.each<[OrganizationRole, OrganizationRole]>([
+        ['owner', 'member'],
+        ['admin', 'member'],
+        ['owner', 'billing_manager'],
+        ['admin', 'billing_manager'],
+        ['billing_manager', 'member'],
+      ])('membership-removed: %s -> %s records one demoted event', async (from, to) => {
+        const { owner, member, organization } = await memberWithRole(from);
+
+        await expect(updateUserRoleInOrganization(organization.id, member.id, to)).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        expect(await roleOf(organization.id, member.id)).toBe(to);
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: organization.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
+      });
+
+      test.each<[OrganizationRole, OrganizationRole]>([
+        ['member', 'member'],
+        ['member', 'billing_manager'],
+        ['member', 'admin'],
+        ['owner', 'admin'],
+        ['billing_manager', 'billing_manager'],
+        ['billing_manager', 'admin'],
+        ['billing_manager', 'owner'],
+      ])('membership-removed: %s -> %s records no event', async (from, to) => {
+        const { member, organization } = await memberWithRole(from);
+
+        await expect(updateUserRoleInOrganization(organization.id, member.id, to)).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        expect(await roleOf(organization.id, member.id)).toBe(to);
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: a repeated demotion records the event once', async () => {
+        const { member, organization } = await memberWithRole('admin');
+
+        await updateUserRoleInOrganization(organization.id, member.id, 'member');
+        await updateUserRoleInOrganization(organization.id, member.id, 'member');
+
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          expect.objectContaining({ kind: 'membership-removed' }),
+        ]);
+      });
+
+      test('membership-removed: an invitation-only role change records no event', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        subjects.push(invitee.id);
+        const organization = await createOrganization('Invitation demotion Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'admin'
+        );
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, invitee.id, 'member')
+        ).resolves.toEqual({ success: true, updated: 'invitation' });
+
+        const [updated] = await db
+          .select({ role: organization_invitations.role })
+          .from(organization_invitations)
+          .where(eq(organization_invitations.id, invitation.id));
+        expect(updated?.role).toBe('member');
+        await expect(authorityRows(invitee.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: an authorized demotion names the locked actor', async () => {
+        const { owner, member, organization } = await memberWithRole('admin');
+        const check = jest.fn<
+          Promise<void>,
+          [
+            lockedRole: OrganizationRole,
+            actorRoles: { role: OrganizationRole }[],
+            tx: DrizzleTransaction,
+          ]
+        >(async () => undefined);
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'member', {
+            authorization: { actorId: owner.id, check },
+          })
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(check).toHaveBeenCalledWith('admin', expect.any(Array), expect.anything());
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${owner.id}`,
+              org_id: organization.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
+      });
+
+      test('membership-removed: an enrolled subject commits the demotion under a prepared hold', async () => {
+        const { owner, member, organization } = await memberWithRole('admin');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'billing_manager')
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(organization.id, member.id)).toBe('billing_manager');
+        // The hold, not the outbox, carries an enrolled subject's effect.
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+        const [version] = await db
+          .select({ source_version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, member.id));
+        expect(version?.source_version).toBe(41);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, member.id));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: member.id,
+          predecessor_version: 40,
+          effects: [
+            {
+              kind: 'membership-removed',
+              body: {
+                actor: 'system:organization-membership',
+                org_id: organization.id,
+                change: 'demoted',
+                notify: [owner.id],
+                subject: member.id,
+                source_version: 41,
+              },
+            },
+          ],
+        });
+      });
+
+      test('membership-removed: an enrolled subject keeps its role when a caller transaction cannot hold', async () => {
+        const { member, organization } = await memberWithRole('owner');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+
+        await expect(
+          withWebAuthorityWriter(tx =>
+            updateUserRoleInOrganization(organization.id, member.id, 'member', { tx })
+          )
+        ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
+
+        expect(await roleOf(organization.id, member.id)).toBe('owner');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership update in a caller transaction returns the post-commit connector invalidation', async () => {
+        const { member, organization } = await memberWithRole('member');
+        resetOpenAiChatGptConnectorCacheForTest();
+        writeOpenAiChatGptConnectorCache(member.id, false, openAiChatGptConnectorCacheGeneration());
+
+        let result: Awaited<ReturnType<typeof updateUserRoleInOrganization>> | undefined;
+        await withWebAuthorityWriter(async tx => {
+          result = await updateUserRoleInOrganization(organization.id, member.id, 'admin', { tx });
+          expect(readOpenAiChatGptConnectorCache(member.id)).toBe(false);
+        });
+
+        expect(result?.updated).toBe('membership');
+        expect(readOpenAiChatGptConnectorCache(member.id)).toBe(false);
+        result?.postCommitInvalidation?.();
+        expect(readOpenAiChatGptConnectorCache(member.id)).toBeNull();
+      });
+
+      test('membership-removed: an enrolled subject promotion succeeds without an authority event', async () => {
+        const { member, organization } = await memberWithRole('member');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'admin')
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(organization.id, member.id)).toBe('admin');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: billing_manager -> member emits parent demotion and child removal/demotion events according to direct child roles', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        const inheritedOnlyChild = await createOrganization('Inherited Only Child', owner.id);
+        const directMemberChild = await createOrganization('Direct Member Child', owner.id);
+        const directBillingChild = await createOrganization('Direct Billing Child', owner.id);
+        const directAdminChild = await createOrganization('Direct Admin Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(
+            inArray(organizations.id, [
+              inheritedOnlyChild.id,
+              directMemberChild.id,
+              directBillingChild.id,
+              directAdminChild.id,
+            ])
+          );
+        await addUserToOrganization(directMemberChild.id, member.id, 'member');
+        await addUserToOrganization(directBillingChild.id, member.id, 'billing_manager');
+        await addUserToOrganization(directAdminChild.id, member.id, 'admin');
+
+        const [revokedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: member.id,
+            sandbox_id: `billing-revoked-${randomUUID()}`,
+            organization_id: inheritedOnlyChild.id,
+          })
+          .returning({ id: kiloclaw_instances.id, sandboxId: kiloclaw_instances.sandbox_id });
+        const [retainedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: member.id,
+            sandbox_id: `billing-retained-${randomUUID()}`,
+            organization_id: directMemberChild.id,
+          })
+          .returning({ id: kiloclaw_instances.id });
+        const revokedSessionId = `ses_${randomUUID()}`;
+        const retainedSessionId = `ses_${randomUUID()}`;
+        const revokedPublicId = randomUUID();
+        const retainedPublicId = randomUUID();
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: revokedSessionId,
+            kilo_user_id: member.id,
+            organization_id: inheritedOnlyChild.id,
+            public_id: revokedPublicId,
+          },
+          {
+            session_id: retainedSessionId,
+            kilo_user_id: member.id,
+            organization_id: directMemberChild.id,
+            public_id: retainedPublicId,
+          },
+        ]);
+        const revokedShareId = randomUUID();
+        const retainedShareId = randomUUID();
+        await db.insert(shared_cloud_agent_sessions).values([
+          {
+            public_id: revokedShareId,
+            kilo_user_id: member.id,
+            organization_id: inheritedOnlyChild.id,
+            session_id: revokedSessionId,
+            cloud_agent_session_id: `workspace_${randomUUID()}`,
+          },
+          {
+            public_id: retainedShareId,
+            kilo_user_id: member.id,
+            organization_id: directMemberChild.id,
+            session_id: retainedSessionId,
+            cloud_agent_session_id: `workspace_${randomUUID()}`,
+          },
+        ]);
+
+        await expect(updateUserRoleInOrganization(parent.id, member.id, 'member')).resolves.toEqual(
+          {
+            success: true,
+            updated: 'membership',
+            revokedChildOrganizationIds: [inheritedOnlyChild.id],
+            destroyedInstances: [
+              { instanceId: revokedInstance.id, sandboxId: revokedInstance.sandboxId },
+            ],
+          }
+        );
+
+        const [afterRevokedInstance] = await db
+          .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+          .from(kiloclaw_instances)
+          .where(eq(kiloclaw_instances.id, revokedInstance.id));
+        const [afterRetainedInstance] = await db
+          .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+          .from(kiloclaw_instances)
+          .where(eq(kiloclaw_instances.id, retainedInstance.id));
+        expect(afterRevokedInstance?.destroyedAt).not.toBeNull();
+        expect(afterRetainedInstance?.destroyedAt).toBeNull();
+
+        const [afterRevokedSession] = await db
+          .select({ publicId: cli_sessions_v2.public_id })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, revokedSessionId));
+        const [afterRetainedSession] = await db
+          .select({ publicId: cli_sessions_v2.public_id })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, retainedSessionId));
+        expect(afterRevokedSession?.publicId).toBeNull();
+        expect(afterRetainedSession?.publicId).toBe(retainedPublicId);
+
+        const [afterRevokedShare] = await db
+          .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+          .from(shared_cloud_agent_sessions)
+          .where(eq(shared_cloud_agent_sessions.public_id, revokedShareId));
+        const [afterRetainedShare] = await db
+          .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+          .from(shared_cloud_agent_sessions)
+          .where(eq(shared_cloud_agent_sessions.public_id, retainedShareId));
+        expect(afterRevokedShare?.revokedAt).not.toBeNull();
+        expect(afterRetainedShare?.revokedAt).toBeNull();
+
+        const expectedChildEvents = [
+          { orgId: inheritedOnlyChild.id, change: 'removed' as const },
+          { orgId: directMemberChild.id, change: 'demoted' as const },
+        ].sort((a, b) => (a.orgId < b.orgId ? -1 : a.orgId > b.orgId ? 1 : 0));
+
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: parent.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+          ...expectedChildEvents.map(({ orgId, change }) => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: orgId,
+              change,
+              notify: [owner.id],
+            },
+          })),
+        ]);
+      });
+
+      test('membership-removed: owner -> member revokes inherited-only child while owner -> billing_manager demotes it', async () => {
+        const first = await memberWithRole('owner');
+        const revokedChild = await createOrganization('Owner To Member Child', first.owner.id);
+        const retainedBillingChild = await createOrganization(
+          'Owner To Member Direct Billing Child',
+          first.owner.id
+        );
+        const retainedAdminChild = await createOrganization(
+          'Owner To Member Direct Admin Child',
+          first.owner.id
+        );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: first.organization.id })
+          .where(
+            inArray(organizations.id, [
+              revokedChild.id,
+              retainedBillingChild.id,
+              retainedAdminChild.id,
+            ])
+          );
+        await addUserToOrganization(retainedBillingChild.id, first.member.id, 'billing_manager');
+        await addUserToOrganization(retainedAdminChild.id, first.member.id, 'admin');
+
+        await updateUserRoleInOrganization(first.organization.id, first.member.id, 'member');
+
+        const firstChildEvents = [
+          { orgId: revokedChild.id, change: 'removed' as const },
+          { orgId: retainedBillingChild.id, change: 'demoted' as const },
+        ].sort((a, b) => (a.orgId < b.orgId ? -1 : a.orgId > b.orgId ? 1 : 0));
+        await expect(authorityRows(first.member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: first.organization.id,
+              change: 'demoted',
+              notify: [first.owner.id],
+            },
+          },
+          ...firstChildEvents.map(({ orgId, change }) => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: orgId,
+              change,
+              notify: [first.owner.id],
+            },
+          })),
+        ]);
+
+        const second = await memberWithRole('owner');
+        const keptInheritedChild = await createOrganization(
+          'Owner To Billing Child',
+          second.owner.id
+        );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: second.organization.id })
+          .where(eq(organizations.id, keptInheritedChild.id));
+
+        await updateUserRoleInOrganization(
+          second.organization.id,
+          second.member.id,
+          'billing_manager'
+        );
+
+        await expect(authorityRows(second.member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: second.organization.id,
+              change: 'demoted',
+              notify: [second.owner.id],
+            },
+          },
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: keptInheritedChild.id,
+              change: 'demoted',
+              notify: [second.owner.id],
+            },
+          },
+        ]);
+      });
+
+      test('membership-removed: an enrolled billing_manager -> member commits parent demotion and inherited child removal under one prepared hold', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        const child = await createOrganization('Held Billing Manager Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(eq(organizations.id, child.id));
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 50, hold_required: true });
+
+        await expect(updateUserRoleInOrganization(parent.id, member.id, 'member')).resolves.toEqual(
+          {
+            success: true,
+            updated: 'membership',
+            revokedChildOrganizationIds: [child.id],
+            destroyedInstances: [],
+          }
+        );
+
+        expect(await roleOf(parent.id, member.id)).toBe('member');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, member.id));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: member.id,
+          predecessor_version: 50,
+          effects: [
+            {
+              kind: 'membership-removed',
+              body: {
+                actor: 'system:organization-membership',
+                org_id: parent.id,
+                change: 'demoted',
+                notify: [owner.id],
+                subject: member.id,
+                source_version: 51,
+              },
+            },
+            {
+              kind: 'membership-removed',
+              body: {
+                actor: 'system:organization-membership',
+                org_id: child.id,
+                change: 'removed',
+                notify: [owner.id],
+                subject: member.id,
+                source_version: 52,
+              },
+            },
+          ],
+        });
+      });
+
+      test('membership-removed: refuses an enrolled demotion exceeding AUTHORITY_HOLD_CHUNK_SIZE effects without updating the role', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        await db.insert(organizations).values(
+          Array.from({ length: AUTHORITY_HOLD_CHUNK_SIZE }, (_, index) => ({
+            name: `Chunk Cap Child ${index}`,
+            created_by_kilo_user_id: owner.id,
+            parent_organization_id: parent.id,
+          }))
+        );
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 60, hold_required: true });
+
+        await expect(
+          updateUserRoleInOrganization(parent.id, member.id, 'member')
+        ).rejects.toBeInstanceOf(OrganizationRoleUpdateLimitError);
+
+        expect(await roleOf(parent.id, member.id)).toBe('billing_manager');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+        await expect(
+          db
+            .select({ phase: uts_web_authority_intents.phase })
+            .from(uts_web_authority_intents)
+            .where(eq(uts_web_authority_intents.subject, member.id))
+        ).resolves.toEqual([]);
+      });
+
+      test.each<[OrganizationRole, OrganizationRole, OrganizationRole]>([
+        ['owner', 'billing_manager', 'member'],
+        ['admin', 'billing_manager', 'member'],
+        ['billing_manager', 'billing_manager', 'member'],
+        ['owner', 'admin', 'member'],
+      ])(
+        'membership-removed: child downgrade %s (parent) + %s -> %s (child) records no event when inherited parent role preserves authority',
+        async (parentRole, childFrom, childTo) => {
+          const { owner, member, organization: parent } = await memberWithRole(parentRole);
+          const child = await createOrganization('Inherited Preserved Child', owner.id);
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: parent.id })
+            .where(eq(organizations.id, child.id));
+          await addUserToOrganization(child.id, member.id, childFrom);
+
+          await expect(updateUserRoleInOrganization(child.id, member.id, childTo)).resolves.toEqual(
+            { success: true, updated: 'membership' }
+          );
+
+          expect(await roleOf(child.id, member.id)).toBe(childTo);
+          await expect(authorityRows(member.id)).resolves.toEqual([]);
+        }
+      );
+
+      test('membership-removed: authorized child downgrade records no event when locked parent membership preserves authority', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('owner');
+        const child = await createOrganization('Authorized Inherited Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(eq(organizations.id, child.id));
+        await addUserToOrganization(child.id, member.id, 'billing_manager');
+
+        await expect(
+          updateUserRoleInOrganization(child.id, member.id, 'member', {
+            authorization: {
+              actorId: owner.id,
+              check: async () => undefined,
+            },
+          })
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(child.id, member.id)).toBe('member');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: child admin -> member still records demoted when parent only inherits billing_manager', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        const child = await createOrganization('Partial Inherited Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(eq(organizations.id, child.id));
+        await addUserToOrganization(child.id, member.id, 'admin');
+
+        await expect(updateUserRoleInOrganization(child.id, member.id, 'member')).resolves.toEqual({
+          success: true,
+          updated: 'membership',
+        });
+
+        expect(await roleOf(child.id, member.id)).toBe('member');
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: child.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
+      });
+    });
   });
 
   describe('inviteUserToOrganization', () => {
@@ -1464,6 +2482,88 @@ describe('Organizations', () => {
 
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       expect(uuidRegex.test(invitation.token)).toBe(true);
+    });
+
+    test.each([
+      { change: 'demoted', isAdmin: false },
+      { change: 'removed', isAdmin: false },
+      { change: 'demoted', isAdmin: true },
+    ])(
+      'refuses an owner invitation whose inviter was $change after sending it (staff: $isAdmin)',
+      async ({ change, isAdmin }) => {
+        const owner = await insertTestUser();
+        const inviter = await insertTestUser({ is_admin: isAdmin });
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Stale Inviter Org', owner.id);
+        await addUserToOrganization(organization.id, inviter.id, 'owner');
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          inviter.id,
+          invitee.google_user_email,
+          'owner'
+        );
+        // Written directly, so an earlier cleanup of pending invitations cannot hide the check.
+        const membership = and(
+          eq(organization_memberships.organization_id, organization.id),
+          eq(organization_memberships.kilo_user_id, inviter.id)
+        );
+        if (change === 'demoted') {
+          await db.update(organization_memberships).set({ role: 'member' }).where(membership);
+        } else {
+          await db.delete(organization_memberships).where(membership);
+        }
+
+        expect(await acceptOrganizationInvite(invitee.id, invitation.token)).toMatchObject({
+          success: false,
+          error: 'Invitation is no longer valid',
+        });
+        expect(
+          await db.query.organization_memberships.findFirst({
+            where: and(
+              eq(organization_memberships.organization_id, organization.id),
+              eq(organization_memberships.kilo_user_id, invitee.id)
+            ),
+          })
+        ).toBeUndefined();
+      }
+    );
+
+    test('accepts an owner invitation a Kilo admin sent without a membership', async () => {
+      const owner = await insertTestUser();
+      const kiloAdmin = await insertTestUser({ is_admin: true });
+      const invitee = await insertTestUser();
+      const organization = await createOrganization('Staff Invite Org', owner.id);
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        kiloAdmin.id,
+        invitee.google_user_email,
+        'owner'
+      );
+
+      expect(await acceptOrganizationInvite(invitee.id, invitation.token)).toMatchObject({
+        success: true,
+      });
+    });
+
+    test('persists the raw token with its digest for the rolling release', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Digest Only Org', owner.id);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'digest-only@example.com',
+        'member'
+      );
+
+      const stored = await db.query.organization_invitations.findFirst({
+        where: eq(organization_invitations.id, invitation.id),
+      });
+      // Phase 1 dual-writes the raw token so an instance that predates the
+      // digest lookup can still accept the invitation.
+      expect(stored?.token).toBe(invitation.token);
+      expect(stored?.token_hash).toBe(hashOrganizationInviteToken(invitation.token));
+      expect(stored?.token_hash).not.toBe(invitation.token);
     });
 
     test('should create invitation with owner role', async () => {
@@ -1802,6 +2902,35 @@ describe('Organizations', () => {
         });
         expect(await isOrganizationMember(db, organization.id, invitee.id)).toBe(false);
       }
+
+      const result = await acceptOrganizationInvite(invitee.id, invitation.token, {
+        provider: 'workos',
+        ssoSourceOrganizationId: organization.id,
+      });
+      expect(result.success).toBe(true);
+      expect(await isOrganizationMember(db, organization.id, invitee.id)).toBe(true);
+    });
+
+    test('invites and accepts an IDN same-domain address through the canonical policy', async () => {
+      const rawDomain = `idn-${randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const owner = await insertTestUser();
+      const invitee = await insertTestUser({ google_user_email: `member@${rawDomain}` });
+      const organization = await createOrganization('IDN SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: canonicalDomain,
+      });
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        invitee.google_user_email,
+        'member'
+      );
+      expect(invitation.authentication_requirement).toBe('workos');
+      expect(invitation.sso_source_organization_id).toBe(organization.id);
 
       const result = await acceptOrganizationInvite(invitee.id, invitation.token, {
         provider: 'workos',
@@ -2701,6 +3830,56 @@ describe('Organizations', () => {
       });
     });
     describe('acceptOrganizationInvite', () => {
+      test('accepts an invitation written with a raw token before the digest cutover', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Legacy Invite Org', owner.id);
+        const legacyToken = randomUUID();
+
+        await db.insert(organization_invitations).values({
+          organization_id: organization.id,
+          email: invitee.google_user_email,
+          role: 'member',
+          invited_by: owner.id,
+          token: legacyToken,
+          expires_at: sql`NOW() + INTERVAL '7 days'`,
+        });
+
+        const result = await acceptOrganizationInvite(invitee.id, legacyToken);
+
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.organizationId).toBe(organization.id);
+          expect(result.role).toBe('member');
+        }
+      });
+
+      test('accepts an invitation after its token rotates and drops the previous link', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const other = await insertTestUser();
+        const organization = await createOrganization('Rotated Invite Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'member'
+        );
+
+        // What `resendInvite` does atomically: a new raw token and its digest.
+        const rotated = randomUUID();
+        await db
+          .update(organization_invitations)
+          .set({ token: rotated, token_hash: hashOrganizationInviteToken(rotated) })
+          .where(eq(organization_invitations.id, invitation.id));
+
+        const stale = await acceptOrganizationInvite(other.id, invitation.token);
+        expect(stale).toEqual({ success: false, error: 'Invitation not found' });
+
+        const accepted = await acceptOrganizationInvite(invitee.id, rotated);
+        expect(accepted.success).toBe(true);
+      });
+
       test('should accept valid invitation and add user to organization', async () => {
         const owner = await insertTestUser();
         const invitee = await insertTestUser();
@@ -2729,7 +3908,7 @@ describe('Organizations', () => {
         expect(userOrgs[0].role).toBe('member');
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeDefined();
         expect(storedInvitation?.accepted_at).not.toBeNull();
@@ -3067,7 +4246,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeNull();
 
@@ -3431,7 +4610,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).not.toBeNull();
 
@@ -3468,12 +4647,12 @@ describe('Organizations', () => {
         await acceptOrganizationInvite(invitee1.id, invitation1.token);
 
         const storedInvitation1 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation1.token),
+          where: eq(organization_invitations.id, invitation1.id),
         });
         expect(storedInvitation1?.accepted_at).not.toBeNull();
 
         const storedInvitation2 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation2.token),
+          where: eq(organization_invitations.id, invitation2.id),
         });
         expect(storedInvitation2?.accepted_at).toBeNull();
 

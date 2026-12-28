@@ -1,10 +1,15 @@
 'use client';
 
-import { appliesRepoBindings, resolveProfileLayers } from '@kilocode/cloud-agent-profile';
+import { useMemo } from 'react';
 import {
-  useCombinedProfiles,
+  canApplyRepoBinding,
+  resolveProfileLayers,
+  resolveRepoBindingProfileId,
+} from '@kilocode/cloud-agent-profile';
+import {
+  useCombinedProfileMetadata,
   useProfile,
-  useProfiles,
+  useProfileMetadata,
   useRepoBindings,
 } from './useCloudAgentProfiles';
 
@@ -23,24 +28,30 @@ export function useEnvironmentProfiles({
   environment?: { repositories?: unknown } | null;
   enabled?: boolean;
 }) {
-  const personal = useProfiles({ enabled: enabled && !organizationId });
-  const combined = useCombinedProfiles({
+  const personal = useProfileMetadata({ enabled: enabled && !organizationId });
+  const combined = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: enabled && !!organizationId,
   });
-  const bindings = useRepoBindings({ organizationId, enabled });
+  const canApplyBindings =
+    enabled &&
+    canApplyRepoBinding({
+      environment,
+      repoFullName: repository?.fullName,
+      platform: repository?.platform,
+    });
+  const bindings = useRepoBindings({ organizationId, enabled: canApplyBindings });
   const summaries = organizationId ? combined.data?.allProfiles : personal.data;
-  const binds = appliesRepoBindings(environment);
-  const binding =
-    !binds || repository?.platform === 'bitbucket'
-      ? undefined
-      : bindings.data?.find(
-          candidate =>
-            candidate.platform === repository?.platform &&
-            candidate.repoFullName.toLowerCase() === repository.fullName.toLowerCase()
-        );
+  const repoBindingProfileId = canApplyBindings
+    ? resolveRepoBindingProfileId({
+        bindings: bindings.data,
+        environment,
+        repoFullName: repository?.fullName,
+        platform: repository?.platform,
+      })
+    : null;
   const layers = resolveProfileLayers({
-    repoBindingProfileId: binding?.profileId ?? null,
+    repoBindingProfileId,
     effectiveDefaultProfileId: organizationId
       ? (combined.data?.effectiveDefaultId ?? null)
       : (personal.data?.find(profile => profile.isDefault)?.id ?? null),
@@ -61,12 +72,16 @@ export function useEnvironmentProfiles({
   });
   const queries = [
     organizationId ? combined : personal,
-    bindings,
+    ...(canApplyBindings ? [bindings] : []),
     ...(layers.base ? [base] : []),
     ...(layers.top ? [top] : []),
   ];
+  const profiles = useMemo(
+    () => [base.data, top.data].filter(profile => profile !== undefined),
+    [base.data, top.data]
+  );
   return {
-    profiles: [base.data, top.data].filter(profile => profile !== undefined),
+    profiles,
     isLoading: queries.some(query => query.isPending),
     isError: queries.some(query => query.isError),
     retry: () => Promise.all(queries.map(query => query.refetch())),

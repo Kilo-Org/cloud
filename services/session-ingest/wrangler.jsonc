@@ -7,8 +7,8 @@
   // The invalidation route verifies STS tokens with jose (@kilocode/verify). From 2026-03-03 on,
   // workerd no longer reports a caught verification failure as an unhandled rejection and refuses
   // `unhandled_rejection_after_microtask_checkpoint` (panva/jose#892), so this date carries the fix
-  // without the flag. The staging block inherits both.
-  "compatibility_flags": ["nodejs_compat"],
+  // without the flag.
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "triggers": { "crons": ["* * * * *"] },
   "dev": {
     "port": 8821,
@@ -26,31 +26,22 @@
     "mode": "smart",
   },
   "vars": {
-    "DIRECT_INGEST_PERCENT": "100",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
     "WORKER_ENV": "production",
-    // Keep dual acceptance until organization, managed-session fallback, and
-    // non-interactive DELETE callers have a dedicated authorized path.
-    // The account-erasure credential is not that path.
     "STS_ENVIRONMENT": "production",
-    "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
-    // Scoped cloud-agent routes and the session export require the Cloud Agent Next service
-    // binding whose `props.caller` names it and refuse the shared key. Restore
-    // `legacy-and-binding` only to roll back a sender that still sends the secret.
-    "SESSION_INGEST_CALLER_ACCEPT": "binding-only",
-    // Strict: both web routes require the route-scoped `web` STS bearer beside the user proof
-    // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
-    "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
-    "SESSION_INGEST_LIVE_ROSTER": "on",
   },
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
     // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
     // (services/sts/test/repo/worker-configs.ts).
     "traces": { "enabled": false },
   },
   "logpush": true,
+  // Preview URLs would expose live and older versions bound to production resources
+  // outside the ingest.kilosessions.ai custom domain's WAF and Access controls.
+  "preview_urls": false,
   "routes": [
     {
       "pattern": "ingest.kilosessions.ai",
@@ -129,7 +120,7 @@
     "consumers": [
       {
         "queue": "session-ingest-processing",
-        "max_retries": 3,
+        "max_retries": 10,
         "dead_letter_queue": "session-ingest-dlq",
       },
     ],
@@ -138,6 +129,7 @@
     {
       "binding": "O11Y",
       "service": "o11y",
+      "props": { "caller": "session-ingest" },
     },
     {
       "binding": "NOTIFICATIONS",
@@ -160,72 +152,14 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "session-ingest" },
     },
-  ],
-  // The one named environment. Wrangler refuses any other `--env` instead of
-  // resolving it to this production config and its bindings.
-  //
-  // `staging` is closed until its own database, bucket, queue, signer and
-  // internal secret exist. It binds only the three Durable Object classes the
-  // live staging script already has: no Hyperdrive, KV, R2, queue producer or
-  // consumer, service, O11Y sink or Secrets Store entry. Bindings are not
-  // inherited, so only the ones listed here exist; the empty lists record that
-  // on purpose. Those Durable Objects and their alarms can still run against
-  // their own storage, but no request, RPC or alarm can reach a database,
-  // bucket, queue, service or secret: there is no binding for one.
-  // It has no route, no workers.dev or preview URL, no schedule and no Workers
-  // Logs. Logpush is on, as in every block (services/sts/test/repo/worker-configs.test.ts),
-  // so alarms that still run in former staging objects reach Axiom while it is
-  // closed; their exported diagnostic fields are redacted, not old user or session IDs.
-  // The migrations are the live staging lineage, v1-v2, so a deploy applies no
-  // Durable Object class change. `ConnectionTicketDO` (v3) is left out: its
-  // class is exported but has no namespace or binding here, and the ticket
-  // routes refuse without it. src/wrangler-config.test.ts asserts both blocks.
-  "env": {
-    "staging": {
-      "name": "session-ingest-staging",
-      "workers_dev": false,
-      "preview_urls": false,
-      "routes": [],
-      "triggers": { "crons": [] },
-      "logpush": true,
-      "observability": { "enabled": false, "traces": { "enabled": false } },
-      "vars": {
-        "DIRECT_INGEST_PERCENT": "100",
-        "DIRECT_INGEST_MAX_BYTES": "4194304",
-        "SESSION_SHARE_TOKEN_MIN_IAT": "0",
-      },
-      "durable_objects": {
-        "bindings": [
-          {
-            "name": "SESSION_INGEST_DO",
-            "class_name": "SessionIngestDO",
-          },
-          {
-            "name": "SESSION_ACCESS_CACHE_DO",
-            "class_name": "SessionAccessCacheDO",
-          },
-          {
-            "name": "USER_CONNECTION_DO",
-            "class_name": "UserConnectionDO",
-          },
-        ],
-      },
-      "migrations": [
-        {
-          "tag": "v1",
-          "new_sqlite_classes": ["SessionIngestDO", "SessionAccessCacheDO"],
-        },
-        {
-          "tag": "v2",
-          "new_sqlite_classes": ["UserConnectionDO"],
-        },
-      ],
-      "kv_namespaces": [],
-      "hyperdrive": [],
-      "r2_buckets": [],
-      "queues": { "producers": [], "consumers": [] },
-      "services": [],
-      "secrets_store_secrets": [],
+    // The durable worktree-deletion journal tombstones its sessions in Session Sync and carries a
+    // user rename into the hosted summary. services/sts/policy/session-ingest.yaml grants the
+    // `session-sync:hosted-lifecycle.write` scope over STS; the binding alone carries no authority.
+    {
+      "binding": "SESSION_SYNC",
+      "service": "session-sync",
     },
-  },
+  ],
+  // Production only. Declared empty so Wrangler refuses any `--env` (staging, preview).
+  "env": {},
 }

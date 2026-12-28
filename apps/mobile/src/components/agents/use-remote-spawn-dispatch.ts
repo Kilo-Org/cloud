@@ -348,7 +348,7 @@ export function useRemoteSpawnDispatch({
         const settlement = await resolveRetryableSettlement({
           outcome,
           refreshFrom: freshList,
-          selectedConnectionId,
+          selectedInstance: live,
           refetchInstances,
         });
         if (settlement === null || !settlement.shouldResetSelectionToCloudAgent) {

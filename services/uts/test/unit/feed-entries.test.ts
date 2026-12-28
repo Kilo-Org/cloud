@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { RevocationListWireSchema } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  dropExpired,
   FeedEntriesSchema,
   FeedEntrySchema,
   mergeEntry,
@@ -41,6 +40,45 @@ describe('feed entry schemas', () => {
     expect(FeedEntriesSchema.safeParse([{ kind: 'unknown', id: 'x' }]).success).toBe(false);
   });
 
+  it('counts id length in Unicode code points, as PostgreSQL varchar(255) does', () => {
+    // 255 non-BMP code points take 510 UTF-16 code units and are SQL-valid; 256 are not.
+    const widest = '𐀀'.repeat(255);
+    expect(widest.length).toBe(510);
+    expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: widest })).success).toBe(true);
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { kind: 'grant', id: widest, revoked_before: null, revoked_at: T0, expires_at: T0 + 1 },
+      ]).success
+    ).toBe(true);
+    expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: '𐀀'.repeat(256) })).success).toBe(
+      false
+    );
+    expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: 'a'.repeat(256) })).success).toBe(
+      false
+    );
+    // The serialized list a verifier parses carries the non-BMP id end to end.
+    const { text } = serializeList([entry({ kind: 'grant', id: widest })]);
+    expect(RevocationListWireSchema.parse(JSON.parse(text)).revoked_sids).toEqual([widest]);
+  });
+
+  it('short-circuits the code-point count for an id of at most 255 code units', () => {
+    const from = vi.spyOn(Array, 'from');
+    try {
+      // 255 code units can hold at most 255 code points, so no scan runs for this id.
+      expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: 'a'.repeat(255) })).success).toBe(
+        true
+      );
+      expect(from).not.toHaveBeenCalled();
+      // Past 255 code units the scan runs and still counts code points, not code units.
+      expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: '𐀀'.repeat(200) })).success).toBe(
+        true
+      );
+      expect(from).toHaveBeenCalled();
+    } finally {
+      from.mockRestore();
+    }
+  });
+
   it('read the columns the identity store returns', () => {
     expect(
       StatementFeedEntriesSchema.parse([
@@ -54,6 +92,32 @@ describe('feed entry schemas', () => {
     expect(
       StatementFeedEntriesSchema.safeParse([
         { kind: 'pat', id: 'p', revoked_before: T0, revoked_at: T0, expires_at: T0 + 1 },
+      ]).success
+    ).toBe(false);
+  });
+
+  it('applies every stored column rule once, keeping strict objects strict', () => {
+    const row = { kind: 'grant', id: 'g-1', revoked_before: null, revoked_at: T0, expires_at: T0 };
+    expect(StatementFeedEntriesSchema.safeParse([row]).success).toBe(true);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, extra: true }]).success).toBe(false);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, id: 'a'.repeat(256) }]).success).toBe(
+      false
+    );
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, id: '𐀀'.repeat(256) }]).success).toBe(
+      false
+    );
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, revoked_at: 0 }]).success).toBe(false);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, revoked_before: T0 }]).success).toBe(
+      false
+    );
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { ...row, kind: 'subject', id: 'u-1', revoked_before: null },
+      ]).success
+    ).toBe(false);
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { ...row, kind: 'subject', id: 'u-1', revoked_before: 0 },
       ]).success
     ).toBe(false);
   });
@@ -74,6 +138,34 @@ describe('mergeEntry', () => {
     expect(mergeEntry(entries, later)).toBe(true);
     expect(mergeEntry(entries, entry({ kind: 'subject', id: 'u' }))).toBe(false);
     expect([...entries.values()]).toEqual([later]);
+  });
+
+  it('returns the held entry itself when a merge raises nothing, and a fresh entry only when it does', () => {
+    const entries: FeedEntries = new Map();
+    const held = entry({ kind: 'subject', id: 'u' });
+    expect(mergeEntry(entries, held)).toBe(true);
+    // An older or equal copy raises no held time: no fresh object replaces the held one.
+    expect(mergeEntry(entries, entry({ kind: 'subject', id: 'u' }))).toBe(false);
+    expect(entries.get('subject\u0000u')).toBe(held);
+    const older = entry({
+      kind: 'subject',
+      id: 'u',
+      revokedBefore: T0 - MINUTE,
+      revokedAt: T0 - MINUTE,
+      expiresAt: T0 + 19 * MINUTE,
+    });
+    expect(mergeEntry(entries, older)).toBe(false);
+    expect(entries.get('subject\u0000u')).toBe(held);
+    const later = entry({
+      kind: 'subject',
+      id: 'u',
+      revokedBefore: T0 + MINUTE,
+      revokedAt: T0 + MINUTE,
+      expiresAt: T0 + 21 * MINUTE,
+    });
+    expect(mergeEntry(entries, later)).toBe(true);
+    expect(entries.get('subject\u0000u')).not.toBe(held);
+    expect(entries.get('subject\u0000u')).toEqual(later);
   });
 
   it('keeps entries of different kinds with the same id apart', () => {
@@ -115,17 +207,6 @@ describe('mergeEntry', () => {
     mergeEntry(otherOrder, again);
     mergeEntry(otherOrder, block);
     expect(serializeList(otherOrder.values()).hash).toBe(serializeList(entries.values()).hash);
-  });
-});
-
-describe('dropExpired', () => {
-  it('drops entries whose feed time ended and reports whether any left', () => {
-    const entries: FeedEntries = new Map();
-    mergeEntry(entries, entry({ kind: 'pat', id: 'p', expiresAt: T0 + 15 * MINUTE }));
-    mergeEntry(entries, entry({ kind: 'grant', id: 'g', expiresAt: T0 + 20 * MINUTE }));
-    expect(dropExpired(entries, T0 + 15 * MINUTE - 1)).toBe(false);
-    expect(dropExpired(entries, T0 + 15 * MINUTE)).toBe(true);
-    expect([...entries.values()].map(held => held.id)).toEqual(['g']);
   });
 });
 

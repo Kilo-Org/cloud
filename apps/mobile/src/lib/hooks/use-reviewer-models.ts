@@ -6,6 +6,10 @@ import { useAvailableModels } from '@/lib/hooks/use-available-models';
  * service bot, so the organization list marks a model BYOK-available only for a
  * key that bot can use.
  */
-export function useReviewerModels(scope: string) {
-  return useAvailableModels(scope === PERSONAL_SCOPE ? undefined : scope, 'shared_services');
+export function useReviewerModels(scope: string, options: { enabled?: boolean } = {}) {
+  return useAvailableModels(
+    scope === PERSONAL_SCOPE ? undefined : scope,
+    'shared_services',
+    options
+  );
 }

@@ -85,6 +85,12 @@ describe('the admin return-path and re-auth contract', () => {
       '/admin/secrets//evil',
       '/admin?next=//evil.test',
       '/admin#//evil.test',
+      '/admin?next=/\t/evil.test',
+      '/admin/\t/evil.test',
+      '/admin?next=/\n/evil.test',
+      '/admin?next=/\r/evil.test',
+      '/admin?next=/\x00/evil.test',
+      '/admin?next=/\x7f/evil.test',
       '/admin@evil.test',
       String.raw`/admin\evil`,
       'https://app.kilo.ai/admin/secrets',
@@ -95,6 +101,8 @@ describe('the admin return-path and re-auth contract', () => {
     expect(safeAdminReturnPath(`${origin}/admin/secrets`, origin)).toBe('/admin/secrets');
     expect(safeAdminReturnPath(`${origin}/admin?next=//evil.test`, origin)).toBeNull();
     expect(safeAdminReturnPath(`${origin}/admin#//evil.test`, origin)).toBeNull();
+    expect(safeAdminReturnPath(`${origin}/admin?next=/\t/evil.test`, origin)).toBeNull();
+    expect(safeAdminReturnPath(`${origin}/admin/\t/evil.test`, origin)).toBeNull();
     expect(safeAdminReturnPath('https://evil.test/admin', origin)).toBeNull();
     expect(safeAdminReturnPath('https://user@example.com/admin', origin)).toBeNull();
     expect(safeAdminReturnPath(`${origin}/admin/secrets`, 'https://other.kilo.ai')).toBeNull();

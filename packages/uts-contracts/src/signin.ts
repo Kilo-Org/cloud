@@ -23,6 +23,15 @@ export const MAX_ADMIN_RETURN_PATH_LENGTH = 2048;
 
 const ADMIN_RETURN_PATH = /^\/admin(?:\/|\?|#|$)/;
 const ADMIN_RETURN_BASE = 'https://admin.invalid';
+// WHATWG URL parsing strips ASCII tab/newline and leading/trailing C0 controls; reject them so
+// normalization cannot silently introduce `//` or alter the path.
+function hasAdminReturnControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 /**
  * Validates an admin return path, accepting relative `/admin` paths and same-origin absolute
@@ -39,7 +48,8 @@ export function safeAdminReturnPath(
     candidate.length === 0 ||
     candidate.length > MAX_ADMIN_RETURN_PATH_LENGTH ||
     candidate.includes('\\') ||
-    candidate.includes('@')
+    candidate.includes('@') ||
+    hasAdminReturnControlChar(candidate)
   ) {
     return null;
   }
@@ -65,7 +75,9 @@ export function safeAdminReturnPath(
   ) {
     return null;
   }
-  return `${url.pathname}${url.search}${url.hash}`;
+  const normalized = `${url.pathname}${url.search}${url.hash}`;
+  if (normalized.includes('//')) return null;
+  return normalized;
 }
 
 /**

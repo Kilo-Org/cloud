@@ -6,11 +6,17 @@ import {
 } from '@kilocode/app-shared/organizations/sso-policy';
 import type { PrivilegedCredentialKind } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import {
+  activeOrganizationJoinCondition,
+  directOrganizationMembershipCondition,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
+} from '@kilocode/worker-utils/organization-membership';
 import { TRPCError } from '@trpc/server';
+import { and, inArray } from 'drizzle-orm';
 import { getCurrentKFactoryAccessState } from '@/lib/admin/admin-permissions';
 import { kfactoryEnabled, getKFactoryStorageStatus } from './runtime';
 
@@ -185,11 +191,24 @@ export async function kfactoryActorWorkspaceAccess(
 
   if (selection.kind === 'organization') {
     try {
-      const member = await hasEffectiveOrganizationAccess(cloudDb, {
-        kiloUserId: actorUserId,
-        organizationId: selection.organizationId,
-      });
-      if (!member) return 'denied';
+      const [member] = await cloudDb
+        .select({ id: organization_memberships.id })
+        .from(organization_memberships)
+        .innerJoin(
+          organizations,
+          activeOrganizationJoinCondition(organization_memberships.organization_id)
+        )
+        .where(
+          and(
+            directOrganizationMembershipCondition({
+              organizationId: selection.organizationId,
+              kiloUserId: actorUserId,
+            }),
+            inArray(organization_memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES)
+          )
+        )
+        .limit(1);
+      if (member === undefined) return 'denied';
     } catch {
       console.warn('KFactory organization access check unavailable');
       return 'unavailable';

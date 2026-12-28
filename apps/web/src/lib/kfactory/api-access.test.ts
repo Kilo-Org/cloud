@@ -5,16 +5,26 @@ const mockGetUserFromAuth = jest.fn();
 const mockKFactoryEnabled = jest.fn();
 const mockGetKFactoryStorageStatus = jest.fn();
 const mockGetCurrentKFactoryAccessState = jest.fn();
-const mockHasEffectiveOrganizationAccess = jest.fn();
+const mockLimit = jest.fn();
+const mockMembershipChain: Record<string, jest.Mock> = {
+  from: jest.fn(() => mockMembershipChain),
+  innerJoin: jest.fn(() => mockMembershipChain),
+  where: jest.fn(() => mockMembershipChain),
+  limit: mockLimit,
+};
+const mockSelect = jest.fn(() => mockMembershipChain);
+const mockDb = { select: mockSelect };
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: mockGetUserFromAuth,
 }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  get db() {
+    return mockDb;
+  },
+}));
 jest.mock('@/lib/admin/admin-permissions', () => ({
   getCurrentKFactoryAccessState: mockGetCurrentKFactoryAccessState,
-}));
-jest.mock('@kilocode/worker-utils/organization-membership', () => ({
-  hasEffectiveOrganizationAccess: mockHasEffectiveOrganizationAccess,
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   assertOrganizationSso: jest.fn(),
@@ -91,6 +101,11 @@ function withOrganizationHeader(request?: Request) {
 describe('KFactory workspace API admission', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockSelect.mockImplementation(() => mockMembershipChain);
+    for (const method of ['from', 'innerJoin', 'where'] as const) {
+      mockMembershipChain[method]!.mockImplementation(() => mockMembershipChain);
+    }
+    mockLimit.mockResolvedValue([{ id: 'membership-1' }]);
     mockKFactoryEnabled.mockReturnValue(true);
     mockGetUserFromAuth.mockResolvedValue(authWith());
     mockGetKFactoryStorageStatus.mockResolvedValue('available');
@@ -98,7 +113,6 @@ describe('KFactory workspace API admission', () => {
       status: 'allowed',
       personalAccountDisabled: false,
     });
-    mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
   });
 
   afterEach(() => {
@@ -199,10 +213,8 @@ describe('KFactory workspace API admission', () => {
     await expect(admit(request)).resolves.toEqual(organizationAdmissionExpected('bearer'));
     const authOptions = mockGetUserFromAuth.mock.calls[0]?.[0];
     expect(authOptions.requestHeaders.get('X-KiloCode-OrganizationId')).toBeNull();
-    expect(mockHasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
-      kiloUserId: ownerId,
-      organizationId,
-    });
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockLimit).toHaveBeenCalledWith(1);
     expect(mockGetKFactoryStorageStatus).toHaveBeenCalled();
   });
 
@@ -244,7 +256,7 @@ describe('KFactory workspace API admission', () => {
     expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
 
     mockGetUserFromAuth.mockResolvedValue(authWith());
-    mockHasEffectiveOrganizationAccess.mockResolvedValue(false);
+    mockLimit.mockResolvedValue([]);
     await expectPrivateEmpty(await admit(withOrganizationHeader()), 404);
     expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
   });

@@ -1,5 +1,7 @@
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { TRPCError } from '@trpc/server';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   kfactoryHumanCredential,
   kfactoryPageSelection,
@@ -10,12 +12,23 @@ import {
   type KFactoryWorkspaceSelection,
 } from './workspace';
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+const mockLimit = jest.fn();
+const mockMembershipChain: Record<string, jest.Mock> = {
+  from: jest.fn(() => mockMembershipChain),
+  innerJoin: jest.fn(() => mockMembershipChain),
+  where: jest.fn(() => mockMembershipChain),
+  limit: mockLimit,
+};
+const mockSelect = jest.fn(() => mockMembershipChain);
+const mockDb = { select: mockSelect };
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  get db() {
+    return mockDb;
+  },
+}));
 jest.mock('@/lib/admin/admin-permissions', () => ({
   getCurrentKFactoryAccessState: jest.fn(),
-}));
-jest.mock('@kilocode/worker-utils/organization-membership', () => ({
-  hasEffectiveOrganizationAccess: jest.fn(),
 }));
 jest.mock('./runtime', () => ({
   kfactoryEnabled: jest.fn(),
@@ -25,15 +38,15 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   assertOrganizationSso: jest.fn(),
 }));
 
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { getCurrentKFactoryAccessState } from '@/lib/admin/admin-permissions';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/worker-utils/organization-membership';
 import { kfactoryEnabled, getKFactoryStorageStatus } from './runtime';
 
 const mockKFactoryEnabled = jest.mocked(kfactoryEnabled);
 const mockGetKFactoryStorageStatus = jest.mocked(getKFactoryStorageStatus);
 const mockGetCurrentKFactoryAccessState = jest.mocked(getCurrentKFactoryAccessState);
-const mockHasEffectiveOrganizationAccess = jest.mocked(hasEffectiveOrganizationAccess);
 const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 
 const organizationId = '11111111-1111-4111-8111-111111111111';
@@ -57,13 +70,17 @@ function headersWith(value?: string): Headers {
 describe('KFactory workspace resolution', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockSelect.mockImplementation(() => mockMembershipChain);
+    for (const method of ['from', 'innerJoin', 'where'] as const) {
+      mockMembershipChain[method]!.mockImplementation(() => mockMembershipChain);
+    }
+    mockLimit.mockResolvedValue([{ id: 'membership-1' }]);
     mockKFactoryEnabled.mockReturnValue(true);
     mockGetKFactoryStorageStatus.mockResolvedValue('available');
     mockGetCurrentKFactoryAccessState.mockResolvedValue({
       status: 'allowed',
       personalAccountDisabled: false,
     });
-    mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
     mockAssertOrganizationSso.mockResolvedValue(undefined);
   });
 
@@ -243,13 +260,31 @@ describe('KFactory workspace resolution', () => {
           credential: 'browser',
         });
         if (selectedOrg === null) {
-          expect(mockHasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+          expect(mockSelect).not.toHaveBeenCalled();
           expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
         } else {
-          expect(mockHasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
-            kiloUserId: 'actor-1',
-            organizationId: selectedOrg,
-          });
+          expect(mockSelect).toHaveBeenCalledTimes(1);
+          expect(mockMembershipChain.from).toHaveBeenCalledWith(organization_memberships);
+          expect(mockMembershipChain.innerJoin).toHaveBeenCalledTimes(1);
+          const joinCall = mockMembershipChain.innerJoin.mock.calls[0];
+          expect(joinCall?.[0]).toBe(organizations);
+          const dialect = new PgDialect();
+          const joinQuery = dialect.sqlToQuery(joinCall?.[1] as SQL);
+          expect(joinQuery.sql).toContain('deleted_at');
+          expect(joinQuery.sql).not.toContain('parent_organizations');
+          const whereStatement = mockMembershipChain.where.mock.calls[0]?.[0] as SQL;
+          const whereQuery = dialect.sqlToQuery(whereStatement);
+          expect(whereQuery.sql).toContain('organization_service_accounts');
+          expect(whereQuery.sql).not.toContain('parent_organization_memberships');
+          const whereParams = whereQuery.params.flatMap(value =>
+            Array.isArray(value) ? value : [value]
+          );
+          expect(whereParams).toEqual(expect.arrayContaining(['actor-1', selectedOrg]));
+          expect(whereParams).toEqual(
+            expect.arrayContaining([...ORGANIZATION_SESSION_ACCESS_ROLES])
+          );
+          expect(whereParams).not.toContain('billing_manager');
+          expect(mockLimit).toHaveBeenCalledWith(1);
           expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
             { browserSso: {} },
             selectedOrg,
@@ -356,7 +391,7 @@ describe('KFactory workspace resolution', () => {
       await expect(
         resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
       ).resolves.toEqual({ status: 'denied' });
-      expect(mockHasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+      expect(mockSelect).not.toHaveBeenCalled();
 
       mockGetCurrentKFactoryAccessState.mockResolvedValue({
         status: 'allowed',
@@ -370,8 +405,8 @@ describe('KFactory workspace resolution', () => {
       ).resolves.toEqual(expect.objectContaining({ status: 'allowed' }));
     });
 
-    it('denies non-members and non-deleted organizations with the same denial', async () => {
-      mockHasEffectiveOrganizationAccess.mockResolvedValue(false);
+    it('denies missing direct memberships and non-deleted organizations with the same denial', async () => {
+      mockLimit.mockResolvedValue([]);
       await expect(
         resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
       ).resolves.toEqual({ status: 'denied' });
@@ -384,7 +419,7 @@ describe('KFactory workspace resolution', () => {
         status: 'unavailable',
       });
 
-      mockHasEffectiveOrganizationAccess.mockRejectedValueOnce(new Error('membership down'));
+      mockLimit.mockRejectedValueOnce(new Error('membership down'));
       await expect(
         resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
       ).resolves.toEqual({ status: 'unavailable' });

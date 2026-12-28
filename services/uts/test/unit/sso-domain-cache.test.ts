@@ -22,10 +22,16 @@ const brokerProof = { caller: 'uts', environment: 'development', key: 'test-key'
 
 function mockStsBinding(): Env['STS'] {
   return {
-    mintToken: vi.fn().mockResolvedValue({
+    mintTokens: vi.fn().mockResolvedValue({
       ok: true,
-      token: 'sts-test-token',
-      expiresAt: Math.floor(Date.now() / 1000) + 300,
+      tokens: [
+        {
+          audience: 'web',
+          scope: 'web:uts-sso.resolve',
+          token: 'sts-test-token',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        },
+      ],
     }),
   } as unknown as Env['STS'];
 }

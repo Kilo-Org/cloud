@@ -198,18 +198,38 @@ function chatToolCallPiece(call: OpenAI.Chat.ChatCompletionMessageToolCall): Pie
 
 type ChatMessage = OpenAI.Chat.ChatCompletionMessageParam & MessageWithReasoning;
 
+function chatMessageName(role: string, message: ChatMessage): Item[] {
+  const name = 'name' in message ? message.name : undefined;
+  if (typeof name !== 'string' || name.trim() === '') return [];
+  return [[piece(`${role} name`, [name])]];
+}
+
 function chatMessageItems(message: ChatMessage): Item[] {
   switch (message.role) {
     case 'tool':
-      return [chatContentPieces('tool result', message.content)];
+      return [
+        ...chatMessageName('tool result', message),
+        chatContentPieces('tool result', message.content),
+      ];
     case 'function':
-      return [[piece(`function result: ${message.name}`, [message.content])]];
+      return [
+        [
+          {
+            ...piece(`function result: ${message.name}`, [message.content]),
+            clientName: message.name,
+          },
+        ],
+      ];
     case 'system':
     case 'developer':
     case 'user':
-      return [chatContentPieces(message.role, message.content)];
+      return [
+        ...chatMessageName(message.role, message),
+        chatContentPieces(message.role, message.content),
+      ];
     case 'assistant':
       return [
+        ...chatMessageName('assistant', message),
         [chatReasoning(message)],
         chatContentPieces('assistant', message.content),
         [piece('assistant refusal', [message.refusal])],

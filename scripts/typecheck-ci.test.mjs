@@ -5529,10 +5529,11 @@ test('the ci-wiring job installs its closure in one pass', () => {
 // of that job, so the job installs the app closure too. When a measurement moves
 // a job below the bar, name it here; a step that starts importing another
 // workspace widens its job's filter, and no job restores the full install to
-// hide an undeclared import. Dependency postinstalls stay enabled across these
-// jobs.
+// hide an undeclared import. Install scripts are skipped across these jobs:
+// none of them reads a script product, and the native artefacts two of the
+// app's postinstalls download serve only the native build.
 const appClosureInstall =
-  "pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo";
 
 test('the kilo-app CI consumers install the app closure', () => {
   // The producer jobs install their own build closure, and the catalog audit
@@ -5574,46 +5575,40 @@ test('the kilo-app CI consumers install the app closure', () => {
 
 // The mobile app's install-time native downloads are needed only when a job
 // builds or prebuilds a native application. The Linux lint, typecheck, unused
-// export and unit-test jobs read JavaScript and sources only, so they use the
-// upstream skip variables through one repository switch that turns the skip off
-// without a code change. Jobs that install with --ignore-scripts never run the
-// install hooks; native builds and release jobs keep the downloads.
-test('the Linux mobile checks skip native asset downloads under the repository switch', () => {
+// export and unit-test jobs read JavaScript and sources only, so their
+// installs skip every lifecycle script: no step in them reads a script
+// product. Native builds and release jobs keep the downloads, and no job
+// needs the upstream per-package skip variables any more.
+test('the Linux mobile checks install without scripts, so no native asset downloads', () => {
   const skipJobs = ['mobile-typecheck', 'mobile-lint', 'check-unused', 'mobile-test'];
-  const switchValue = "vars.KILO_MOBILE_SKIP_NATIVE_ASSETS == '1'";
   const expectedEnv = {
-    RNLLAMA_SKIP_POSTINSTALL: `\${{ ${switchValue} && '1' || '' }}`,
-    ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT: `\${{ ${switchValue} && '0' || '' }}`,
-    ENRICHED_MARKDOWN_ENABLE_MATH: `\${{ ${switchValue} && '0' || '' }}`,
+    RNLLAMA_SKIP_POSTINSTALL: undefined,
+    ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT: undefined,
+    ENRICHED_MARKDOWN_ENABLE_MATH: undefined,
   };
 
   for (const name of skipJobs) {
     const install = kiloAppJobs[name].steps.find(step => step.name === 'Install dependencies');
     assert.match(install.run, /--filter 'kilo-app\.\.\.'/, `${name} installs the mobile closure`);
-    assert.doesNotMatch(install.run, /--ignore-scripts/, `${name} runs install scripts`);
-    for (const [key, value] of Object.entries(expectedEnv)) {
-      assert.equal(
-        kiloAppJobs[name].env?.[key],
-        value,
-        `${name} maps ${key} to the repository switch`
-      );
+    assert.match(install.run, /--ignore-scripts/, `${name} skips install scripts`);
+    for (const key of Object.keys(expectedEnv)) {
+      assert.equal(kiloAppJobs[name].env?.[key], undefined, `${name} does not set ${key}`);
     }
     assert.equal(
       (kiloAppJobs[name].steps ?? []).some(step =>
         Object.keys(expectedEnv).some(key => step.env && key in step.env)
       ),
       false,
-      `${name} sets the skip once on the job, not on a step`
+      `${name} does not set a skip variable on a step`
     );
   }
   assert.deepEqual(
     kiloAppJobs['mobile-test'].strategy.matrix.shard,
     [1, 2, 3, 4, 5, 6],
-    'all six shards share the job setting'
+    'all six shards share the job install'
   );
 
-  // Only the listed jobs in kilo-app CI name the skip variables, and no other
-  // workflow sets them.
+  // No workflow sets the upstream skip variables any more.
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
   const allWorkflows = Object.fromEntries(
     readdirSync(workflowDirectory)
@@ -5637,11 +5632,7 @@ test('the Linux mobile checks skip native asset downloads under the repository s
       }
     }
   }
-  assert.deepEqual(
-    assignments.sort(),
-    skipJobs.map(name => `kilo-app-ci.yml:${name}`).sort(),
-    'exactly the Linux mobile check jobs set the skip variables'
-  );
+  assert.deepEqual(assignments, [], 'no workflow sets the upstream skip variables');
 
   // Jobs that must keep the native downloads, or never run the hooks, do not
   // set the skip variables.
@@ -5668,37 +5659,16 @@ test('the Linux mobile checks skip native asset downloads under the repository s
     }
   }
 
-  // The off switch is declared as a repository variable in the manifest. Both
-  // values are valid: '0' is the rollback and must not fail this suite.
+  // The repository switch that used to gate the skip is retired with it: the
+  // installs skip the scripts unconditionally, so no variable gates them.
   const githubEnv = load(
     readFileSync(new URL('../config/env/github.yaml', import.meta.url), 'utf8')
   );
-  assert.ok(
-    ['0', '1'].includes(githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS.production),
-    'the repository switch is 0 or 1'
+  assert.equal(
+    githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS,
+    undefined,
+    'the retired repository switch stays out of the manifest'
   );
-  assert.deepEqual(githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS.targets, ['github:repo']);
-
-  // react-native-enriched-markdown honors these environment fallbacks only when
-  // the consuming package manifest leaves the options undefined. A manifest
-  // that turns either feature on explicitly keeps the download even with the
-  // variables set. The llama.rn skip variable has no manifest condition.
-  for (const manifestPath of ['package.json', 'apps/mobile/package.json']) {
-    const manifest = JSON.parse(
-      readFileSync(new URL(`../${manifestPath}`, import.meta.url), 'utf8')
-    );
-    const config = manifest['enriched-markdown'] ?? {};
-    assert.notEqual(
-      config.enableCodeHighlight,
-      true,
-      `${manifestPath} must not enable code highlighting over the skip variable`
-    );
-    assert.notEqual(
-      config.enableMath,
-      true,
-      `${manifestPath} must not enable math over the skip variable`
-    );
-  }
 });
 
 // The extension's unit suite runs in extension-ci.yml for a pull request, main

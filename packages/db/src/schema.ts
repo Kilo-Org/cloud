@@ -8225,6 +8225,12 @@ export const cloud_agent_code_review_attempts = pgTable(
     index('idx_cloud_agent_code_review_attempts_cli_session_id').on(table.cli_session_id),
     index('idx_cloud_agent_code_review_attempts_status').on(table.status),
     index('idx_cloud_agent_code_review_attempts_retry_reason').on(table.retry_reason),
+    index('idx_cloud_agent_code_review_attempts_analytics_completed_at')
+      .on(table.completed_at, table.code_review_id, table.attempt_number, table.id)
+      .where(
+        sql`${table.status} = 'completed' AND ${table.analytics_enabled_at_dispatch} IS TRUE AND ${table.completed_at} IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'cloud_agent_code_review_attempts_attempt_number_check',
       sql`${table.attempt_number} >= 1`

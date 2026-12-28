@@ -1,5 +1,10 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
+import {
+  cloud_agent_code_review_attempts,
+  kilocode_users,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import {
   CodeReviewAnalyticsClassificationConfidence,
   CodeReviewAnalyticsImpactLevel,
@@ -9,6 +14,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   buildCodeReviewAnalyticsImpactScoringSql,
   finalizeCompletedCodeReviewWithAnalytics,
+  getCodeReviewAnalyticsDashboard,
 } from '@/lib/code-reviews/analytics/db';
 import { setReviewAnalyticsEnabled } from '@/lib/code-reviews/analytics/settings';
 import {
@@ -156,6 +162,60 @@ describe('Code Reviewer analytics router', () => {
       capture: { status: 'captured', manifest: input.analyticsManifest },
     });
     return reviewId;
+  }
+
+  async function createCompletedReviewWithAttempts(input: {
+    repository: string;
+    reviewCompletedAt: Date;
+    attempts: Array<{
+      status: 'completed' | 'running' | 'failed';
+      analyticsEnabledAtDispatch?: boolean;
+      completedAt?: Date;
+      nullCompletedAt?: boolean;
+    }>;
+  }) {
+    const reviewId = await createCodeReview({
+      owner: { type: 'org', id: organizationId, userId: ownerId },
+      platformIntegrationId: organizationIntegrationId,
+      repoFullName: input.repository,
+      prNumber: 1,
+      prUrl: `https://github.com/${input.repository}/pull/1`,
+      prTitle: 'Analytics enrollment attempt ordering',
+      prAuthor: 'octocat',
+      prAuthorGithubId: '1234',
+      baseRef: 'main',
+      headRef: 'feature-attempts',
+      headSha: randomSha(),
+      platform: 'github',
+    });
+    for (const attemptInput of input.attempts) {
+      const attempt = await createCodeReviewAttempt({
+        codeReviewId: reviewId,
+        status: attemptInput.status,
+        analyticsEnabledAtDispatch: attemptInput.analyticsEnabledAtDispatch,
+        completedAt: attemptInput.completedAt,
+      });
+      if (attemptInput.nullCompletedAt) {
+        await db
+          .update(cloud_agent_code_review_attempts)
+          .set({ completed_at: null })
+          .where(eq(cloud_agent_code_review_attempts.id, attempt.id));
+      }
+    }
+    await updateCodeReviewStatus(reviewId, 'completed', { completedAt: input.reviewCompletedAt });
+    return reviewId;
+  }
+
+  async function getDashboardForWindow(repository: string, startDate: string, endDate: string) {
+    return getCodeReviewAnalyticsDashboard({
+      db,
+      owner: { type: 'org', id: organizationId },
+      platform: 'github',
+      startDate,
+      endDate,
+      repository,
+      canManage: false,
+    });
   }
 
   async function completeEnrolledReviewWithoutAnalyticsResult(repository: string) {
@@ -426,6 +486,220 @@ describe('Code Reviewer analytics router', () => {
     });
     expect(dashboard.repositoryOptions).toContain(repository);
     expect(dashboard.modelBreakdown).toEqual([]);
+  });
+
+  it('enrolls a review only from its latest attempt inside the completion window', async () => {
+    const repository = `analytics/retries-${crypto.randomUUID()}`;
+    const windowStart = '2020-01-01T00:00:00.000Z';
+    const windowEnd = '2020-02-01T00:00:00.000Z';
+
+    await createCompletedReviewWithAttempts({
+      repository,
+      reviewCompletedAt: new Date('2020-01-10T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-05T00:00:00.000Z'),
+        },
+        { status: 'running', analyticsEnabledAtDispatch: true },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository,
+      reviewCompletedAt: new Date('2020-01-10T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-06T00:00:00.000Z'),
+        },
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: false,
+          completedAt: new Date('2020-01-07T00:00:00.000Z'),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository,
+      reviewCompletedAt: new Date('2020-01-10T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-06T00:00:00.000Z'),
+        },
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date(windowEnd),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository,
+      reviewCompletedAt: new Date('2020-01-10T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-06T00:00:00.000Z'),
+        },
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-08T00:00:00.000Z'),
+          nullCompletedAt: true,
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository,
+      reviewCompletedAt: new Date('2020-01-10T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-06T00:00:00.000Z'),
+        },
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-09T00:00:00.000Z'),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository,
+      reviewCompletedAt: new Date('2020-01-10T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-06T00:00:00.000Z'),
+        },
+        {
+          status: 'failed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2020-01-10T00:00:00.000Z'),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository,
+      reviewCompletedAt: new Date('2020-01-10T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          completedAt: new Date('2020-01-10T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    const dashboard = await getDashboardForWindow(repository, windowStart, windowEnd);
+
+    expect(dashboard.coverage).toEqual({
+      enrolledCompletedReviews: 1,
+      captured: 0,
+      missing: 1,
+      invalid: 0,
+      omitted: 0,
+      capturePercentage: 0,
+    });
+    expect(dashboard.repositoryOptions).toEqual([repository]);
+  });
+
+  it('filters enrollment by the latest attempt completion time across exact window boundaries', async () => {
+    const baseRepository = `analytics/window-${crypto.randomUUID()}`;
+    const windowStart = '2021-03-01T00:00:00.000Z';
+    const windowEnd = '2021-04-01T00:00:00.000Z';
+    const atStartRepository = `${baseRepository}/at-start`;
+    const beforeEndRepository = `${baseRepository}/before-end`;
+    const atEndRepository = `${baseRepository}/at-end`;
+    const reviewCompletedLaterRepository = `${baseRepository}/review-completed-later`;
+    const reviewCompletedEarlierRepository = `${baseRepository}/review-completed-earlier`;
+
+    await createCompletedReviewWithAttempts({
+      repository: atStartRepository,
+      reviewCompletedAt: new Date(windowStart),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date(windowStart),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository: beforeEndRepository,
+      reviewCompletedAt: new Date(windowStart),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2021-03-31T23:59:59.999Z'),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository: atEndRepository,
+      reviewCompletedAt: new Date(windowStart),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date(windowEnd),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository: reviewCompletedLaterRepository,
+      reviewCompletedAt: new Date('2025-01-01T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2021-03-15T00:00:00.000Z'),
+        },
+      ],
+    });
+    await createCompletedReviewWithAttempts({
+      repository: reviewCompletedEarlierRepository,
+      reviewCompletedAt: new Date('2021-03-15T00:00:00.000Z'),
+      attempts: [
+        {
+          status: 'completed',
+          analyticsEnabledAtDispatch: true,
+          completedAt: new Date('2021-04-02T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    const dashboard = await getCodeReviewAnalyticsDashboard({
+      db,
+      owner: { type: 'org', id: organizationId },
+      platform: 'github',
+      startDate: windowStart,
+      endDate: windowEnd,
+      canManage: false,
+    });
+
+    expect(dashboard.coverage.enrolledCompletedReviews).toBe(3);
+    expect(dashboard.coverage.missing).toBe(3);
+    expect(dashboard.repositoryOptions).toEqual(
+      [atStartRepository, beforeEndRepository, reviewCompletedLaterRepository].sort()
+    );
+
+    const atEndDashboard = await getDashboardForWindow(atEndRepository, windowStart, windowEnd);
+    expect(atEndDashboard.coverage.enrolledCompletedReviews).toBe(0);
+
+    const reviewCompletedEarlierDashboard = await getDashboardForWindow(
+      reviewCompletedEarlierRepository,
+      windowStart,
+      windowEnd
+    );
+    expect(reviewCompletedEarlierDashboard.coverage.enrolledCompletedReviews).toBe(0);
   });
 
   it('requires organization scope for reads and settings changes', async () => {

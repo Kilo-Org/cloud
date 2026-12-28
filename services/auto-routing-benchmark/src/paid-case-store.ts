@@ -5091,13 +5091,18 @@ export async function markPaidBillingOutboxDelivered(
     .run();
 }
 
+/**
+ * Schedule a pending intent for a later pass, guarded on the row still pending. Returns whether
+ * the update touched the row, so a concurrent delivery that already closed it is not logged as a
+ * retry this drain performed.
+ */
 export async function failPaidBillingOutbox(
   db: D1Database,
   input: { id: string; error: string; resetOnReasonChange?: boolean; now?: number }
-): Promise<void> {
+): Promise<boolean> {
   const nowMs = input.now ?? Date.now();
   const error = input.error.slice(0, 500);
-  await db
+  const result = await db
     .prepare(
       `UPDATE paid_benchmark_billing_outbox
       SET attempts = 1 + CASE WHEN ?1 AND last_error IS NOT ?2 THEN 0 ELSE attempts END,
@@ -5109,4 +5114,5 @@ export async function failPaidBillingOutbox(
     )
     .bind(input.resetOnReasonChange === true ? 1 : 0, error, nowMs, input.id)
     .run();
+  return (result.meta.changes ?? 0) > 0;
 }

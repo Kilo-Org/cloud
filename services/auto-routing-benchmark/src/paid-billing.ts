@@ -581,11 +581,14 @@ async function publishPaidPoolPinsInternal(
  * intent still pending for that exact request, and the outbox statement only updates a
  * still-pending row — neither can rewrite a concurrently closed delivery. Either both commit
  * or neither does; a crash before the batch leaves the intent pending for the next drain.
+ *
+ * Returns whether the guarded outbox update touched the row, so the caller logs a state change
+ * only for the transition this drain actually performed.
  */
 async function closeAbandonedOutboxIntent(
   db: D1Database,
   input: { id: string; requestId: string; error: string; pinOnly: boolean; now?: number }
-): Promise<void> {
+): Promise<boolean> {
   const nowMs = input.now ?? Date.now();
   const at = new Date(nowMs).toISOString();
   const outbox = db
@@ -596,11 +599,11 @@ async function closeAbandonedOutboxIntent(
     )
     .bind(input.error.slice(0, 500), nowMs, input.id);
   if (!input.pinOnly) {
-    await outbox.run();
-    return;
+    const result = await outbox.run();
+    return (result.meta.changes ?? 0) > 0;
   }
   // A mixed plan really did measure and charge, so only a pin-only shape withdraws completion.
-  await db.batch([
+  const results = await db.batch([
     db
       .prepare(
         `UPDATE paid_benchmark_requests
@@ -614,6 +617,7 @@ async function closeAbandonedOutboxIntent(
       .bind(PAID_PIN_NOT_APPLIED_REASON, at, input.requestId, input.id, input.requestId),
     outbox,
   ]);
+  return (results[1]?.meta.changes ?? 0) > 0;
 }
 
 function logPaidPoolPinsRetry(
@@ -695,7 +699,7 @@ export async function drainPaidBillingOutbox(
     if (!request) {
       // No request means no confirmation to replay and no alias list to rebuild: the intent
       // can never be adopted, so it closes here instead of retrying forever.
-      await closeAbandonedOutboxIntent(db, {
+      const closed = await closeAbandonedOutboxIntent(db, {
         id: row.id,
         requestId: row.request_id,
         error: 'benchmark request row is missing',
@@ -703,7 +707,7 @@ export async function drainPaidBillingOutbox(
         now: options.now,
       });
       summary.abandoned += 1;
-      logPaidPoolPinsAbandoned(row, { reason: 'request_missing' });
+      if (closed) logPaidPoolPinsAbandoned(row, { reason: 'request_missing' });
       return;
     }
     const publication = await publishPaidPoolPinsInternal(env, request, fetchImpl, options.ctx);
@@ -718,11 +722,11 @@ export async function drainPaidBillingOutbox(
         await markPaidBillingOutboxDelivered(db, { ids: [row.id], now: options.now });
         summary.delivered += 1;
         break;
-      case 'abandoned':
+      case 'abandoned': {
         // One batch: a pin-only request's completion is withdrawn only for the delivery that
         // closes its still-pending intent, so a crash can never strand a terminal intent beside
         // a false success.
-        await closeAbandonedOutboxIntent(db, {
+        const closed = await closeAbandonedOutboxIntent(db, {
           id: row.id,
           requestId: row.request_id,
           error: publication.reason,
@@ -730,8 +734,9 @@ export async function drainPaidBillingOutbox(
           now: options.now,
         });
         summary.abandoned += 1;
-        logPaidPoolPinsAbandoned(row, publication.telemetry);
+        if (closed) logPaidPoolPinsAbandoned(row, publication.telemetry);
         break;
+      }
       case 'pending': {
         // Bound consecutive finalization waits, not time spent retrying a different failure.
         const finalizing = publication.reason === PINS_EVIDENCE_PENDING;
@@ -740,7 +745,7 @@ export async function drainPaidBillingOutbox(
           row.last_error === PINS_EVIDENCE_PENDING &&
           row.attempts >= PAID_PINS_MAX_PENDING_ATTEMPTS
         ) {
-          await closeAbandonedOutboxIntent(db, {
+          const closed = await closeAbandonedOutboxIntent(db, {
             id: row.id,
             requestId: row.request_id,
             error: `${publication.reason}:no_progress`,
@@ -748,17 +753,18 @@ export async function drainPaidBillingOutbox(
             now: options.now,
           });
           summary.abandoned += 1;
-          logPaidPoolPinsAbandoned(row, { reason: 'serving_evidence_pending_no_progress' });
+          if (closed)
+            logPaidPoolPinsAbandoned(row, { reason: 'serving_evidence_pending_no_progress' });
           break;
         }
-        await failPaidBillingOutbox(db, {
+        const failed = await failPaidBillingOutbox(db, {
           id: row.id,
           error: publication.reason,
           resetOnReasonChange: finalizing,
           now: options.now,
         });
         summary.retried += 1;
-        logPaidPoolPinsRetry(row, publication.telemetry);
+        if (failed) logPaidPoolPinsRetry(row, publication.telemetry);
         break;
       }
     }

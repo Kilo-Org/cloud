@@ -983,6 +983,31 @@ describe('paid billing outbox telemetry', () => {
     }) as D1Database;
   }
 
+  it('does not log a retry when another delivery already closed the intent', async () => {
+    seedDeliverablePinIntent();
+    const logs = captureLogs();
+    const concurrentClose = (async () => {
+      sqlite
+        .prepare(
+          `UPDATE paid_benchmark_billing_outbox SET status = 'delivered', delivered_at = 5
+          WHERE id = ?`
+        )
+        .run(`pins:${REQUEST_ID}`);
+      throw new Error('transport failed after another delivery closed the intent');
+    }) as typeof fetch;
+
+    const summary = await drainPaidBillingOutbox(env(), {
+      limit: 5,
+      fetchImpl: concurrentClose,
+      now: 0,
+    });
+
+    expect(summary.retried).toBe(1);
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
+    // The guarded retry write touched no row, so it must not emit a retry warning either.
+    expect(stateChangeLogs(logs)).toEqual([]);
+  });
+
   it('emits no failure telemetry when every intent delivers cleanly', async () => {
     seedDeliverablePinIntent();
     const logs = captureLogs();
@@ -2120,6 +2145,7 @@ describe('paid pool pins', () => {
       return refusedPins('pool_changed')(input, init);
     }) as typeof fetch;
     // The drain claims the pending row and reaches closeAbandonedOutboxIntent with pinOnly=true.
+    const logs = captureLogs();
     expect(
       await drainPaidBillingOutbox(env(), { limit: 5, fetchImpl: concurrentClose, now: 0 })
     ).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 0 });
@@ -2129,6 +2155,9 @@ describe('paid pool pins', () => {
         .get(REQUEST_ID)
     ).toEqual({ status: 'completed', failure_reason: null });
     expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
+    // The guarded close touched no outbox row, so it must not report an abandonment it did not
+    // perform while the other delivery owns the outcome.
+    expect(stateChangeLogs(logs)).toEqual([]);
   });
 
   it('abandons a pin-only move whose only alias lost its evidence', async () => {

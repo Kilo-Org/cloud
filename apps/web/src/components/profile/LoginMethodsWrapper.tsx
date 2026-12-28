@@ -105,9 +105,14 @@ export function LoginMethodsWrapper({
 
   if (loading) {
     return (
-      <div className="grid items-stretch gap-6 lg:grid-cols-2">
+      <div
+        className="grid items-start gap-6 lg:grid-cols-2"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading your sign-in methods"
+      >
         {/* Left Card Skeleton */}
-        <Card className="h-full w-full rounded-xl shadow-sm">
+        <Card className="w-full rounded-xl shadow-sm">
           <CardContent className="space-y-6 pt-6">
             <div className="space-y-3">
               <div className="flex items-center gap-2">
@@ -132,57 +137,61 @@ export function LoginMethodsWrapper({
           </CardContent>
         </Card>
 
-        {/* Right Card Skeleton */}
-        <Card className="h-full w-full rounded-xl shadow-sm">
-          <CardContent className="space-y-6 pt-6">
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-4 w-4" />
-                <Skeleton className="h-4 w-32" />
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between rounded-lg border p-3">
-                  <div className="flex items-center gap-3">
-                    <Skeleton className="h-6 w-6" />
-                    <Skeleton className="h-6 w-6 rounded-full" />
-                    <div>
-                      <Skeleton className="mb-1 h-4 w-16" />
-                      <Skeleton className="h-3 w-32" />
-                    </div>
-                  </div>
-                  <Skeleton className="h-8 w-16" />
+        {/* Right Column Skeleton */}
+        <div className="space-y-6">
+          <Card className="w-full rounded-xl shadow-sm">
+            <CardContent className="space-y-6 pt-6">
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-4 w-4" />
+                  <Skeleton className="h-4 w-32" />
                 </div>
-                <div className="flex items-center justify-between rounded-lg border p-3">
-                  <div className="flex items-center gap-3">
-                    <Skeleton className="h-6 w-6" />
-                    <Skeleton className="h-6 w-6 rounded-full" />
-                    <div>
-                      <Skeleton className="mb-1 h-4 w-16" />
-                      <Skeleton className="h-3 w-28" />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between rounded-lg border p-3">
+                    <div className="flex items-center gap-3">
+                      <Skeleton className="h-6 w-6" />
+                      <Skeleton className="h-6 w-6 rounded-full" />
+                      <div>
+                        <Skeleton className="mb-1 h-4 w-16" />
+                        <Skeleton className="h-3 w-32" />
+                      </div>
                     </div>
+                    <Skeleton className="h-8 w-16" />
                   </div>
-                  <Skeleton className="h-8 w-16" />
+                  <div className="flex items-center justify-between rounded-lg border p-3">
+                    <div className="flex items-center gap-3">
+                      <Skeleton className="h-6 w-6" />
+                      <Skeleton className="h-6 w-6 rounded-full" />
+                      <div>
+                        <Skeleton className="mb-1 h-4 w-16" />
+                        <Skeleton className="h-3 w-28" />
+                      </div>
+                    </div>
+                    <Skeleton className="h-8 w-16" />
+                  </div>
                 </div>
               </div>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
 
-        {/* Passkeys Card Skeleton */}
-        <Card className="h-full w-full rounded-xl shadow-sm">
-          <CardContent className="space-y-6 pt-6">
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-4 w-4" />
-                <Skeleton className="h-4 w-20" />
-              </div>
-              <div className="space-y-2">
-                <Skeleton className="h-[62px] w-full rounded-lg" />
-                <Skeleton className="h-10 w-full" />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+          {/* Passkeys Card Skeleton is omitted in the app shell, matching the loaded view. */}
+          {shell ? null : (
+            <Card className="w-full rounded-xl shadow-sm">
+              <CardContent className="space-y-6 pt-6">
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-4 w-4" />
+                    <Skeleton className="h-4 w-20" />
+                  </div>
+                  <div className="space-y-2">
+                    <Skeleton className="h-[62px] w-full rounded-lg" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
       </div>
     );
   }
@@ -212,7 +221,7 @@ export function LoginMethodsWrapper({
         />
       )}
 
-      <div className="grid items-stretch gap-6 lg:grid-cols-2">
+      <div className="grid items-start gap-6 lg:grid-cols-2">
         <LoginMethodsCard
           primaryEmail={primaryEmail}
           providers={providers}
@@ -223,18 +232,20 @@ export function LoginMethodsWrapper({
           onCodeChallengeChange={setCodeChallenge}
           claudeSignInConfigured={claudeSignInConfigured}
         />
-        <ConnectedAccountsCard
-          providers={providers}
-          onRefetch={refetchProviders}
-          onError={setErrorMessage}
-          readOnly={shell}
-          codeChallenge={codeChallenge}
-          onCodeChallengeChange={setCodeChallenge}
-        />
-        {/* Passkeys are managed by the app's own Passkeys screen. Enrolling one
-            needs the web session's step-up route, which the shell cookie cannot
-            present, and the app already lists, adds, renames and deletes them. */}
-        {shell ? null : <PasskeysCard sessionRef={sessionRef} pathname={callbackPath} />}
+        <div className="space-y-6">
+          <ConnectedAccountsCard
+            providers={providers}
+            onRefetch={refetchProviders}
+            onError={setErrorMessage}
+            readOnly={shell}
+            codeChallenge={codeChallenge}
+            onCodeChallengeChange={setCodeChallenge}
+          />
+          {/* Passkeys are managed by the app's own Passkeys screen. Enrolling one
+              needs the web session's step-up route, which the shell cookie cannot
+              present, and the app already lists, adds, renames and deletes them. */}
+          {shell ? null : <PasskeysCard sessionRef={sessionRef} pathname={callbackPath} />}
+        </div>
       </div>
 
       <DiscordGuildStatus hasDiscordLinked={hasDiscordLinked} shell={shell} />

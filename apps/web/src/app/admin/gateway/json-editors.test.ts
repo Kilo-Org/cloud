@@ -1,15 +1,25 @@
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentType } from 'react';
+import type { EditorProps, OnChange } from '@monaco-editor/react';
 
-const mockMonacoEditor = jest.fn();
 const mockMutate = jest.fn();
 let mockQueryData: unknown;
 let mockCapturedMutation: unknown;
 
-jest.mock('@monaco-editor/react', () => ({
-  __esModule: true,
-  default: (...args: unknown[]) => mockMonacoEditor(...args),
-}));
+jest.mock('@/components/monaco/monaco-react', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    Editor: ({ value, onChange, height, defaultLanguage, options }: EditorProps) =>
+      ReactActual.createElement('textarea', {
+        value,
+        onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) =>
+          onChange?.(event.currentTarget.value, {} as Parameters<OnChange>[1]),
+        'aria-label': options?.ariaLabel,
+        'data-height': height,
+        'data-language': defaultLanguage,
+      }),
+  };
+});
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: mockQueryData, isLoading: false }),
@@ -44,7 +54,7 @@ type EditorCase = {
   load: () => Promise<{ default: ComponentType }>;
   queryData: unknown;
   label: string;
-  heightClass: string;
+  height: string;
   validConfig: unknown;
 };
 
@@ -54,7 +64,7 @@ const CASES: EditorCase[] = [
     load: () => import('./AutoFreeContent').then(module => ({ default: module.AutoFreeContent })),
     queryData: { config: null, fallback: { models: [] } },
     label: 'Auto Free configuration JSON',
-    heightClass: 'h-[420px]',
+    height: '420px',
     validConfig: {
       models: [{ model: 'openai/gpt-4o-mini', weight: 1, reasoning: {} }],
     },
@@ -67,7 +77,7 @@ const CASES: EditorCase[] = [
       })),
     queryData: { config: null },
     label: 'BYOK-only providers configuration JSON',
-    heightClass: 'h-[560px]',
+    height: '560px',
     validConfig: {
       rules: [
         {
@@ -84,7 +94,7 @@ const CASES: EditorCase[] = [
       import('./CustomPricingContent').then(module => ({ default: module.CustomPricingContent })),
     queryData: { config: null },
     label: 'Custom pricing configuration JSON',
-    heightClass: 'h-[320px]',
+    height: '320px',
     validConfig: { free_models: ['acme/free-model'], expensive_models: [] },
   },
   {
@@ -95,7 +105,7 @@ const CASES: EditorCase[] = [
       })),
     queryData: { config: null },
     label: 'Preferred provider order configuration JSON',
-    heightClass: 'h-[560px]',
+    height: '560px',
     validConfig: {
       rules: [{ includes: ['claude'], providers: ['anthropic'] }],
     },
@@ -165,7 +175,6 @@ function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
 }
 
 beforeEach(() => {
-  mockMonacoEditor.mockReset();
   mockMutate.mockReset();
   mockCapturedMutation = undefined;
 });
@@ -175,22 +184,15 @@ describe.each(CASES)('$name', editorCase => {
     mockQueryData = editorCase.queryData;
   });
 
-  it('renders a JSON textarea without invoking the Monaco editor', async () => {
+  it('renders a labelled Monaco JSON editor', async () => {
     await withComponent(editorCase.load, async container => {
-      expect(mockMonacoEditor).not.toHaveBeenCalled();
-
       const field = container.querySelector<HTMLTextAreaElement>(
         `textarea[aria-label="${editorCase.label}"]`
       );
-      if (!field) throw new Error(`Missing textarea: ${editorCase.label}`);
+      if (!field) throw new Error(`Missing editor: ${editorCase.label}`);
 
-      expect(field.getAttribute('autoComplete')).toBe('off');
-      expect(field.getAttribute('autoCapitalize')).toBe('none');
-      expect(field.getAttribute('spellCheck')).toBe('false');
-      expect(field.className).toContain(editorCase.heightClass);
-      expect(field.className).toContain('resize-y');
-      expect(field.className).toContain('font-mono');
-      expect(field.className).toContain('text-sm');
+      expect(field.getAttribute('data-language')).toBe('json');
+      expect(field.getAttribute('data-height')).toBe(editorCase.height);
     });
   });
 
@@ -199,7 +201,7 @@ describe.each(CASES)('$name', editorCase => {
       const field = container.querySelector<HTMLTextAreaElement>(
         `textarea[aria-label="${editorCase.label}"]`
       );
-      if (!field) throw new Error(`Missing textarea: ${editorCase.label}`);
+      if (!field) throw new Error(`Missing editor: ${editorCase.label}`);
 
       await act(async () => {
         setTextarea(field, '{');

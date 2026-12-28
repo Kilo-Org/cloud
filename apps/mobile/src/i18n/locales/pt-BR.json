@@ -1927,7 +1927,12 @@
       "startFreshMessageUnknown": "Isso descarta o snapshot salvo do espaço de trabalho, que não pôde ser lido. As alterações não commitadas desse espaço de trabalho serão perdidas.",
       "startFreshDone": "Snapshot do espaço de trabalho removido.",
       "couldNotRemoveSnapshot": "Não foi possível remover o snapshot do espaço de trabalho.",
-      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}",
+      "viewEnvironmentBuild": "Ver build do ambiente",
+      "environmentBuildRecoveryHint": "Envie sua mensagem novamente quando o snapshot do ambiente estiver pronto.",
+      "environmentBuildTitle": "Build do ambiente",
+      "environmentNotFoundTitle": "Ambiente não encontrado",
+      "environmentNotFoundDetail": "Este ambiente pode ter sido removido ou não inclui mais este repositório."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} arquivo foi atualizado.",

@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Hii itafuta snapshot ya eneo la kazi iliyohifadhiwa, ambayo haikuweza kusomwa. Mabadiliko ambayo hayajafanyiwa commit kutoka eneo hilo la kazi yatapotea.",
       "startFreshDone": "Snapshot ya eneo la kazi imeondolewa.",
       "couldNotRemoveSnapshot": "Imeshindwa kuondoa snapshot ya eneo la kazi.",
-      "snapshotCaptured": "Snapshot ya eneo la kazi ilinaswa {{when}}"
+      "snapshotCaptured": "Snapshot ya eneo la kazi ilinaswa {{when}}",
+      "viewEnvironmentBuild": "Tazama ujenzi wa mazingira",
+      "environmentBuildRecoveryHint": "Tuma ujumbe wako tena mara tu nakala ya mazingira ikiwa tayari.",
+      "environmentBuildTitle": "Ujenzi wa mazingira",
+      "environmentNotFoundTitle": "Mazingira hayakupatikana",
+      "environmentNotFoundDetail": "Huenda mazingira haya yaliondolewa, au hayajumuishi hifadhi hii tena."
     },
     "partRenderer": {
       "updatedFileCount_one": "Faili {{displayCount}} imesasishwa.",

@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Tämä hylkää tallennetun työtilan tilannevedoksen, jota ei voitu lukea. Kyseisen työtilan commitoimattomat muutokset menetetään.",
       "startFreshDone": "Työtilan tilannevedos poistettu.",
       "couldNotRemoveSnapshot": "Työtilan tilannevedoksen poistaminen epäonnistui.",
-      "snapshotCaptured": "Työtilan tilannevedos otettu {{when}}"
+      "snapshotCaptured": "Työtilan tilannevedos otettu {{when}}",
+      "viewEnvironmentBuild": "Näytä ympäristön koontiversio",
+      "environmentBuildRecoveryHint": "Lähetä viestisi uudelleen, kun ympäristön tilannekuva on valmis.",
+      "environmentBuildTitle": "Ympäristön koontiversio",
+      "environmentNotFoundTitle": "Ympäristöä ei löytynyt",
+      "environmentNotFoundDetail": "Tämä ympäristö on saatettu poistaa, tai se ei enää sisällä tätä tietovarastoa."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} tiedosto päivitettiin.",

@@ -53,6 +53,10 @@ import { RemoteSessionExitFailure } from '@/components/agents/remote-session-exi
 import { restartAgentSession } from '@/components/agents/restart-agent-session';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { addCreditsDestinationFor } from '@/lib/credits/add-credits-destination';
+import {
+  environmentBuildRecoveryOffered,
+  environmentListRepositoryForSession,
+} from '@/lib/cloud-environments/environment-build-recovery';
 import { MessageBubble } from '@/components/agents/message-bubble';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
 import { MessageErrorBoundary } from '@/components/agents/message-error-boundary';
@@ -726,6 +730,21 @@ export function SessionDetailContent({
   // own row is available the scope is unresolved: the org-scoped reads wait for
   // it, and the create, restart, Continue and fork actions stay unavailable.
   const organizationId = sessionDataLoaded ? (fetchedData.organizationId ?? undefined) : undefined;
+  let environmentBuildRecoveryId: string | null = null;
+  let environmentRecoveryRepository: ReturnType<typeof environmentListRepositoryForSession> = null;
+  if (sessionDataLoaded) {
+    environmentBuildRecoveryId = environmentBuildRecoveryOffered({
+      cloudStatus,
+      attempts: preparationAttempts,
+      environmentId: fetchedData.environmentId,
+    });
+    if (environmentBuildRecoveryId !== null) {
+      environmentRecoveryRepository = environmentListRepositoryForSession({
+        gitUrl: fetchedData.gitUrl,
+        repository: fetchedData.repository,
+      });
+    }
+  }
 
   // Compute cost is part of the session's total wherever the screen paints one:
   // the header pill and the context sheet. One read serves both, and a session
@@ -3189,6 +3208,8 @@ export function SessionDetailContent({
               connectionDisplay={connectionDisplay}
               onRetryConnection={retrySessionConnection}
               cloudStatusType={cloudStatus?.type ?? null}
+              environmentBuildRecoveryId={environmentBuildRecoveryId}
+              environmentRecoveryRepository={environmentRecoveryRepository}
               isReadOnly={isReadOnly}
               autoApproveState={autoApproveState}
               onAutoApproveChange={enabled => {

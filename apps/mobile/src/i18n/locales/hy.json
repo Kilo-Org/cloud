@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Սա կհեռացնի աշխատանքային տարածքի պահպանված snapshot-ը, որը հնարավոր չեղավ կարդալ։ Այդ աշխատանքային տարածքի չպահպանված (uncommitted) փոփոխությունները կկորչեն։",
       "startFreshDone": "Աշխատանքային տարածքի snapshot-ը հեռացվեց։",
       "couldNotRemoveSnapshot": "Չհաջողվեց հեռացնել աշխատանքային տարածքի snapshot-ը։",
-      "snapshotCaptured": "Աշխատանքային տարածքի snapshot-ը ստեղծվել է {{when}}"
+      "snapshotCaptured": "Աշխատանքային տարածքի snapshot-ը ստեղծվել է {{when}}",
+      "viewEnvironmentBuild": "Դիտել միջավայրի կառուցումը",
+      "environmentBuildRecoveryHint": "Ուղարկեք ձեր հաղորդագրությունը կրկին, երբ միջավայրի պատկերը պատրաստ լինի։",
+      "environmentBuildTitle": "Միջավայրի կառուցում",
+      "environmentNotFoundTitle": "Միջավայրը չի գտնվել",
+      "environmentNotFoundDetail": "Այս միջավայրը կարող է հեռացված լինել, կամ այն այլևս չի ներառում այս պահոցը։"
     },
     "partRenderer": {
       "updatedFileCount_one": "Թարմացվել է {{displayCount}} ֆայլ։",

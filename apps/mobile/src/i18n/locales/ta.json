@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "இது படிக்க முடியாத, சேமிக்கப்பட்ட பணியிட ஸ்னாப்ஷாட்டை நீக்கிவிடும். அந்தப் பணியிடத்தில் கமிட் செய்யப்படாத மாற்றங்கள் இழக்கப்படும்.",
       "startFreshDone": "பணியிட ஸ்னாப்ஷாட் அகற்றப்பட்டது.",
       "couldNotRemoveSnapshot": "பணியிட ஸ்னாப்ஷாட்டை அகற்ற முடியவில்லை.",
-      "snapshotCaptured": "பணியிட ஸ்னாப்ஷாட் {{when}} எடுக்கப்பட்டது"
+      "snapshotCaptured": "பணியிட ஸ்னாப்ஷாட் {{when}} எடுக்கப்பட்டது",
+      "viewEnvironmentBuild": "சூழல் கட்டமைப்பைப் பார்க்கவும்",
+      "environmentBuildRecoveryHint": "சூழல் ஸ்னாப்ஷாட் தயாரானதும் உங்கள் செய்தியை மீண்டும் அனுப்பவும்.",
+      "environmentBuildTitle": "சூழல் கட்டமைப்பு",
+      "environmentNotFoundTitle": "சூழல் கண்டறியப்படவில்லை",
+      "environmentNotFoundDetail": "இந்தச் சூழல் அகற்றப்பட்டிருக்கலாம், அல்லது அதில் இந்த ரெப்பாசிட்டரி இனி சேர்க்கப்பட்டிருக்காது."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} கோப்பு புதுப்பிக்கப்பட்டது.",

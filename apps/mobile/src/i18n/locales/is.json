@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Þetta fleygir vistaðri skyndimynd vinnusvæðisins, sem ekki var hægt að lesa. Breytingar á því vinnusvæði sem hafa ekki verið vistaðar með commit glatast.",
       "startFreshDone": "Skyndimynd vinnusvæðis fjarlægð.",
       "couldNotRemoveSnapshot": "Ekki tókst að fjarlægja skyndimynd vinnusvæðisins.",
-      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}"
+      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}",
+      "viewEnvironmentBuild": "Skoða byggingu umhverfis",
+      "environmentBuildRecoveryHint": "Sendu skilaboðin þín aftur þegar skyndimynd umhverfisins er tilbúin.",
+      "environmentBuildTitle": "Bygging umhverfis",
+      "environmentNotFoundTitle": "Umhverfi fannst ekki",
+      "environmentNotFoundDetail": "Þetta umhverfi gæti hafa verið fjarlægt eða inniheldur ekki lengur þessa geymslu."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",

@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Sa a ap jete snapshot espas travay ki te sove a, ki pa t kapab li. Chanjman ki pa t komite nan espas travay sa a ap pèdi.",
       "startFreshDone": "Snapshot espas travay la retire.",
       "couldNotRemoveSnapshot": "Pa t kapab retire snapshot espas travay la.",
-      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}"
+      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}",
+      "viewEnvironmentBuild": "Gade konstriksyon anviwònman an",
+      "environmentBuildRecoveryHint": "Voye mesaj ou a ankò lè snapshot anviwònman an pare.",
+      "environmentBuildTitle": "Konstriksyon anviwònman",
+      "environmentNotFoundTitle": "Nou pa jwenn anviwònman an",
+      "environmentNotFoundDetail": "Yo ka retire anviwònman sa a, oswa li pa gen repozitwa sa a ankò."
     },
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",

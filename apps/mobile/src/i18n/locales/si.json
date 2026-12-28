@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "මෙය කියවිය නොහැකි වූ, සුරැකි වැඩබිම් ස්නැප්ෂොට් එක ඉවත දමයි. එම වැඩබිමේ commit නොකළ වෙනස්කම් අහිමි වේ.",
       "startFreshDone": "වැඩබිම් ස්නැප්ෂොට් එක ඉවත් කරන ලදී.",
       "couldNotRemoveSnapshot": "වැඩබිම් ස්නැප්ෂොට් එක ඉවත් කළ නොහැකි විය.",
-      "snapshotCaptured": "වැඩබිම් ස්නැප්ෂොට් එක {{when}} ග්‍රහණය කරන ලදී"
+      "snapshotCaptured": "වැඩබිම් ස්නැප්ෂොට් එක {{when}} ග්‍රහණය කරන ලදී",
+      "viewEnvironmentBuild": "පරිසර ගොඩනැගීම බලන්න",
+      "environmentBuildRecoveryHint": "පරිසර ස්නැප්ෂොට් එක සූදානම් වූ පසු ඔබේ පණිවිඩය නැවත යවන්න.",
+      "environmentBuildTitle": "පරිසර ගොඩනැගීම",
+      "environmentNotFoundTitle": "පරිසරය හමු නොවීය",
+      "environmentNotFoundDetail": "මෙම පරිසරය ඉවත් කර තිබිය හැක, හෝ එයට තවදුරටත් මෙම ගබඩාව ඇතුළත් නොවේ."
     },
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",

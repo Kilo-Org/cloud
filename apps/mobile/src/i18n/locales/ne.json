@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "यसले सेभ गरिएको कार्यक्षेत्र स्न्यापसट हटाउँछ, जुन पढ्न सकिएन। त्यस कार्यक्षेत्रका कमिट नगरिएका परिवर्तनहरू हराउनेछन्।",
       "startFreshDone": "कार्यक्षेत्र स्न्यापसट हटाइयो।",
       "couldNotRemoveSnapshot": "कार्यक्षेत्र स्न्यापसट हटाउन सकिएन।",
-      "snapshotCaptured": "कार्यक्षेत्र स्न्यापसट {{when}} लिइएको"
+      "snapshotCaptured": "कार्यक्षेत्र स्न्यापसट {{when}} लिइएको",
+      "viewEnvironmentBuild": "वातावरण निर्माण हेर्नुहोस्",
+      "environmentBuildRecoveryHint": "वातावरण स्न्यापसट तयार भएपछि आफ्नो सन्देश फेरि पठाउनुहोस्।",
+      "environmentBuildTitle": "वातावरण निर्माण",
+      "environmentNotFoundTitle": "वातावरण भेटिएन",
+      "environmentNotFoundDetail": "यो वातावरण हटाइएको हुन सक्छ, वा यसमा यो रिपोजिटरी अब समावेश छैन।"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्यावधिक गरियो।",

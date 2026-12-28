@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Dette kasserer det gemte snapshot af arbejdsområdet, som ikke kunne læses. Ikke-committede ændringer fra det arbejdsområde går tabt.",
       "startFreshDone": "Snapshot af arbejdsområdet fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne snapshottet af arbejdsområdet.",
-      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}"
+      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}",
+      "viewEnvironmentBuild": "Vis miljøbuild",
+      "environmentBuildRecoveryHint": "Send din besked igen, når miljøets snapshot er klar.",
+      "environmentBuildTitle": "Miljøbuild",
+      "environmentNotFoundTitle": "Miljøet blev ikke fundet",
+      "environmentNotFoundDetail": "Dette miljø kan være blevet fjernet, eller det indeholder ikke længere dette repository."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",

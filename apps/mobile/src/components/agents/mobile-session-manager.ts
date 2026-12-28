@@ -117,6 +117,7 @@ function toFetchedSessionData(
     profileId: sessionResult.profile_id ?? rs?.profileId ?? null,
     gitUrl: sessionResult.git_url,
     gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
+    environmentId: rs?.environmentId ?? null,
     mode: rs?.mode ?? null,
     model: rs?.model ?? null,
     variant: rs?.variant ?? null,

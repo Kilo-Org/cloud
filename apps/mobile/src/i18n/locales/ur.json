@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "اس سے محفوظ کردہ ورک اسپیس اسنیپ شاٹ ختم ہو جائے گا، جسے پڑھا نہیں جا سکا۔ اس ورک اسپیس کی غیر کمٹ شدہ تبدیلیاں ضائع ہو جائیں گی۔",
       "startFreshDone": "ورک اسپیس اسنیپ شاٹ ہٹا دیا گیا۔",
       "couldNotRemoveSnapshot": "ورک اسپیس اسنیپ شاٹ ہٹایا نہیں جا سکا۔",
-      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا"
+      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا",
+      "viewEnvironmentBuild": "انوائرنمنٹ بلڈ دیکھیں",
+      "environmentBuildRecoveryHint": "انوائرنمنٹ اسنیپ شاٹ تیار ہونے کے بعد اپنا پیغام دوبارہ بھیجیں۔",
+      "environmentBuildTitle": "انوائرنمنٹ بلڈ",
+      "environmentNotFoundTitle": "انوائرنمنٹ نہیں ملا",
+      "environmentNotFoundDetail": "ہو سکتا ہے یہ انوائرنمنٹ ہٹا دیا گیا ہو، یا اب اس میں یہ ریپوزٹری شامل نہیں ہے۔"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",

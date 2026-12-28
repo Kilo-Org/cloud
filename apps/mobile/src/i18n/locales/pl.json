@@ -1961,7 +1961,12 @@
       "startFreshMessageUnknown": "Spowoduje to odrzucenie zapisanego snapshotu obszaru roboczego, którego nie udało się odczytać. Niezatwierdzone zmiany z tego obszaru roboczego zostaną utracone.",
       "startFreshDone": "Usunięto snapshot obszaru roboczego.",
       "couldNotRemoveSnapshot": "Nie udało się usunąć snapshotu obszaru roboczego.",
-      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}"
+      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}",
+      "viewEnvironmentBuild": "Wyświetl kompilację środowiska",
+      "environmentBuildRecoveryHint": "Wyślij wiadomość ponownie, gdy migawka środowiska będzie gotowa.",
+      "environmentBuildTitle": "Kompilacja środowiska",
+      "environmentNotFoundTitle": "Nie znaleziono środowiska",
+      "environmentNotFoundDetail": "To środowisko mogło zostać usunięte lub nie zawiera już tego repozytorium."
     },
     "partRenderer": {
       "updatedFileCount_one": "Zaktualizowano {{displayCount}} plik.",

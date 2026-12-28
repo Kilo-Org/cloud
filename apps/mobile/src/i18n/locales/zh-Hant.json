@@ -1894,7 +1894,12 @@
       "startFreshMessageUnknown": "這會捨棄已儲存的工作區快照，該快照無法讀取。該工作區中未提交的變更將會遺失。",
       "startFreshDone": "已移除工作區快照。",
       "couldNotRemoveSnapshot": "無法移除工作區快照。",
-      "snapshotCaptured": "工作區快照擷取時間：{{when}}"
+      "snapshotCaptured": "工作區快照擷取時間：{{when}}",
+      "viewEnvironmentBuild": "檢視環境建置",
+      "environmentBuildRecoveryHint": "環境快照就緒後，請再次傳送您的訊息。",
+      "environmentBuildTitle": "環境建置",
+      "environmentNotFoundTitle": "找不到環境",
+      "environmentNotFoundDetail": "此環境可能已被移除，或不再包含此儲存庫。"
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",

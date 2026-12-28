@@ -2526,7 +2526,12 @@
       "startFreshMessageUnknown": "Ovim se odbacuje sačuvani snapshot radnog prostora, koji nije mogao da se pročita. Izmene iz tog radnog prostora koje nisu commit-ovane biće izgubljene.",
       "startFreshDone": "Snapshot radnog prostora je uklonjen.",
       "couldNotRemoveSnapshot": "Uklanjanje snapshot-a radnog prostora nije uspelo.",
-      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}"
+      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}",
+      "viewEnvironmentBuild": "Prikaži izgradnju okruženja",
+      "environmentBuildRecoveryHint": "Pošalji poruku ponovo kada snimak okruženja bude spreman.",
+      "environmentBuildTitle": "Izgradnja okruženja",
+      "environmentNotFoundTitle": "Okruženje nije pronađeno",
+      "environmentNotFoundDetail": "Ovo okruženje je možda uklonjeno ili više ne uključuje ovaj repozitorijum."
     },
     "partRenderer": {
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",

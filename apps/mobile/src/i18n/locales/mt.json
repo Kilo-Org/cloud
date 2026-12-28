@@ -2624,7 +2624,12 @@
       "startFreshMessageUnknown": "Dan jarmi s-snapshot salvat tal-ispazju tax-xogħol, li ma setax jinqara. Il-bidliet mhux ikkommittjati minn dak l-ispazju tax-xogħol jintilfu.",
       "startFreshDone": "Is-snapshot tal-ispazju tax-xogħol tneħħa.",
       "couldNotRemoveSnapshot": "Is-snapshot tal-ispazju tax-xogħol ma setax jitneħħa.",
-      "snapshotCaptured": "Snapshot tal-ispazju tax-xogħol meħud {{when}}"
+      "snapshotCaptured": "Snapshot tal-ispazju tax-xogħol meħud {{when}}",
+      "viewEnvironmentBuild": "Ara l-bini tal-ambjent",
+      "environmentBuildRecoveryHint": "Ibgħat il-messaġġ tiegħek mill-ġdid ladarba s-snapshot tal-ambjent ikun lest.",
+      "environmentBuildTitle": "Bini tal-ambjent",
+      "environmentNotFoundTitle": "L-ambjent ma nstabx",
+      "environmentNotFoundDetail": "Dan l-ambjent jista' jkun tneħħa, jew ma għadux jinkludi dan ir-repożitorju."
     },
     "partRenderer": {
       "updatedFileCount_one": "Ġie aġġornat {{displayCount}} fajl.",

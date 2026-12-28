@@ -2575,7 +2575,12 @@
       "startFreshMessageUnknown": "Гэта выдаліць захаваны здымак працоўнай прасторы, які не ўдалося прачытаць. Незафіксаваныя змены з той працоўнай прасторы будуць страчаны.",
       "startFreshDone": "Здымак працоўнай прасторы выдалены.",
       "couldNotRemoveSnapshot": "Не ўдалося выдаліць здымак працоўнай прасторы.",
-      "snapshotCaptured": "Здымак працоўнай прасторы створаны {{when}}"
+      "snapshotCaptured": "Здымак працоўнай прасторы створаны {{when}}",
+      "viewEnvironmentBuild": "Прагляд зборкі асяроддзя",
+      "environmentBuildRecoveryHint": "Адпраўце паведамленне яшчэ раз, калі здымак асяроддзя будзе гатовы.",
+      "environmentBuildTitle": "Зборка асяроддзя",
+      "environmentNotFoundTitle": "Асяроддзе не знойдзена",
+      "environmentNotFoundDetail": "Гэта асяроддзе маглі выдаліць або яно больш не ўключае гэты рэпазітар."
     },
     "partRenderer": {
       "updatedFileCount_one": "Абноўлены {{displayCount}} файл.",

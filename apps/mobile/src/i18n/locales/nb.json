@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Dette forkaster det lagrede øyeblikksbildet av arbeidsområdet, som ikke kunne leses. Endringer som ikke er committet i det arbeidsområdet, går tapt.",
       "startFreshDone": "Øyeblikksbildet av arbeidsområdet er fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne øyeblikksbildet av arbeidsområdet.",
-      "snapshotCaptured": "Øyeblikksbilde av arbeidsområdet tatt {{when}}"
+      "snapshotCaptured": "Øyeblikksbilde av arbeidsområdet tatt {{when}}",
+      "viewEnvironmentBuild": "Vis miljøbygg",
+      "environmentBuildRecoveryHint": "Send meldingen på nytt når øyeblikksbildet av miljøet er klart.",
+      "environmentBuildTitle": "Miljøbygg",
+      "environmentNotFoundTitle": "Fant ikke miljøet",
+      "environmentNotFoundDetail": "Dette miljøet kan ha blitt fjernet, eller det inkluderer ikke lenger dette repositoriet."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er oppdatert.",

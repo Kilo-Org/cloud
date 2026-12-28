@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Itatapon nito ang naka-save na snapshot ng workspace, na hindi mabasa. Mawawala ang mga hindi na-commit na pagbabago mula sa workspace na iyon.",
       "startFreshDone": "Naalis na ang snapshot ng workspace.",
       "couldNotRemoveSnapshot": "Hindi maalis ang snapshot ng workspace.",
-      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}"
+      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}",
+      "viewEnvironmentBuild": "Tingnan ang build ng environment",
+      "environmentBuildRecoveryHint": "Ipadala muli ang iyong mensahe kapag handa na ang snapshot ng environment.",
+      "environmentBuildTitle": "Build ng environment",
+      "environmentNotFoundTitle": "Hindi nahanap ang environment",
+      "environmentNotFoundDetail": "Maaaring naalis na ang environment na ito, o hindi na nito kasama ang repository na ito."
     },
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",

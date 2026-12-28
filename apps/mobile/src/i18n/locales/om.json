@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Kun sanaapshotii bakka hojii olkaa'ame, kan dubbifamuu hin dandeenye, ni balleessa. Jijjiiramoonni bakka hojii sanaa kan hin galmeeffamne ni badu.",
       "startFreshDone": "Sanaapshotiin bakka hojii haqameera.",
       "couldNotRemoveSnapshot": "Sanaapshotii bakka hojii haquu hin dandeenye.",
-      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera"
+      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera",
+      "viewEnvironmentBuild": "Iyyama naannoo ilaali",
+      "environmentBuildRecoveryHint": "Suuraan naannoo qophaa'ee booda ergaa kee deebi'ii ergi.",
+      "environmentBuildTitle": "Iyyama naannoo",
+      "environmentNotFoundTitle": "Naannoon hin argamne",
+      "environmentNotFoundDetail": "Naannoon kun haqameera ta'uu danda'a, yookaan kuusaa kana amma hin of keessatti qabatu."
     },
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",

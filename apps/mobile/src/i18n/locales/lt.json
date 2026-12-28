@@ -2575,7 +2575,12 @@
       "startFreshMessageUnknown": "Bus atmesta išsaugota darbo srities momentinė kopija, kurios nepavyko nuskaityti. Nekomituoti tos darbo srities pakeitimai bus prarasti.",
       "startFreshDone": "Darbo srities momentinė kopija pašalinta.",
       "couldNotRemoveSnapshot": "Nepavyko pašalinti darbo srities momentinės kopijos.",
-      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}"
+      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}",
+      "viewEnvironmentBuild": "Peržiūrėti aplinkos kūrimą",
+      "environmentBuildRecoveryHint": "Išsiųskite žinutę dar kartą, kai aplinkos momentinė kopija bus paruošta.",
+      "environmentBuildTitle": "Aplinkos kūrimas",
+      "environmentNotFoundTitle": "Aplinka nerasta",
+      "environmentNotFoundDetail": "Ši aplinka galėjo būti pašalinta arba joje nebėra šios saugyklos."
     },
     "partRenderer": {
       "updatedFileCount_one": "Atnaujintas {{displayCount}} failas",

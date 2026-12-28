@@ -36,6 +36,13 @@ type SessionSandboxSectionProps = {
   startFailed: boolean;
   /** Read-only sessions cannot remove the workspace snapshot. */
   isReadOnly: boolean;
+  /**
+   * The environment whose snapshot build the start failed on, from
+   * `environmentBuildRecoveryOffered`; null when the build view is not offered.
+   */
+  environmentBuildRecoveryId?: string | null;
+  /** Opens the environment build recovery view; absent hides the action. */
+  onOpenEnvironmentBuild?: () => void;
 };
 
 /**
@@ -51,6 +58,8 @@ export function SessionSandboxSection({
   organizationId,
   startFailed,
   isReadOnly,
+  environmentBuildRecoveryId = null,
+  onOpenEnvironmentBuild,
 }: Readonly<SessionSandboxSectionProps>) {
   const { t, i18n } = useTranslation();
   const trpc = useTRPC();
@@ -179,6 +188,16 @@ export function SessionSandboxSection({
           </Text>
         </>
       )}
+      {environmentBuildRecoveryId !== null && onOpenEnvironmentBuild !== undefined ? (
+        <View className="gap-2">
+          <Text className="text-sm text-muted-foreground">
+            {t('agentChat.environment.environmentBuildRecoveryHint')}
+          </Text>
+          <Button variant="outline" size="sm" onPress={onOpenEnvironmentBuild}>
+            <Text>{t('agentChat.environment.viewEnvironmentBuild')}</Text>
+          </Button>
+        </View>
+      ) : null}
       {recovery === null ? null : (
         <View className="gap-2">
           {capturedLabel === null ? null : (

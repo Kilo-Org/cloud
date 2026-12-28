@@ -1915,7 +1915,12 @@
       "startFreshMessageUnknown": "Bu işlem, okunamayan kayıtlı çalışma alanı anlık görüntüsünü siler. O çalışma alanındaki commit edilmemiş değişiklikler kaybolur.",
       "startFreshDone": "Çalışma alanı anlık görüntüsü kaldırıldı.",
       "couldNotRemoveSnapshot": "Çalışma alanı anlık görüntüsü kaldırılamadı.",
-      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}"
+      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}",
+      "viewEnvironmentBuild": "Ortam derlemesini görüntüle",
+      "environmentBuildRecoveryHint": "Ortam anlık görüntüsü hazır olduğunda mesajını yeniden gönder.",
+      "environmentBuildTitle": "Ortam derlemesi",
+      "environmentNotFoundTitle": "Ortam bulunamadı",
+      "environmentNotFoundDetail": "Bu ortam kaldırılmış olabilir veya artık bu depoyu içermiyor."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} dosya güncellendi.",

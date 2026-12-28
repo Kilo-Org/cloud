@@ -1961,7 +1961,12 @@
       "startFreshMessageUnknown": "Буде видалено збережений знімок робочого простору, який не вдалося прочитати. Незафіксовані зміни з цього робочого простору буде втрачено.",
       "startFreshDone": "Знімок робочого простору видалено.",
       "couldNotRemoveSnapshot": "Не вдалося видалити знімок робочого простору.",
-      "snapshotCaptured": "Знімок робочого простору створено {{when}}"
+      "snapshotCaptured": "Знімок робочого простору створено {{when}}",
+      "viewEnvironmentBuild": "Переглянути збірку середовища",
+      "environmentBuildRecoveryHint": "Надішліть повідомлення ще раз, коли знімок середовища буде готовий.",
+      "environmentBuildTitle": "Збірка середовища",
+      "environmentNotFoundTitle": "Середовище не знайдено",
+      "environmentNotFoundDetail": "Це середовище могло бути видалене або більше не містить цей репозиторій."
     },
     "partRenderer": {
       "updatedFileCount_one": "Оновлено {{displayCount}} файл.",

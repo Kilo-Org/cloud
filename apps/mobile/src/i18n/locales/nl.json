@@ -1915,7 +1915,12 @@
       "startFreshMessageUnknown": "Hiermee wordt de opgeslagen werkruimte-snapshot verwijderd, die niet kon worden gelezen. Niet-gecommitte wijzigingen uit die werkruimte gaan verloren.",
       "startFreshDone": "Werkruimte-snapshot verwijderd.",
       "couldNotRemoveSnapshot": "Kan de werkruimte-snapshot niet verwijderen.",
-      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}",
+      "viewEnvironmentBuild": "Omgeving-build bekijken",
+      "environmentBuildRecoveryHint": "Stuur je bericht opnieuw zodra de omgevingssnapshot klaar is.",
+      "environmentBuildTitle": "Omgeving-build",
+      "environmentNotFoundTitle": "Omgeving niet gevonden",
+      "environmentNotFoundDetail": "Deze omgeving is mogelijk verwijderd of bevat deze repository niet meer."
     },
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",

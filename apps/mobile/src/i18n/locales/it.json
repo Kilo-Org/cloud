@@ -1904,7 +1904,12 @@
       "startFreshMessageUnknown": "Lo snapshot salvato dell'area di lavoro, che non è stato possibile leggere, verrà eliminato. Le modifiche non sottoposte a commit in quell'area di lavoro andranno perse.",
       "startFreshDone": "Snapshot dell'area di lavoro rimosso.",
       "couldNotRemoveSnapshot": "Impossibile rimuovere lo snapshot dell'area di lavoro.",
-      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}"
+      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}",
+      "viewEnvironmentBuild": "Visualizza build dell'ambiente",
+      "environmentBuildRecoveryHint": "Invia di nuovo il messaggio quando lo snapshot dell'ambiente è pronto.",
+      "environmentBuildTitle": "Build dell'ambiente",
+      "environmentNotFoundTitle": "Ambiente non trovato",
+      "environmentNotFoundDetail": "Questo ambiente potrebbe essere stato rimosso o non include più questo repository."
     },
     "partRenderer": {
       "updatedFileCount_one": "È stato aggiornato {{displayCount}} file.",

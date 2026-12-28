@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type SessionContextInfo } from '@/lib/session-context-info';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { type EnvironmentRepositoryInput } from '@/lib/cloud-environments/environment-selection';
 import { useTRPC } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/auth-context';
 
@@ -91,6 +92,10 @@ type SessionContextSheetProps = {
   onRetryConnection: () => void;
   /** See `SessionSandboxSection`: only a failed start offers a fresh start. */
   cloudStatusType: string | null;
+  /** Environment whose build the failed start can open, or null when not offered. */
+  environmentBuildRecoveryId?: string | null;
+  /** Repository for resolving that environment through `cloudEnvironments.list`. */
+  environmentRecoveryRepository?: EnvironmentRepositoryInput | null;
   /** Settled read-only fact for the session; hides sandbox snapshot removal. */
   isReadOnly: boolean;
 };
@@ -115,6 +120,14 @@ const LazySessionContextPrRow = lazy(async () => {
 const LazySessionPreviewRow = lazy(async () => {
   const { SessionPreviewRow } = await import('./session-preview-row');
   return { default: SessionPreviewRow };
+});
+
+// The recovery view pulls in the build detail, its mutations and its log
+// reader. Lazy-loading it keeps those modules out of this sheet's graph until a
+// failed start actually offers the recovery action.
+const LazyEnvironmentBuildRecoveryView = lazy(async () => {
+  const { EnvironmentBuildRecoveryView } = await import('./environment-build-recovery-view');
+  return { default: EnvironmentBuildRecoveryView };
 });
 
 const TONE_TEXT_CLASS = {
@@ -209,9 +222,23 @@ export function SessionContextSheet({
   connectionDisplay,
   onRetryConnection,
   cloudStatusType,
+  environmentBuildRecoveryId = null,
+  environmentRecoveryRepository = null,
   isReadOnly,
 }: Readonly<SessionContextSheetProps>) {
   const insets = useSafeAreaInsets();
+  const [environmentBuildOpen, setEnvironmentBuildOpen] = useState(false);
+  useEffect(() => {
+    if (!visible) {
+      setEnvironmentBuildOpen(false);
+    }
+  }, [visible]);
+  const closeSheet = () => {
+    setEnvironmentBuildOpen(false);
+    onClose();
+  };
+  const openRecoveryEnvironmentId =
+    environmentBuildOpen && environmentBuildRecoveryId !== null ? environmentBuildRecoveryId : null;
   const { t } = useTranslation();
   const manager = useOptionalSessionManager();
   const runningOn = useRunningOnLabel(activeSessionType, ownerConnectionId, visible);
@@ -279,297 +306,333 @@ export function SessionContextSheet({
     ) ?? content.cost;
 
   return (
-    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
-      <SheetHeader
-        title={t('agentChat.contextUsage.title')}
-        onDone={onClose}
-        topInset="ios-page-sheet"
-      />
-
-      {/* First row of the sheet body, outside the ScrollView so it stays
-          visible while the context details scroll. */}
-      <View className="px-4 pt-2">
-        <RowGroup>
-          <SessionAutoApproveRow state={autoApproveState} onValueChange={onAutoApproveChange} />
-        </RowGroup>
-      </View>
-
-      {/* Always-visible, outside the ScrollView so the connection reading stays
-          on screen while the details scroll. */}
-      <View className="px-4 pb-2 pt-2" testID="session-context-sheet-connection">
-        <RowGroup>
-          <KvRow
-            label={t('agentChat.sessionConnection.label')}
-            value={connectionLabel}
-            valueFace="text"
-            trailing={
-              connectionDisplay === 'lost' ? (
-                <Pressable
-                  onPress={onRetryConnection}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('agentChat.sessionConnection.retryConnection')}
-                  className={cn(
-                    ROW_TARGET_CLASS,
-                    'min-w-14 items-center justify-center active:opacity-70'
-                  )}
-                  testID="session-context-sheet-connection-retry"
-                >
-                  <Text className="text-sm font-medium text-primary">{t('common.retry')}</Text>
-                </Pressable>
-              ) : undefined
-            }
+    <SessionPageSheet visible={visible} onClose={closeSheet} dismissible>
+      {openRecoveryEnvironmentId !== null ? (
+        <Suspense fallback={null}>
+          <LazyEnvironmentBuildRecoveryView
+            environmentId={openRecoveryEnvironmentId}
+            organizationId={organizationId}
+            repository={environmentRecoveryRepository}
+            onBack={() => {
+              setEnvironmentBuildOpen(false);
+            }}
+            onClose={closeSheet}
           />
-        </RowGroup>
-      </View>
+        </Suspense>
+      ) : (
+        <>
+          <SheetHeader
+            title={t('agentChat.contextUsage.title')}
+            onDone={closeSheet}
+            topInset="ios-page-sheet"
+          />
 
-      {/* Rows below are exposed individually to screen readers; collapsing
+          {/* First row of the sheet body, outside the ScrollView so it stays
+          visible while the context details scroll. */}
+          <View className="px-4 pt-2">
+            <RowGroup>
+              <SessionAutoApproveRow state={autoApproveState} onValueChange={onAutoApproveChange} />
+            </RowGroup>
+          </View>
+
+          {/* Always-visible, outside the ScrollView so the connection reading stays
+          on screen while the details scroll. */}
+          <View className="px-4 pb-2 pt-2" testID="session-context-sheet-connection">
+            <RowGroup>
+              <KvRow
+                label={t('agentChat.sessionConnection.label')}
+                value={connectionLabel}
+                valueFace="text"
+                trailing={
+                  connectionDisplay === 'lost' ? (
+                    <Pressable
+                      onPress={onRetryConnection}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('agentChat.sessionConnection.retryConnection')}
+                      className={cn(
+                        ROW_TARGET_CLASS,
+                        'min-w-14 items-center justify-center active:opacity-70'
+                      )}
+                      testID="session-context-sheet-connection-retry"
+                    >
+                      <Text className="text-sm font-medium text-primary">{t('common.retry')}</Text>
+                    </Pressable>
+                  ) : undefined
+                }
+              />
+            </RowGroup>
+          </View>
+
+          {/* Rows below are exposed individually to screen readers; collapsing
           them behind a single ScrollView accessibilityLabel would shadow the
           natural read order. */}
-      <ScrollView className="flex-1" contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}>
-        <Card>
-          {/* The ring sits beside its value, not above it. Stacked, the ring
+          <ScrollView className="flex-1" contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}>
+            <Card>
+              {/* The ring sits beside its value, not above it. Stacked, the ring
               held the sheet's first text a ring-height down the scroll content,
               which the design gate reads as empty space under the title: the
               ring draws nothing the accessibility tree reports. Side by side,
               the ring fills the row and the value centres on the ring's own
               middle, so the pair reads as one figure and neither half floats
               off its partner's centre. */}
-          <View className="flex-row items-center justify-center gap-3">
-            <ContextUsageRing
-              size={SHEET_RING_SIZE}
-              strokeWidth={SHEET_RING_STROKE}
-              arcFraction={arcFraction}
-              tone={tone}
-              testID="session-context-sheet-ring"
-            />
-            <View className="min-h-8 justify-center">
-              {content.percentage ? (
-                <Text variant="figure" className={toneTextClass(tone)}>
-                  {content.percentage}
-                </Text>
-              ) : (
-                <Text variant="muted" className="text-base">
-                  {content.windowUnavailableLabel}
-                </Text>
-              )}
-            </View>
-          </View>
+              <View className="flex-row items-center justify-center gap-3">
+                <ContextUsageRing
+                  size={SHEET_RING_SIZE}
+                  strokeWidth={SHEET_RING_STROKE}
+                  arcFraction={arcFraction}
+                  tone={tone}
+                  testID="session-context-sheet-ring"
+                />
+                <View className="min-h-8 justify-center">
+                  {content.percentage ? (
+                    <Text variant="figure" className={toneTextClass(tone)}>
+                      {content.percentage}
+                    </Text>
+                  ) : (
+                    <Text variant="muted" className="text-base">
+                      {content.windowUnavailableLabel}
+                    </Text>
+                  )}
+                </View>
+              </View>
 
-          <Row label={t('agentChat.contextUsage.used')}>
-            <Text className="text-base font-medium text-foreground tabular-nums">
-              {content.usedTokens ?? '-'}
-              {content.usedTokens !== null ? (
-                <Text className="text-sm text-muted-foreground">
-                  {' '}
-                  {content.capacityKnown && content.windowTokens
-                    ? t('agentChat.contextUsage.ofWindowTokens', { window: content.windowTokens })
-                    : t('agentChat.contextUsage.tokens', {
-                        count: content.usedTokensCount ?? 0,
-                      })}
+              <Row label={t('agentChat.contextUsage.used')}>
+                <Text className="text-base font-medium text-foreground tabular-nums">
+                  {content.usedTokens ?? '-'}
+                  {content.usedTokens !== null ? (
+                    <Text className="text-sm text-muted-foreground">
+                      {' '}
+                      {content.capacityKnown && content.windowTokens
+                        ? t('agentChat.contextUsage.ofWindowTokens', {
+                            window: content.windowTokens,
+                          })
+                        : t('agentChat.contextUsage.tokens', {
+                            count: content.usedTokensCount ?? 0,
+                          })}
+                    </Text>
+                  ) : null}
                 </Text>
-              ) : null}
-            </Text>
-          </Row>
+              </Row>
 
-          {content.capacityKnown || autoApproveState !== 'unavailable' ? (
-            <Row label={t('common.remaining')}>
-              <Text className="text-base font-medium text-foreground tabular-nums">
-                {content.remainingTokens ?? '-'}
-                {content.capacityKnown ? (
-                  <Text className="text-sm text-muted-foreground">
-                    {' '}
-                    {t('agentChat.contextUsage.tokensWithPercentage', {
-                      percentage: content.remainingPercentage ?? '',
-                    })}
+              {content.capacityKnown || autoApproveState !== 'unavailable' ? (
+                <Row label={t('common.remaining')}>
+                  <Text className="text-base font-medium text-foreground tabular-nums">
+                    {content.remainingTokens ?? '-'}
+                    {content.capacityKnown ? (
+                      <Text className="text-sm text-muted-foreground">
+                        {' '}
+                        {t('agentChat.contextUsage.tokensWithPercentage', {
+                          percentage: content.remainingPercentage ?? '',
+                        })}
+                      </Text>
+                    ) : null}
                   </Text>
-                ) : null}
-              </Text>
-            </Row>
-          ) : null}
+                </Row>
+              ) : null}
 
-          <Row label={t('common.model')}>
-            <Text className="text-base font-medium text-foreground">{modelDisplay || '-'}</Text>
-          </Row>
+              <Row label={t('common.model')}>
+                <Text className="text-base font-medium text-foreground">{modelDisplay || '-'}</Text>
+              </Row>
 
-          <Row label={t('agentChat.contextUsage.provider')}>
-            <Text className="text-base font-medium text-foreground">{providerDisplay || '-'}</Text>
-          </Row>
+              <Row label={t('agentChat.contextUsage.provider')}>
+                <Text className="text-base font-medium text-foreground">
+                  {providerDisplay || '-'}
+                </Text>
+              </Row>
 
-          {/* Identity group: which session this sheet describes, its id, and
+              {/* Identity group: which session this sheet describes, its id, and
               where it runs. The sheet surface covers the session page behind
               it, so without the title row nothing on screen names the
               session the id below belongs to. */}
-          <Row label={t('agentChat.session.title')}>
-            <Text className="text-base font-medium text-foreground" numberOfLines={1}>
-              {sessionTitle}
-            </Text>
-          </Row>
-        </Card>
+              <Row label={t('agentChat.session.title')}>
+                <Text className="text-base font-medium text-foreground" numberOfLines={1}>
+                  {sessionTitle}
+                </Text>
+              </Row>
+            </Card>
 
-        <SessionTodoLinkRow sessionId={sessionId} />
+            <SessionTodoLinkRow sessionId={sessionId} />
 
-        <RowGroup>
-          {/* The pill is independent of goal and PR status: the sheet shows the
+            <RowGroup>
+              {/* The pill is independent of goal and PR status: the sheet shows the
               associated PR in every state (open/draft/merged/closed) whenever
               the session has one, unlike the session page which gates on an
               active goal and an active PR. */}
-          {manager ? (
-            <Suspense fallback={null}>
-              <LazySessionContextPrRow manager={manager} sessionId={sessionId} onClose={onClose} />
-            </Suspense>
-          ) : null}
+              {manager ? (
+                <Suspense fallback={null}>
+                  <LazySessionContextPrRow
+                    manager={manager}
+                    sessionId={sessionId}
+                    onClose={onClose}
+                  />
+                </Suspense>
+              ) : null}
 
-          <SessionChangesRow
-            sessionId={sessionId}
-            cloudAgentSessionId={cloudAgentSessionId}
-            organizationId={organizationId}
-            onClose={onClose}
-          />
+              <SessionChangesRow
+                sessionId={sessionId}
+                cloudAgentSessionId={cloudAgentSessionId}
+                organizationId={organizationId}
+                onClose={onClose}
+              />
 
-          {cloudAgentSessionId === null ? null : (
-            <SandboxTerminalRow
-              cloudAgentSessionId={cloudAgentSessionId}
-              organizationId={organizationId}
-              title={sessionTitle}
-              onClose={onClose}
-            />
-          )}
+              {cloudAgentSessionId === null ? null : (
+                <SandboxTerminalRow
+                  cloudAgentSessionId={cloudAgentSessionId}
+                  organizationId={organizationId}
+                  title={sessionTitle}
+                  onClose={onClose}
+                />
+              )}
 
-          <CopyRow
-            testID="session-context-sheet-copy-id"
-            label={t('agents.sessionRow.copyId')}
-            value={sessionId}
-            state={idCopy.state}
-            status={idCopy.status}
-            onPress={idCopy.handlePress}
-          />
+              <CopyRow
+                testID="session-context-sheet-copy-id"
+                label={t('agents.sessionRow.copyId')}
+                value={sessionId}
+                state={idCopy.state}
+                status={idCopy.status}
+                onPress={idCopy.handlePress}
+              />
 
-          {/* The link row sits under the id row: both copy this session's
+              {/* The link row sits under the id row: both copy this session's
               value, and the sheet keeps the destination (resume URL) visible
               beside its call to action. */}
-          <CopyRow
-            testID="session-context-sheet-copy-link"
-            label={t('common.copyLink')}
-            value={sessionResumeUrl({ sessionId, anchorMessageId })}
-            state={linkCopy.state}
-            status={linkCopy.status}
-            onPress={linkCopy.handlePress}
-          />
+              <CopyRow
+                testID="session-context-sheet-copy-link"
+                label={t('common.copyLink')}
+                value={sessionResumeUrl({ sessionId, anchorMessageId })}
+                state={linkCopy.state}
+                status={linkCopy.status}
+                onPress={linkCopy.handlePress}
+              />
 
-          {runningOn.kind !== 'hidden' ? (
-            <KvRow
-              label={t('agentChat.instancePicker.runOn')}
-              value={runningOn.kind === 'label' ? runningOn.label : t('common.loading')}
-              valueFace="text"
+              {runningOn.kind !== 'hidden' ? (
+                <KvRow
+                  label={t('agentChat.instancePicker.runOn')}
+                  value={runningOn.kind === 'label' ? runningOn.label : t('common.loading')}
+                  valueFace="text"
+                />
+              ) : null}
+            </RowGroup>
+
+            <SessionShareSection sessionId={sessionId} visible={visible} />
+
+            <SessionSandboxSection
+              cloudAgentSessionId={cloudAgentSessionId}
+              organizationId={organizationId}
+              startFailed={cloudStatusType === 'error'}
+              isReadOnly={isReadOnly}
+              environmentBuildRecoveryId={environmentBuildRecoveryId}
+              onOpenEnvironmentBuild={() => {
+                setEnvironmentBuildOpen(true);
+              }}
             />
-          ) : null}
-        </RowGroup>
 
-        <SessionShareSection sessionId={sessionId} visible={visible} />
-
-        <SessionSandboxSection
-          cloudAgentSessionId={cloudAgentSessionId}
-          organizationId={organizationId}
-          startFailed={cloudStatusType === 'error'}
-          isReadOnly={isReadOnly}
-        />
-
-        {/* The row paints the combined total, so its gate is that total, not
+            {/* The row paints the combined total, so its gate is that total, not
             the model-only figure: a read-only session with no model cost can
             still owe a workspace's positive sandbox compute, and hiding the
             row would hide its figure and its sharing note together. */}
-        <Card>
-          {totalCostText !== null || autoApproveState !== 'unavailable' ? (
-            <KvRow
-              label={t('agentChat.contextUsage.totalCost')}
-              value={totalCostText ?? '-'}
-              valueFace="numeric"
-            />
-          ) : null}
-          {/* The web session information dialog adds the whole workspace's
+            <Card>
+              {totalCostText !== null || autoApproveState !== 'unavailable' ? (
+                <KvRow
+                  label={t('agentChat.contextUsage.totalCost')}
+                  value={totalCostText ?? '-'}
+                  valueFace="numeric"
+                />
+              ) : null}
+              {/* The web session information dialog adds the whole workspace's
               recorded compute to its total and names that sharing under the
               Compute figure. This total is the same one the header pill
               paints, so it carries the same note rather than reading as this
               chat's own sandbox spend. */}
-          {computeCharges.data?.scope === 'workspace' ? (
-            <Text variant="caption" testID="session-context-sheet-shared-compute">
-              {t('cloudAgent.compute.sharedWorkspace')}
-            </Text>
-          ) : null}
-          <Text variant="caption">{t('agentChat.contextUsage.usageReflectsLatest')}</Text>
-        </Card>
+              {computeCharges.data?.scope === 'workspace' ? (
+                <Text variant="caption" testID="session-context-sheet-shared-compute">
+                  {t('cloudAgent.compute.sharedWorkspace')}
+                </Text>
+              ) : null}
+              <Text variant="caption">{t('agentChat.contextUsage.usageReflectsLatest')}</Text>
+            </Card>
 
-        <Section label={t('agentChat.contextUsage.tokenUsage')}>
-          <RowGroup>
-            <TokenRow label={t('agentChat.messageDetails.input')} value={breakdown.totals.input} />
-            <TokenRow
-              label={t('agentChat.messageDetails.output')}
-              value={breakdown.totals.output}
-            />
-            <TokenRow
-              label={t('agentChat.messageDetails.reasoning')}
-              value={breakdown.totals.reasoning}
-            />
-            <TokenRow
-              label={t('agentChat.messageDetails.cacheRead')}
-              value={breakdown.totals.cacheRead}
-            />
-            <TokenRow
-              label={t('agentChat.messageDetails.cacheWrite')}
-              value={breakdown.totals.cacheWrite}
-            />
-            <TokenRow label={t('agentChat.messageDetails.total')} value={breakdown.totals.total} />
-            <KvRow
-              label={t('agentChat.contextUsage.cacheRate')}
-              value={
-                breakdown.totals.cacheRatePct === null
-                  ? '-'
-                  : formatPercent(breakdown.totals.cacheRatePct, i18n.language)
-              }
-              valueFace="numeric"
-            />
-          </RowGroup>
-        </Section>
-
-        {modelsSectionCount > 0 ? (
-          /* i18n-dup-ok: 'agentChat.contextUsage.modelsCount_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules. */
-          <Section
-            label={t('agentChat.contextUsage.modelsCount', {
-              count: modelsSectionCount,
-              displayCount: formatNumber(modelsSectionCount, i18n.language),
-            })}
-            notice={<Text variant="caption">{t('agentChat.contextUsage.tokenTotalsNote')}</Text>}
-          >
-            <RowGroup>
-              {visibleModels.map(model => (
-                <ModelRow
-                  key={`${model.providerID}:${model.modelID}`}
-                  model={model}
-                  modelOptions={modelOptions}
+            <Section label={t('agentChat.contextUsage.tokenUsage')}>
+              <RowGroup>
+                <TokenRow
+                  label={t('agentChat.messageDetails.input')}
+                  value={breakdown.totals.input}
                 />
-              ))}
-              {breakdown.subagentCostUsd > 0 ? (
-                <SubagentRow costUsd={breakdown.subagentCostUsd} />
-              ) : null}
-              {olderActivityCostUsd > 0 ? (
-                <OlderActivityRow costUsd={olderActivityCostUsd} />
-              ) : null}
-            </RowGroup>
-          </Section>
-        ) : null}
+                <TokenRow
+                  label={t('agentChat.messageDetails.output')}
+                  value={breakdown.totals.output}
+                />
+                <TokenRow
+                  label={t('agentChat.messageDetails.reasoning')}
+                  value={breakdown.totals.reasoning}
+                />
+                <TokenRow
+                  label={t('agentChat.messageDetails.cacheRead')}
+                  value={breakdown.totals.cacheRead}
+                />
+                <TokenRow
+                  label={t('agentChat.messageDetails.cacheWrite')}
+                  value={breakdown.totals.cacheWrite}
+                />
+                <TokenRow
+                  label={t('agentChat.messageDetails.total')}
+                  value={breakdown.totals.total}
+                />
+                <KvRow
+                  label={t('agentChat.contextUsage.cacheRate')}
+                  value={
+                    breakdown.totals.cacheRatePct === null
+                      ? '-'
+                      : formatPercent(breakdown.totals.cacheRatePct, i18n.language)
+                  }
+                  valueFace="numeric"
+                />
+              </RowGroup>
+            </Section>
 
-        <SessionComputeSection
-          charges={computeCharges.data}
-          isError={computeCharges.isError && !isPermissionDeniedError(computeCharges.error)}
-          onRetry={() => void computeCharges.refetch()}
-        />
+            {modelsSectionCount > 0 ? (
+              /* i18n-dup-ok: 'agentChat.contextUsage.modelsCount_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules. */
+              <Section
+                label={t('agentChat.contextUsage.modelsCount', {
+                  count: modelsSectionCount,
+                  displayCount: formatNumber(modelsSectionCount, i18n.language),
+                })}
+                notice={
+                  <Text variant="caption">{t('agentChat.contextUsage.tokenTotalsNote')}</Text>
+                }
+              >
+                <RowGroup>
+                  {visibleModels.map(model => (
+                    <ModelRow
+                      key={`${model.providerID}:${model.modelID}`}
+                      model={model}
+                      modelOptions={modelOptions}
+                    />
+                  ))}
+                  {breakdown.subagentCostUsd > 0 ? (
+                    <SubagentRow costUsd={breakdown.subagentCostUsd} />
+                  ) : null}
+                  {olderActivityCostUsd > 0 ? (
+                    <OlderActivityRow costUsd={olderActivityCostUsd} />
+                  ) : null}
+                </RowGroup>
+              </Section>
+            ) : null}
 
-        <SessionPreviewRowSlot
-          cloudAgentSessionId={cloudAgentSessionId}
-          organizationId={organizationId}
-        />
-      </ScrollView>
+            <SessionComputeSection
+              charges={computeCharges.data}
+              isError={computeCharges.isError && !isPermissionDeniedError(computeCharges.error)}
+              onRetry={() => void computeCharges.refetch()}
+            />
+
+            <SessionPreviewRowSlot
+              cloudAgentSessionId={cloudAgentSessionId}
+              organizationId={organizationId}
+            />
+          </ScrollView>
+        </>
+      )}
 
       <View style={{ height: insets.bottom }} className="bg-background" />
     </SessionPageSheet>

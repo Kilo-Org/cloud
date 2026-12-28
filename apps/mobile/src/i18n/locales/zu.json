@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Lokhu kulahla i-snapshot yesikhala sokusebenza egciniwe, engakwazanga ukufundwa. Izinguquko ezingakenziwa commit kuleso sikhala sokusebenza zizolahleka.",
       "startFreshDone": "I-snapshot yesikhala sokusebenza isusiwe.",
       "couldNotRemoveSnapshot": "Akukwazekanga ukususa i-snapshot yesikhala sokusebenza.",
-      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}"
+      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}",
+      "viewEnvironmentBuild": "Buka ukwakhiwa kwendawo",
+      "environmentBuildRecoveryHint": "Thumela umlayezo wakho futhi lapho isithombe sesimo sendawo sesilungile.",
+      "environmentBuildTitle": "Ukwakhiwa kwendawo",
+      "environmentNotFoundTitle": "Indawo ayitholakalanga",
+      "environmentNotFoundDetail": "Le ndawo kungenzeka ukuthi isusiwe, noma ayisayifaki le repository."
     },
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",

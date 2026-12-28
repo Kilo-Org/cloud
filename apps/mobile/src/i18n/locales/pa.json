@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "ਇਹ ਸੰਭਾਲੇ ਗਏ ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਨੂੰ ਹਟਾ ਦਿੰਦਾ ਹੈ, ਜਿਸਨੂੰ ਪੜ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ। ਉਸ ਵਰਕਸਪੇਸ ਦੀਆਂ ਕਮਿਟ ਨਾ ਕੀਤੀਆਂ ਤਬਦੀਲੀਆਂ ਗੁਆਚ ਜਾਣਗੀਆਂ।",
       "startFreshDone": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਹਟਾਇਆ ਗਿਆ।",
       "couldNotRemoveSnapshot": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਹਟਾਇਆ ਨਹੀਂ ਜਾ ਸਕਿਆ।",
-      "snapshotCaptured": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ {{when}} ਕੈਪਚਰ ਕੀਤਾ ਗਿਆ"
+      "snapshotCaptured": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ {{when}} ਕੈਪਚਰ ਕੀਤਾ ਗਿਆ",
+      "viewEnvironmentBuild": "ਵਾਤਾਵਰਣ ਬਿਲਡ ਦੇਖੋ",
+      "environmentBuildRecoveryHint": "ਜਦੋਂ ਵਾਤਾਵਰਣ ਸਨੈਪਸ਼ਾਟ ਤਿਆਰ ਹੋ ਜਾਵੇ, ਤਾਂ ਆਪਣਾ ਸੁਨੇਹਾ ਦੁਬਾਰਾ ਭੇਜੋ।",
+      "environmentBuildTitle": "ਵਾਤਾਵਰਣ ਬਿਲਡ",
+      "environmentNotFoundTitle": "ਵਾਤਾਵਰਣ ਨਹੀਂ ਮਿਲਿਆ",
+      "environmentNotFoundDetail": "ਹੋ ਸਕਦਾ ਹੈ ਕਿ ਇਹ ਵਾਤਾਵਰਣ ਹਟਾ ਦਿੱਤਾ ਗਿਆ ਹੋਵੇ, ਜਾਂ ਇਸ ਵਿੱਚ ਹੁਣ ਇਹ ਰਿਪੋਜ਼ਟਰੀ ਸ਼ਾਮਲ ਨਹੀਂ ਹੈ।"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ਫਾਈਲ ਅੱਪਡੇਟ ਕੀਤੀ ਗਈ ਹੈ।",

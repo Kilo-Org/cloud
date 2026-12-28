@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Wannan zai watsar da snapshot na wurin aiki da aka adana, wanda ba a iya karanta shi ba. Canje-canjen da ba a commit ba daga wannan wurin aiki za su ɓace.",
       "startFreshDone": "An cire snapshot na wurin aiki.",
       "couldNotRemoveSnapshot": "An kasa cire snapshot na wurin aiki.",
-      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}"
+      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}",
+      "viewEnvironmentBuild": "Duba ginin yanayi",
+      "environmentBuildRecoveryHint": "Sake aika saƙonka da zarar an shirya hoton yanayi.",
+      "environmentBuildTitle": "Ginin yanayi",
+      "environmentNotFoundTitle": "Ba a samu yanayi ba",
+      "environmentNotFoundDetail": "Wataƙila an cire wannan yanayi, ko kuma ba ya haɗa da wannan ma'ajiyar ba."
     },
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",

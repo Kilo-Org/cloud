@@ -2579,7 +2579,12 @@
       "startFreshMessageUnknown": "This discards the saved workspace snapshot, which could not be read. Uncommitted changes from that workspace are lost.",
       "startFreshDone": "Workspace snapshot removed.",
       "couldNotRemoveSnapshot": "Couldn't remove the workspace snapshot.",
-      "snapshotCaptured": "Workspace snapshot captured {{when}}"
+      "snapshotCaptured": "Workspace snapshot captured {{when}}",
+      "viewEnvironmentBuild": "View environment build",
+      "environmentBuildRecoveryHint": "Send your message again once the environment snapshot is ready.",
+      "environmentBuildTitle": "Environment build",
+      "environmentNotFoundTitle": "Environment not found",
+      "environmentNotFoundDetail": "This environment may have been removed, or it no longer includes this repository."
     },
     "partRenderer": {
       "updatedFileCount_one": "Updated {{displayCount}} file",

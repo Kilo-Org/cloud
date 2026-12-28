@@ -1893,7 +1893,12 @@
       "startFreshMessageUnknown": "読み取れなかった保存済みのワークスペースのスナップショットを破棄します。そのワークスペースのコミットされていない変更は失われます。",
       "startFreshDone": "ワークスペースのスナップショットを削除しました。",
       "couldNotRemoveSnapshot": "ワークスペースのスナップショットを削除できませんでした。",
-      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得"
+      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得",
+      "viewEnvironmentBuild": "環境ビルドを表示",
+      "environmentBuildRecoveryHint": "環境スナップショットの準備ができたら、もう一度メッセージを送信してください。",
+      "environmentBuildTitle": "環境ビルド",
+      "environmentNotFoundTitle": "環境が見つかりません",
+      "environmentNotFoundDetail": "この環境は削除されたか、このリポジトリが含まれなくなった可能性があります。"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",

@@ -44,13 +44,24 @@ function makeGit({
   shallow = false,
   fetchSucceeds = true,
   revListThrows = false,
+  latencyMs = 0,
+  clock = { t: 0 },
 } = {}) {
   const commits = new Set(resolvable ?? chain);
   let visible = [...(visibleChain ?? chain)];
   let deepened = false;
   const calls = [];
-  function git(args) {
+  const timeouts = [];
+  function git(args, _cwd, { timeoutMs = Number.POSITIVE_INFINITY } = {}) {
     calls.push(args);
+    timeouts.push(timeoutMs);
+    if (latencyMs > 0) {
+      if (latencyMs > timeoutMs) {
+        clock.t += timeoutMs;
+        throw new Error('git timed out');
+      }
+      clock.t += latencyMs;
+    }
     if (args[0] === 'rev-parse' && args[1] === '--verify') {
       const sha = args[2].replace(/\^\{commit\}$/, '');
       if (commits.has(sha)) return `${sha}\n`;
@@ -79,7 +90,7 @@ function makeGit({
     }
     throw new Error(`unexpected git args: ${args.join(' ')}`);
   }
-  return { git, calls };
+  return { git, calls, timeouts, clock };
 }
 
 function countRows(output) {
@@ -187,11 +198,12 @@ function combineGh(...parts) {
   return merged;
 }
 
-function evaluate({ gitOptions, ghOptions, input = {} } = {}) {
-  const { git, calls: gitCalls } = makeGit(gitOptions);
-  const { gh, calls: ghCalls, clock } = makeGh(ghOptions);
+function evaluate({ gitOptions = {}, ghOptions = {}, input = {} } = {}) {
+  const clock = ghOptions.clock ?? gitOptions.clock ?? { t: 0 };
+  const { git, calls: gitCalls, timeouts: gitTimeouts } = makeGit({ ...gitOptions, clock });
+  const { gh, calls: ghCalls } = makeGh({ ...ghOptions, clock });
   const outcome = checkUtsMigrationsNeeded(baseInput(input), { git, gh, now: () => clock.t });
-  return { outcome, gitCalls, ghCalls, clock };
+  return { outcome, gitCalls, ghCalls, clock, gitTimeouts };
 }
 
 const LOG_ARGS = base => [
@@ -846,6 +858,140 @@ test('real git: a migration added and then reverted inside the range runs the la
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function fillerRuns(count, startId = 30_000) {
+  return Array.from({ length: count }, (_, index) =>
+    runsRow({ id: String(startId + index), sha: (index + 4096).toString(16).padStart(40, '0') })
+  );
+}
+
+test('a jobs listing missing its final page never establishes uniqueness', () => {
+  const unrelated = Array.from({ length: 99 }, (_, index) => jobRow({ name: `job-${index}` })).join(
+    ''
+  );
+  const { outcome, gitCalls } = evaluate({
+    ghOptions: {
+      runsRows: [runsRow()],
+      rawJobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: `__total__\t101\n${jobRow()}${unrelated}` },
+    },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+  assert.ok(!gitCalls.some(args => args[0] === 'log'));
+});
+
+test('run pages with disagreeing totals are indeterminate', () => {
+  const pageOne = `__total__\t101\n${fillerRuns(99).join('')}${runsRow()}`;
+  const { outcome, ghCalls } = evaluate({
+    ghOptions: {
+      rawRunsPages: [pageOne, '__total__\t100\n'],
+      jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobRow() },
+    },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+  assert.ok(!ghCalls.some(args => args.some(arg => arg.includes('/jobs'))));
+
+  const grown = evaluate({
+    ghOptions: {
+      rawRunsPages: [
+        `__total__\t200\n${fillerRuns(100, 30_000).join('')}`,
+        `__total__\t250\n${fillerRuns(100, 40_000).join('')}`,
+      ],
+    },
+  });
+  assert.equal(grown.outcome.runMigrate, true);
+  assert.match(grown.outcome.reason, /indeterminate; verification required/);
+});
+
+test('conflicting attempts for one run id across pages are indeterminate', () => {
+  const { outcome, ghCalls } = evaluate({
+    ghOptions: {
+      runsRows: [
+        ...fillerRuns(99),
+        runsRow({ attempt: '1' }),
+        runsRow({ attempt: '2', status: 'in_progress', conclusion: '' }),
+      ],
+      jobsByRun: { [`${RUN_ID}:1`]: jobRow() },
+    },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+  assert.ok(!ghCalls.some(args => args.some(arg => arg.includes('/jobs'))));
+});
+
+test('a startup_failure run is a known conclusion that never verifies a base', () => {
+  const { outcome } = evaluate({
+    gitOptions: { logOutput: 'docs/readme.md\0' },
+    ghOptions: combineGh(
+      { runsRows: [runsRow({ sha: OTHER, id: '4242', conclusion: 'startup_failure' })] },
+      verified()
+    ),
+  });
+  assert.equal(outcome.runMigrate, false);
+  assert.equal(outcome.baseSha, BEFORE);
+});
+
+test('a base outside the 300-run listing window is not found', () => {
+  const { outcome, ghCalls } = evaluate({
+    gitOptions: { logOutput: 'docs/readme.md\0' },
+    ghOptions: combineGh({ runsRows: fillerRuns(350) }, verified()),
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /newest 300 canonical main-push runs/);
+  assert.equal(ghCalls.filter(args => args.some(arg => arg.endsWith('/runs'))).length, 3);
+  assert.ok(!ghCalls.some(args => args.some(arg => arg.includes('/jobs'))));
+});
+
+test('the job lookup cap stops before a verified base behind 41 failed runs', () => {
+  const mids = Array.from({ length: 41 }, (_, index) =>
+    (index + 8192).toString(16).padStart(40, '0')
+  );
+  const parts = mids.map((sha, index) => ({
+    runsRows: [runsRow({ sha, id: String(20_000 + index), conclusion: 'failure' })],
+    jobsByRun: { [`${20_000 + index}:${ATTEMPT}`]: jobRow({ sha, conclusion: 'failure' }) },
+  }));
+  const { outcome, ghCalls } = evaluate({
+    gitOptions: { chain: [HEAD, ...mids, OLD], logOutput: 'docs/readme.md\0' },
+    ghOptions: combineGh(...parts, verified(OLD, { id: '777' })),
+    input: { beforeSha: mids[0] },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+  assert.equal(ghCalls.filter(args => args.some(arg => arg.includes('/jobs'))).length, 40);
+});
+
+test('evidence arriving exactly at the deadline is rejected before accepting a base', () => {
+  const { outcome } = evaluate({
+    ghOptions: { ...verified(), latencyMs: 20_000 },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+});
+
+test('in-search git calls are clamped to the remaining evidence budget', () => {
+  const { outcome, gitCalls, gitTimeouts } = evaluate({
+    gitOptions: { latencyMs: 25_000 },
+    ghOptions: { ...verified(), latencyMs: 20_000 },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+  const revListIndex = gitCalls.findIndex(args => args[0] === 'rev-list');
+  assert.ok(revListIndex >= 0);
+  assert.equal(gitTimeouts[revListIndex], 20_000);
+});
+
+test('an invalid HEAD_SHA is never echoed in the result', () => {
+  for (const input of [
+    { headSha: 'bad\nvalue with spaces' },
+    { headSha: 'not-a-sha' },
+    { headSha: 'bad\nvalue', eventName: 'workflow_dispatch' },
+  ]) {
+    const { outcome } = evaluate({ input });
+    assert.equal(outcome.runMigrate, true, JSON.stringify(input));
+    assert.equal(outcome.headSha, '', JSON.stringify(input));
   }
 });
 

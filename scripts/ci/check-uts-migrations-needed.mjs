@@ -29,6 +29,7 @@ const RUN_CONCLUSIONS = new Set([
   'action_required',
   'neutral',
   'stale',
+  'startup_failure',
 ]);
 
 export const MAX_BASE_SEARCH_ANCESTORS = 200;
@@ -61,12 +62,16 @@ export const MIGRATION_INPUT_PATTERNS = [
 
 class IndeterminateEvidence extends Error {}
 
-function runGit(args, cwd) {
+function defaultGitTimeoutMs(args) {
+  return args[0] === 'fetch' ? 60_000 : 30_000;
+}
+
+function runGit(args, cwd, { timeoutMs = defaultGitTimeoutMs(args) } = {}) {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: args[0] === 'fetch' ? 60_000 : 30_000,
+    timeout: timeoutMs,
   });
 }
 
@@ -175,26 +180,34 @@ function indexRecentRuns(gh, repository, workflowId) {
       '(["__total__", .total_count] | @tsv), (.workflow_runs[] | [.id, .run_attempt, .head_sha, .head_branch, .event, .status, .conclusion, .workflow_id, .path, .repository.full_name, .head_repository.full_name] | @tsv)',
     ]);
     const parsed = parsePagedRows(output, 11, page - 1);
-    if (page === 1) total = parsed.total;
+    if (page === 1) {
+      total = parsed.total;
+    } else if (parsed.total !== total) {
+      throw new IndeterminateEvidence('Run page totals disagree');
+    }
     rows.push(...parsed.rows);
     if (parsed.rows.length < PER_PAGE) break;
   }
+  if (rows.length !== Math.min(total, MAX_RUN_PAGES * PER_PAGE)) {
+    throw new IndeterminateEvidence('Run listing is incomplete');
+  }
 
   const bySha = new Map();
-  const seenRuns = new Set();
-  for (const [
-    id,
-    attempt,
-    headSha,
-    headBranch,
-    event,
-    status,
-    conclusion,
-    runWorkflowId,
-    path,
-    runRepository,
-    headRepository,
-  ] of rows) {
+  const seenRunRows = new Map();
+  for (const row of rows) {
+    const [
+      id,
+      attempt,
+      headSha,
+      headBranch,
+      event,
+      status,
+      conclusion,
+      runWorkflowId,
+      path,
+      runRepository,
+      headRepository,
+    ] = row;
     if (!/^\d+$/.test(id) || !/^\d+$/.test(attempt) || !/^\d+$/.test(runWorkflowId)) {
       throw new IndeterminateEvidence('Malformed run identifiers');
     }
@@ -203,9 +216,14 @@ function indexRecentRuns(gh, repository, workflowId) {
     if (status === 'completed' ? !RUN_CONCLUSIONS.has(conclusion) : conclusion !== '') {
       throw new IndeterminateEvidence('Unknown run conclusion');
     }
-    const runKey = `${id}:${attempt}`;
-    if (seenRuns.has(runKey)) continue;
-    seenRuns.add(runKey);
+    const priorRow = seenRunRows.get(id);
+    if (priorRow !== undefined) {
+      if (priorRow.length !== row.length || priorRow.some((field, index) => field !== row[index])) {
+        throw new IndeterminateEvidence('Conflicting rows for one run id');
+      }
+      continue;
+    }
+    seenRunRows.set(id, row);
     if (
       headBranch !== 'main' ||
       event !== 'push' ||
@@ -237,7 +255,8 @@ function migrateJobSucceeded(gh, repository, run, sha, budget) {
     '--jq',
     '(["__total__", .total_count] | @tsv), (.jobs[] | [.name, .conclusion, .status, .head_sha] | @tsv)',
   ]);
-  const { rows: jobs } = parsePagedRows(output, 4);
+  const { total, rows: jobs } = parsePagedRows(output, 4);
+  if (jobs.length !== total) throw new IndeterminateEvidence('Jobs listing is incomplete');
   for (const [, conclusion, status, headSha] of jobs) {
     if (!isValidCommitSha(headSha)) throw new IndeterminateEvidence('Malformed job head SHA');
     if (!RUN_STATUSES.has(status)) throw new IndeterminateEvidence('Unknown job status');
@@ -284,6 +303,14 @@ function findMigratedBase({ git, gh, now, repository, headSha, cwd }) {
     }
   };
 
+  const boundedGit = (args, gitCwd) => {
+    const remaining = deadline - now();
+    if (remaining <= 0) throw new IndeterminateEvidence('Evidence lookup deadline exceeded');
+    return git(args, gitCwd, {
+      timeoutMs: Math.min(defaultGitTimeoutMs(args), remaining),
+    });
+  };
+
   const workflowId = resolveWorkflowId(boundedGh, repository);
   const runsBySha = indexRecentRuns(boundedGh, repository, workflowId);
   const budget = { jobLookups: 0 };
@@ -293,7 +320,7 @@ function findMigratedBase({ git, gh, now, repository, headSha, cwd }) {
   for (;;) {
     let ancestors;
     try {
-      ancestors = firstParentAncestors(git, headSha, cwd);
+      ancestors = firstParentAncestors(boundedGit, headSha, cwd);
     } catch (error) {
       if (error instanceof IndeterminateEvidence) throw error;
       throw new IndeterminateEvidence('First-parent history unavailable');
@@ -302,14 +329,19 @@ function findMigratedBase({ git, gh, now, repository, headSha, cwd }) {
       if (checked.has(sha)) continue;
       checked.add(sha);
       for (const run of runsBySha.get(sha) ?? []) {
-        if (migrateJobSucceeded(boundedGh, repository, run, sha, budget)) return sha;
+        if (migrateJobSucceeded(boundedGh, repository, run, sha, budget)) {
+          if (now() >= deadline) {
+            throw new IndeterminateEvidence('Evidence lookup deadline exceeded');
+          }
+          return sha;
+        }
       }
     }
     if (ancestors.length >= MAX_BASE_SEARCH_ANCESTORS || deepened) return '';
-    if (!isShallowRepository(git, cwd)) return '';
+    if (!isShallowRepository(boundedGit, cwd)) return '';
     deepened = true;
     try {
-      git(['fetch', `--depth=${MAX_BASE_SEARCH_ANCESTORS + 1}`, 'origin', headSha], cwd);
+      boundedGit(['fetch', `--depth=${MAX_BASE_SEARCH_ANCESTORS + 1}`, 'origin', headSha], cwd);
     } catch {
       return '';
     }
@@ -338,8 +370,9 @@ export function checkUtsMigrationsNeeded(
   } = {},
   { git = runGit, gh = runGh, now = Date.now } = {}
 ) {
+  const outputHeadSha = isValidCommitSha(headSha) ? headSha : '';
   const done = (runMigrate, reason, baseSha = '') =>
-    result(runMigrate, reason, { baseSha, headSha });
+    result(runMigrate, reason, { baseSha, headSha: outputHeadSha });
   try {
     if (eventName !== EXPECTED_EVENT) {
       return done(true, `Event ${eventName || '(empty)'} is not a push`);
@@ -369,7 +402,7 @@ export function checkUtsMigrationsNeeded(
     if (baseSha === '') {
       return done(
         true,
-        `No verified migrated first-parent ancestor within ${MAX_BASE_SEARCH_ANCESTORS} first-parent ancestors of HEAD_SHA; verification required`
+        `No verified migrated first-parent ancestor within ${MAX_BASE_SEARCH_ANCESTORS} first-parent ancestors of HEAD_SHA and the newest ${MAX_RUN_PAGES * PER_PAGE} canonical main-push runs; verification required`
       );
     }
     if (!isResolvableCommit(git, baseSha, cwd)) {

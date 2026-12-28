@@ -48,6 +48,7 @@ import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SsoAuthority } from '../sso-authority/ports';
 import {
+  cliOrgProofMatches,
   localSsoActivation,
   selectedCliOrgAuthority,
   selectedOrgSsoFromBrowser,
@@ -804,9 +805,7 @@ export function identityStoreSignIn(
           session.authTime.toISOString(),
           orgId
         );
-        return proof !== null &&
-          proof.connection === cli.connection &&
-          proof.organization === cli.organization
+        return cliOrgProofMatches(cli, proof)
           ? { kind: 'eligible', session, hasSelectedProof: true, organizationName }
           : {
               kind: 'needs_sso',

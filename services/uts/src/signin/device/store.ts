@@ -27,6 +27,7 @@ import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSso,
+  cliOrgProofMatches,
   isCliOrgPermissionPolicy,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -512,10 +513,7 @@ export async function decideDeviceCode(
       );
       if (selectedSso === null) return 'org_denied';
       const cli = eligibility.cli;
-      if (
-        cli?.kind === 'required' &&
-        (selectedSso.connection !== cli.connection || selectedSso.organization !== cli.organization)
-      ) {
+      if (cli?.kind === 'required' && !cliOrgProofMatches(cli, selectedSso)) {
         return 'org_denied';
       }
     } else {

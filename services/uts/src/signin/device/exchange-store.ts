@@ -43,10 +43,9 @@ import { orgScopeRefusal } from '../../scopes/policy';
 import { lockSubjectShared, tryLockSubjectShared } from '../../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSsoById,
-  cliOrgAuthorityIsCurrent,
-  isCliOrgPermissionPolicy,
+  orgAuthorityIsCurrent,
+  orgProofMatches,
   originalConnectionLive,
-  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
@@ -503,9 +502,7 @@ export async function exchangeDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     // A CLI permission-policy grant keeps the strict single-connection predicate `/authorize`
     // issues it under; every other organization grant needs the proof its policy requires.
-    const current = isCliOrgPermissionPolicy(clientId, orgId, stored.scopes)
-      ? cliOrgAuthorityIsCurrent(authority, orgProof)
-      : selectedOrgAuthorityIsCurrent(authority, orgProof);
+    const current = orgAuthorityIsCurrent(clientId, orgId, stored.scopes, authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (
@@ -767,12 +764,7 @@ async function exchangeThirdPartyDeviceCode(
             orgId
           )
         : null;
-    if (
-      !proof ||
-      proof.connection !== family.connection ||
-      proof.organization !== family.organization ||
-      proof.activation !== family.activation
-    ) {
+    if (!orgProofMatches(proof, family)) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }

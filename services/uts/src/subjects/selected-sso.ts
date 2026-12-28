@@ -24,6 +24,42 @@ export function isCliOrgPermissionPolicy(
   );
 }
 
+type OrgRef = { connection: string | null; organization: string | null };
+type Proof = OrgRef & { activation: string | null };
+
+export function orgProofMatches<T extends Proof>(
+  proof: T | null | undefined,
+  expected: Proof
+): proof is T {
+  return (
+    proof != null &&
+    proof.connection === expected.connection &&
+    proof.organization === expected.organization &&
+    proof.activation === expected.activation
+  );
+}
+
+export function cliOrgProofMatches(
+  cli: { connection: string; organization: string },
+  proof: OrgRef | null | undefined
+): boolean {
+  return (
+    proof != null && proof.connection === cli.connection && proof.organization === cli.organization
+  );
+}
+
+export function orgAuthorityIsCurrent(
+  clientId: string,
+  orgId: string | null,
+  scopes: readonly string[],
+  answer: OrgAuthorityAnswer | null,
+  proof: OrgRef
+): boolean {
+  return isCliOrgPermissionPolicy(clientId, orgId, scopes)
+    ? cliOrgAuthorityIsCurrent(answer, proof)
+    : selectedOrgAuthorityIsCurrent(answer, proof);
+}
+
 /** A stored WorkOS proof: the connection and organization a grant or session signed in through. */
 export type OrgProof = {
   connection: string;
@@ -479,7 +515,7 @@ export function cliOrgAuthorityIsCurrent(
 ): boolean {
   const selected = selectedCliOrgAuthority(answer);
   if (selected.kind !== 'required') return selected.kind === 'open';
-  return proof.connection === selected.connection && proof.organization === selected.organization;
+  return cliOrgProofMatches(selected, proof);
 }
 
 /**

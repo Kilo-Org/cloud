@@ -240,6 +240,14 @@ describe('selectedOrganizationMcpCurrent', () => {
     expect(state.events.indexOf('sso')).toBeLessThan(dbOpen);
   });
 
+  it('returns not current when the session activation differs from the grant', async () => {
+    setMemberAuthority();
+    setLiveGrant();
+    state.grantRows[0]!.sessionActivation = 'other-activation';
+
+    await expect(port()(request)).resolves.toEqual({ current: false });
+  });
+
   it('skips the database on a not_member authority', async () => {
     state.orgsResponse = { outcome: 'ok', organizations: [], authority_version: 5 };
     state.ssoResponse = ssoAnswer;

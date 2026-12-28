@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "فیدباکی پێداچوونەوەی کۆد",
+        "cardAccessibility": "فیدباکی پێداچوونەوەی کۆد، {{summary}}",
+        "sheetTitle": "فیدباکی پێداچوونەوەی کۆد ({{commentCount}})",
+        "sheetDescription": "وردەکارییەکانی تەنها بۆ خوێندنەوە لە پێداچوونەوەکە کە بۆ ئەیجێنت نێردراوە.",
+        "overallComment": "کۆمێنتی گشتی",
+        "line": "هێڵی {{line}}",
+        "lines": "هێڵەکانی {{start}}–{{end}}",
+        "summary": "فایلەکان: {{files}} · تێبینییەکان: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "بە شێوەیەکی خۆکار بەردەوام کرا",
+        "interrupted": "وەڵامی پێشوو پچڕێندرا.",
+        "restarted": "سێرڤەر دووبارە دەستپێکرایەوە کاتێک ئەیجێنت کار دەکرد.",
+        "outputLimit": "وەڵام گەیشتە سنووری تۆکنی دەرچوون."
+      },
+      "commit": {
+        "cardAccessibility": "وردەکارییەکانی کۆمیت {{hash}}",
+        "sheetTitle": "کۆمیت {{hash}}",
+        "emptySubject": "بابەتی کۆمیتی بەتاڵ",
+        "emptyMessage": "پەیامی کۆمیت بەتاڵ",
+        "hashLabel": "هاشی کۆمیت",
+        "subjectLabel": "بابەت",
+        "messageTruncated": "پەیامەکە کورتکرایەوە.",
+        "pushStatusLabel": "دۆخی پاڵنان",
+        "pushPushed": "پاڵنراوە",
+        "pushNotPushed": "پاڵنەنراوە",
+        "pushUnknown": "دۆخی پاڵنان نەزانراوە",
+        "copyHash": "کۆپیکردنی هاش"
+      }
     }
   },
   "bootstrap": {

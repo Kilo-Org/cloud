@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kódellenőrzési visszajelzés",
+        "cardAccessibility": "Kódellenőrzési visszajelzés, {{summary}}",
+        "sheetTitle": "Kódellenőrzési visszajelzés ({{commentCount}})",
+        "sheetDescription": "Csak olvasható részletek az ágensnek küldött visszajelzésről.",
+        "overallComment": "Általános megjegyzés",
+        "line": "Sor: {{line}}",
+        "lines": "Sorok: {{start}}–{{end}}",
+        "summary": "Fájlok: {{files}} · Megjegyzések: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Automatikusan folytatódott",
+        "interrupted": "Az előző válasz megszakadt.",
+        "restarted": "A szerver újraindult, miközben az ágens dolgozott.",
+        "outputLimit": "A válasz elérte a kimeneti tokenkorlátot."
+      },
+      "commit": {
+        "cardAccessibility": "Véglegesítés részletei: {{hash}}",
+        "sheetTitle": "Véglegesítés: {{hash}}",
+        "emptySubject": "Üres véglegesítési tárgy",
+        "emptyMessage": "Üres véglegesítési üzenet",
+        "hashLabel": "Véglegesítési hash",
+        "subjectLabel": "Tárgy",
+        "messageTruncated": "Csonkolt üzenet.",
+        "pushStatusLabel": "Push állapota",
+        "pushPushed": "Pusholva",
+        "pushNotPushed": "Nincs pusholva",
+        "pushUnknown": "A push állapota ismeretlen",
+        "copyHash": "Hash másolása"
+      }
     }
   },
   "bootstrap": {

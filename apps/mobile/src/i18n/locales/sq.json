@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Komente nga rishikimi i kodit",
+        "cardAccessibility": "Komente nga rishikimi i kodit, {{summary}}",
+        "sheetTitle": "Komente nga rishikimi i kodit ({{commentCount}})",
+        "sheetDescription": "Detaje vetëm për lexim nga rishikimi i dërguar te agjenti.",
+        "overallComment": "Komenti i përgjithshëm",
+        "line": "Rreshti {{line}}",
+        "lines": "Rreshtat {{start}}–{{end}}",
+        "summary": "Skedarë: {{files}} · Komente: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Vazhdoi automatikisht",
+        "interrupted": "Përgjigja e mëparshme u ndërpre.",
+        "restarted": "Serveri u rinis ndërsa agjenti po punonte.",
+        "outputLimit": "Përgjigja arriti kufirin e tokenëve të daljes."
+      },
+      "commit": {
+        "cardAccessibility": "Detajet e regjistrimit {{hash}}",
+        "sheetTitle": "Regjistrimi {{hash}}",
+        "emptySubject": "Subjekti i regjistrimit është bosh",
+        "emptyMessage": "Mesazhi i regjistrimit është bosh",
+        "hashLabel": "Hash-i i regjistrimit",
+        "subjectLabel": "Subjekti",
+        "messageTruncated": "Mesazhi u shkurtua.",
+        "pushStatusLabel": "Statusi i dërgimit",
+        "pushPushed": "U dërgua",
+        "pushNotPushed": "Nuk u dërgua",
+        "pushUnknown": "Statusi i dërgimit është i panjohur",
+        "copyHash": "Kopjo hash-in"
+      }
     }
   },
   "bootstrap": {

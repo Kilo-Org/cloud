@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатот е скратен."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Повратни информации од преглед на код",
+        "cardAccessibility": "Повратни информации од преглед на код, {{summary}}",
+        "sheetTitle": "Повратни информации од преглед на код ({{commentCount}})",
+        "sheetDescription": "Детали само за читање од прегледот испратен до агентот.",
+        "overallComment": "Општ коментар",
+        "line": "Линија {{line}}",
+        "lines": "Линии {{start}}–{{end}}",
+        "summary": "Датотеки: {{files}} · Коментари: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Продолжено автоматски",
+        "interrupted": "Претходниот одговор беше прекинат.",
+        "restarted": "Серверот се рестартира додека агентот работеше.",
+        "outputLimit": "Одговорот го достигна ограничувањето за излезни токени."
+      },
+      "commit": {
+        "cardAccessibility": "Детали за комитот {{hash}}",
+        "sheetTitle": "Комит {{hash}}",
+        "emptySubject": "Празен наслов на комит",
+        "emptyMessage": "Празна порака за комит",
+        "hashLabel": "Хеш на комитот",
+        "subjectLabel": "Наслов",
+        "messageTruncated": "Пораката е скратена.",
+        "pushStatusLabel": "Статус на испраќање",
+        "pushPushed": "Испратено",
+        "pushNotPushed": "Не е испратено",
+        "pushUnknown": "Статусот на испраќањето е непознат",
+        "copyHash": "Копирај хеш"
+      }
     }
   },
   "bootstrap": {

@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kod icmalı rəyi",
+        "cardAccessibility": "Kod icmalı rəyi, {{summary}}",
+        "sheetTitle": "Kod icmalı rəyi ({{commentCount}})",
+        "sheetDescription": "Agentə göndərilən icmaldan yalnız oxuna bilən təfərrüatlar.",
+        "overallComment": "Ümumi şərh",
+        "line": "Sətir {{line}}",
+        "lines": "Sətirlər {{start}}–{{end}}",
+        "summary": "Fayllar: {{files}} · Şərhlər: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Avtomatik davam etdirildi",
+        "interrupted": "Əvvəlki cavab kəsildi.",
+        "restarted": "Agent işləyərkən server yenidən başladı.",
+        "outputLimit": "Cavab çıxış token limitinə çatdı."
+      },
+      "commit": {
+        "cardAccessibility": "Commit {{hash}} təfərrüatları",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Boş commit mövzusu",
+        "emptyMessage": "Boş commit mesajı",
+        "hashLabel": "Commit heşi",
+        "subjectLabel": "Mövzu",
+        "messageTruncated": "Mesaj qısaldıldı.",
+        "pushStatusLabel": "Push statusu",
+        "pushPushed": "Push edildi",
+        "pushNotPushed": "Push edilmədi",
+        "pushUnknown": "Push statusu naməlum",
+        "copyHash": "Heşi kopyala"
+      }
     }
   },
   "bootstrap": {

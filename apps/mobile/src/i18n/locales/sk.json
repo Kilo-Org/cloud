@@ -3203,6 +3203,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Spätná väzba z revízie kódu",
+        "cardAccessibility": "Spätná väzba z revízie kódu, {{summary}}",
+        "sheetTitle": "Spätná väzba z revízie kódu ({{commentCount}})",
+        "sheetDescription": "Podrobnosti iba na čítanie z revízie odoslanej agentovi.",
+        "overallComment": "Celkový komentár",
+        "line": "Riadok {{line}}",
+        "lines": "Riadky {{start}}–{{end}}",
+        "summary": "Súbory: {{files}} · Komentáre: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Pokračovalo sa automaticky",
+        "interrupted": "Predchádzajúca odpoveď bola prerušená.",
+        "restarted": "Server sa reštartoval, kým agent pracoval.",
+        "outputLimit": "Odpoveď dosiahla limit výstupných tokenov."
+      },
+      "commit": {
+        "cardAccessibility": "Podrobnosti commitu {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Prázdny predmet commitu",
+        "emptyMessage": "Prázdna správa commitu",
+        "hashLabel": "Hash commitu",
+        "subjectLabel": "Predmet",
+        "messageTruncated": "Správa bola skrátená.",
+        "pushStatusLabel": "Stav pushnutia",
+        "pushPushed": "Pushnuté",
+        "pushNotPushed": "Nepushnuté",
+        "pushUnknown": "Stav pushnutia neznámy",
+        "copyHash": "Kopírovať hash"
+      }
     }
   },
   "bootstrap": {

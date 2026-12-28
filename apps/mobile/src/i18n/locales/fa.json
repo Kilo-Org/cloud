@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "بازخورد بازبینی کد",
+        "cardAccessibility": "بازخورد بازبینی کد، {{summary}}",
+        "sheetTitle": "بازخورد بازبینی کد ({{commentCount}})",
+        "sheetDescription": "جزئیات فقط‌خواندنی از بازبینی ارسال‌شده به عامل.",
+        "overallComment": "نظر کلی",
+        "line": "خط {{line}}",
+        "lines": "خطوط {{start}}–{{end}}",
+        "summary": "فایل‌ها: {{files}} · نظرات: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "به‌طور خودکار ادامه یافت",
+        "interrupted": "پاسخ قبلی قطع شد.",
+        "restarted": "در حین کار عامل، سرور دوباره راه‌اندازی شد.",
+        "outputLimit": "پاسخ به محدودیت توکن خروجی رسید."
+      },
+      "commit": {
+        "cardAccessibility": "جزئیات کامیت {{hash}}",
+        "sheetTitle": "کامیت {{hash}}",
+        "emptySubject": "موضوع کامیت خالی",
+        "emptyMessage": "پیام کامیت خالی",
+        "hashLabel": "هش کامیت",
+        "subjectLabel": "موضوع",
+        "messageTruncated": "پیام کوتاه شد.",
+        "pushStatusLabel": "وضعیت پوش",
+        "pushPushed": "پوش شد",
+        "pushNotPushed": "پوش نشده",
+        "pushUnknown": "وضعیت پوش نامشخص",
+        "copyHash": "کپی هش"
+      }
     }
   },
   "bootstrap": {

@@ -2486,6 +2486,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "코드 리뷰 피드백",
+        "cardAccessibility": "코드 리뷰 피드백, {{summary}}",
+        "sheetTitle": "코드 리뷰 피드백 ({{commentCount}})",
+        "sheetDescription": "에이전트에게 전달된 리뷰의 읽기 전용 세부 정보입니다.",
+        "overallComment": "전체 코멘트",
+        "line": "{{line}}번째 줄",
+        "lines": "{{start}}–{{end}}번째 줄",
+        "summary": "파일: {{files}} · 코멘트: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "자동으로 계속됨",
+        "interrupted": "이전 응답이 중단되었습니다.",
+        "restarted": "에이전트가 작업하는 동안 서버가 다시 시작되었습니다.",
+        "outputLimit": "응답이 출력 토큰 한도에 도달했습니다."
+      },
+      "commit": {
+        "cardAccessibility": "커밋 {{hash}} 세부 정보",
+        "sheetTitle": "커밋 {{hash}}",
+        "emptySubject": "커밋 제목 없음",
+        "emptyMessage": "커밋 메시지 없음",
+        "hashLabel": "커밋 해시",
+        "subjectLabel": "제목",
+        "messageTruncated": "메시지가 잘렸습니다.",
+        "pushStatusLabel": "푸시 상태",
+        "pushPushed": "푸시됨",
+        "pushNotPushed": "푸시되지 않음",
+        "pushUnknown": "푸시 상태 알 수 없음",
+        "copyHash": "해시 복사"
+      }
     }
   },
   "bootstrap": {

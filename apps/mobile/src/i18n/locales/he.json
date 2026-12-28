@@ -2554,6 +2554,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "משוב סקירת קוד",
+        "cardAccessibility": "משוב סקירת קוד, {{summary}}",
+        "sheetTitle": "משוב סקירת קוד ({{commentCount}})",
+        "sheetDescription": "פרטים לקריאה בלבד מהסקירה שנשלחה לסוכן.",
+        "overallComment": "הערה כללית",
+        "line": "שורה {{line}}",
+        "lines": "שורות {{start}}–{{end}}",
+        "summary": "קבצים: {{files}} · הערות: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "המשיך אוטומטית",
+        "interrupted": "התגובה הקודמת הופרעה.",
+        "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
+        "outputLimit": "התגובה הגיעה למגבלת טוקני הפלט."
+      },
+      "commit": {
+        "cardAccessibility": "פרטי הקומיט {{hash}}",
+        "sheetTitle": "קומיט {{hash}}",
+        "emptySubject": "כותרת קומיט ריקה",
+        "emptyMessage": "הודעת קומיט ריקה",
+        "hashLabel": "האש קומיט",
+        "subjectLabel": "כותרת",
+        "messageTruncated": "ההודעה קוצרה.",
+        "pushStatusLabel": "סטטוס דחיפה",
+        "pushPushed": "נדחף",
+        "pushNotPushed": "לא נדחף",
+        "pushUnknown": "סטטוס הדחיפה לא ידוע",
+        "copyHash": "העתקת האש"
+      }
     }
   },
   "bootstrap": {

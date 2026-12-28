@@ -3203,6 +3203,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Povratne informacije o pregledu kode",
+        "cardAccessibility": "Povratne informacije o pregledu kode, {{summary}}",
+        "sheetTitle": "Povratne informacije o pregledu kode ({{commentCount}})",
+        "sheetDescription": "Podrobnosti samo za branje iz pregleda, poslanega agentu.",
+        "overallComment": "Skupni komentar",
+        "line": "Vrstica {{line}}",
+        "lines": "Vrstice {{start}}–{{end}}",
+        "summary": "Datoteke: {{files}} · Komentarji: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Samodejno nadaljevano",
+        "interrupted": "Prejšnji odgovor je bil prekinjen.",
+        "restarted": "Strežnik se je znova zagnal, medtem ko je agent delal.",
+        "outputLimit": "Odgovor je dosegel omejitev izhodnih žetonov."
+      },
+      "commit": {
+        "cardAccessibility": "Podrobnosti uveljavitve {{hash}}",
+        "sheetTitle": "Uveljavitev {{hash}}",
+        "emptySubject": "Zadeva uveljavitve je prazna",
+        "emptyMessage": "Sporočilo uveljavitve je prazno",
+        "hashLabel": "Zgoščena vrednost uveljavitve",
+        "subjectLabel": "Zadeva",
+        "messageTruncated": "Sporočilo je skrajšano.",
+        "pushStatusLabel": "Stanje potiskanja",
+        "pushPushed": "Potisnjeno",
+        "pushNotPushed": "Ni potisnjeno",
+        "pushUnknown": "Stanje potiskanja ni znano",
+        "copyHash": "Kopiraj zgoščeno vrednost"
+      }
     }
   },
   "bootstrap": {

@@ -3029,6 +3029,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Nzaghachi nyocha koodu",
+        "cardAccessibility": "Nzaghachi nyocha koodu, {{summary}}",
+        "sheetTitle": "Nzaghachi nyocha koodu ({{commentCount}})",
+        "sheetDescription": "Nkọwa naanị ịgụ site na nyocha ezigara onye nnọchite.",
+        "overallComment": "Okwu n'ozuzu",
+        "line": "Ahịrị {{line}}",
+        "lines": "Ahịrị {{start}}–{{end}}",
+        "summary": "Faịlụ: {{files}} · Nkọwa: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Gara n'ihu na-akpaghị aka",
+        "interrupted": "A kwụsịrị nzaghachi gara aga.",
+        "restarted": "Ihe nkesa malitere ọzọ ka onye nnọchite na-arụ ọrụ.",
+        "outputLimit": "Nzaghachi ahụ ruru oke token mmepụta."
+      },
+      "commit": {
+        "cardAccessibility": "Nkọwa kọmiti {{hash}}",
+        "sheetTitle": "Kọmiti {{hash}}",
+        "emptySubject": "Isiokwu kọmiti efu",
+        "emptyMessage": "Ozi kọmiti efu",
+        "hashLabel": "Hash kọmiti",
+        "subjectLabel": "Isiokwu",
+        "messageTruncated": "E belatara ozi ahụ.",
+        "pushStatusLabel": "Ọnọdụ ịkwanye",
+        "pushPushed": "Akwanyela",
+        "pushNotPushed": "E kwanyebeghị",
+        "pushUnknown": "Amaghị ọnọdụ ịkwanye",
+        "copyHash": "Detuo hash"
+      }
     }
   },
   "bootstrap": {

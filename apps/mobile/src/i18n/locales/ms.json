@@ -3027,6 +3027,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Maklum balas semakan kod",
+        "cardAccessibility": "Maklum balas semakan kod, {{summary}}",
+        "sheetTitle": "Maklum balas semakan kod ({{commentCount}})",
+        "sheetDescription": "Butiran bacaan sahaja daripada semakan yang dihantar kepada ejen.",
+        "overallComment": "Komen keseluruhan",
+        "line": "Baris {{line}}",
+        "lines": "Baris {{start}}–{{end}}",
+        "summary": "Fail: {{files}} · Komen: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Diteruskan secara automatik",
+        "interrupted": "Respons sebelumnya telah terganggu.",
+        "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
+        "outputLimit": "Respons telah mencapai had token output."
+      },
+      "commit": {
+        "cardAccessibility": "Butiran komit {{hash}}",
+        "sheetTitle": "Komit {{hash}}",
+        "emptySubject": "Subjek komit kosong",
+        "emptyMessage": "Mesej komit kosong",
+        "hashLabel": "Hash komit",
+        "subjectLabel": "Subjek",
+        "messageTruncated": "Mesej dipendekkan.",
+        "pushStatusLabel": "Status push",
+        "pushPushed": "Telah push",
+        "pushNotPushed": "Belum push",
+        "pushUnknown": "Status push tidak diketahui",
+        "copyHash": "Salin hash"
+      }
     }
   },
   "bootstrap": {

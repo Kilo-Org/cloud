@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kode-oorsigterugvoer",
+        "cardAccessibility": "Kode-oorsigterugvoer, {{summary}}",
+        "sheetTitle": "Kode-oorsigterugvoer ({{commentCount}})",
+        "sheetDescription": "Lees-alleen besonderhede van die oorsig wat aan die agent gestuur is.",
+        "overallComment": "Algemene opmerking",
+        "line": "Reël {{line}}",
+        "lines": "Reëls {{start}}–{{end}}",
+        "summary": "Lêers: {{files}} · Opmerkings: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Outomaties voortgesit",
+        "interrupted": "Die vorige antwoord is onderbreek.",
+        "restarted": "Die bediener het herbegin terwyl die agent besig was.",
+        "outputLimit": "Die antwoord het die uitset-tokenlimiet bereik."
+      },
+      "commit": {
+        "cardAccessibility": "Besonderhede van vaslê {{hash}}",
+        "sheetTitle": "Vaslê {{hash}}",
+        "emptySubject": "Leë vaslê-onderwerp",
+        "emptyMessage": "Leë vaslê-boodskap",
+        "hashLabel": "Vaslê-hash",
+        "subjectLabel": "Onderwerp",
+        "messageTruncated": "Boodskap is afgekap.",
+        "pushStatusLabel": "Stootstatus",
+        "pushPushed": "Gestoot",
+        "pushNotPushed": "Nie gestoot nie",
+        "pushUnknown": "Stootstatus onbekend",
+        "copyHash": "Kopieer hash"
+      }
     }
   },
   "bootstrap": {

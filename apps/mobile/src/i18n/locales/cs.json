@@ -3203,6 +3203,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Zpětná vazba ke kontrole kódu",
+        "cardAccessibility": "Zpětná vazba ke kontrole kódu, {{summary}}",
+        "sheetTitle": "Zpětná vazba ke kontrole kódu ({{commentCount}})",
+        "sheetDescription": "Podrobnosti pouze pro čtení z kontroly odeslané agentovi.",
+        "overallComment": "Celkový komentář",
+        "line": "Řádek {{line}}",
+        "lines": "Řádky {{start}}–{{end}}",
+        "summary": "Soubory: {{files}} · Komentáře: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Pokračováno automaticky",
+        "interrupted": "Předchozí odpověď byla přerušena.",
+        "restarted": "Server se restartoval, zatímco agent pracoval.",
+        "outputLimit": "Odpověď dosáhla limitu tokenů výstupu."
+      },
+      "commit": {
+        "cardAccessibility": "Podrobnosti commitu {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Prázdný předmět commitu",
+        "emptyMessage": "Prázdná zpráva commitu",
+        "hashLabel": "Hash commitu",
+        "subjectLabel": "Předmět",
+        "messageTruncated": "Zpráva byla zkrácena.",
+        "pushStatusLabel": "Stav odeslání",
+        "pushPushed": "Odesláno",
+        "pushNotPushed": "Neodesláno",
+        "pushUnknown": "Stav odeslání neznámý",
+        "copyHash": "Kopírovat hash"
+      }
     }
   },
   "bootstrap": {

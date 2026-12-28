@@ -2659,6 +2659,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "ملاحظات مراجعة الكود",
+        "cardAccessibility": "ملاحظات مراجعة الكود، {{summary}}",
+        "sheetTitle": "ملاحظات مراجعة الكود ({{commentCount}})",
+        "sheetDescription": "تفاصيل للقراءة فقط من المراجعة المُرسلة إلى الوكيل.",
+        "overallComment": "التعليق العام",
+        "line": "السطر {{line}}",
+        "lines": "الأسطر {{start}}–{{end}}",
+        "summary": "الملفات: {{files}} · التعليقات: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "تمت المتابعة تلقائيًا",
+        "interrupted": "تمت مقاطعة الرد السابق.",
+        "restarted": "أُعيد تشغيل الخادم أثناء عمل الوكيل.",
+        "outputLimit": "بلغ الرد الحد الأقصى لرموز الإخراج."
+      },
+      "commit": {
+        "cardAccessibility": "تفاصيل الإيداع {{hash}}",
+        "sheetTitle": "الإيداع {{hash}}",
+        "emptySubject": "موضوع الإيداع فارغ",
+        "emptyMessage": "رسالة الإيداع فارغة",
+        "hashLabel": "هاش الإيداع",
+        "subjectLabel": "الموضوع",
+        "messageTruncated": "تم اقتطاع الرسالة.",
+        "pushStatusLabel": "حالة الدفع",
+        "pushPushed": "تم الدفع",
+        "pushNotPushed": "لم يتم الدفع",
+        "pushUnknown": "حالة الدفع غير معروفة",
+        "copyHash": "نسخ الهاش"
+      }
     }
   },
   "bootstrap": {

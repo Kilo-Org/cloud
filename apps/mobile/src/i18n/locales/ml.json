@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "കോഡ് അവലോകന ഫീഡ്ബാക്ക്",
+        "cardAccessibility": "കോഡ് അവലോകന ഫീഡ്ബാക്ക്, {{summary}}",
+        "sheetTitle": "കോഡ് അവലോകന ഫീഡ്ബാക്ക് ({{commentCount}})",
+        "sheetDescription": "ഏജന്റിന് അയച്ച അവലോകനത്തിൽ നിന്നുള്ള വായിക്കാൻ മാത്രമുള്ള വിശദാംശങ്ങൾ.",
+        "overallComment": "മൊത്തത്തിലുള്ള അഭിപ്രായം",
+        "line": "വരി {{line}}",
+        "lines": "വരികൾ {{start}}–{{end}}",
+        "summary": "ഫയലുകൾ: {{files}} · അഭിപ്രായങ്ങൾ: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "സ്വയമേവ തുടർന്നു",
+        "interrupted": "മുമ്പത്തെ പ്രതികരണം തടസ്സപ്പെട്ടു.",
+        "restarted": "ഏജന്റ് പ്രവർത്തിക്കുന്നതിനിടയിൽ സെർവർ പുനരാരംഭിച്ചു.",
+        "outputLimit": "പ്രതികരണം ഔട്ട്പുട്ട് ടോക്കൺ പരിധിയിൽ എത്തി."
+      },
+      "commit": {
+        "cardAccessibility": "കമ്മിറ്റ് {{hash}}-ന്റെ വിശദാംശങ്ങൾ",
+        "sheetTitle": "കമ്മിറ്റ് {{hash}}",
+        "emptySubject": "ഒഴിഞ്ഞ കമ്മിറ്റ് വിഷയം",
+        "emptyMessage": "ഒഴിഞ്ഞ കമ്മിറ്റ് സന്ദേശം",
+        "hashLabel": "കമ്മിറ്റ് ഹാഷ്",
+        "subjectLabel": "വിഷയം",
+        "messageTruncated": "സന്ദേശം വെട്ടിക്കുറച്ചു.",
+        "pushStatusLabel": "പുഷ് നില",
+        "pushPushed": "പുഷ് ചെയ്തു",
+        "pushNotPushed": "പുഷ് ചെയ്തിട്ടില്ല",
+        "pushUnknown": "പുഷ് നില അറിയില്ല",
+        "copyHash": "ഹാഷ് പകർത്തുക"
+      }
     }
   },
   "bootstrap": {

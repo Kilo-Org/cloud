@@ -3325,6 +3325,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Adborth adolygu cod",
+        "cardAccessibility": "Adborth adolygu cod, {{summary}}",
+        "sheetTitle": "Adborth adolygu cod ({{commentCount}})",
+        "sheetDescription": "Manylion darllen yn unig o'r adolygiad a anfonwyd at yr asiant.",
+        "overallComment": "Sylw cyffredinol",
+        "line": "Llinell {{line}}",
+        "lines": "Llinellau {{start}}–{{end}}",
+        "summary": "Ffeiliau: {{files}} · Sylwadau: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Parhawyd yn awtomatig",
+        "interrupted": "Cafodd yr ymateb blaenorol ei dorri ar draws.",
+        "restarted": "Ailgychwynnwyd y gweinydd tra oedd yr asiant yn gweithio.",
+        "outputLimit": "Cyrhaeddodd yr ymateb y terfyn tokenau allbwn."
+      },
+      "commit": {
+        "cardAccessibility": "Manylion cyflwyno {{hash}}",
+        "sheetTitle": "Cyflwyno {{hash}}",
+        "emptySubject": "Pwnc cyflwyno gwag",
+        "emptyMessage": "Neges cyflwyno wag",
+        "hashLabel": "Hash cyflwyno",
+        "subjectLabel": "Pwnc",
+        "messageTruncated": "Neges wedi'i thocio.",
+        "pushStatusLabel": "Statws gwthio",
+        "pushPushed": "Wedi'i wthio",
+        "pushNotPushed": "Heb ei wthio",
+        "pushUnknown": "Statws gwthio yn anhysbys",
+        "copyHash": "Copïo hash"
+      }
     }
   },
   "bootstrap": {

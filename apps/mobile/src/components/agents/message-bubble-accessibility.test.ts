@@ -56,6 +56,12 @@ vi.mock('./part-renderer', () => ({ PartRenderer: 'PartRenderer' }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
 }));
+vi.mock('./worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
+}));
 vi.mock('./preparation-group', () => ({ PreparationGroup: 'PreparationGroup' }));
 // The condensed-row module pulls `fixed-part-row` → `activity-indicator` →
 // `a11y/motion` → `expo-battery`, which the pure project cannot load. The a11y

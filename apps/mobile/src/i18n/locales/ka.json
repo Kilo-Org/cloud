@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "კოდის მიმოხილვის გამოხმაურება",
+        "cardAccessibility": "კოდის მიმოხილვის გამოხმაურება, {{summary}}",
+        "sheetTitle": "კოდის მიმოხილვის გამოხმაურება ({{commentCount}})",
+        "sheetDescription": "მხოლოდ სანახავი დეტალები აგენტისთვის გაგზავნილი მიმოხილვიდან.",
+        "overallComment": "ზოგადი კომენტარი",
+        "line": "ხაზი {{line}}",
+        "lines": "ხაზები {{start}}–{{end}}",
+        "summary": "ფაილები: {{files}} · კომენტარები: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "ავტომატურად გაგრძელდა",
+        "interrupted": "წინა პასუხი შეწყდა.",
+        "restarted": "აგენტის მუშაობისას სერვერი გადატვირთდა.",
+        "outputLimit": "პასუხმა გამოტანის ტოკენების ლიმიტს მიაღწია."
+      },
+      "commit": {
+        "cardAccessibility": "კომიტის {{hash}} დეტალები",
+        "sheetTitle": "კომიტი {{hash}}",
+        "emptySubject": "კომიტის თემა ცარიელია",
+        "emptyMessage": "კომიტის შეტყობინება ცარიელია",
+        "hashLabel": "კომიტის ჰეში",
+        "subjectLabel": "თემა",
+        "messageTruncated": "შეტყობინება შეკვეცილია.",
+        "pushStatusLabel": "Push-ის სტატუსი",
+        "pushPushed": "გაგზავნილია",
+        "pushNotPushed": "არ არის გაგზავნილი",
+        "pushUnknown": "Push-ის სტატუსი უცნობია",
+        "copyHash": "ჰეშის კოპირება"
+      }
     }
   },
   "bootstrap": {

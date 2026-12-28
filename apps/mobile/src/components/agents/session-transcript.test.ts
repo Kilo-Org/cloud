@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- Marker rules need one fixture per state; the file is a single builder harness. */
+import { type SessionCommit } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,6 +9,7 @@ import {
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
   getSessionTranscriptItemMessageId,
+  getSessionTranscriptItemType,
   mergeSessionTranscript,
   TRANSCRIPT_TIME_MARKER_GAP_MS,
 } from '@/components/agents/session-transcript';
@@ -377,6 +379,31 @@ function isContiguousSuffix(original: string[], next: string[]): boolean {
 
 function messageIdsOf(items: ReturnType<typeof mergeSessionTranscript>): (string | null)[] {
   return items.map(item => getSessionTranscriptItemMessageId(item));
+}
+
+function commit(hash: string, overrides: Partial<SessionCommit> = {}): SessionCommit {
+  return {
+    repository: 'fixture/repo',
+    commitHash: hash,
+    commitMessage: 'Commit subject\n\nBody text.',
+    messageId: 'msg_assistant',
+    userMessageId: 'msg_user',
+    committedAt: '2026-09-01T10:00:00.000Z',
+    pushStatus: 'pushed',
+    ...overrides,
+  };
+}
+
+function assistantCompletedMessageWithTextAt(id: string, created: number, parentID = 'm0') {
+  const base = assistantMessageWithTextAt(id, created);
+  return {
+    info: {
+      ...base.info,
+      parentID,
+      time: { created, completed: created + 1 },
+    },
+    parts: base.parts,
+  };
 }
 
 function resetTranscriptMemoCalls(): void {
@@ -882,6 +909,115 @@ describe('session transcript', () => {
     expect(after[1]).not.toBe(before[0]);
     expect(after[1]).toMatchObject({ type: 'message', message: page[0] });
     expect(after[1]?.type === 'message' ? after[1].timeMarker : undefined).toBeUndefined();
+  });
+});
+
+describe('session transcript commits', () => {
+  it('places an auto-commit item after the assistant message it anchors to', () => {
+    const assistant = assistantMessageWithTextAt('msg_assistant', 1_000);
+    const entry = commit('a'.repeat(40));
+    const transcript = mergeSessionTranscript([assistant], [], { commits: [entry] });
+    const item = transcript[1];
+
+    expect(keysOf(transcript)).toEqual([
+      'msg_assistant',
+      `commit:fixture/repo:${entry.commitHash}`,
+    ]);
+    expect(messageIdsOf(transcript)).toEqual(['msg_assistant', null]);
+    expect(item?.type).toBe('commit');
+    if (item?.type !== 'commit') {
+      throw new Error('expected the anchored commit item');
+    }
+    expect(item.commit).toBe(entry);
+    expect(getSessionTranscriptItemType(item)).toBe('commit');
+  });
+
+  it('orders several commits by timestamp and deduplicates replayed records', () => {
+    const assistant = assistantMessageWithTextAt('msg_assistant', 1_000);
+    const early = commit('a'.repeat(40), { committedAt: '2026-09-01T10:00:00.000Z' });
+    const late = commit('b'.repeat(40), { committedAt: '2026-09-01T10:05:00.000Z' });
+    const replay = { ...early };
+    const transcript = mergeSessionTranscript([assistant], [], {
+      commits: [late, replay, early],
+    });
+
+    expect(keysOf(transcript)).toEqual([
+      'msg_assistant',
+      `commit:fixture/repo:${early.commitHash}`,
+      `commit:fixture/repo:${late.commitHash}`,
+    ]);
+    const hashes = transcript.flatMap(item =>
+      item.type === 'commit' ? [item.commit.commitHash] : []
+    );
+    expect(hashes).toEqual([early.commitHash, late.commitHash]);
+  });
+
+  it('waits for a known assistant anchor instead of moving the commit to an older answer', () => {
+    const user = userMessageWithText('msg_user', 'prompt');
+    const first = assistantMessageWithTextAt('msg_first', 2);
+    const entry = commit('c'.repeat(40), {
+      messageId: 'msg_later',
+      userMessageId: 'msg_user',
+    });
+
+    expect(keysOf(mergeSessionTranscript([user, first], [], { commits: [entry] }))).toEqual([
+      'msg_user',
+      'msg_first',
+    ]);
+
+    const later = assistantMessageWithTextAt('msg_later', 3);
+    expect(keysOf(mergeSessionTranscript([user, first, later], [], { commits: [entry] }))).toEqual([
+      'msg_user',
+      'msg_first',
+      'msg_later',
+      `commit:fixture/repo:${entry.commitHash}`,
+    ]);
+  });
+
+  it('anchors a user-anchored commit only after that turn has completed', () => {
+    const user = userMessageWithText('msg_user', 'prompt');
+    const entry = commit('d'.repeat(40), {
+      messageId: 'msg_user',
+      userMessageId: 'msg_user',
+    });
+    const runningBase = assistantMessageWithTextAt('msg_running', 3);
+    const running = {
+      info: { ...runningBase.info, parentID: user.info.id },
+      parts: runningBase.parts,
+    };
+
+    expect(keysOf(mergeSessionTranscript([user, running], [], { commits: [entry] }))).toEqual([
+      'msg_user',
+      'msg_running',
+    ]);
+
+    const completed = assistantCompletedMessageWithTextAt('msg_done', 4, user.info.id);
+    expect(keysOf(mergeSessionTranscript([user, completed], [], { commits: [entry] }))).toEqual([
+      'msg_user',
+      'msg_done',
+      `commit:fixture/repo:${entry.commitHash}`,
+    ]);
+  });
+
+  it('keeps commit items as condense boundaries without merging tool runs across them', () => {
+    clearCondenseTranscriptCache();
+    const base = 1_000_000_000;
+    const messages = [
+      assistantToolOnlyMessageAt('msg_tool_a', base, ['ta1']),
+      assistantToolOnlyMessageAt('msg_tool_b', base + 1_000, ['tb1']),
+    ];
+    const entry = commit('e'.repeat(40), { messageId: 'msg_tool_a' });
+    const merged = mergeSessionTranscript(messages, [], { commits: [entry] });
+
+    expect(keysOf(merged)).toEqual([
+      'msg_tool_a',
+      `commit:fixture/repo:${entry.commitHash}`,
+      'msg_tool_b',
+    ]);
+
+    const condensed = condenseTranscriptToolRuns(merged);
+    expect(condensed.some(item => item.type === 'tool-run')).toBe(false);
+    expect(keysOf(condensed)).toEqual(keysOf(merged));
   });
 });
 

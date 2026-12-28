@@ -3032,6 +3032,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Ìjábọ̀ àtúnyẹ̀wò kóòdù",
+        "cardAccessibility": "Ìjábọ̀ àtúnyẹ̀wò kóòdù, {{summary}}",
+        "sheetTitle": "Ìjábọ̀ àtúnyẹ̀wò kóòdù ({{commentCount}})",
+        "sheetDescription": "Àwọn àlàyé kíkà nìkan láti inú àtúnyẹ̀wò tí a fi ránṣẹ́ sí aṣojú.",
+        "overallComment": "Àkíyèsí gbogbogbò",
+        "line": "Ìlà {{line}}",
+        "lines": "Àwọn ìlà {{start}}–{{end}}",
+        "summary": "Àwọn fáìlì: {{files}} · Àwọn àlàyé: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "A tẹ̀síwájú lọ́nà aṣeṣe",
+        "interrupted": "A dá ìdáhùn tó ṣáájú dúró.",
+        "restarted": "A tún sáfà bẹ̀rẹ̀ nígbà tí aṣojú ń ṣiṣẹ́.",
+        "outputLimit": "Ìdáhùn náà dé ààlà tọ́kẹ̀nì ìjáde."
+      },
+      "commit": {
+        "cardAccessibility": "Àwọn àlàyé àkọsílẹ̀ {{hash}}",
+        "sheetTitle": "Àkọsílẹ̀ {{hash}}",
+        "emptySubject": "Àkòrí àkọsílẹ̀ òfo",
+        "emptyMessage": "Ìfiránṣẹ́ àkọsílẹ̀ òfo",
+        "hashLabel": "Háṣì àkọsílẹ̀",
+        "subjectLabel": "Àkòrí",
+        "messageTruncated": "A gé ìfiránṣẹ́ kúrú.",
+        "pushStatusLabel": "Ipò títẹ̀",
+        "pushPushed": "A ti tẹ̀",
+        "pushNotPushed": "A kò tẹ̀",
+        "pushUnknown": "A kò mọ ipò títẹ̀",
+        "copyHash": "Ṣe àdàkọ háṣì"
+      }
     }
   },
   "bootstrap": {

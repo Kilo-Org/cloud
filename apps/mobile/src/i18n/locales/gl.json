@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Comentarios da revisión de código",
+        "cardAccessibility": "Comentarios da revisión de código, {{summary}}",
+        "sheetTitle": "Comentarios da revisión de código ({{commentCount}})",
+        "sheetDescription": "Detalles de só lectura da revisión enviada ao axente.",
+        "overallComment": "Comentario xeral",
+        "line": "Liña {{line}}",
+        "lines": "Liñas {{start}}–{{end}}",
+        "summary": "Ficheiros: {{files}} · Comentarios: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Continuado automaticamente",
+        "interrupted": "A resposta anterior interrompeuse.",
+        "restarted": "O servidor reiniciouse mentres o axente estaba a traballar.",
+        "outputLimit": "A resposta acadou o límite de tokens de saída."
+      },
+      "commit": {
+        "cardAccessibility": "Detalles do commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Asunto do commit baleiro",
+        "emptyMessage": "Mensaxe do commit baleira",
+        "hashLabel": "Hash do commit",
+        "subjectLabel": "Asunto",
+        "messageTruncated": "Mensaxe truncada.",
+        "pushStatusLabel": "Estado do envío",
+        "pushPushed": "Enviado",
+        "pushNotPushed": "Non enviado",
+        "pushUnknown": "Estado do envío descoñecido",
+        "copyHash": "Copiar hash"
+      }
     }
   },
   "bootstrap": {

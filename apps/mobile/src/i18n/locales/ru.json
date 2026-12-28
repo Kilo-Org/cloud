@@ -2589,6 +2589,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Отзыв о ревью кода",
+        "cardAccessibility": "Отзыв о ревью кода, {{summary}}",
+        "sheetTitle": "Отзыв о ревью кода ({{commentCount}})",
+        "sheetDescription": "Подробности отзыва, отправленного агенту, только для чтения.",
+        "overallComment": "Общий комментарий",
+        "line": "Строка {{line}}",
+        "lines": "Строки {{start}}–{{end}}",
+        "summary": "Файлы: {{files}} · Комментарии: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Продолжено автоматически",
+        "interrupted": "Предыдущий ответ был прерван.",
+        "restarted": "Сервер перезапустился, пока агент работал.",
+        "outputLimit": "Ответ достиг лимита выходных токенов."
+      },
+      "commit": {
+        "cardAccessibility": "Сведения о коммите {{hash}}",
+        "sheetTitle": "Коммит {{hash}}",
+        "emptySubject": "Пустая тема коммита",
+        "emptyMessage": "Пустое сообщение коммита",
+        "hashLabel": "Хеш коммита",
+        "subjectLabel": "Тема",
+        "messageTruncated": "Сообщение обрезано.",
+        "pushStatusLabel": "Статус отправки",
+        "pushPushed": "Отправлен",
+        "pushNotPushed": "Не отправлен",
+        "pushUnknown": "Статус отправки неизвестен",
+        "copyHash": "Копировать хеш"
+      }
     }
   },
   "bootstrap": {

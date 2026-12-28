@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Feedback sa code review",
+        "cardAccessibility": "Feedback sa code review, {{summary}}",
+        "sheetTitle": "Feedback sa code review ({{commentCount}})",
+        "sheetDescription": "Mga detalye na mababasa lang mula sa review na ipinadala sa agent.",
+        "overallComment": "Pangkalahatang komento",
+        "line": "Linya {{line}}",
+        "lines": "Mga linya {{start}}–{{end}}",
+        "summary": "Mga file: {{files}} · Mga komento: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Awtomatikong nagpatuloy",
+        "interrupted": "Naputol ang naunang tugon.",
+        "restarted": "Nag-restart ang server habang nagtatrabaho ang agent.",
+        "outputLimit": "Naabot ng tugon ang limitasyon ng output token."
+      },
+      "commit": {
+        "cardAccessibility": "Mga detalye ng commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Walang paksa ang commit",
+        "emptyMessage": "Walang mensahe ang commit",
+        "hashLabel": "Hash ng commit",
+        "subjectLabel": "Paksa",
+        "messageTruncated": "Pinutol ang mensahe.",
+        "pushStatusLabel": "Katayuan ng push",
+        "pushPushed": "Na-push",
+        "pushNotPushed": "Hindi na-push",
+        "pushUnknown": "Hindi alam ang katayuan ng push",
+        "copyHash": "Kopyahin ang hash"
+      }
     }
   },
   "bootstrap": {

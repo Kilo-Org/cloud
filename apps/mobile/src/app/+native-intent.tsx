@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- The dev fixture links keep every route mapping in one resolver. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -379,6 +380,13 @@ export function redirectSystemPath({
     const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+    // Dev-only transcript card states (`kiloapp:///dev/transcript-cards-fixture/<state>`):
+    // each link opens one fixed card without a backend.
+    const transcriptCardsFixture =
+      /(?:^|\/)dev\/transcript-cards-fixture\/(review|continuation|commit)\/?$/.exec(path);
+    if (transcriptCardsFixture) {
+      return `/(auth)/transcript-cards-fixture?state=${transcriptCardsFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

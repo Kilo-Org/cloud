@@ -2519,6 +2519,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Phản hồi đánh giá mã",
+        "cardAccessibility": "Phản hồi đánh giá mã, {{summary}}",
+        "sheetTitle": "Phản hồi đánh giá mã ({{commentCount}})",
+        "sheetDescription": "Chi tiết chỉ đọc từ bản đánh giá đã gửi cho agent.",
+        "overallComment": "Nhận xét chung",
+        "line": "Dòng {{line}}",
+        "lines": "Dòng {{start}}–{{end}}",
+        "summary": "Tệp: {{files}} · Nhận xét: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Tự động tiếp tục",
+        "interrupted": "Phản hồi trước đã bị gián đoạn.",
+        "restarted": "Máy chủ đã khởi động lại trong khi agent đang làm việc.",
+        "outputLimit": "Phản hồi đã đạt giới hạn token đầu ra."
+      },
+      "commit": {
+        "cardAccessibility": "Chi tiết commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Tiêu đề commit trống",
+        "emptyMessage": "Nội dung commit trống",
+        "hashLabel": "Mã băm commit",
+        "subjectLabel": "Tiêu đề",
+        "messageTruncated": "Nội dung đã bị cắt ngắn.",
+        "pushStatusLabel": "Trạng thái đẩy",
+        "pushPushed": "Đã đẩy",
+        "pushNotPushed": "Chưa đẩy",
+        "pushUnknown": "Không rõ trạng thái đẩy",
+        "copyHash": "Sao chép mã băm"
+      }
     }
   },
   "bootstrap": {

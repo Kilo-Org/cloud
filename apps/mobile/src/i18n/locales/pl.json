@@ -2589,6 +2589,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Komentarze z przeglądu kodu",
+        "cardAccessibility": "Komentarze z przeglądu kodu, {{summary}}",
+        "sheetTitle": "Komentarze z przeglądu kodu ({{commentCount}})",
+        "sheetDescription": "Szczegóły tylko do odczytu z przeglądu wysłanego do agenta.",
+        "overallComment": "Komentarz ogólny",
+        "line": "Wiersz {{line}}",
+        "lines": "Wiersze {{start}}–{{end}}",
+        "summary": "Pliki: {{files}} · Komentarze: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Kontynuowano automatycznie",
+        "interrupted": "Poprzednia odpowiedź została przerwana.",
+        "restarted": "Serwer został ponownie uruchomiony, gdy agent pracował.",
+        "outputLimit": "Odpowiedź osiągnęła limit tokenów wyjściowych."
+      },
+      "commit": {
+        "cardAccessibility": "Szczegóły commita {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Pusty temat commita",
+        "emptyMessage": "Pusta wiadomość commita",
+        "hashLabel": "Hash commita",
+        "subjectLabel": "Temat",
+        "messageTruncated": "Wiadomość została skrócona.",
+        "pushStatusLabel": "Status wypchnięcia",
+        "pushPushed": "Wypchnięto",
+        "pushNotPushed": "Nie wypchnięto",
+        "pushUnknown": "Nieznany status wypchnięcia",
+        "copyHash": "Kopiuj hash"
+      }
     }
   },
   "bootstrap": {

@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- the transcript element-tree suite asserts this component's unrendered tree, so splitting the failure footer behind a component boundary would hide every assertion's target */
-import { memo, useCallback, useMemo } from 'react';
+import { parseWorktreeReviewMessage } from '@kilocode/app-shared/worktree-review';
+import { memo, type ReactNode, useCallback, useMemo } from 'react';
 import { type Part, type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { AlertCircle, Clock } from '@/components/ui/icons';
 import { type AccessibilityActionEvent, Platform, Pressable, View } from 'react-native';
@@ -34,6 +35,8 @@ import { partRendersContent, userBubbleRendersContent } from './message-visibili
 import { PartRenderer } from './part-renderer';
 import { firstHumanText, humanTextParts, isFilePart } from './part-types';
 import { PreparationGroup } from './preparation-group';
+import { parseRuntimeContinuation } from './runtime-continuation';
+import { RuntimeContinuationCard } from './runtime-continuation-card';
 import { groupMessageParts } from './session-tool-run';
 import { CondensedToolRunRow } from './tool-run-rows';
 import { useMessageCopy } from './use-message-copy';
@@ -43,6 +46,7 @@ import {
 } from './child-session-callback';
 import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
+import { WorktreeReviewMessageCard } from './worktree-review-message-card';
 
 /** Restore keeps the platform minimum target despite the compact button size. */
 const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
@@ -190,6 +194,21 @@ function MessageBubbleImpl({
   const childSessionCallback = useMemo(
     () => (isUser ? parseChildSessionCallbackPrompt(userTextContent) : null),
     [isUser, userTextContent]
+  );
+  // A serialized worktree review sent from the mobile changes screen is a
+  // machine-generated prompt, not a human bubble. Only the shared parser's
+  // validated form becomes a card; malformed or ordinary prompts stay bubbles.
+  const worktreeReview = useMemo(
+    () => (isUser ? parseWorktreeReviewMessage(userTextContent) : null),
+    [isUser, userTextContent]
+  );
+  // Runtime continuation prompts are synthetic parts with no visible body of
+  // their own; only the exact known prompts become a status card. A locally
+  // materialised submission stays a bubble until the server confirms it.
+  const isUnconfirmedSubmission = message.info.role === 'user' && message.info.synthetic === true;
+  const runtimeContinuation = useMemo(
+    () => (isUser && !isUnconfirmedSubmission ? parseRuntimeContinuation(parts) : null),
+    [isUser, isUnconfirmedSubmission, parts]
   );
   const callbackCopyText = useMemo(
     () => (childSessionCallback ? childSessionCallbackCopyText(childSessionCallback) : undefined),
@@ -413,19 +432,31 @@ function MessageBubbleImpl({
     const fileParts = parts.filter(part => isFilePart(part));
     const isQueued = deliveryState?.status === 'queued';
     const hasBadgeSlot = isQueued || holdQueuedSlot;
+    const hasTranscriptCard =
+      childSessionCallback !== null || worktreeReview !== null || runtimeContinuation !== null;
     // The wrapper carries the row's padding and its long-press surface, so it
     // is drawn only when the row draws content or holds a control. The bubble's
     // own predicate answers for the bubble: a row whose parts render nothing —
     // or whose only part is the server's synthetic context wrapper — draws no
     // bubble, and must not leave the empty strip around it.
-    const drawsBubble = childSessionCallback !== null || userBubbleRendersContent(parts);
+    const drawsBubble = hasTranscriptCard || userBubbleRendersContent(parts);
     const drawsControls = hasBadgeSlot === true || onRestoreQueued !== undefined;
-    const callbackBubble = childSessionCallback ? (
-      <View className="items-end gap-1">
+    let transcriptCard: ReactNode = null;
+    if (childSessionCallback) {
+      transcriptCard = (
         <ChildSessionCallbackCard
           callback={childSessionCallback}
           onOpenChildSession={onOpenChildSession}
         />
+      );
+    } else if (worktreeReview) {
+      transcriptCard = <WorktreeReviewMessageCard review={worktreeReview} />;
+    } else if (runtimeContinuation) {
+      transcriptCard = <RuntimeContinuationCard continuation={runtimeContinuation} />;
+    }
+    const callbackBubble = transcriptCard ? (
+      <View className="items-end gap-1">
+        {transcriptCard}
         {fileParts.length > 0 ? (
           <Bubble side="user">
             <InMessageBubbleContext.Provider value>
@@ -478,7 +509,7 @@ function MessageBubbleImpl({
                 pointerEvents="none"
               />
             ) : null}
-            <View className={cn('gap-1', childSessionCallback === null ? 'items-end' : 'w-full')}>
+            <View className={cn('gap-1', hasTranscriptCard ? 'w-full' : 'items-end')}>
               {drawsBubble ? callbackBubble : null}
               {hasBadgeSlot || onRestoreQueued ? (
                 <View className="flex-row items-center gap-2 self-end pr-1">

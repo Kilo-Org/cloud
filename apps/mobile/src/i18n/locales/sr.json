@@ -3142,6 +3142,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Povratne informacije o pregledu koda",
+        "cardAccessibility": "Povratne informacije o pregledu koda, {{summary}}",
+        "sheetTitle": "Povratne informacije o pregledu koda ({{commentCount}})",
+        "sheetDescription": "Detalji samo za čitanje iz pregleda koji je poslat agentu.",
+        "overallComment": "Opšti komentar",
+        "line": "Linija {{line}}",
+        "lines": "Linije {{start}}–{{end}}",
+        "summary": "Fajlovi: {{files}} · Komentari: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Automatski nastavljeno",
+        "interrupted": "Prethodni odgovor je prekinut.",
+        "restarted": "Server je ponovo pokrenut dok je agent radio.",
+        "outputLimit": "Odgovor je dostigao ograničenje izlaznih tokena."
+      },
+      "commit": {
+        "cardAccessibility": "Detalji komita {{hash}}",
+        "sheetTitle": "Komit {{hash}}",
+        "emptySubject": "Prazan naslov komita",
+        "emptyMessage": "Prazna poruka komita",
+        "hashLabel": "Heš komita",
+        "subjectLabel": "Naslov",
+        "messageTruncated": "Poruka je skraćena.",
+        "pushStatusLabel": "Status push-a",
+        "pushPushed": "Pushovano",
+        "pushNotPushed": "Nije pushovano",
+        "pushUnknown": "Status push-a nije poznat",
+        "copyHash": "Kopiraj heš"
+      }
     }
   },
   "bootstrap": {

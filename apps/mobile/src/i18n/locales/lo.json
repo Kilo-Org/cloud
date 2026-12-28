@@ -3030,6 +3030,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "ຂໍ້ຄິດເຫັນການທົບທວນໂຄດ",
+        "cardAccessibility": "ຂໍ້ຄິດເຫັນການທົບທວນໂຄດ, {{summary}}",
+        "sheetTitle": "ຂໍ້ຄິດເຫັນການທົບທວນໂຄດ ({{commentCount}})",
+        "sheetDescription": "ລາຍລະອຽດແບບອ່ານໄດ້ຢ່າງດຽວຈາກການທົບທວນທີ່ສົ່ງໄປຫາເອັກເຈນ.",
+        "overallComment": "ຄຳເຫັນລວມ",
+        "line": "ແຖວ {{line}}",
+        "lines": "ແຖວ {{start}}–{{end}}",
+        "summary": "ໄຟລ໌: {{files}} · ຄຳເຫັນ: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "ສືບຕໍ່ໂດຍອັດຕະໂນມັດ",
+        "interrupted": "ການຕອບກັບກ່ອນໜ້າຖືກຂັດຂວາງ.",
+        "restarted": "ເຊີເວີໄດ້ເລີ່ມໃໝ່ໃນຂະນະທີ່ເອັກເຈນກຳລັງເຮັດວຽກ.",
+        "outputLimit": "ການຕອບກັບໄດ້ຮອດຂີດຈຳກັດໂທເຄັນຂອງຜົນອອກແລ້ວ."
+      },
+      "commit": {
+        "cardAccessibility": "ລາຍລະອຽດຄອມມິດ {{hash}}",
+        "sheetTitle": "ຄອມມິດ {{hash}}",
+        "emptySubject": "ຫົວຂໍ້ຄອມມິດຫວ່າງເປົ່າ",
+        "emptyMessage": "ຂໍ້ຄວາມຄອມມິດຫວ່າງເປົ່າ",
+        "hashLabel": "ແຮຊຄອມມິດ",
+        "subjectLabel": "ຫົວຂໍ້",
+        "messageTruncated": "ຂໍ້ຄວາມຖືກຕັດຫຍໍ້.",
+        "pushStatusLabel": "ສະຖານະການພຸຊ",
+        "pushPushed": "ພຸຊແລ້ວ",
+        "pushNotPushed": "ຍັງບໍ່ພຸຊ",
+        "pushUnknown": "ບໍ່ຮູ້ສະຖານະການພຸຊ",
+        "copyHash": "ຄັດລອກແຮຊ"
+      }
     }
   },
   "bootstrap": {

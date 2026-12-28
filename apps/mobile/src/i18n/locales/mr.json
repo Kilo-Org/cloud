@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "कोड रिव्ह्यू अभिप्राय",
+        "cardAccessibility": "कोड रिव्ह्यू अभिप्राय, {{summary}}",
+        "sheetTitle": "कोड रिव्ह्यू अभिप्राय ({{commentCount}})",
+        "sheetDescription": "एजंटला पाठवलेल्या रिव्ह्यूमधील फक्त वाचता येणारे तपशील.",
+        "overallComment": "एकूण टिप्पणी",
+        "line": "ओळ {{line}}",
+        "lines": "ओळी {{start}}–{{end}}",
+        "summary": "फाइल्स: {{files}} · टिप्पण्या: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "स्वयंचलितपणे सुरू ठेवले",
+        "interrupted": "मागील प्रतिसादात व्यत्यय आला.",
+        "restarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
+        "outputLimit": "प्रतिसाद आउटपुट टोकन मर्यादेपर्यंत पोहोचला."
+      },
+      "commit": {
+        "cardAccessibility": "कमिट {{hash}} चे तपशील",
+        "sheetTitle": "कमिट {{hash}}",
+        "emptySubject": "रिकामा कमिट विषय",
+        "emptyMessage": "रिकामा कमिट संदेश",
+        "hashLabel": "कमिट हॅश",
+        "subjectLabel": "विषय",
+        "messageTruncated": "संदेश संक्षिप्त केला आहे.",
+        "pushStatusLabel": "पुश स्थिती",
+        "pushPushed": "पुश केले",
+        "pushNotPushed": "पुश केलेले नाही",
+        "pushUnknown": "पुश स्थिती अज्ञात",
+        "copyHash": "हॅश कॉपी करा"
+      }
     }
   },
   "bootstrap": {

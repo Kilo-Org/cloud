@@ -3142,6 +3142,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Koda apskates atsauksmes",
+        "cardAccessibility": "Koda apskates atsauksmes, {{summary}}",
+        "sheetTitle": "Koda apskates atsauksmes ({{commentCount}})",
+        "sheetDescription": "Detaļas tikai lasīšanai no apskates, kas nosūtīta aģentam.",
+        "overallComment": "Vispārīgs komentārs",
+        "line": "Rinda {{line}}",
+        "lines": "Rindas {{start}}–{{end}}",
+        "summary": "Faili: {{files}} · Komentāri: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Turpināts automātiski",
+        "interrupted": "Iepriekšējā atbilde tika pārtraukta.",
+        "restarted": "Serveris restartējās, kamēr aģents strādāja.",
+        "outputLimit": "Atbilde sasniedza izvades marķieru limitu."
+      },
+      "commit": {
+        "cardAccessibility": "Detaļas par fiksēšanu {{hash}}",
+        "sheetTitle": "Fiksēšana {{hash}}",
+        "emptySubject": "Tukšs fiksēšanas temats",
+        "emptyMessage": "Tukšs fiksēšanas ziņojums",
+        "hashLabel": "Fiksēšanas jaucējkods",
+        "subjectLabel": "Temats",
+        "messageTruncated": "Ziņojums saīsināts.",
+        "pushStatusLabel": "Nosūtīšanas statuss",
+        "pushPushed": "Nosūtīts",
+        "pushNotPushed": "Nav nosūtīts",
+        "pushUnknown": "Nosūtīšanas statuss nav zināms",
+        "copyHash": "Kopēt jaucējkodu"
+      }
     }
   },
   "bootstrap": {

@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Hevitra momba ny fanombanana ny kaody",
+        "cardAccessibility": "Hevitra momba ny fanombanana ny kaody, {{summary}}",
+        "sheetTitle": "Hevitra momba ny fanombanana ny kaody ({{commentCount}})",
+        "sheetDescription": "Antsipiriany azo vakina ihany avy amin'ny fanombanana nalefa tany amin'ny agent.",
+        "overallComment": "Hevitra ankapobeny",
+        "line": "Andalana {{line}}",
+        "lines": "Andalana {{start}}–{{end}}",
+        "summary": "Rakitra: {{files}} · Fanehoan-kevitra: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Notohizana ho azy",
+        "interrupted": "Tapaka ny valiny teo aloha.",
+        "restarted": "Namerina indray ny mpizara raha mbola niasa ny agent.",
+        "outputLimit": "Nahatratra ny fetran'ny token famoahana ny valiny."
+      },
+      "commit": {
+        "cardAccessibility": "Antsipirian'ny fandraketana {{hash}}",
+        "sheetTitle": "Fandraketana {{hash}}",
+        "emptySubject": "Lohatenin'ny fandraketana foana",
+        "emptyMessage": "Hafatry ny fandraketana foana",
+        "hashLabel": "Hash an'ny fandraketana",
+        "subjectLabel": "Lohateny",
+        "messageTruncated": "Notapahina ny hafatra.",
+        "pushStatusLabel": "Satan'ny fanosehana",
+        "pushPushed": "Notosehina",
+        "pushNotPushed": "Tsy notosehina",
+        "pushUnknown": "Tsy fantatra ny satan'ny fanosehana",
+        "copyHash": "Adikao ny hash"
+      }
     }
   },
   "bootstrap": {

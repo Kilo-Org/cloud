@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Σχόλια ανασκόπησης κώδικα",
+        "cardAccessibility": "Σχόλια ανασκόπησης κώδικα, {{summary}}",
+        "sheetTitle": "Σχόλια ανασκόπησης κώδικα ({{commentCount}})",
+        "sheetDescription": "Λεπτομέρειες μόνο για ανάγνωση από την ανασκόπηση που στάλθηκε στον πράκτορα.",
+        "overallComment": "Συνολικό σχόλιο",
+        "line": "Γραμμή {{line}}",
+        "lines": "Γραμμές {{start}}–{{end}}",
+        "summary": "Αρχεία: {{files}} · Σχόλια: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Συνεχίστηκε αυτόματα",
+        "interrupted": "Η προηγούμενη απάντηση διακόπηκε.",
+        "restarted": "Ο διακομιστής επανεκκινήθηκε ενώ ο πράκτορας εργαζόταν.",
+        "outputLimit": "Η απάντηση έφτασε στο όριο διακριτικών εξόδου."
+      },
+      "commit": {
+        "cardAccessibility": "Λεπτομέρειες καταχώρισης {{hash}}",
+        "sheetTitle": "Καταχώριση {{hash}}",
+        "emptySubject": "Κενό θέμα καταχώρισης",
+        "emptyMessage": "Κενό μήνυμα καταχώρισης",
+        "hashLabel": "Hash καταχώρισης",
+        "subjectLabel": "Θέμα",
+        "messageTruncated": "Το μήνυμα περικόπηκε.",
+        "pushStatusLabel": "Κατάσταση push",
+        "pushPushed": "Έγινε push",
+        "pushNotPushed": "Δεν έγινε push",
+        "pushUnknown": "Άγνωστη κατάσταση push",
+        "copyHash": "Αντιγραφή hash"
+      }
     }
   },
   "bootstrap": {

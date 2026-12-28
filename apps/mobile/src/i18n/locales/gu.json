@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "કોડ સમીક્ષા પ્રતિસાદ",
+        "cardAccessibility": "કોડ સમીક્ષા પ્રતિસાદ, {{summary}}",
+        "sheetTitle": "કોડ સમીક્ષા પ્રતિસાદ ({{commentCount}})",
+        "sheetDescription": "એજન્ટને મોકલેલી સમીક્ષાની માત્ર વાંચી શકાય તેવી વિગતો.",
+        "overallComment": "એકંદર ટિપ્પણી",
+        "line": "લાઇન {{line}}",
+        "lines": "લાઇનો {{start}}–{{end}}",
+        "summary": "ફાઇલો: {{files}} · ટિપ્પણીઓ: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "આપોઆપ ચાલુ થયું",
+        "interrupted": "પાછલો પ્રતિસાદ વચ્ચે અટક્યો હતો.",
+        "restarted": "એજન્ટ કામ કરી રહ્યો હતો ત્યારે સર્વર ફરીથી શરૂ થયો.",
+        "outputLimit": "પ્રતિસાદ આઉટપુટ ટોકન મર્યાદા સુધી પહોંચ્યો."
+      },
+      "commit": {
+        "cardAccessibility": "કમિટ {{hash}}ની વિગતો",
+        "sheetTitle": "કમિટ {{hash}}",
+        "emptySubject": "ખાલી કમિટ વિષય",
+        "emptyMessage": "ખાલી કમિટ સંદેશ",
+        "hashLabel": "કમિટ હેશ",
+        "subjectLabel": "વિષય",
+        "messageTruncated": "સંદેશ ટૂંકાવ્યો.",
+        "pushStatusLabel": "પુશ સ્થિતિ",
+        "pushPushed": "પુશ થયું",
+        "pushNotPushed": "પુશ થયું નથી",
+        "pushUnknown": "પુશ સ્થિતિ અજ્ઞાત છે",
+        "copyHash": "હેશની નકલ કરો"
+      }
     }
   },
   "bootstrap": {

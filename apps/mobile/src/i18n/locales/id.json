@@ -2488,6 +2488,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Umpan balik tinjauan kode",
+        "cardAccessibility": "Umpan balik tinjauan kode, {{summary}}",
+        "sheetTitle": "Umpan balik tinjauan kode ({{commentCount}})",
+        "sheetDescription": "Detail hanya-baca dari tinjauan yang dikirim ke agen.",
+        "overallComment": "Komentar keseluruhan",
+        "line": "Baris {{line}}",
+        "lines": "Baris {{start}}–{{end}}",
+        "summary": "Berkas: {{files}} · Komentar: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Dilanjutkan secara otomatis",
+        "interrupted": "Respons sebelumnya terputus.",
+        "restarted": "Server dimulai ulang saat agen sedang bekerja.",
+        "outputLimit": "Respons mencapai batas token keluaran."
+      },
+      "commit": {
+        "cardAccessibility": "Detail commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Subjek commit kosong",
+        "emptyMessage": "Pesan commit kosong",
+        "hashLabel": "Hash commit",
+        "subjectLabel": "Subjek",
+        "messageTruncated": "Pesan dipotong.",
+        "pushStatusLabel": "Status push",
+        "pushPushed": "Sudah di-push",
+        "pushNotPushed": "Belum di-push",
+        "pushUnknown": "Status push tidak diketahui",
+        "copyHash": "Salin hash"
+      }
     }
   },
   "bootstrap": {

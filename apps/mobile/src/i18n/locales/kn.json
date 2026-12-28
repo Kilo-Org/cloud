@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ಫಲಿತಾಂಶವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ",
+        "cardAccessibility": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ, {{summary}}",
+        "sheetTitle": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ ({{commentCount}})",
+        "sheetDescription": "ಏಜೆಂಟ್‌ಗೆ ಕಳುಹಿಸಲಾದ ವಿಮರ್ಶೆಯಿಂದ ಓದಲು ಮಾತ್ರ ಸಾಧ್ಯವಿರುವ ವಿವರಗಳು.",
+        "overallComment": "ಒಟ್ಟಾರೆ ಕಾಮೆಂಟ್",
+        "line": "ಸಾಲು {{line}}",
+        "lines": "ಸಾಲುಗಳು {{start}}–{{end}}",
+        "summary": "ಫೈಲ್‌ಗಳು: {{files}} · ಕಾಮೆಂಟ್‌ಗಳು: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಮುಂದುವರಿಸಲಾಗಿದೆ",
+        "interrupted": "ಹಿಂದಿನ ಪ್ರತಿಕ್ರಿಯೆ ಅಡ್ಡಿಪಡಿಸಲಾಗಿದೆ.",
+        "restarted": "ಏಜೆಂಟ್ ಕೆಲಸ ಮಾಡುತ್ತಿರುವಾಗ ಸರ್ವರ್ ಮರುಪ್ರಾರಂಭವಾಗಿದೆ.",
+        "outputLimit": "ಪ್ರತಿಕ್ರಿಯೆ ಔಟ್‌ಪುಟ್ ಟೋಕನ್ ಮಿತಿಯನ್ನು ತಲುಪಿದೆ."
+      },
+      "commit": {
+        "cardAccessibility": "ಕಮಿಟ್ {{hash}} ವಿವರಗಳು",
+        "sheetTitle": "ಕಮಿಟ್ {{hash}}",
+        "emptySubject": "ಖಾಲಿ ಕಮಿಟ್ ವಿಷಯ",
+        "emptyMessage": "ಖಾಲಿ ಕಮಿಟ್ ಸಂದೇಶ",
+        "hashLabel": "ಕಮಿಟ್ ಹ್ಯಾಶ್",
+        "subjectLabel": "ವಿಷಯ",
+        "messageTruncated": "ಸಂದೇಶವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ.",
+        "pushStatusLabel": "ಪುಶ್ ಸ್ಥಿತಿ",
+        "pushPushed": "ಪುಶ್ ಮಾಡಲಾಗಿದೆ",
+        "pushNotPushed": "ಪುಶ್ ಮಾಡಿಲ್ಲ",
+        "pushUnknown": "ಪುಶ್ ಸ್ಥಿತಿ ತಿಳಿದಿಲ್ಲ",
+        "copyHash": "ಹ್ಯಾಶ್ ನಕಲಿಸಿ"
+      }
     }
   },
   "bootstrap": {

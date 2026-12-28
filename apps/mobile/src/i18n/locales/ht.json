@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kòmantè revizyon kòd",
+        "cardAccessibility": "Kòmantè revizyon kòd, {{summary}}",
+        "sheetTitle": "Kòmantè revizyon kòd ({{commentCount}})",
+        "sheetDescription": "Detay pou lekti sèlman ki soti nan revizyon an ki te voye bay ajan an.",
+        "overallComment": "Kòmantè jeneral",
+        "line": "Liy {{line}}",
+        "lines": "Liy {{start}}–{{end}}",
+        "summary": "Fichye: {{files}} · Kòmantè: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Kontinye otomatikman",
+        "interrupted": "Repons anvan an te entèwonpi.",
+        "restarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
+        "outputLimit": "Repons lan te rive nan limit token pou sòti."
+      },
+      "commit": {
+        "cardAccessibility": "Detay anrejistreman {{hash}}",
+        "sheetTitle": "Anrejistreman {{hash}}",
+        "emptySubject": "Sijè anrejistreman an vid",
+        "emptyMessage": "Mesaj anrejistreman an vid",
+        "hashLabel": "Hash anrejistreman",
+        "subjectLabel": "Sijè",
+        "messageTruncated": "Mesaj la koupe.",
+        "pushStatusLabel": "Estati push",
+        "pushPushed": "Pouse",
+        "pushNotPushed": "Pa pouse",
+        "pushUnknown": "Estati push lan enkoni",
+        "copyHash": "Kopi hash"
+      }
     }
   },
   "bootstrap": {

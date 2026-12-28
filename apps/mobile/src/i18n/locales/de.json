@@ -2519,6 +2519,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Code-Review-Feedback",
+        "cardAccessibility": "Code-Review-Feedback, {{summary}}",
+        "sheetTitle": "Code-Review-Feedback ({{commentCount}})",
+        "sheetDescription": "Schreibgeschützte Details der Überprüfung, die an den Agenten gesendet wurde.",
+        "overallComment": "Gesamtkommentar",
+        "line": "Zeile {{line}}",
+        "lines": "Zeilen {{start}}–{{end}}",
+        "summary": "Dateien: {{files}} · Kommentare: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Automatisch fortgesetzt",
+        "interrupted": "Die vorherige Antwort wurde unterbrochen.",
+        "restarted": "Der Server wurde neu gestartet, während der Agent arbeitete.",
+        "outputLimit": "Die Antwort hat das Ausgabe-Token-Limit erreicht."
+      },
+      "commit": {
+        "cardAccessibility": "Details zu Commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Leerer Commit-Betreff",
+        "emptyMessage": "Leere Commit-Nachricht",
+        "hashLabel": "Commit-Hash",
+        "subjectLabel": "Betreff",
+        "messageTruncated": "Nachricht gekürzt.",
+        "pushStatusLabel": "Push-Status",
+        "pushPushed": "Gepusht",
+        "pushNotPushed": "Nicht gepusht",
+        "pushUnknown": "Push-Status unbekannt",
+        "copyHash": "Hash kopieren"
+      }
     }
   },
   "bootstrap": {

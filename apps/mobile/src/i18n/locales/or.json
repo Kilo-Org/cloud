@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "କୋଡ୍ ସମୀକ୍ଷା ମତାମତ",
+        "cardAccessibility": "କୋଡ୍ ସମୀକ୍ଷା ମତାମତ, {{summary}}",
+        "sheetTitle": "କୋଡ୍ ସମୀକ୍ଷା ମତାମତ ({{commentCount}})",
+        "sheetDescription": "ଏଜେଣ୍ଟକୁ ପଠାଯାଇଥିବା ସମୀକ୍ଷାର କେବଳ ପଢ଼ିବା ଯୋଗ୍ୟ ବିବରଣୀ।",
+        "overallComment": "ସାମଗ୍ରିକ ମନ୍ତବ୍ୟ",
+        "line": "ଧାଡ଼ି {{line}}",
+        "lines": "ଧାଡ଼ି {{start}}–{{end}}",
+        "summary": "ଫାଇଲ୍: {{files}} · ମନ୍ତବ୍ୟ: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "ସ୍ୱଚାଳିତ ଭାବେ ଜାରି ରହିଲା",
+        "interrupted": "ପୂର୍ବ ପ୍ରତିକ୍ରିୟା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
+        "restarted": "ଏଜେଣ୍ଟ କାମ କରୁଥିବା ସମୟରେ ସର୍ଭର ପୁନଃଆରମ୍ଭ ହୋଇଥିଲା।",
+        "outputLimit": "ପ୍ରତିକ୍ରିୟା ଆଉଟପୁଟ୍ ଟୋକନ୍ ସୀମାରେ ପହଞ୍ଚିଗଲା।"
+      },
+      "commit": {
+        "cardAccessibility": "କମିଟ୍ {{hash}} ବିବରଣୀ",
+        "sheetTitle": "କମିଟ୍ {{hash}}",
+        "emptySubject": "ଖାଲି କମିଟ୍ ବିଷୟ",
+        "emptyMessage": "ଖାଲି କମିଟ୍ ବାର୍ତ୍ତା",
+        "hashLabel": "କମିଟ୍ ହ୍ୟାସ୍",
+        "subjectLabel": "ବିଷୟ",
+        "messageTruncated": "ବାର୍ତ୍ତା କଟାଯାଇଛି।",
+        "pushStatusLabel": "ପୁସ୍ ସ୍ଥିତି",
+        "pushPushed": "ପୁସ୍ ହୋଇଛି",
+        "pushNotPushed": "ପୁସ୍ ହୋଇନାହିଁ",
+        "pushUnknown": "ପୁସ୍ ସ୍ଥିତି ଅଜ୍ଞାତ",
+        "copyHash": "ହ୍ୟାସ୍ କପି କରନ୍ତୁ"
+      }
     }
   },
   "bootstrap": {

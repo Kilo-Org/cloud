@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Jawaab celinta dib u eegista koodhka",
+        "cardAccessibility": "Jawaab celinta dib u eegista koodhka, {{summary}}",
+        "sheetTitle": "Jawaab celinta dib u eegista koodhka ({{commentCount}})",
+        "sheetDescription": "Faahfaahin la akhrin karo oo keliya oo ka timid dib u eegista loo diray wakiilka.",
+        "overallComment": "Faallo guud",
+        "line": "Sadarka {{line}}",
+        "lines": "Sadarrada {{start}}–{{end}}",
+        "summary": "Faylasha: {{files}} · Faallooyinka: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Si otomaatik ah ayaa loo sii waday",
+        "interrupted": "Jawaabtii hore waa la joojiyay.",
+        "restarted": "Seerfarka ayaa dib u bilowday intii wakiilku shaqaynayay.",
+        "outputLimit": "Jawaabtu waxay gaadhay xadka token-ka wax-soo-saarka."
+      },
+      "commit": {
+        "cardAccessibility": "Faahfaahinta diiwaangelinta {{hash}}",
+        "sheetTitle": "Diiwaangelin {{hash}}",
+        "emptySubject": "Mawduuca diiwaangelinta oo madhan",
+        "emptyMessage": "Farriinta diiwaangelinta oo madhan",
+        "hashLabel": "Hash-ka diiwaangelinta",
+        "subjectLabel": "Mawduuca",
+        "messageTruncated": "Farriinta waa la gaabiyay.",
+        "pushStatusLabel": "Xaaladda push-ka",
+        "pushPushed": "Waa la riixay",
+        "pushNotPushed": "Lama riixin",
+        "pushUnknown": "Xaaladda push-ka lama garanayo",
+        "copyHash": "Nuqul ka samee hash-ka"
+      }
     }
   },
   "bootstrap": {

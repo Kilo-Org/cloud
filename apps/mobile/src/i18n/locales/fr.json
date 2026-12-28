@@ -2446,6 +2446,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Retours de revue de code",
+        "cardAccessibility": "Retours de revue de code, {{summary}}",
+        "sheetTitle": "Retours de revue de code ({{commentCount}})",
+        "sheetDescription": "Détails en lecture seule de la revue envoyée à l'agent.",
+        "overallComment": "Commentaire général",
+        "line": "Ligne {{line}}",
+        "lines": "Lignes {{start}}–{{end}}",
+        "summary": "Fichiers : {{files}} · Commentaires : {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Reprise automatique",
+        "interrupted": "La réponse précédente a été interrompue.",
+        "restarted": "Le serveur a redémarré pendant que l'agent travaillait.",
+        "outputLimit": "La réponse a atteint la limite de jetons de sortie."
+      },
+      "commit": {
+        "cardAccessibility": "Détails du commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Objet du commit vide",
+        "emptyMessage": "Message de commit vide",
+        "hashLabel": "Hachage du commit",
+        "subjectLabel": "Objet",
+        "messageTruncated": "Message tronqué.",
+        "pushStatusLabel": "Statut du push",
+        "pushPushed": "Poussé",
+        "pushNotPushed": "Non poussé",
+        "pushUnknown": "Statut du push inconnu",
+        "copyHash": "Copier le hash"
+      }
     }
   },
   "bootstrap": {

@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Feedback från kodgranskning",
+        "cardAccessibility": "Feedback från kodgranskning, {{summary}}",
+        "sheetTitle": "Feedback från kodgranskning ({{commentCount}})",
+        "sheetDescription": "Skrivskyddade detaljer från granskningen som skickades till agenten.",
+        "overallComment": "Övergripande kommentar",
+        "line": "Rad {{line}}",
+        "lines": "Rader {{start}}–{{end}}",
+        "summary": "Filer: {{files}} · Kommentarer: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Fortsatt automatiskt",
+        "interrupted": "Det föregående svaret avbröts.",
+        "restarted": "Servern startade om medan agenten arbetade.",
+        "outputLimit": "Svaret nådde gränsen för utdatatoken."
+      },
+      "commit": {
+        "cardAccessibility": "Information om commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Tomt commit-ämne",
+        "emptyMessage": "Tomt commit-meddelande",
+        "hashLabel": "Commit-hash",
+        "subjectLabel": "Ämne",
+        "messageTruncated": "Meddelandet trunkerades.",
+        "pushStatusLabel": "Push-status",
+        "pushPushed": "Pushad",
+        "pushNotPushed": "Inte pushad",
+        "pushUnknown": "Push-status okänd",
+        "copyHash": "Kopiera hash"
+      }
     }
   },
   "bootstrap": {

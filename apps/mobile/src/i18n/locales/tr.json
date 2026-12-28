@@ -2519,6 +2519,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kod inceleme geri bildirimi",
+        "cardAccessibility": "Kod inceleme geri bildirimi, {{summary}}",
+        "sheetTitle": "Kod inceleme geri bildirimi ({{commentCount}})",
+        "sheetDescription": "Ajana gönderilen incelemenin salt okunur ayrıntıları.",
+        "overallComment": "Genel yorum",
+        "line": "Satır {{line}}",
+        "lines": "Satırlar {{start}}–{{end}}",
+        "summary": "Dosyalar: {{files}} · Yorumlar: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Otomatik olarak devam edildi",
+        "interrupted": "Önceki yanıt kesintiye uğradı.",
+        "restarted": "Ajan çalışırken sunucu yeniden başlatıldı.",
+        "outputLimit": "Yanıt çıktı belirteci sınırına ulaştı."
+      },
+      "commit": {
+        "cardAccessibility": "İşleme {{hash}} ayrıntıları",
+        "sheetTitle": "İşleme {{hash}}",
+        "emptySubject": "Boş işleme konusu",
+        "emptyMessage": "Boş işleme iletisi",
+        "hashLabel": "İşleme karması",
+        "subjectLabel": "Konu",
+        "messageTruncated": "İleti kısaltıldı.",
+        "pushStatusLabel": "Gönderme durumu",
+        "pushPushed": "Gönderildi",
+        "pushNotPushed": "Gönderilmedi",
+        "pushUnknown": "Gönderme durumu bilinmiyor",
+        "copyHash": "Karmayı kopyala"
+      }
     }
   },
   "bootstrap": {

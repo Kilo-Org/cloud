@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Koodikatselmoinnin palaute",
+        "cardAccessibility": "Koodikatselmoinnin palaute, {{summary}}",
+        "sheetTitle": "Koodikatselmoinnin palaute ({{commentCount}})",
+        "sheetDescription": "Vain luettavat tiedot katselmoinnista, joka lähetettiin agentille.",
+        "overallComment": "Yleinen kommentti",
+        "line": "Rivi {{line}}",
+        "lines": "Rivit {{start}}–{{end}}",
+        "summary": "Tiedostoja: {{files}} · Kommentteja: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Jatkettu automaattisesti",
+        "interrupted": "Edellinen vastaus keskeytettiin.",
+        "restarted": "Palvelin käynnistyi uudelleen, kun agentti oli työskentelemässä.",
+        "outputLimit": "Vastaus saavutti tulostukselle asetetun token-rajan."
+      },
+      "commit": {
+        "cardAccessibility": "Commitin {{hash}} tiedot",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Tyhjä commit-aihe",
+        "emptyMessage": "Tyhjä commit-viesti",
+        "hashLabel": "Commitin hash",
+        "subjectLabel": "Aihe",
+        "messageTruncated": "Viesti lyhennetty.",
+        "pushStatusLabel": "Työnnön tila",
+        "pushPushed": "Työnnetty",
+        "pushNotPushed": "Ei työnnetty",
+        "pushUnknown": "Työnnön tila tuntematon",
+        "copyHash": "Kopioi hash"
+      }
     }
   },
   "bootstrap": {

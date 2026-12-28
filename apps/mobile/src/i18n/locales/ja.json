@@ -2486,6 +2486,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "コードレビューのフィードバック",
+        "cardAccessibility": "コードレビューのフィードバック、{{summary}}",
+        "sheetTitle": "コードレビューのフィードバック（{{commentCount}}）",
+        "sheetDescription": "エージェントに送信されたレビューの詳細（読み取り専用）。",
+        "overallComment": "全体のコメント",
+        "line": "{{line}}行目",
+        "lines": "{{start}}〜{{end}}行",
+        "summary": "ファイル: {{files}} · コメント: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "自動的に続行されました",
+        "interrupted": "前の応答が中断されました。",
+        "restarted": "エージェントの作業中にサーバーが再起動しました。",
+        "outputLimit": "応答が出力トークンの上限に達しました。"
+      },
+      "commit": {
+        "cardAccessibility": "コミット{{hash}}の詳細",
+        "sheetTitle": "コミット{{hash}}",
+        "emptySubject": "コミットの件名が空です",
+        "emptyMessage": "コミットメッセージが空です",
+        "hashLabel": "コミットハッシュ",
+        "subjectLabel": "件名",
+        "messageTruncated": "メッセージは省略されました。",
+        "pushStatusLabel": "プッシュの状態",
+        "pushPushed": "プッシュ済み",
+        "pushNotPushed": "未プッシュ",
+        "pushUnknown": "プッシュの状態は不明です",
+        "copyHash": "ハッシュをコピー"
+      }
     }
   },
   "bootstrap": {

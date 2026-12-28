@@ -2519,6 +2519,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Code review-feedback",
+        "cardAccessibility": "Code review-feedback, {{summary}}",
+        "sheetTitle": "Code review-feedback ({{commentCount}})",
+        "sheetDescription": "Alleen-lezen details van de review die naar de agent is gestuurd.",
+        "overallComment": "Algemene opmerking",
+        "line": "Regel {{line}}",
+        "lines": "Regels {{start}}–{{end}}",
+        "summary": "Bestanden: {{files}} · Opmerkingen: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Automatisch voortgezet",
+        "interrupted": "Het vorige antwoord is onderbroken.",
+        "restarted": "De server is opnieuw gestart terwijl de agent bezig was.",
+        "outputLimit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
+      },
+      "commit": {
+        "cardAccessibility": "Details van commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Leeg commit-onderwerp",
+        "emptyMessage": "Leeg commitbericht",
+        "hashLabel": "Commit-hash",
+        "subjectLabel": "Onderwerp",
+        "messageTruncated": "Bericht ingekort.",
+        "pushStatusLabel": "Pushstatus",
+        "pushPushed": "Gepusht",
+        "pushNotPushed": "Niet gepusht",
+        "pushUnknown": "Pushstatus onbekend",
+        "copyHash": "Hash kopiëren"
+      }
     }
   },
   "bootstrap": {

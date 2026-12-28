@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kode-berrikuspenaren oharrak",
+        "cardAccessibility": "Kode-berrikuspenaren oharrak, {{summary}}",
+        "sheetTitle": "Kode-berrikuspenaren oharrak ({{commentCount}})",
+        "sheetDescription": "Agenteari bidalitako berrikuspenaren xehetasunak irakurtzeko soilik.",
+        "overallComment": "Iruzkin orokorra",
+        "line": "{{line}}. lerroa",
+        "lines": "{{start}}–{{end}} lerroak",
+        "summary": "Fitxategiak: {{files}} · Iruzkinak: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Automatikoki jarraitu da",
+        "interrupted": "Aurreko erantzuna eten egin zen.",
+        "restarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zela.",
+        "outputLimit": "Erantzunak irteerako token-muga lortu du."
+      },
+      "commit": {
+        "cardAccessibility": "{{hash}} commitaren xehetasunak",
+        "sheetTitle": "{{hash}} commit-a",
+        "emptySubject": "Commitaren gaia hutsik dago",
+        "emptyMessage": "Commitaren mezua hutsik dago",
+        "hashLabel": "Commitaren hash-a",
+        "subjectLabel": "Gaia",
+        "messageTruncated": "Mezua moztu da.",
+        "pushStatusLabel": "Push-egoera",
+        "pushPushed": "Push eginda",
+        "pushNotPushed": "Push egin gabe",
+        "pushUnknown": "Push-egoera ezezaguna",
+        "copyHash": "Kopiatu hash-a"
+      }
     }
   },
   "bootstrap": {

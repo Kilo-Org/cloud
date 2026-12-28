@@ -2487,6 +2487,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "程式碼審查意見",
+        "cardAccessibility": "程式碼審查意見，{{summary}}",
+        "sheetTitle": "程式碼審查意見（{{commentCount}}）",
+        "sheetDescription": "來自傳送給代理程式之審查的唯讀詳細資料。",
+        "overallComment": "整體意見",
+        "line": "第 {{line}} 行",
+        "lines": "第 {{start}}–{{end}} 行",
+        "summary": "檔案：{{files}} · 註解：{{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "已自動繼續",
+        "interrupted": "先前的回應已中斷。",
+        "restarted": "代理程式工作時，伺服器已重新啟動。",
+        "outputLimit": "回應已達到輸出權杖上限。"
+      },
+      "commit": {
+        "cardAccessibility": "提交 {{hash}} 詳細資料",
+        "sheetTitle": "提交 {{hash}}",
+        "emptySubject": "提交主旨為空",
+        "emptyMessage": "提交訊息為空",
+        "hashLabel": "提交雜湊",
+        "subjectLabel": "主旨",
+        "messageTruncated": "訊息已截斷。",
+        "pushStatusLabel": "推送狀態",
+        "pushPushed": "已推送",
+        "pushNotPushed": "未推送",
+        "pushUnknown": "推送狀態不明",
+        "copyHash": "複製雜湊"
+      }
     }
   },
   "bootstrap": {

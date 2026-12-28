@@ -1,9 +1,11 @@
 /* eslint-disable max-lines -- Condensing, cache boundaries, and carried-key identity share one transcript builder. */
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { isNoOpCompletedPreparationAttempt } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import {
   type MessageDeliveryState,
   type Part,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
@@ -11,6 +13,7 @@ import {
 import { isSameLocalDay, isValidTranscriptTime } from './message-time-label';
 import { messageRendersContent, partRendersContent } from './message-visibility';
 import {
+  memoizedCommitItem,
   memoizedMessageFragment,
   memoizedMessageItem,
   memoizedPreparationItem,
@@ -60,6 +63,9 @@ export function getSessionTranscriptItemKey(item: SessionTranscriptItem): string
   }
   if (item.type === 'preparation') {
     return `preparation:${item.attempt.id}`;
+  }
+  if (item.type === 'commit') {
+    return `commit:${item.commit.repository ?? ''}:${item.commit.commitHash}`;
   }
   return item.id;
 }
@@ -122,14 +128,14 @@ export function getSessionTranscriptItemType(item: SessionTranscriptItem): strin
 /**
  * The message id a resume anchor matches this item by: a message row's own id
  * (the burst marker now rides on that row, so it adds no case of its own), or a
- * condensed run's first part's message. A preparation attempt has no message row
- * of its own, so it can never be an anchor target.
+ * condensed run's first part's message. A preparation attempt and a commit row
+ * have no message row of their own, so they can never be anchor targets.
  */
 export function getSessionTranscriptItemMessageId(item: SessionTranscriptItem): string | null {
   if (item.type === 'message') {
     return item.message.info.id;
   }
-  if (item.type === 'preparation') {
+  if (item.type === 'preparation' || item.type === 'commit') {
     return null;
   }
   return item.messageId;
@@ -147,7 +153,89 @@ export type SessionTranscriptOptions = {
    * rebuilds with the default streaming behavior.
    */
   dropUnrenderableUserRows?: boolean;
+  /** Auto-commit records from the SDK, anchored after the turn that created them. */
+  commits?: readonly SessionCommit[];
 };
+
+const EMPTY_COMMITS: readonly SessionCommit[] = [];
+
+function commitAnchorTime(commit: SessionCommit): number {
+  const time = parseTimestamp(commit.committedAt).getTime();
+  return Number.isFinite(time) ? time : 0;
+}
+
+type AssistantTurnsByParent = Map<string, Map<string, { id: string; incomplete: boolean }[]>>;
+
+function resolveCommitAnchor(
+  commit: SessionCommit,
+  messagesById: ReadonlyMap<string, StoredMessage>,
+  assistantTurns: AssistantTurnsByParent
+): string | undefined {
+  const directInfo = messagesById.get(commit.messageId)?.info;
+  if (directInfo?.role === 'assistant') {
+    return directInfo.id;
+  }
+  if (commit.messageId !== commit.userMessageId) {
+    return undefined;
+  }
+  const userInfo = messagesById.get(commit.userMessageId)?.info;
+  if (userInfo?.role !== 'user') {
+    return undefined;
+  }
+  const turn = assistantTurns.get(userInfo.sessionID)?.get(userInfo.id);
+  if (turn?.some(entry => entry.incomplete)) {
+    return undefined;
+  }
+  return turn?.at(-1)?.id ?? userInfo.id;
+}
+
+function commitsByMessageAnchor(
+  messages: readonly StoredMessage[],
+  commits: readonly SessionCommit[]
+): ReadonlyMap<string, readonly SessionCommit[]> {
+  const byAnchor = new Map<string, SessionCommit[]>();
+  if (commits.length === 0) {
+    return byAnchor;
+  }
+
+  const messagesById = new Map<string, StoredMessage>();
+  const assistantTurns: AssistantTurnsByParent = new Map();
+  for (const message of messages) {
+    const info = message.info;
+    messagesById.set(info.id, message);
+    if (info.role === 'assistant') {
+      let byParent = assistantTurns.get(info.sessionID);
+      if (!byParent) {
+        byParent = new Map();
+        assistantTurns.set(info.sessionID, byParent);
+      }
+      let turn = byParent.get(info.parentID);
+      if (!turn) {
+        turn = [];
+        byParent.set(info.parentID, turn);
+      }
+      turn.push({ id: info.id, incomplete: info.time.completed === undefined });
+    }
+  }
+
+  const ordered = commits
+    .map(commit => ({ commit, time: commitAnchorTime(commit) }))
+    .sort((a, b) => a.time - b.time || a.commit.commitHash.localeCompare(b.commit.commitHash))
+    .map(entry => entry.commit);
+  const seen = new Set<string>();
+  for (const commit of ordered) {
+    if (!seen.has(commit.commitHash)) {
+      seen.add(commit.commitHash);
+      const anchor = resolveCommitAnchor(commit, messagesById, assistantTurns);
+      if (anchor) {
+        const anchored = byAnchor.get(anchor) ?? [];
+        anchored.push(commit);
+        byAnchor.set(anchor, anchored);
+      }
+    }
+  }
+  return byAnchor;
+}
 
 /**
  * Whether `mergeSessionTranscript` emits a row for this message: visible
@@ -215,6 +303,7 @@ export function mergeSessionTranscript(
   const items: SessionTranscriptItem[] = [];
   const messageIds = new Set<string>();
   const deliveryStates = options?.deliveryStates;
+  const commitsByAnchor = commitsByMessageAnchor(messages, options?.commits ?? EMPTY_COMMITS);
   let previousCreated: number | undefined = undefined;
   for (const message of messages) {
     messageIds.add(message.info.id);
@@ -241,6 +330,9 @@ export function mergeSessionTranscript(
     }
     for (const attempt of byMessageId.get(message.info.id) ?? []) {
       items.push(memoizedPreparationItem(attempt));
+    }
+    for (const commit of commitsByAnchor.get(message.info.id) ?? []) {
+      items.push(memoizedCommitItem(commit));
     }
   }
   // An orphan attempt has no loaded row to sit under, so it trails the
@@ -418,7 +510,7 @@ function renderedPartsForItem(
   item: SessionTranscriptItem,
   trustCondensedSplitParts: boolean
 ): readonly Part[] {
-  if (item.type === 'preparation') {
+  if (item.type === 'preparation' || item.type === 'commit') {
     return [];
   }
   if (item.type === 'tool-run') {
@@ -436,7 +528,7 @@ function collectAllPartKeys(
 ): TranscriptItemKeysByPart {
   const keysByPart = new Map<string, string>();
   for (const item of items) {
-    if (item.type !== 'preparation') {
+    if (item.type === 'message' || item.type === 'tool-run') {
       const key = getSessionTranscriptItemKey(item);
       const partIds: string[] = [];
       for (const part of renderedPartsForItem(item, trustCondensedSplitParts)) {
@@ -474,7 +566,7 @@ function collectFromCondensedPrefix({
   const overrides = new Map<string, string | undefined>();
   for (let index = prefixCount; index < prefixSource.length; index += 1) {
     const oldItem = prefixSource[index];
-    if (oldItem !== undefined && oldItem.type !== 'preparation') {
+    if (oldItem !== undefined && (oldItem.type === 'message' || oldItem.type === 'tool-run')) {
       for (const partId of partIdsForCondensedItem(oldItem)) {
         overrides.set(partId, undefined);
       }
@@ -482,7 +574,7 @@ function collectFromCondensedPrefix({
   }
   for (let index = prefixCount; index < items.length; index += 1) {
     const item = items[index];
-    if (item !== undefined && item.type !== 'preparation') {
+    if (item !== undefined && (item.type === 'message' || item.type === 'tool-run')) {
       const key = getSessionTranscriptItemKey(item);
       const partIds: string[] = [];
       for (const part of renderedPartsForItem(item, true)) {

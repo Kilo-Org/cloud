@@ -3203,6 +3203,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Водгук па рэв'ю кода",
+        "cardAccessibility": "Водгук па рэв'ю кода, {{summary}}",
+        "sheetTitle": "Водгук па рэв'ю кода ({{commentCount}})",
+        "sheetDescription": "Падрабязнасці рэв'ю, адпраўленага агенту, даступныя толькі для чытання.",
+        "overallComment": "Агульны каментар",
+        "line": "Радок {{line}}",
+        "lines": "Радкі {{start}}–{{end}}",
+        "summary": "Файлы: {{files}} · Каментарыі: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Працягнута аўтаматычна",
+        "interrupted": "Папярэдні адказ быў перапынены.",
+        "restarted": "Сервер перазапусціўся, пакуль агент працаваў.",
+        "outputLimit": "Адказ дасягнуў ліміту токенаў вываду."
+      },
+      "commit": {
+        "cardAccessibility": "Падрабязнасці каміта {{hash}}",
+        "sheetTitle": "Каміт {{hash}}",
+        "emptySubject": "Пустая тэма каміта",
+        "emptyMessage": "Пустое паведамленне каміта",
+        "hashLabel": "Хэш каміта",
+        "subjectLabel": "Тэма",
+        "messageTruncated": "Паведамленне скарочана.",
+        "pushStatusLabel": "Статус адпраўкі",
+        "pushPushed": "Адпраўлена",
+        "pushNotPushed": "Не адпраўлена",
+        "pushUnknown": "Статус адпраўкі невядомы",
+        "copyHash": "Капіяваць хэш"
+      }
     }
   },
   "bootstrap": {

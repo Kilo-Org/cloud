@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатът е съкратен."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Обратна връзка от прегледа на кода",
+        "cardAccessibility": "Обратна връзка от прегледа на кода, {{summary}}",
+        "sheetTitle": "Обратна връзка от прегледа на кода ({{commentCount}})",
+        "sheetDescription": "Подробности само за четене от прегледа, изпратен на агента.",
+        "overallComment": "Общ коментар",
+        "line": "Ред {{line}}",
+        "lines": "Редове {{start}}–{{end}}",
+        "summary": "Файлове: {{files}} · Коментари: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Продължено автоматично",
+        "interrupted": "Предишният отговор беше прекъснат.",
+        "restarted": "Сървърът се рестартира, докато агентът работеше.",
+        "outputLimit": "Отговорът достигна лимита за изходни токени."
+      },
+      "commit": {
+        "cardAccessibility": "Подробности за комит {{hash}}",
+        "sheetTitle": "Комит {{hash}}",
+        "emptySubject": "Празна тема на комита",
+        "emptyMessage": "Празно съобщение на комита",
+        "hashLabel": "Хеш на комита",
+        "subjectLabel": "Тема",
+        "messageTruncated": "Съобщението е съкратено.",
+        "pushStatusLabel": "Статус на push",
+        "pushPushed": "Изпратен",
+        "pushNotPushed": "Не е изпратен",
+        "pushUnknown": "Статусът на push е неизвестен",
+        "copyHash": "Копирай хеша"
+      }
     }
   },
   "bootstrap": {

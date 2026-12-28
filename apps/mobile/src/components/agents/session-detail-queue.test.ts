@@ -528,6 +528,7 @@ vi.mock('@/components/agents/chat-composer', async () => {
 vi.mock('@/components/agents/message-bubble', () => ({
   MessageBubble: 'MessageBubble',
 }));
+vi.mock('@/components/agents/commit-card', () => ({ CommitCard: 'CommitCard' }));
 vi.mock('@/components/agents/session-message-list', () => ({
   SessionMessageList: 'SessionMessageList',
 }));
@@ -658,6 +659,7 @@ function makeManager() {
       agentStatus: { value: { type: 'connected' } },
       cloudStatus: { value: null },
       preparationAttempts: { value: [] },
+      commits: { value: [] },
       canSend: { value: true },
       canInterrupt: { value: false },
       isReadOnly: { value: false },

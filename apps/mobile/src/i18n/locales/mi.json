@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Urupare arotake waehere",
+        "cardAccessibility": "Urupare arotake waehere, {{summary}}",
+        "sheetTitle": "Urupare arotake waehere ({{commentCount}})",
+        "sheetDescription": "Ngā taipitopito pānui anake mai i te arotake i tukuna ki te agent.",
+        "overallComment": "Kōrero whānui",
+        "line": "Rārangi {{line}}",
+        "lines": "Ngā rārangi {{start}}–{{end}}",
+        "summary": "Ngā kōnae: {{files}} · Ngā tākupu: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "I haere tonu aunoa",
+        "interrupted": "I haukotia te urupare o mua.",
+        "restarted": "I tīmata anō te tūmau i te wā e mahi ana te agent.",
+        "outputLimit": "Kua tae te urupare ki te rohe o ngā tohu putanga."
+      },
+      "commit": {
+        "cardAccessibility": "Ngā taipitopito o te whakapūmau {{hash}}",
+        "sheetTitle": "Whakapūmau {{hash}}",
+        "emptySubject": "Kāore he kaupapa whakapūmau",
+        "emptyMessage": "Kāore he karere whakapūmau",
+        "hashLabel": "Hash whakapūmau",
+        "subjectLabel": "Kaupapa",
+        "messageTruncated": "Kua poroa te karere.",
+        "pushStatusLabel": "Tūnga pana",
+        "pushPushed": "Kua pana",
+        "pushNotPushed": "Kāore i pana",
+        "pushUnknown": "Kāore e mōhiotia te tūnga pana",
+        "copyHash": "Tāruatia te hash"
+      }
     }
   },
   "bootstrap": {

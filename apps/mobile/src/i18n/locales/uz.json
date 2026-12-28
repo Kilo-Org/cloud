@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kod ko'rib chiqish fikr-mulohazalari",
+        "cardAccessibility": "Kod ko'rib chiqish fikr-mulohazalari, {{summary}}",
+        "sheetTitle": "Kod ko'rib chiqish fikr-mulohazalari ({{commentCount}})",
+        "sheetDescription": "Agentga yuborilgan ko'rib chiqishning faqat o'qish uchun tafsilotlari.",
+        "overallComment": "Umumiy izoh",
+        "line": "{{line}}-qator",
+        "lines": "{{start}}–{{end}} qatorlar",
+        "summary": "Fayllar: {{files}} · Izohlar: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Avtomatik davom ettirildi",
+        "interrupted": "Oldingi javob to'xtatildi.",
+        "restarted": "Agent ishlayotganda server qayta ishga tushdi.",
+        "outputLimit": "Javob chiqish tokenlari chegarasiga yetdi."
+      },
+      "commit": {
+        "cardAccessibility": "{{hash}} kommiti tafsilotlari",
+        "sheetTitle": "Kommit {{hash}}",
+        "emptySubject": "Bo'sh kommit mavzusi",
+        "emptyMessage": "Bo'sh kommit xabari",
+        "hashLabel": "Kommit xeshi",
+        "subjectLabel": "Mavzu",
+        "messageTruncated": "Xabar qisqartirildi.",
+        "pushStatusLabel": "Push holati",
+        "pushPushed": "Push qilindi",
+        "pushNotPushed": "Push qilinmagan",
+        "pushUnknown": "Push holati noma'lum",
+        "copyHash": "Xeshni nusxalash"
+      }
     }
   },
   "bootstrap": {

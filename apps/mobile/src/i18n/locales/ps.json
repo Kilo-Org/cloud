@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "د کوډ بیاکتنې فیډبیک",
+        "cardAccessibility": "د کوډ بیاکتنې فیډبیک، {{summary}}",
+        "sheetTitle": "د کوډ بیاکتنې فیډبیک ({{commentCount}})",
+        "sheetDescription": "له بیاکتنې څخه ایجینټ ته لېږل شوي یوازې لوستلو جزیات.",
+        "overallComment": "ټولیز نظر",
+        "line": "کرښه {{line}}",
+        "lines": "کرښې {{start}}–{{end}}",
+        "summary": "فایلونه: {{files}} · تبصرې: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "په اتوماتیک ډول دوام ورکړل شو",
+        "interrupted": "مخکینی ځواب قطع شو.",
+        "restarted": "کله چې ایجینټ کار کاوه، سرور بیا پیل شو.",
+        "outputLimit": "ځواب د وتلو ټوکنونو حد ته ورسېد."
+      },
+      "commit": {
+        "cardAccessibility": "د کمیټ {{hash}} جزیات",
+        "sheetTitle": "کمیټ {{hash}}",
+        "emptySubject": "د کمیټ خالي موضوع",
+        "emptyMessage": "د کمیټ خالي پیغام",
+        "hashLabel": "د کمیټ هش",
+        "subjectLabel": "موضوع",
+        "messageTruncated": "پیغام لنډ شو.",
+        "pushStatusLabel": "د پش حالت",
+        "pushPushed": "پش شو",
+        "pushNotPushed": "پش نه شو",
+        "pushUnknown": "د پش حالت نامعلوم دی",
+        "copyHash": "هش کاپي کړئ"
+      }
     }
   },
   "bootstrap": {

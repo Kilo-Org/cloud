@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Արդյունքը կրճատվել է։"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Կոդի վերանայման հետադարձ կապ",
+        "cardAccessibility": "Կոդի վերանայման հետադարձ կապ, {{summary}}",
+        "sheetTitle": "Կոդի վերանայման հետադարձ կապ ({{commentCount}})",
+        "sheetDescription": "Գործակալին ուղարկված վերանայման միայն կարդալու համար նախատեսված մանրամասներ։",
+        "overallComment": "Ընդհանուր մեկնաբանություն",
+        "line": "Տող {{line}}",
+        "lines": "Տողեր {{start}}–{{end}}",
+        "summary": "Ֆայլեր: {{files}} · Մեկնաբանություններ: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Ավտոմատ շարունակվեց",
+        "interrupted": "Նախորդ պատասխանն ընդհատվեց։",
+        "restarted": "Սերվերը վերագործարկվեց, մինչ գործակալը աշխատում էր։",
+        "outputLimit": "Պատասխանը հասել է ելքային թոքենների սահմանին։"
+      },
+      "commit": {
+        "cardAccessibility": "Քոմիթի մանրամասները՝ {{hash}}",
+        "sheetTitle": "Քոմիթ {{hash}}",
+        "emptySubject": "Քոմիթի դատարկ վերնագիր",
+        "emptyMessage": "Քոմիթի դատարկ հաղորդագրություն",
+        "hashLabel": "Քոմիթի հեշ",
+        "subjectLabel": "Վերնագիր",
+        "messageTruncated": "Հաղորդագրությունը կրճատվել է։",
+        "pushStatusLabel": "Ուղարկման կարգավիճակ",
+        "pushPushed": "Ուղարկված է",
+        "pushNotPushed": "Ուղարկված չէ",
+        "pushUnknown": "Ուղարկման կարգավիճակը անհայտ է",
+        "copyHash": "Պատճենել հեշը"
+      }
     }
   },
   "bootstrap": {

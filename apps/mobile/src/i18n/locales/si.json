@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "කේත සමාලෝචන ප්‍රතිපෝෂණය",
+        "cardAccessibility": "කේත සමාලෝචන ප්‍රතිපෝෂණය, {{summary}}",
+        "sheetTitle": "කේත සමාලෝචන ප්‍රතිපෝෂණය ({{commentCount}})",
+        "sheetDescription": "ඒජන්ට් වෙත යවන ලද සමාලෝචනයේ කියවීමට පමණක් වන විස්තර.",
+        "overallComment": "සමස්ත අදහස",
+        "line": "පේළිය {{line}}",
+        "lines": "පේළි {{start}}–{{end}}",
+        "summary": "ගොනු: {{files}} · අදහස්: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "ස්වයංක්‍රීයව දිගටම කරගෙන ගියේය",
+        "interrupted": "පෙර ප්‍රතිචාරය බාධා විය.",
+        "restarted": "ඒජන්ට් කටයුතු කරමින් සිටියදී සේවාදායකය නැවත ආරම්භ විය.",
+        "outputLimit": "ප්‍රතිචාරය ප්‍රතිදාන ටෝකන් සීමාවට ළඟා විය."
+      },
+      "commit": {
+        "cardAccessibility": "කමිට් {{hash}} විස්තර",
+        "sheetTitle": "කමිට් {{hash}}",
+        "emptySubject": "හිස් කමිට් විෂය",
+        "emptyMessage": "හිස් කමිට් පණිවිඩය",
+        "hashLabel": "කමිට් හැෂ්",
+        "subjectLabel": "විෂය",
+        "messageTruncated": "පණිවිඩය කපා දමා ඇත.",
+        "pushStatusLabel": "පුෂ් තත්ත්වය",
+        "pushPushed": "පුෂ් කරන ලදී",
+        "pushNotPushed": "පුෂ් කර නැත",
+        "pushUnknown": "පුෂ් තත්ත්වය නොදනී",
+        "copyHash": "හැෂ් පිටපත් කරන්න"
+      }
     }
   },
   "bootstrap": {

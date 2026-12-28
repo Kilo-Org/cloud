@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Код шолуы бойынша пікір",
+        "cardAccessibility": "Код шолуы бойынша пікір, {{summary}}",
+        "sheetTitle": "Код шолуы бойынша пікір ({{commentCount}})",
+        "sheetDescription": "Агентке жіберілген шолудың тек оқуға арналған мәліметтері.",
+        "overallComment": "Жалпы пікір",
+        "line": "Жол {{line}}",
+        "lines": "Жолдар {{start}}–{{end}}",
+        "summary": "Файлдар: {{files}} · Пікірлер: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Автоматты түрде жалғастырылды",
+        "interrupted": "Алдыңғы жауап үзілді.",
+        "restarted": "Агент жұмыс істеп жатқанда сервер қайта іске қосылды.",
+        "outputLimit": "Жауап шығыс токендерінің шегіне жетті."
+      },
+      "commit": {
+        "cardAccessibility": "{{hash}} коммитінің мәліметтері",
+        "sheetTitle": "Коммит {{hash}}",
+        "emptySubject": "Коммит тақырыбы бос",
+        "emptyMessage": "Коммит хабарламасы бос",
+        "hashLabel": "Коммит хеші",
+        "subjectLabel": "Тақырып",
+        "messageTruncated": "Хабарлама қысқартылды.",
+        "pushStatusLabel": "Push күйі",
+        "pushPushed": "Push жасалды",
+        "pushNotPushed": "Push жасалмады",
+        "pushUnknown": "Push күйі белгісіз",
+        "copyHash": "Хешті көшіру"
+      }
     }
   },
   "bootstrap": {

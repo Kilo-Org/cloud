@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Martanin bitar lambar",
+        "cardAccessibility": "Martanin bitar lambar, {{summary}}",
+        "sheetTitle": "Martanin bitar lambar ({{commentCount}})",
+        "sheetDescription": "Cikakkun bayanai na karantawa kawai daga bitar da aka aika wa wakili.",
+        "overallComment": "Sharhi na gaba ɗaya",
+        "line": "Layi {{line}}",
+        "lines": "Layukan {{start}}–{{end}}",
+        "summary": "Fayiloli: {{files}} · Sharhi: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "An ci gaba ta atomatik",
+        "interrupted": "An katse martanin da ya gabata.",
+        "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
+        "outputLimit": "Martanin ya kai iyakar token na fitarwa."
+      },
+      "commit": {
+        "cardAccessibility": "Cikakkun bayanan commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Babu taken commit",
+        "emptyMessage": "Babu saƙon commit",
+        "hashLabel": "Hash ɗin commit",
+        "subjectLabel": "Take",
+        "messageTruncated": "An yanke saƙon.",
+        "pushStatusLabel": "Matsayin turawa",
+        "pushPushed": "An tura",
+        "pushNotPushed": "Ba a tura ba",
+        "pushUnknown": "Ba a san matsayin turawa ba",
+        "copyHash": "Kwafi hash"
+      }
     }
   },
   "bootstrap": {

@@ -3027,6 +3027,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "ข้อเสนอแนะจากการรีวิวโค้ด",
+        "cardAccessibility": "ข้อเสนอแนะจากการรีวิวโค้ด, {{summary}}",
+        "sheetTitle": "ข้อเสนอแนะจากการรีวิวโค้ด ({{commentCount}})",
+        "sheetDescription": "รายละเอียดแบบอ่านอย่างเดียวจากการรีวิวที่ส่งให้เอเจนต์",
+        "overallComment": "ความคิดเห็นโดยรวม",
+        "line": "บรรทัด {{line}}",
+        "lines": "บรรทัด {{start}}–{{end}}",
+        "summary": "ไฟล์: {{files}} · ความคิดเห็น: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "ดำเนินการต่อโดยอัตโนมัติ",
+        "interrupted": "การตอบกลับก่อนหน้าถูกขัดจังหวะ",
+        "restarted": "เซิร์ฟเวอร์รีสตาร์ทในขณะที่เอเจนต์กำลังทำงาน",
+        "outputLimit": "การตอบกลับถึงขีดจำกัดโทเค็นเอาต์พุต"
+      },
+      "commit": {
+        "cardAccessibility": "รายละเอียดคอมมิต {{hash}}",
+        "sheetTitle": "คอมมิต {{hash}}",
+        "emptySubject": "หัวเรื่องคอมมิตว่างเปล่า",
+        "emptyMessage": "ข้อความคอมมิตว่างเปล่า",
+        "hashLabel": "แฮชคอมมิต",
+        "subjectLabel": "หัวเรื่อง",
+        "messageTruncated": "ข้อความถูกตัดให้สั้นลง",
+        "pushStatusLabel": "สถานะการพุช",
+        "pushPushed": "พุชแล้ว",
+        "pushNotPushed": "ยังไม่พุช",
+        "pushUnknown": "ไม่ทราบสถานะการพุช",
+        "copyHash": "คัดลอกแฮช"
+      }
     }
   },
   "bootstrap": {

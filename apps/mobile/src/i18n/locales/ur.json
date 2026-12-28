@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "کوڈ ریویو فیڈبیک",
+        "cardAccessibility": "کوڈ ریویو فیڈبیک، {{summary}}",
+        "sheetTitle": "کوڈ ریویو فیڈبیک ({{commentCount}})",
+        "sheetDescription": "ایجنٹ کو بھیجے گئے ریویو کی صرف پڑھنے کی تفصیلات۔",
+        "overallComment": "مجموعی تبصرہ",
+        "line": "لائن {{line}}",
+        "lines": "لائنیں {{start}}–{{end}}",
+        "summary": "فائلیں: {{files}} · تبصرے: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "خودکار طور پر جاری رہا",
+        "interrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
+        "restarted": "ایجنٹ کے کام کرتے ہوئے سرور دوبارہ شروع ہو گیا۔",
+        "outputLimit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔"
+      },
+      "commit": {
+        "cardAccessibility": "کمٹ {{hash}} کی تفصیلات",
+        "sheetTitle": "کمٹ {{hash}}",
+        "emptySubject": "کمٹ کا عنوان خالی ہے",
+        "emptyMessage": "کمٹ کا پیغام خالی ہے",
+        "hashLabel": "کمٹ ہیش",
+        "subjectLabel": "عنوان",
+        "messageTruncated": "پیغام مختصر کر دیا گیا۔",
+        "pushStatusLabel": "پش کی حیثیت",
+        "pushPushed": "پش ہو گیا",
+        "pushNotPushed": "پش نہیں ہوا",
+        "pushUnknown": "پش کی حیثیت معلوم نہیں",
+        "copyHash": "ہیش کاپی کریں"
+      }
     }
   },
   "bootstrap": {

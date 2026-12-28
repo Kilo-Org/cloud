@@ -3142,6 +3142,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Feedback pentru revizuirea codului",
+        "cardAccessibility": "Feedback pentru revizuirea codului, {{summary}}",
+        "sheetTitle": "Feedback pentru revizuirea codului ({{commentCount}})",
+        "sheetDescription": "Detalii doar pentru citire din revizuirea trimisă agentului.",
+        "overallComment": "Comentariu general",
+        "line": "Linia {{line}}",
+        "lines": "Liniile {{start}}–{{end}}",
+        "summary": "Fișiere: {{files}} · Comentarii: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Continuat automat",
+        "interrupted": "Răspunsul anterior a fost întrerupt.",
+        "restarted": "Serverul a repornit în timp ce agentul lucra.",
+        "outputLimit": "Răspunsul a atins limita de tokenuri de ieșire."
+      },
+      "commit": {
+        "cardAccessibility": "Detalii pentru commitul {{hash}}",
+        "sheetTitle": "Commitul {{hash}}",
+        "emptySubject": "Subiect de commit gol",
+        "emptyMessage": "Mesaj de commit gol",
+        "hashLabel": "Hashul commitului",
+        "subjectLabel": "Subiect",
+        "messageTruncated": "Mesaj trunchiat.",
+        "pushStatusLabel": "Starea push-ului",
+        "pushPushed": "Push efectuat",
+        "pushNotPushed": "Push neefectuat",
+        "pushUnknown": "Starea push-ului este necunoscută",
+        "copyHash": "Copiază hashul"
+      }
     }
   },
   "bootstrap": {

@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er avkortet."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Tilbakemelding fra kodegjennomgang",
+        "cardAccessibility": "Tilbakemelding fra kodegjennomgang, {{summary}}",
+        "sheetTitle": "Tilbakemelding fra kodegjennomgang ({{commentCount}})",
+        "sheetDescription": "Skrivebeskyttede detaljer fra gjennomgangen som ble sendt til agenten.",
+        "overallComment": "Generell kommentar",
+        "line": "Linje {{line}}",
+        "lines": "Linjer {{start}}–{{end}}",
+        "summary": "Filer: {{files}} · Kommentarer: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Fortsettet automatisk",
+        "interrupted": "Det forrige svaret ble avbrutt.",
+        "restarted": "Serveren startet på nytt mens agenten arbeidet.",
+        "outputLimit": "Svaret nådde grensen for utdatatokens."
+      },
+      "commit": {
+        "cardAccessibility": "Detaljer for commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Tomt commit-emne",
+        "emptyMessage": "Tom commit-melding",
+        "hashLabel": "Commit-hash",
+        "subjectLabel": "Emne",
+        "messageTruncated": "Meldingen er avkortet.",
+        "pushStatusLabel": "Push-status",
+        "pushPushed": "Pushet",
+        "pushNotPushed": "Ikke pushet",
+        "pushUnknown": "Ukjent push-status",
+        "copyHash": "Kopier hash"
+      }
     }
   },
   "bootstrap": {

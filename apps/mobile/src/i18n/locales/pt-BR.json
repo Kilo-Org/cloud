@@ -2555,6 +2555,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Feedback de revisão de código",
+        "cardAccessibility": "Feedback de revisão de código, {{summary}}",
+        "sheetTitle": "Feedback de revisão de código ({{commentCount}})",
+        "sheetDescription": "Detalhes somente leitura da revisão enviada ao agente.",
+        "overallComment": "Comentário geral",
+        "line": "Linha {{line}}",
+        "lines": "Linhas {{start}}–{{end}}",
+        "summary": "Arquivos: {{files}} · Comentários: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Continuado automaticamente",
+        "interrupted": "A resposta anterior foi interrompida.",
+        "restarted": "O servidor reiniciou enquanto o agente estava trabalhando.",
+        "outputLimit": "A resposta atingiu o limite de tokens de saída."
+      },
+      "commit": {
+        "cardAccessibility": "Detalhes do commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Assunto do commit vazio",
+        "emptyMessage": "Mensagem do commit vazia",
+        "hashLabel": "Hash do commit",
+        "subjectLabel": "Assunto",
+        "messageTruncated": "Mensagem truncada.",
+        "pushStatusLabel": "Status do push",
+        "pushPushed": "Enviado",
+        "pushNotPushed": "Não enviado",
+        "pushUnknown": "Status do push desconhecido",
+        "copyHash": "Copiar hash"
+      }
     }
   },
   "bootstrap": {

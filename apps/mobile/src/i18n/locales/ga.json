@@ -3264,6 +3264,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Aiseolas athbhreithnithe cóid",
+        "cardAccessibility": "Aiseolas athbhreithnithe cóid, {{summary}}",
+        "sheetTitle": "Aiseolas athbhreithnithe cóid ({{commentCount}})",
+        "sheetDescription": "Sonraí inléite amháin ón athbhreithniú a seoladh chuig an ngníomhaire.",
+        "overallComment": "Trácht foriomlán",
+        "line": "Líne {{line}}",
+        "lines": "Línte {{start}}–{{end}}",
+        "summary": "Comhaid: {{files}} · Nótaí tráchta: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Leanadh air go huathoibríoch",
+        "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
+        "restarted": "Atosaíodh an freastalaí agus an gníomhaire ag obair.",
+        "outputLimit": "Shroich an freagra teorainn na gcomhartha aschuir."
+      },
+      "commit": {
+        "cardAccessibility": "Sonraí an taifeadta {{hash}}",
+        "sheetTitle": "Taifeadadh {{hash}}",
+        "emptySubject": "Ábhar taifeadta folamh",
+        "emptyMessage": "Teachtaireacht taifeadta folamh",
+        "hashLabel": "Haise taifeadta",
+        "subjectLabel": "Ábhar",
+        "messageTruncated": "Teachtaireacht teasctha.",
+        "pushStatusLabel": "Stádas brú",
+        "pushPushed": "Brúite",
+        "pushNotPushed": "Níor brúdh",
+        "pushUnknown": "Stádas brú anaithnid",
+        "copyHash": "Cóipeáil haise"
+      }
     }
   },
   "bootstrap": {

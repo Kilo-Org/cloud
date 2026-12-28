@@ -3142,6 +3142,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Comentaris de la revisió de codi",
+        "cardAccessibility": "Comentaris de la revisió de codi, {{summary}}",
+        "sheetTitle": "Comentaris de la revisió de codi ({{commentCount}})",
+        "sheetDescription": "Detalls de només lectura de la revisió enviada a l'agent.",
+        "overallComment": "Comentari general",
+        "line": "Línia {{line}}",
+        "lines": "Línies {{start}}–{{end}}",
+        "summary": "Fitxers: {{files}} · Comentaris: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Continuació automàtica",
+        "interrupted": "La resposta anterior es va interrompre.",
+        "restarted": "El servidor es va reiniciar mentre l'agent treballava.",
+        "outputLimit": "La resposta ha arribat al límit de tokens de sortida."
+      },
+      "commit": {
+        "cardAccessibility": "Detalls de la consignació {{hash}}",
+        "sheetTitle": "Consignació {{hash}}",
+        "emptySubject": "Assumpte de la consignació buit",
+        "emptyMessage": "Missatge de la consignació buit",
+        "hashLabel": "Hash de la consignació",
+        "subjectLabel": "Assumpte",
+        "messageTruncated": "Missatge truncat.",
+        "pushStatusLabel": "Estat de l'enviament",
+        "pushPushed": "Enviat",
+        "pushNotPushed": "No enviat",
+        "pushUnknown": "Estat de l'enviament desconegut",
+        "copyHash": "Copia el hash"
+      }
     }
   },
   "bootstrap": {

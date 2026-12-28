@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Impendulo yokubuyekezwa kwekhodi",
+        "cardAccessibility": "Impendulo yokubuyekezwa kwekhodi, {{summary}}",
+        "sheetTitle": "Impendulo yokubuyekezwa kwekhodi ({{commentCount}})",
+        "sheetDescription": "Imininingwane efundwayo kuphela evela ekubuyekezweni ethunyelwe ku-agent.",
+        "overallComment": "Umbono jikelele",
+        "line": "Umugqa {{line}}",
+        "lines": "Imigqa {{start}}–{{end}}",
+        "summary": "Amafayela: {{files}} · Amazwelo: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Kuqhubekile ngokuzenzakalela",
+        "interrupted": "Impendulo yangaphambilini yaphazanyiswa.",
+        "restarted": "Iseva iqale kabusha ngenkathi i-agent isebenza.",
+        "outputLimit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo."
+      },
+      "commit": {
+        "cardAccessibility": "Imininingwane yokuqopha {{hash}}",
+        "sheetTitle": "Ukuqopha {{hash}}",
+        "emptySubject": "Isihloko sokuqopha esingenalutho",
+        "emptyMessage": "Umlayezo wokuqopha ongenalutho",
+        "hashLabel": "I-hashi yokuqopha",
+        "subjectLabel": "Isihloko",
+        "messageTruncated": "Umlayezo unqanyuliwe.",
+        "pushStatusLabel": "Isimo sokusunduza",
+        "pushPushed": "Kusunduziwe",
+        "pushNotPushed": "Akusunduzwanga",
+        "pushUnknown": "Isimo sokusunduza asaziwa",
+        "copyHash": "Kopisha i-hashi"
+      }
     }
   },
   "bootstrap": {

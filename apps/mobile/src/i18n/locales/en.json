@@ -2932,6 +2932,38 @@
       "loading": "Loading subagent session",
       "loadingDescription": "Waiting for subagent messages…"
     },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Code review feedback",
+        "summary": "Files: {{files}} · Comments: {{comments}}",
+        "cardAccessibility": "Code review feedback, {{summary}}",
+        "sheetTitle": "Code review feedback ({{commentCount}})",
+        "sheetDescription": "Read-only details from the review sent to the agent.",
+        "overallComment": "Overall comment",
+        "line": "Line {{line}}",
+        "lines": "Lines {{start}}–{{end}}"
+      },
+      "runtimeContinuation": {
+        "title": "Continued automatically",
+        "interrupted": "The previous response was interrupted.",
+        "restarted": "The server restarted while the agent was working.",
+        "outputLimit": "The response reached the output token limit."
+      },
+      "commit": {
+        "cardAccessibility": "Commit {{hash}} details",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Empty commit subject",
+        "emptyMessage": "Empty commit message",
+        "hashLabel": "Commit hash",
+        "subjectLabel": "Subject",
+        "messageTruncated": "Message truncated.",
+        "pushStatusLabel": "Push status",
+        "pushPushed": "Pushed",
+        "pushNotPushed": "Not pushed",
+        "pushUnknown": "Push status unknown",
+        "copyHash": "Copy hash"
+      }
+    },
     "messageBubble": {
       "failure": "{{title}}.",
       "failureRetryAvailable": "{{title}}. Retry available.",

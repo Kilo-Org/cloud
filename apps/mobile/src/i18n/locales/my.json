@@ -3031,6 +3031,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ရလဒ်ကို ဖြတ်တောက်ထားပါသည်။"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက်",
+        "cardAccessibility": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက်၊ {{summary}}",
+        "sheetTitle": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက် ({{commentCount}})",
+        "sheetDescription": "အေးဂျင့်ထံ ပို့ထားသည့် သုံးသပ်ချက်မှ ဖတ်ရှုရုံသာ အသေးစိတ်အချက်အလက်များ။",
+        "overallComment": "စုစုပေါင်း မှတ်ချက်",
+        "line": "လိုင်း {{line}}",
+        "lines": "လိုင်းများ {{start}}–{{end}}",
+        "summary": "ဖိုင်များ: {{files}} · မှတ်ချက်များ: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "အလိုအလျောက် ဆက်လုပ်ထားသည်",
+        "interrupted": "ယခင်တုံ့ပြန်ချက်သည် အနှောင့်အယှက်ဖြစ်ခဲ့သည်။",
+        "restarted": "အေးဂျင့် အလုပ်လုပ်နေစဉ် ဆာဗာ ပြန်လည်စတင်ခဲ့သည်။",
+        "outputLimit": "တုံ့ပြန်ချက်သည် ထွက်ရှိမှု တိုကင် ကန့်သတ်ချက်သို့ ရောက်ရှိခဲ့သည်။"
+      },
+      "commit": {
+        "cardAccessibility": "ကော်မစ် {{hash}} အသေးစိတ်",
+        "sheetTitle": "ကော်မစ် {{hash}}",
+        "emptySubject": "ကော်မစ် ခေါင်းစဉ် မရှိပါ",
+        "emptyMessage": "ကော်မစ် မက်ဆေ့ခ်ျ မရှိပါ",
+        "hashLabel": "ကော်မစ် ဟက်ရှ်",
+        "subjectLabel": "ခေါင်းစဉ်",
+        "messageTruncated": "မက်ဆေ့ခ်ျကို ဖြတ်တောက်ထားသည်။",
+        "pushStatusLabel": "ပရှ် အခြေအနေ",
+        "pushPushed": "ပရှ်ပြီး",
+        "pushNotPushed": "ပရှ်မထားပါ",
+        "pushUnknown": "ပရှ် အခြေအနေ မသိရပါ",
+        "copyHash": "ဟက်ရှ် ကူးယူပါ"
+      }
     }
   },
   "bootstrap": {

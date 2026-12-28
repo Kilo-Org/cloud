@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Maoni ya ukaguzi wa msimbo",
+        "cardAccessibility": "Maoni ya ukaguzi wa msimbo, {{summary}}",
+        "sheetTitle": "Maoni ya ukaguzi wa msimbo ({{commentCount}})",
+        "sheetDescription": "Maelezo ya kusoma tu kutoka kwa ukaguzi uliotumwa kwa wakala.",
+        "overallComment": "Maoni ya jumla",
+        "line": "Mstari {{line}}",
+        "lines": "Mistari {{start}}–{{end}}",
+        "summary": "Faili: {{files}} · Maoni: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Imeendelezwa kiotomatiki",
+        "interrupted": "Jibu la awali lilikatizwa.",
+        "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
+        "outputLimit": "Jibu lilifika kikomo cha tokeni za pato."
+      },
+      "commit": {
+        "cardAccessibility": "Maelezo ya commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Mada tupu ya commit",
+        "emptyMessage": "Ujumbe tupu wa commit",
+        "hashLabel": "Hash ya commit",
+        "subjectLabel": "Mada",
+        "messageTruncated": "Ujumbe umefupishwa.",
+        "pushStatusLabel": "Hali ya kusukuma",
+        "pushPushed": "Imesukumwa",
+        "pushNotPushed": "Haijasukumwa",
+        "pushUnknown": "Hali ya kusukuma haijulikani",
+        "copyHash": "Nakili hash"
+      }
     }
   },
   "bootstrap": {

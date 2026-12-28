@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Viðbrögð við kóðaendurskoðun",
+        "cardAccessibility": "Viðbrögð við kóðaendurskoðun, {{summary}}",
+        "sheetTitle": "Viðbrögð við kóðaendurskoðun ({{commentCount}})",
+        "sheetDescription": "Skrifvarinar upplýsingar úr endurskoðuninni sem send var til agentsins.",
+        "overallComment": "Heildarathugasemd",
+        "line": "Lína {{line}}",
+        "lines": "Línur {{start}}–{{end}}",
+        "summary": "Skrár: {{files}} · Athugasemdir: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Hélt sjálfkrafa áfram",
+        "interrupted": "Fyrra svarið var rofið.",
+        "restarted": "Þjónninn endurræstist meðan agentið var að vinna.",
+        "outputLimit": "Svarið náði mörkum útflutningstákna."
+      },
+      "commit": {
+        "cardAccessibility": "Upplýsingar um skráningu {{hash}}",
+        "sheetTitle": "Skráning {{hash}}",
+        "emptySubject": "Tómt viðfang skráningar",
+        "emptyMessage": "Tóm skráningarskilaboð",
+        "hashLabel": "Hash skráningar",
+        "subjectLabel": "Viðfang",
+        "messageTruncated": "Skilaboðin voru stytt.",
+        "pushStatusLabel": "Staða ýtingar",
+        "pushPushed": "Ýtt",
+        "pushNotPushed": "Ekki ýtt",
+        "pushUnknown": "Staða ýtingar óþekkt",
+        "copyHash": "Afrita hash"
+      }
     }
   },
   "bootstrap": {

@@ -3264,6 +3264,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Feedback tar-reviżjoni tal-kodiċi",
+        "cardAccessibility": "Feedback tar-reviżjoni tal-kodiċi, {{summary}}",
+        "sheetTitle": "Feedback tar-reviżjoni tal-kodiċi ({{commentCount}})",
+        "sheetDescription": "Dettalji għall-qari biss mir-reviżjoni mibgħuta lill-aġent.",
+        "overallComment": "Kumment ġenerali",
+        "line": "Linja {{line}}",
+        "lines": "Linji {{start}}–{{end}}",
+        "summary": "Fajls: {{files}} · Kummenti: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Kompliet awtomatikament",
+        "interrupted": "Ir-rispons ta' qabel ġie interrott.",
+        "restarted": "Is-server reġa' beda waqt li l-aġent kien qed jaħdem.",
+        "outputLimit": "Ir-rispons laħaq il-limitu ta' tokens tal-ħruġ."
+      },
+      "commit": {
+        "cardAccessibility": "Dettalji tal-commit {{hash}}",
+        "sheetTitle": "Commit {{hash}}",
+        "emptySubject": "Suġġett tal-commit vojt",
+        "emptyMessage": "Messaġġ tal-commit vojt",
+        "hashLabel": "Hash tal-commit",
+        "subjectLabel": "Suġġett",
+        "messageTruncated": "Il-messaġġ ġie maqtugħ.",
+        "pushStatusLabel": "Status tal-push",
+        "pushPushed": "Imbuttat",
+        "pushNotPushed": "Mhux imbuttat",
+        "pushUnknown": "Status tal-push mhux magħruf",
+        "copyHash": "Ikkopja l-hash"
+      }
     }
   },
   "bootstrap": {

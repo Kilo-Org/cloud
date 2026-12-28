@@ -2,6 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  serializeWorktreeReview,
+  WORKTREE_REVIEW_PROMPT_INTRO,
+  type WorktreeReviewCapture,
+  type WorktreeReviewComment,
+} from '@kilocode/app-shared/worktree-review';
+import {
   type PreparationAttempt,
   type StoredMessage,
   type ToolPart,
@@ -11,6 +17,7 @@ import type * as React from 'react';
 
 import type * as PartTypes from './part-types';
 import { type MessageDeliveryStatement } from './message-failure-state';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 import {
   assistantMessage,
@@ -135,6 +142,12 @@ vi.mock('./part-renderer', () => ({
 }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({
   PreparationGroup: 'PreparationGroup',
@@ -1309,6 +1322,70 @@ function childCallbackMessage(id: string, data: Record<string, unknown>): Stored
   return message;
 }
 
+const REVIEW_CAPTURE: WorktreeReviewCapture = {
+  userId: '00000000-0000-4000-8000-000000000001',
+  organizationId: undefined,
+  workspaceScope: 'worktree:fixture',
+  sourceCloudAgentSessionId: '00000000-0000-4000-8000-000000000002',
+  revision: 1,
+  capturedAt: '2026-11-12T10:00:00.000Z',
+  comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+};
+
+const REVIEW_COMMENT: WorktreeReviewComment = {
+  id: 'review-comment-1',
+  anchor: {
+    capture: REVIEW_CAPTURE,
+    path: 'src/app.ts',
+    range: { side: 'additions', startLine: 2, endLine: 2 },
+    quote: {
+      source: 'saved-patch',
+      lines: [{ lineNumber: 2, kind: 'addition', text: 'const b = 3;\n' }],
+    },
+  },
+  text: 'Keep this branch guarded.',
+};
+
+function reviewMessage(id: string, text: string): StoredMessage {
+  const message = userMessage(id);
+  message.parts = [
+    { id: `${id}-text`, sessionID: 'ses_1', messageID: id, type: 'text', text },
+  ] as typeof message.parts;
+  return message;
+}
+
+function serializedReviewMessage(id: string): StoredMessage {
+  const serialized = serializeWorktreeReview([REVIEW_COMMENT], { overall: 'Tighten the check.' });
+  if (!serialized.ok) {
+    throw new Error(serialized.error);
+  }
+  return reviewMessage(id, serialized.value);
+}
+
+function continuationMessage(
+  id: string,
+  text: string,
+  options: Readonly<{ synthetic?: boolean; extraText?: string }> = {}
+): StoredMessage {
+  const { synthetic = false, extraText } = options;
+  const message = reviewMessage(id, text);
+  message.parts = [
+    { id: `${id}-text`, sessionID: 'ses_1', messageID: id, type: 'text', text, synthetic },
+    ...(extraText === undefined
+      ? []
+      : [
+          {
+            id: `${id}-extra`,
+            sessionID: 'ses_1',
+            messageID: id,
+            type: 'text' as const,
+            text: extraText,
+          },
+        ]),
+  ] as typeof message.parts;
+  return message;
+}
+
 describe('MessageBubble child session callbacks', () => {
   it('renders a completion callback as a structured card instead of a user bubble', async () => {
     const actual = await vi.importActual<typeof PartTypes>('./part-types');
@@ -1453,6 +1530,127 @@ describe('MessageBubble child session callbacks', () => {
       }
       (copy.props.onPress as () => void)();
       expect(onCopyToComposer).toHaveBeenCalledWith(expected);
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+});
+
+describe('MessageBubble transcript cards', () => {
+  it('renders a serialized worktree review as a structured card instead of a user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const tree = await renderBubbleWithHandlers(serializedReviewMessage('m-review-card'));
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      const card = findElementByType(tree, 'WorktreeReviewMessageCard');
+      expect(card).not.toBeNull();
+      expect(card?.props.review).toMatchObject({
+        overall: 'Tighten the check.',
+        comments: [{ id: REVIEW_COMMENT.id, text: REVIEW_COMMENT.text }],
+      });
+      expect(findElementByTypeFn(tree, MockBubble)).toBeNull();
+      expect(findText(tree, text => text.includes(WORKTREE_REVIEW_PROMPT_INTRO))).toBe(false);
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('keeps a malformed worktree review prompt inside the standard user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const tree = await renderBubbleWithHandlers(
+        reviewMessage('m-review-malformed', `${WORKTREE_REVIEW_PROMPT_INTRO}\n\n{not json`)
+      );
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'WorktreeReviewMessageCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('renders an exact synthetic runtime continuation prompt as a status card', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const text = RUNTIME_CONTINUATION_PROMPTS.interrupted;
+      const tree = await renderBubbleWithHandlers(
+        continuationMessage('m-continuation-card', text, { synthetic: true })
+      );
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      const card = findElementByType(tree, 'RuntimeContinuationCard');
+      expect(card).not.toBeNull();
+      expect(card?.props.continuation).toEqual({ reason: 'interrupted', text });
+      expect(findElementByTypeFn(tree, MockBubble)).toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('keeps an unconfirmed synthetic submission inside the user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const message = continuationMessage(
+        'm-continuation-unconfirmed',
+        RUNTIME_CONTINUATION_PROMPTS.interrupted,
+        { synthetic: true }
+      );
+      if (message.info.role === 'user') {
+        message.info.synthetic = true;
+      }
+      const tree = await renderBubbleWithHandlers(message);
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('keeps the same continuation text inside a user bubble when it is not synthetic', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const text = RUNTIME_CONTINUATION_PROMPTS.restarted;
+      const tree = await renderBubbleWithHandlers(
+        continuationMessage('m-continuation-typed', text)
+      );
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('keeps a synthetic continuation prompt beside another visible part in the bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const tree = await renderBubbleWithHandlers(
+        continuationMessage('m-continuation-extra', RUNTIME_CONTINUATION_PROMPTS['output-limit'], {
+          synthetic: true,
+          extraText: 'extra prompt text',
+        })
+      );
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
     } finally {
       vi.mocked(isTextPart).mockReturnValue(false);
     }

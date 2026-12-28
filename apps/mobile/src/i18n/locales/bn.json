@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "কোড রিভিউ ফিডব্যাক",
+        "cardAccessibility": "কোড রিভিউ ফিডব্যাক, {{summary}}",
+        "sheetTitle": "কোড রিভিউ ফিডব্যাক ({{commentCount}})",
+        "sheetDescription": "এজেন্টকে পাঠানো রিভিউয়ের শুধু পড়া যায় এমন বিস্তারিত।",
+        "overallComment": "সামগ্রিক মন্তব্য",
+        "line": "লাইন {{line}}",
+        "lines": "লাইন {{start}}–{{end}}",
+        "summary": "ফাইল: {{files}} · মন্তব্য: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "স্বয়ংক্রিয়ভাবে চালিয়ে যাওয়া হয়েছে",
+        "interrupted": "আগের উত্তরটি বাধাগ্রস্ত হয়েছিল।",
+        "restarted": "এজেন্ট কাজ করার সময় সার্ভার রিস্টার্ট হয়েছে।",
+        "outputLimit": "উত্তরটি আউটপুট টোকেন সীমায় পৌঁছে গেছে।"
+      },
+      "commit": {
+        "cardAccessibility": "কমিট {{hash}}-এর বিস্তারিত",
+        "sheetTitle": "কমিট {{hash}}",
+        "emptySubject": "খালি কমিট সাবজেক্ট",
+        "emptyMessage": "খালি কমিট বার্তা",
+        "hashLabel": "কমিট হ্যাশ",
+        "subjectLabel": "সাবজেক্ট",
+        "messageTruncated": "বার্তা ছোট করা হয়েছে।",
+        "pushStatusLabel": "পুশ স্ট্যাটাস",
+        "pushPushed": "পুশ করা হয়েছে",
+        "pushNotPushed": "পুশ করা হয়নি",
+        "pushUnknown": "পুশ স্ট্যাটাস অজানা",
+        "copyHash": "হ্যাশ কপি করুন"
+      }
     }
   },
   "bootstrap": {

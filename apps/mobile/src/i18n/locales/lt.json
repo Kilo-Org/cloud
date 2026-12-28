@@ -3203,6 +3203,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Kodo peržiūros atsiliepimai",
+        "cardAccessibility": "Kodo peržiūros atsiliepimai, {{summary}}",
+        "sheetTitle": "Kodo peržiūros atsiliepimai ({{commentCount}})",
+        "sheetDescription": "Tik skaitoma informacija apie agentui išsiųstą peržiūrą.",
+        "overallComment": "Bendras komentaras",
+        "line": "Eilutė {{line}}",
+        "lines": "Eilutės {{start}}–{{end}}",
+        "summary": "Failai: {{files}} · Komentarai: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Tęsta automatiškai",
+        "interrupted": "Ankstesnis atsakymas buvo nutrauktas.",
+        "restarted": "Agentui dirbant serveris buvo paleistas iš naujo.",
+        "outputLimit": "Atsakymas pasiekė išvesties žetonų limitą."
+      },
+      "commit": {
+        "cardAccessibility": "Įrašo {{hash}} informacija",
+        "sheetTitle": "Įrašas {{hash}}",
+        "emptySubject": "Tuščia įrašo tema",
+        "emptyMessage": "Tuščias įrašo pranešimas",
+        "hashLabel": "Įrašo maiša",
+        "subjectLabel": "Tema",
+        "messageTruncated": "Pranešimas sutrumpintas.",
+        "pushStatusLabel": "Išsiuntimo būsena",
+        "pushPushed": "Išsiųsta",
+        "pushNotPushed": "Neišsiųsta",
+        "pushUnknown": "Išsiuntimo būsena nežinoma",
+        "copyHash": "Kopijuoti maišą"
+      }
     }
   },
   "bootstrap": {

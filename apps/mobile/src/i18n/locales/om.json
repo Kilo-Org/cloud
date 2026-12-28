@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Yaada sakatta'insa koodii",
+        "cardAccessibility": "Yaada sakatta'insa koodii, {{summary}}",
+        "sheetTitle": "Yaada sakatta'insa koodii ({{commentCount}})",
+        "sheetDescription": "Ibsa dubbisuu qofa sakatta'insa agentiitti ergame irraa.",
+        "overallComment": "Yaada waliigalaa",
+        "line": "Sarara {{line}}",
+        "lines": "Sararoota {{start}}–{{end}}",
+        "summary": "Faayiloota: {{files}} · Yaadawwan: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Ofumaan itti fufe",
+        "interrupted": "Deebiin duraanii addaan cite.",
+        "restarted": "Seervariin yeroo agentiin hojjechaa jiru irra deebi'ee eegale.",
+        "outputLimit": "Deebiin daangaa tokenii ba'umsaa ga'e."
+      },
+      "commit": {
+        "cardAccessibility": "Ibsa galmee {{hash}}",
+        "sheetTitle": "Galmee {{hash}}",
+        "emptySubject": "Mata-duree galmee duwwaa",
+        "emptyMessage": "Ergaa galmee duwwaa",
+        "hashLabel": "Haashii galmee",
+        "subjectLabel": "Mata-duree",
+        "messageTruncated": "Ergaan gabaabfame.",
+        "pushStatusLabel": "Haala dhiibaa",
+        "pushPushed": "Dhiibame",
+        "pushNotPushed": "Hin dhiibamne",
+        "pushUnknown": "Haalli dhiibaa hin beekamu",
+        "copyHash": "Haashii kopii godhi"
+      }
     }
   },
   "bootstrap": {

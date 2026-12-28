@@ -221,6 +221,12 @@ vi.mock('@/components/agents/file-part-renderer', () => ({
 vi.mock('@/components/agents/child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
 }));
+vi.mock('@/components/agents/worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
+}));
+vi.mock('@/components/agents/runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
+}));
 vi.mock('@/components/agents/tool-part-renderer', () => ({
   ToolPartRenderer: 'ToolPartRenderer',
 }));

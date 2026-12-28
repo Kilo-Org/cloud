@@ -3081,6 +3081,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "transcriptCards": {
+      "worktreeReview": {
+        "title": "Koodi ülevaatuse tagasiside",
+        "cardAccessibility": "Koodi ülevaatuse tagasiside, {{summary}}",
+        "sheetTitle": "Koodi ülevaatuse tagasiside ({{commentCount}})",
+        "sheetDescription": "Ainult lugemiseks mõeldud üksikasjad agendile saadetud ülevaatusest.",
+        "overallComment": "Üldine kommentaar",
+        "line": "Rida {{line}}",
+        "lines": "Read {{start}}–{{end}}",
+        "summary": "Failid: {{files}} · Kommentaarid: {{comments}}"
+      },
+      "runtimeContinuation": {
+        "title": "Jätkati automaatselt",
+        "interrupted": "Eelmine vastus katkestati.",
+        "restarted": "Server taaskäivitati agendi töötamise ajal.",
+        "outputLimit": "Vastus jõudis väljundtokenite piirini."
+      },
+      "commit": {
+        "cardAccessibility": "Kinnituse {{hash}} üksikasjad",
+        "sheetTitle": "Kinnitus {{hash}}",
+        "emptySubject": "Tühi kinnituse teema",
+        "emptyMessage": "Tühi kinnituse sõnum",
+        "hashLabel": "Kinnituse räsi",
+        "subjectLabel": "Teema",
+        "messageTruncated": "Sõnum on kärbitud.",
+        "pushStatusLabel": "Lükkamise olek",
+        "pushPushed": "Lükkatud",
+        "pushNotPushed": "Pole lükkatud",
+        "pushUnknown": "Lükkamise olek teadmata",
+        "copyHash": "Kopeeri räsi"
+      }
     }
   },
   "bootstrap": {

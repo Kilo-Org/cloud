@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 import { isMainModule } from './validate.mjs';
@@ -219,45 +219,57 @@ export function testNamePattern(names) {
   return `^(?:${names.map(escapeRegExp).join('|')})$`;
 }
 
-function runItems(items) {
+// The suites keep the original one-invocation shape; suite parts and extra
+// commands need their own processes, and those run alongside it, the way the
+// parted files ran as concurrent files inside the original invocation.
+function shardInvocations(items) {
+  const invocations = [];
   let pendingSuites = [];
-  const run = (command, args, options = {}) => {
-    const result = spawnSync(command, args, { stdio: 'inherit', ...options });
-    if (result.error) throw result.error;
-    return result.status ?? 1;
-  };
   const flushSuites = () => {
-    if (pendingSuites.length === 0) return 0;
-    const files = pendingSuites;
+    if (pendingSuites.length === 0) return;
+    invocations.push({ command: process.execPath, args: ['--test', ...pendingSuites] });
     pendingSuites = [];
-    return run(process.execPath, ['--test', ...files]);
   };
   for (const item of items) {
     if (item.kind === 'suite') {
       pendingSuites.push(item.file);
       continue;
     }
-    const flushed = flushSuites();
-    if (flushed !== 0) return flushed;
+    flushSuites();
     if (item.kind === 'command') {
-      const status = run(item.command, [], { shell: true });
-      if (status !== 0) return status;
+      invocations.push({ command: item.command, args: [], options: { shell: true } });
     } else {
       const source = readFileSync(new URL(`../${item.file}`, import.meta.url), 'utf8');
       const names = testNameGroups(source, item.parts, item.testSeconds)[item.part];
       if (names.length === 0) continue;
-      const status = run(process.execPath, [
-        '--test',
-        `--test-name-pattern=${testNamePattern(names)}`,
-        item.file,
-      ]);
-      if (status !== 0) return status;
+      invocations.push({
+        command: process.execPath,
+        args: ['--test', `--test-name-pattern=${testNamePattern(names)}`, item.file],
+      });
     }
   }
-  return flushSuites();
+  flushSuites();
+  return invocations;
 }
 
-export function runWiringShardCli(argv = process.argv.slice(2), stdout = process.stdout) {
+async function runItems(items) {
+  const statuses = await Promise.all(
+    shardInvocations(items).map(
+      invocation =>
+        new Promise((resolve, reject) => {
+          const child = spawn(invocation.command, invocation.args, {
+            stdio: 'inherit',
+            ...invocation.options,
+          });
+          child.on('error', reject);
+          child.on('close', status => resolve(status ?? 1));
+        })
+    )
+  );
+  return statuses.find(status => status !== 0) ?? 0;
+}
+
+export async function runWiringShardCli(argv = process.argv.slice(2), stdout = process.stdout) {
   let spec = '1/1';
   let print = false;
   for (let index = 0; index < argv.length; index++) {
@@ -283,10 +295,11 @@ export function runWiringShardCli(argv = process.argv.slice(2), stdout = process
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) {
-  try {
-    process.exit(runWiringShardCli());
-  } catch (error) {
-    console.error(`ci-wiring-suites: ${error.message}`);
-    process.exit(1);
-  }
+  runWiringShardCli().then(
+    status => process.exit(status),
+    error => {
+      console.error(`ci-wiring-suites: ${error.message}`);
+      process.exit(1);
+    }
+  );
 }

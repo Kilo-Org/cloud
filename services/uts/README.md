@@ -3266,12 +3266,14 @@ do not remove ledger rows or run unreviewed down SQL.
 #### Production migrations from CI
 
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
-applies the pending migrations on `main` before a deploy can use the commit. `ci.yml`'s
-`uts-migrations` job calls it on every push to `main`, with the pushed commit checked out, so a
-commit's migrations are applied before CI reports success. The production deploy
-(`deploy-production.yml`) starts only from a successful `main` CI run and deploys the same
-commit, so a UTS Worker (or web) release can never go live before the migrations of its commit; a
-failed apply fails CI, and with it the deploy.
+applies pending migrations on each push to `main` except under `hold`. A failed apply fails CI.
+During a hold, automatic migrations do not run. CI can be green without a successful
+`uts-migrations / migrate` job, and UTS Workers refuse that commit without this receipt.
+
+To leave a hold, pause scheduled production deploys (`DEPLOY_RECONCILER_PAUSED=true`)
+before changing `CI_DEPLOY_GATE`. Select **Re-run all jobs** on the tip of `main` or land a new
+push. Check that CI is green and `uts-migrations / migrate` succeeded for that commit before
+resuming scheduled deploys.
 
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.
@@ -3291,8 +3293,7 @@ commit's CI run while it is still the tip of `main` (or land a new push). Re-run
 failed jobs is not enough when the deploy gate enforces: the gated call accepts a verdict only
 from the same attempt, so it stays refused. Manual `mode: apply` requires an admitted commit when enforcement
 is active and cannot repair its own failed verdict. A manual single-Worker deploy
-(`Deploy Cloudflare Workers` dispatch) bypasses CI; run it only for a commit whose CI is green, so
-its migrations are already applied.
+(`Deploy Cloudflare Workers` dispatch) also needs the migration receipt for the selected commit.
 
 The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
 deployments from `main` only and has no required reviewers. The `build` job installs the

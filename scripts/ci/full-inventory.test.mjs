@@ -85,7 +85,7 @@ test('the summary names the firewall check only when it is not configured', () =
   const root = mkdtempSync(join(tmpdir(), 'full-inventory-summary-'));
   try {
     for (const [configured, expected] of [
-      ['false', /^Firewall check not configured: [^\n]+\n$/],
+      ['false', /^Firewall check not configured: vercel-firewall-rules must be skipped in this run\.\n$/],
       ['true', /^$/],
       [undefined, /^$/],
     ]) {

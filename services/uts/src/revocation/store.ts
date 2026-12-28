@@ -39,8 +39,8 @@ export function feedEntrySelection() {
  * Raw-SQL projection shared by feed reads, producing the aliases parsed by
  * `StoredFeedEntryRowSchema` and converting timestamps to epoch milliseconds.
  */
-export function feedEntryProjection(prefix: string) {
-  const column = (name: string) => sql.raw(`${prefix}.${name}`);
+export function feedEntryProjection(prefix = '') {
+  const column = (name: string) => sql.raw(prefix ? `${prefix}.${name}` : name);
   return sql`${column('kind')} AS kind,
     ${column('subject_id')} AS id,
     ${epochMillis(column('revoked_before'))} AS revoked_before,

@@ -51,8 +51,9 @@ import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import { StatementFeedEntriesSchema } from '../revocation/entries';
+import { StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { feedEntrySelection } from '../revocation/store';
 import {
   botLeaseGrant,
   workflowGrantBinding,
@@ -647,23 +648,13 @@ export function botRuntimeDelegations(
             // expired markers once they no longer block registration.
             await tx
               .insert(stops)
-              .values({ environment, id, expiresAt: sql`now() + interval '20 minutes'` })
+              .values({ environment, id, expiresAt: grantFeedExpiry })
               .onConflictDoNothing({ target: [stops.environment, stops.id] });
             return { entries: [] };
           }
         }
         const entries = await tx
-          .select({
-            kind: revocations.kind,
-            id: revocations.subjectId,
-            revoked_before: sql`null`,
-            revoked_at: sql`floor(extract(epoch from ${revocations.revokedAt}) * 1000)`.mapWith(
-              Number
-            ),
-            expires_at: sql`floor(extract(epoch from ${revocations.feedExpiresAt}) * 1000)`.mapWith(
-              Number
-            ),
-          })
+          .select(feedEntrySelection())
           .from(revocations)
           .where(
             and(

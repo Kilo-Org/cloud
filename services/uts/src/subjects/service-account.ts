@@ -13,7 +13,7 @@ import {
   thirdPartyGrantFamilies,
 } from '../db/schema';
 import { revokeThirdPartyFamilies } from '../grants/end';
-import { grantFeedExpiry } from '../revocation/entries';
+import { credentialFeedExpiry, grantFeedExpiry } from '../revocation/entries';
 import { orgMembershipOf, type OrgMembership, type OrgsDirectory } from '../sso-authority/ports';
 import { assertMembershipAuthorityFence, orgAuthorityUnavailable } from './selected-sso';
 
@@ -111,7 +111,6 @@ export async function writeServiceAccountBotKeyRevocations(
   { publishFeed = true }: { publishFeed?: boolean } = {}
 ) {
   if (revokedKeys.length === 0) return;
-  const now = sql`now()`;
   await writeAuditEvents(
     tx,
     revokedKeys.map(({ id, org }) => ({
@@ -127,7 +126,7 @@ export async function writeServiceAccountBotKeyRevocations(
   );
   if (!publishFeed) return;
   const rows = revokedKeys.map(
-    ({ id }) => sql`('bot_key'::uts.revocation_kind, ${id}, ${now} + interval '15 minutes')`
+    ({ id }) => sql`('bot_key'::uts.revocation_kind, ${id}, ${credentialFeedExpiry})`
   );
   await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
@@ -226,7 +225,7 @@ export async function writeServiceAccountRevocations(
 ) {
   const rows = [
     ...creds.revokedKeys.map(
-      ({ id }) => sql`('bot_key'::uts.revocation_kind, ${id}, now() + interval '15 minutes')`
+      ({ id }) => sql`('bot_key'::uts.revocation_kind, ${id}, ${credentialFeedExpiry})`
     ),
     ...creds.revokedPolicies.map(
       ({ id }) => sql`('grant'::uts.revocation_kind, ${id}, ${grantFeedExpiry})`

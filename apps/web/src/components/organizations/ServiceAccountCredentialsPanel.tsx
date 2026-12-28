@@ -7,6 +7,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_MULTI_TENANT_OIDC_PINNING,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
@@ -65,36 +66,43 @@ function cloneStarterClaims(preset: OidcPreset): ExtraClaimRow[] {
   return preset.starterClaims.map(row => ({ ...row }));
 }
 
+function requiredClaimRows(
+  pinning: (typeof UTS_MULTI_TENANT_OIDC_PINNING)[keyof typeof UTS_MULTI_TENANT_OIDC_PINNING]
+): ExtraClaimRow[] {
+  return [...(pinning.requiredNumericClaims ?? []), ...(pinning.requiredNonEmptyClaims ?? [])].map(
+    key => ({ key, value: '' })
+  );
+}
+
+const GITHUB_ACTIONS_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.github;
+const GITLAB_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.gitlab;
+const GOOGLE_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.google;
+const TERRAFORM_CLOUD_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.terraform;
+
 const OIDC_PRESETS: readonly [OidcPreset, ...OidcPreset[]] = [
   {
     id: 'github',
     label: 'GitHub Actions',
-    issuer: 'https://token.actions.githubusercontent.com',
-    issuerPlaceholder: 'https://token.actions.githubusercontent.com',
+    issuer: GITHUB_ACTIONS_PINNING.issuer,
+    issuerPlaceholder: GITHUB_ACTIONS_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'repo:acme@<owner-id>/app@<repo-id>:ref:refs/heads/main',
-    starterClaims: [
-      { key: 'repository_id', value: '' },
-      { key: 'repository_owner_id', value: '' },
-    ],
+    starterClaims: requiredClaimRows(GITHUB_ACTIONS_PINNING),
   },
   {
     id: 'gitlab',
     label: 'GitLab CI',
-    issuer: 'https://gitlab.com',
-    issuerPlaceholder: 'https://gitlab.com',
+    issuer: GITLAB_PINNING.issuer,
+    issuerPlaceholder: GITLAB_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'project_path:acme/app:ref_type:branch:ref:main',
-    starterClaims: [
-      { key: 'project_id', value: '' },
-      { key: 'namespace_id', value: '' },
-    ],
+    starterClaims: requiredClaimRows(GITLAB_PINNING),
   },
   {
     id: 'gcp',
     label: 'Google Cloud / GKE',
-    issuer: 'https://accounts.google.com',
-    issuerPlaceholder: 'https://accounts.google.com',
+    issuer: GOOGLE_PINNING.issuer,
+    issuerPlaceholder: GOOGLE_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: '109876543210987654321',
     starterClaims: [{ key: 'email', value: '' }],
@@ -148,11 +156,11 @@ const OIDC_PRESETS: readonly [OidcPreset, ...OidcPreset[]] = [
   {
     id: 'terraform',
     label: 'Terraform Cloud',
-    issuer: 'https://app.terraform.io',
-    issuerPlaceholder: 'https://app.terraform.io',
+    issuer: TERRAFORM_CLOUD_PINNING.issuer,
+    issuerPlaceholder: TERRAFORM_CLOUD_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'organization:<org>:project:<proj>:workspace:<ws>:run_phase:*',
-    starterClaims: [{ key: 'terraform_organization_id', value: '' }],
+    starterClaims: requiredClaimRows(TERRAFORM_CLOUD_PINNING),
   },
   CUSTOM_OIDC_PRESET,
 ];

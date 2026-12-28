@@ -12,7 +12,11 @@ import {
   OidcTrustPolicySummarySchema,
   PatListSchema,
   PatSummarySchema,
+  UTS_GITHUB_ACTIONS_ISSUER,
+  UTS_MULTI_TENANT_OIDC_PINNING,
+  UTS_TERRAFORM_CLOUD_ISSUER,
 } from './account';
+import { UTS_GITLAB_ISSUER, UTS_GOOGLE_ISSUER } from './signin-methods';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 const ORG = '22222222-2222-4222-8222-222222222222';
@@ -224,5 +228,25 @@ describe('credential response schema rolling-deploy compatibility', () => {
       OidcTrustPolicySummarySchema.safeParse({ ...legacyPolicy, bot_user_id: 'x'.repeat(129) })
         .success
     ).toBe(false);
+  });
+});
+
+describe('multi-tenant OIDC pinning contract', () => {
+  it('reuses sign-in issuer constants and defines canonical pinning entries', () => {
+    expect(UTS_MULTI_TENANT_OIDC_PINNING).toEqual({
+      github: {
+        issuer: UTS_GITHUB_ACTIONS_ISSUER,
+        requiredNumericClaims: ['repository_id', 'repository_owner_id'],
+      },
+      gitlab: {
+        issuer: UTS_GITLAB_ISSUER,
+        requiredNumericClaims: ['project_id', 'namespace_id'],
+      },
+      google: { issuer: UTS_GOOGLE_ISSUER },
+      terraform: {
+        issuer: UTS_TERRAFORM_CLOUD_ISSUER,
+        requiredNonEmptyClaims: ['terraform_organization_id'],
+      },
+    });
   });
 });

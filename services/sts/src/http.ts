@@ -637,9 +637,12 @@ export function createPartitionedDpopReplayCache(
 
 let stsDpopReplay = createPartitionedDpopReplayCache();
 
-/** Test seam: drops the isolate's DPoP replay cache so each test starts cold. */
-export function clearDpopReplayCache(): void {
-  stsDpopReplay = createPartitionedDpopReplayCache();
+/**
+ * Test seam: drops the isolate's DPoP replay cache so each test starts cold. Optional capacities
+ * let a test reach the capacity refusal paths without filling the default bounds.
+ */
+export function clearDpopReplayCache(maxEntries?: number, maxEntriesPerWorkload?: number): void {
+  stsDpopReplay = createPartitionedDpopReplayCache(maxEntries, maxEntriesPerWorkload);
 }
 
 /**

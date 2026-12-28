@@ -1397,6 +1397,40 @@ scopes: ['aud-1:read']
     expect(replay.status).toBe(400);
     await expect(replay.json()).resolves.toEqual({ status: 'invalid_request' });
   });
+
+  it.each([
+    { label: 'workload quota', capacity: [100, 1], scope: 'workload' },
+    { label: 'isolate cap', capacity: [1, 100], scope: 'isolate' },
+  ] as const)('answers 503 with Retry-After on $label refusal', async ({ capacity, scope }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clearDpopReplayCache(...capacity);
+    stubVerifiedWorkload();
+    const requests = stubTokenSigner();
+    const accepted = await postToken(
+      { tokens: [dpopEntry] },
+      await dpopProof('dpop-jti-capacity-0001')
+    );
+    expect(accepted.status).toBe(200);
+
+    const refused = await postToken(
+      { tokens: [dpopEntry] },
+      await dpopProof('dpop-jti-capacity-0002')
+    );
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+    await expect(refused.json()).resolves.toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(requests).toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'sts.token.dpop_refused',
+      reason: 'replay_cache_full',
+      scope,
+      workload: 'dpop-workload',
+    });
+  });
 });
 
 describe('createPartitionedDpopReplayCache', () => {

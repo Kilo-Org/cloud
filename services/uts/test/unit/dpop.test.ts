@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import type { SQL } from 'drizzle-orm';
 import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
@@ -153,6 +154,85 @@ describe('DPoP proof verification', () => {
           reason: 'iat',
         });
       }
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('derives the direct proof replay expiry from TOKEN_CLOCK_SKEW_SECONDS', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
+    });
+    try {
+      const [refreshModule, schema, { PgDialect }] = await Promise.all([
+        import('../../src/grants/refresh-queries'),
+        import('../../src/db/schema'),
+        import('drizzle-orm/pg-core'),
+      ]);
+      const dialect = new PgDialect();
+      const jkt = new Uint8Array(32).fill(7);
+      const jti = 'dpop-proof-jti-0001';
+      const iat = 1_700_000_000;
+      const inserts: {
+        table: unknown;
+        values: { jkt: Buffer; jti: string; expiresAt: SQL };
+        conflictTarget: unknown;
+        returning: unknown;
+      }[] = [];
+
+      function fakeTx(rowsReturned: { jti: string }[]) {
+        const tx = {
+          insert(table: unknown) {
+            const record = {
+              table,
+              values: undefined as never,
+              conflictTarget: undefined as unknown,
+              returning: undefined as unknown,
+            };
+            inserts.push(record);
+            const builder = {
+              values(values: typeof record.values) {
+                record.values = values;
+                return builder;
+              },
+              onConflictDoNothing(options: { target?: unknown }) {
+                record.conflictTarget = options?.target;
+                return builder;
+              },
+              returning(selection: unknown) {
+                record.returning = selection;
+                return Promise.resolve(rowsReturned);
+              },
+            };
+            return builder;
+          },
+        };
+        return tx as unknown as Parameters<typeof refreshModule.consumeProof>[0];
+      }
+
+      const inserted = await refreshModule.consumeProof(fakeTx([{ jti }]), { jkt, jti, iat });
+      expect(inserted).toBe(true);
+
+      const first = inserts[0]!;
+      expect(first.table).toBe(schema.dpopProofs);
+      expect(first.conflictTarget).toEqual([schema.dpopProofs.jkt, schema.dpopProofs.jti]);
+      expect(first.returning).toEqual({ jti: schema.dpopProofs.jti });
+      expect(first.values.jti).toBe(jti);
+      expect(Buffer.isBuffer(first.values.jkt)).toBe(true);
+      expect([...first.values.jkt]).toEqual([...jkt]);
+
+      const compiled = dialect.sqlToQuery(first.values.expiresAt);
+      expect(compiled.sql).toContain('greatest(to_timestamp(');
+      expect(compiled.sql).toContain('now() +');
+      expect(compiled.sql).toContain("interval '85 seconds'");
+      expect(compiled.sql).not.toContain("interval '121 seconds'");
+      expect(compiled.params).toEqual([iat]);
+
+      const replayed = await refreshModule.consumeProof(fakeTx([]), { jkt, jti, iat });
+      expect(replayed).toBe(false);
     } finally {
       vi.doUnmock('@kilocode/sts-contracts');
       vi.resetModules();

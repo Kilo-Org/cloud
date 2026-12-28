@@ -6,6 +6,7 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { env, runInDurableObject } from 'cloudflare:test';
+import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
 import auditMigrations from '../../drizzle.audit/migrations';
@@ -1513,7 +1514,7 @@ describe('TokenLedgerDO', () => {
     expect(listed.tokens).toEqual([]);
   });
 
-  it('seeks active tokens for the revocation sweep through the revoked/expiry index', async () => {
+  it('seeks active tokens for the revocation sweep through the partial active expiry index', async () => {
     const stub = ledgerStub('test-ledger-revocation-sweep-plan');
     const now = Date.UTC(2026, 11, 10, 12, 0, 0);
     const rows: Array<{
@@ -1591,8 +1592,47 @@ describe('TokenLedgerDO', () => {
         .join('\n');
     });
     expect(plan).toContain(
-      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_revoked_at_expires_at (revoked_at=? AND expires_at>?)'
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_active_expires_at'
     );
+    const activePlan = await runInDurableObject(stub, (_instance, state) => {
+      const t = tokenLedgerSchema.readProxyToken;
+      const built = drizzle(state.storage, { schema: tokenLedgerSchema })
+        .select()
+        .from(t)
+        .where(
+          and(
+            eq(t.subject, 'sweep-index-user'),
+            eq(t.service, 'db'),
+            isNull(t.revokedAt),
+            gt(t.expiresAt, now)
+          )
+        )
+        .orderBy(desc(t.createdAt))
+        .toSQL();
+      return state.storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN ${built.sql}`,
+          ...(built.params as (string | number | null)[])
+        )
+        .toArray()
+        .map(row => row.detail)
+        .join('\n');
+    });
+    expect(activePlan).toContain(
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_active_subject_service_expires_at'
+    );
+    const partialIndexDefinitions = await runInDurableObject(stub, (_instance, state) => {
+      return state.storage.sql
+        .exec<{ sql: string }>(
+          `SELECT sql FROM sqlite_master WHERE type = 'index' AND name IN ('idx_read_proxy_token_active_expires_at', 'idx_read_proxy_token_active_subject_service_expires_at')`
+        )
+        .toArray()
+        .map(row => row.sql);
+    });
+    expect(partialIndexDefinitions).toHaveLength(2);
+    for (const definition of partialIndexDefinitions) {
+      expect(definition).toContain('WHERE "read_proxy_token"."revoked_at" IS NULL');
+    }
     const active = await stub.listActiveTokensForRevocationSweep({ nowMs: now });
     expect(active).toHaveLength(2);
     expect(new Set(active.map(token => token.tokenId))).toEqual(

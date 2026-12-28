@@ -2533,10 +2533,18 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     'web-test shards come from changes outputs'
   );
   assert.match(job.name, /web-test \(\{0\}\/36\)/);
-  assert.match(job.name, /web-test \(related \{0\}\/16\)/);
+  assert.match(
+    job.name,
+    /web-test \(related \{0\}\/\{1\}\)', matrix\.shard, needs\.changes\.outputs\.web_test_shard_count\)/
+  );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /--shard="\$SHARD\/16"/);
+  assert.match(run.run, /--shard="\$SHARD\/\$SHARD_TOTAL"/);
+  assert.equal(
+    run.env.SHARD_TOTAL,
+    '${{ needs.changes.outputs.web_test_shard_count }}',
+    'the related shard total comes from changes outputs'
+  );
   assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/36"/);
 });
 
@@ -2838,6 +2846,15 @@ async function waitForCloudAgentFile(file, timeoutMs = 5000) {
 }
 
 function cloudAgentPidAlive(pid) {
+  try {
+    // Orphaned grandchildren can exit but linger as zombies when the container
+    // init does not reap them, and kill(pid, 0) still succeeds for zombies.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return false;
+  } catch {
+    // /proc is unavailable (non-Linux) or the process is already gone.
+  }
   try {
     process.kill(pid, 0);
     return true;
@@ -3416,6 +3433,7 @@ const scriptSuiteInputs = [
   'apps/web/ai-gateway-rewrites.mjs',
   'apps/web/ai-gateway-rewrites.d.mts',
   'apps/extension/scripts/resolve-e2e-ports.mjs',
+  'apps/ai-gateway/scripts/dev.sh',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',

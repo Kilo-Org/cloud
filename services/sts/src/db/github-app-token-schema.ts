@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export { auditEvent, auditPrune, auditWatermark } from './audit-tables';
@@ -45,5 +46,8 @@ export const githubAppToken = sqliteTable(
   table => [
     index('github_app_token_workload_created').on(table.workload, table.createdAt),
     index('github_app_token_run_created').on(table.runId, table.createdAt),
+    index('github_app_token_created_at')
+      .on(table.createdAt)
+      .where(sql`${table.sealedToken} IS NULL`),
   ]
 );

@@ -123,16 +123,20 @@ export function buildTokenHistoryBatchQuery(
  * Exported so the query-plan regression test can `EXPLAIN QUERY PLAN` the production Drizzle query.
  */
 export function buildActiveTokensForRevocationSweepQuery(db: LedgerDb, now: number) {
-  const t = schema.readProxyToken;
+  // Pin the partial active-token index: SQLite otherwise prefers the wider
+  // non-partial (revoked_at, expires_at) index because it constrains two columns,
+  // even though that index also retains all revoked history.
   return db
     .select({
-      tokenId: t.tokenId,
-      subject: t.subject,
-      service: t.service,
-      createdAt: t.createdAt,
+      tokenId: sql<string>`"read_proxy_token"."token_id"`.as('token_id'),
+      subject: sql<string>`"read_proxy_token"."subject"`.as('subject'),
+      service: sql<string>`"read_proxy_token"."service"`.as('service'),
+      createdAt: sql<number>`"read_proxy_token"."created_at"`.as('created_at'),
     })
-    .from(t)
-    .where(and(isNull(t.revokedAt), gt(t.expiresAt, now)));
+    .from(sql`"read_proxy_token" INDEXED BY idx_read_proxy_token_active_expires_at`)
+    .where(
+      sql`"read_proxy_token"."revoked_at" IS NULL AND "read_proxy_token"."expires_at" > ${now}`
+    );
 }
 const sweepTokenColumns = {
   tokenId: schema.readProxyToken.tokenId,

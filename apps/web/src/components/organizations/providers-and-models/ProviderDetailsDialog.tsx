@@ -131,7 +131,8 @@ export function ProviderDetailsDialog({
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-muted-foreground text-xs">
-              Changes apply to these models across all providers and take effect after you save.
+              Enabling or disabling a model here applies to every provider that offers it. Save to
+              apply.
             </p>
             <div className="flex items-center gap-2">
               <Button

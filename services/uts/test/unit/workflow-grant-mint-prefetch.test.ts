@@ -726,7 +726,10 @@ describe('workflow grant mint prefetch', () => {
         personalDomainSsoMode: 'observe',
       });
       await expect(observedGrants.mint(mintInput)).resolves.toMatchObject({ outcome: 'issued' });
-      expect(domainPorts.sso).toHaveBeenCalledWith({ kind: 'domain', domain: 'acme.example' });
+      expect(domainPorts.sso).toHaveBeenCalledWith(
+        { kind: 'domain', domain: 'acme.example' },
+        { allowCachedDomainMiss: true }
+      );
       expect(warn).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
         event: 'uts.grant.personal_domain_sso_mismatch',

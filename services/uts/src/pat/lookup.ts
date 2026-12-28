@@ -728,7 +728,7 @@ export async function lookupPatHash(
         ? null
         : ssoAuthority === undefined
           ? undefined
-          : await ssoAuthorityForDomain(ssoAuthority, domain);
+          : await ssoAuthorityForDomain(ssoAuthority, domain, { allowCachedDomainMiss: true });
     return personalGrantSsoAllows(
       { mode: 'enforce', sessionSso, domainSso },
       { connection, organization },

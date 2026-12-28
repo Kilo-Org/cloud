@@ -52,12 +52,13 @@ type AutoRoutingPanelProps = Readonly<{
 }>;
 
 function modeDescription(mode: ModeSelection): string {
-  if (mode === 'inherit') return "Uses each member's personal mode, then the default.";
-  if (mode === 'best_accuracy') return 'Chooses the highest-accuracy model in the platform pool.';
+  if (mode === 'inherit')
+    return "Uses each member's personal mode, or the default if they have not set one.";
+  if (mode === 'best_accuracy') return 'Picks the most accurate model.';
   if (mode === 'cheapest') {
-    return 'Chooses the cheapest model that passes the accuracy threshold.';
+    return 'Picks the cheapest model that meets the accuracy threshold.';
   }
-  return 'Chooses the model that passes the accuracy threshold and delivers the best accuracy per dollar.';
+  return 'Picks the best accuracy per dollar among models that meet the accuracy threshold.';
 }
 
 function CustomRouterItem({
@@ -292,9 +293,8 @@ export function AutoRoutingPanel({
             Platform routing mode
           </CardTitle>
           <CardDescription>
-            Kilo chooses the model pools for Efficient and Frontier. You choose Best accuracy per
-            dollar, Best accuracy, or Cheapest. This mode applies to both platform routers, not
-            custom routers.
+            Choose how Efficient and Frontier pick a model for each request. Custom routers have
+            their own mode.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

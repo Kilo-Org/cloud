@@ -1,6 +1,7 @@
 import { type Context, Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppEnv } from '../types';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { readRequestSigner } from '../secrets';
 import {
   KILOCLAW_AUTH_COOKIE,
@@ -458,7 +459,7 @@ accessGatewayRoutes.get('/kilo-access-gateway', async c => {
   const instanceId = c.req.query('instanceId') || undefined;
 
   // If the user already has a valid cookie, derive the gateway token and redirect
-  const secret = await readRequestSigner(c.env);
+  const secret = await readRequestSigner(c.env, honoExecutionCtx(c));
   if (secret instanceof Response) return secret;
   if (secret) {
     const cookie = getCookie(c, KILOCLAW_AUTH_COOKIE);
@@ -531,7 +532,7 @@ accessGatewayRoutes.post('/kilo-access-gateway', async c => {
     );
   }
 
-  const secret = await readRequestSigner(c.env);
+  const secret = await readRequestSigner(c.env, honoExecutionCtx(c));
   if (secret instanceof Response) return secret;
   const result = await redeemCodeAndSetCookie(c, secret, code, userId, instanceId);
   if ('redirectUrl' in result) {

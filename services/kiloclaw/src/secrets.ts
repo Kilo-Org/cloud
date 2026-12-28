@@ -1,7 +1,15 @@
-import { brokerProofFromEnv, workerSecretsFor } from '@kilocode/secrets-client';
+import {
+  brokerProofFromEnv,
+  SecretUnavailableError,
+  workerSecretsFor,
+  type SecretsExecutionContext,
+} from '@kilocode/secrets-client';
 import type { KiloClawEnv } from './types';
 
-export async function readNextAuthSecret(env: KiloClawEnv): Promise<string | undefined> {
+export async function readNextAuthSecret(
+  env: KiloClawEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
   if (!env.STS) return env.NEXTAUTH_SECRET;
   const brokerProof = brokerProofFromEnv(
     env,
@@ -9,14 +17,24 @@ export async function readNextAuthSecret(env: KiloClawEnv): Promise<string | und
     env.WORKER_ENV === 'development' ? 'development' : 'production'
   );
   // An older broker can serve an empty bundle. Never downgrade on a failed read.
-  const { values } = await workerSecretsFor(env.STS, { brokerProof }).getMany(['NEXTAUTH_SECRET']);
+  const { values } = await workerSecretsFor(env.STS, { brokerProof }).getMany(
+    ['NEXTAUTH_SECRET'],
+    ctx
+  );
   return values.NEXTAUTH_SECRET ?? env.NEXTAUTH_SECRET;
 }
 
-export async function readRequestSigner(env: KiloClawEnv): Promise<string | undefined | Response> {
+export async function readRequestSigner(
+  env: KiloClawEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined | Response> {
   try {
-    return await readNextAuthSecret(env);
-  } catch {
+    return await readNextAuthSecret(env, ctx);
+  } catch (error) {
+    console.warn('[auth] Signer temporarily unavailable', {
+      name: error instanceof Error ? error.name : 'UnknownError',
+      code: error instanceof SecretUnavailableError ? error.code : undefined,
+    });
     return Response.json(
       { error: 'Signer is temporarily unavailable' },
       { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }

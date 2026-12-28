@@ -1177,7 +1177,10 @@ test('deploy gate legacy differential and invalid cases execute every classifier
       assert.ok(index > job.steps.findIndex(step => step.name === 'Verify main branch'));
       assert.ok(index < job.steps.findIndex(step => step.uses === blacksmithCheckout));
       const gated = job.steps.filter(step => step.name?.includes('deploy gate') && step !== mode);
-      assert.equal(gated.length, job === gate.jobs.check ? 0 : job === workers.jobs['admit-manual'] ? 2 : 4);
+      assert.equal(
+        gated.length,
+        job === gate.jobs.check ? 0 : job === workers.jobs['admit-manual'] ? 2 : 4
+      );
       for (const [value, expected] of modeCases) {
         const gateValue = runClassifier(mode, value, expected, directory, output);
         for (const step of gated) {
@@ -1802,9 +1805,15 @@ test('every in-repository reusable call grants every scope requested by every jo
 function referencesSecret(value, key) {
   if (typeof value === 'string') {
     if (key !== 'if' && !value.includes('${{')) return false;
-    return /(?<![\w-])secrets\b(?!\s*(?:\.GITHUB_TOKEN\b|\[\s*['"]GITHUB_TOKEN['"]\s*\]))/i.test(value);
+    return /(?<![\w-])secrets\b(?!\s*(?:\.GITHUB_TOKEN\b|\[\s*['"]GITHUB_TOKEN['"]\s*\]))/i.test(
+      value
+    );
   }
-  return value !== null && typeof value === 'object' && Object.entries(value).some(([field, item]) => referencesSecret(item, field));
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    Object.entries(value).some(([field, item]) => referencesSecret(item, field))
+  );
 }
 
 function needsAdmission(job, doc) {
@@ -1849,7 +1858,11 @@ test('secret consumers, external calls and non-production-looking environments r
     { uses: 'example/release/.github/workflows/deploy.yml@main' },
     { steps: [{ uses: './.github/actions/publish', with: { token } }] },
     { steps: [{ run: 'pnpm run deploy', env: { token } }] },
-    { steps: [{ run: 'pnpm run deploy', env: { auth: "${{ format('Bearer {0}', secrets.RELEASE) }}" } }] },
+    {
+      steps: [
+        { run: 'pnpm run deploy', env: { auth: "${{ format('Bearer {0}', secrets.RELEASE) }}" } },
+      ],
+    },
     { steps: [{ run: 'publish', env: { auth: "${{ secrets['RELEASE'] }}" } }] },
     { environment: 'release' },
     { steps: [{ run: 'wrangler deploy' }] },

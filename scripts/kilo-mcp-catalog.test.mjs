@@ -1613,33 +1613,58 @@ test('the first green unrelated push repairs a held catalog once, including a ne
   const repo = mkdtempSync(join(tmpdir(), 'catalog-recovery-'));
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
-    GITHUB_REPOSITORY: 'Kilo-Org/cloud', GITHUB_OUTPUT: join(repo, 'output'),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    GITHUB_OUTPUT: join(repo, 'output'),
   };
-  const git=(...args)=>execFileSync('git',args,{cwd:repo,env,encoding:'utf8'}).trim();
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
   try {
-    git('init','-q','-b','main');
-    git('config','user.name','test');
-    git('config','user.email','test@example.com');
-    git('remote','add','origin','.');
-    mkdirSync(join(repo,'services/kilo-mcp'),{recursive:true});
-    const commit=(file,body)=>{
-      writeFileSync(join(repo,file),body);
-      git('add',file);git('commit','-qm',body);
-      return git('rev-parse','HEAD');
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'test');
+    git('config', 'user.email', 'test@example.com');
+    git('remote', 'add', 'origin', '.');
+    mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
+    const commit = (file, body) => {
+      writeFileSync(join(repo, file), body);
+      git('add', file);
+      git('commit', '-qm', body);
+      return git('rev-parse', 'HEAD');
     };
-    const base=commit('services/kilo-mcp/catalog.json','before');
-    const x=commit('services/kilo-mcp/catalog.json','after');
-    const y=commit('unrelated','red');
-    const z=commit('unrelated','fixed');
-    const check=(step,history,mode='enforce')=>{
-      const runs=history.map(([head_sha],id)=>({id,event:'push',head_branch:'main',head_sha,head_repository:{full_name:env.GITHUB_REPOSITORY}}));
-      const receipts=history.map(([head_sha,result],i)=>({jobs:[{
-        head_sha,name:'catalog Vectorize index (main)',conclusion:result==='skipped'?'success':result,
-        steps:[{name:'Upsert Vectorize index and prune removed procedures',conclusion:result,completed_at:new Date(100000-i*1000).toISOString()}],
-      }]}));
-      writeFileSync(env.GITHUB_OUTPUT,'');
-      execFileSync('bash',['-c',`
+    const base = commit('services/kilo-mcp/catalog.json', 'before');
+    const x = commit('services/kilo-mcp/catalog.json', 'after');
+    const y = commit('unrelated', 'red');
+    const z = commit('unrelated', 'fixed');
+    const check = (step, history, mode = 'enforce') => {
+      const runs = history.map(([head_sha], id) => ({
+        id,
+        event: 'push',
+        head_branch: 'main',
+        head_sha,
+        head_repository: { full_name: env.GITHUB_REPOSITORY },
+      }));
+      const receipts = history.map(([head_sha, result], i) => ({
+        jobs: [
+          {
+            head_sha,
+            name: 'catalog Vectorize index (main)',
+            conclusion: result === 'skipped' ? 'success' : result,
+            steps: [
+              {
+                name: 'Upsert Vectorize index and prune removed procedures',
+                conclusion: result,
+                completed_at: new Date(100000 - i * 1000).toISOString(),
+              },
+            ],
+          },
+        ],
+      }));
+      writeFileSync(env.GITHUB_OUTPUT, '');
+      execFileSync(
+        'bash',
+        [
+          '-c',
+          `
         gh(){
           [[ "$CI_DEPLOY_GATE" == enforce ]] || return 9
           case "$2" in
@@ -1649,18 +1674,39 @@ test('the first green unrelated push repairs a held catalog once, including a ne
           esac
         }
         ${step.run}
-      `],{cwd:repo,env:{...env,BASE_SHA:y,CI_DEPLOY_GATE:mode,RUNS:JSON.stringify({workflow_runs:runs}),RECEIPTS:JSON.stringify(receipts)},stdio:'pipe'});
-      return readFileSync(env.GITHUB_OUTPUT,'utf8').trim();
+      `,
+        ],
+        {
+          cwd: repo,
+          env: {
+            ...env,
+            BASE_SHA: y,
+            CI_DEPLOY_GATE: mode,
+            RUNS: JSON.stringify({ workflow_runs: runs }),
+            RECEIPTS: JSON.stringify(receipts),
+          },
+          stdio: 'pipe',
+        }
+      );
+      return readFileSync(env.GITHUB_OUTPUT, 'utf8').trim();
     };
-    for (const held of [[[x,'failure']],[[y,'failure'],[x,'skipped']]]) {
-      const history=[...held,[base,'success']];
-      assert.equal(check(before,history),'needs_upsert=true');
-      assert.equal(check(locked,history),'needs_upsert=true');
-      assert.equal(check(locked,[[z,'success'],...history]),'needs_upsert=false');
+    for (const held of [
+      [[x, 'failure']],
+      [
+        [y, 'failure'],
+        [x, 'skipped'],
+      ],
+    ]) {
+      const history = [...held, [base, 'success']];
+      assert.equal(check(before, history), 'needs_upsert=true');
+      assert.equal(check(locked, history), 'needs_upsert=true');
+      assert.equal(check(locked, [[z, 'success'], ...history]), 'needs_upsert=false');
     }
-    assert.equal(check(before,[]),'needs_upsert=true');
-    assert.equal(check(locked,[],'shadow'),'needs_upsert=false');
-  } finally {rmSync(repo,{recursive:true,force:true});}
+    assert.equal(check(before, []), 'needs_upsert=true');
+    assert.equal(check(locked, [], 'shadow'), 'needs_upsert=false');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 test('change detection skips the catalog work for an unrelated change', () => {

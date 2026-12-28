@@ -798,3 +798,171 @@ it('rotates expired accepted receipts past a subsequently blocked owner without 
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, owners));
   }
 });
+
+it('prunes expired handoffs while retaining the newest receipt fence per method', async () => {
+  const user = await insertTestUser({ google_user_email: `${randomUUID()}@example.test` });
+  const method = () => ({ provider: 'github' as const, provider_account_id: randomUUID() });
+  const retainedMethod = method();
+  const supersededMethod = method();
+  const tieMethod = method();
+  const settledMethod = method();
+  const liveMethod = method();
+  const providers = [retainedMethod, supersededMethod, tieMethod, settledMethod, liveMethod];
+  const expired = new Date(Date.now() - 60_000).toISOString();
+  const older = new Date(Date.now() - 120_000).toISOString();
+  const newerExpired = new Date(Date.now() - 30_000).toISOString();
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const tieIds = [randomUUID(), randomUUID()].sort();
+  const tieLow = tieIds[0]!;
+  const tieHigh = tieIds[1]!;
+  const ids = {
+    observation: randomUUID(),
+    fenceNew: randomUUID(),
+    fenceOld: randomUUID(),
+    tieLow,
+    tieHigh,
+    settledNew: randomUUID(),
+    settledOld: randomUUID(),
+    liveOld: randomUUID(),
+    liveNew: randomUUID(),
+    unreceipted: randomUUID(),
+    nullBoth: randomUUID(),
+    nullMethod: randomUUID(),
+  };
+  const allIds = Object.values(ids);
+  try {
+    await db.insert(user_auth_provider).values(
+      providers.map(provider => ({
+        ...provider,
+        kilo_user_id: user.id,
+        email: user.google_user_email,
+        avatar_url: '',
+      }))
+    );
+    await db.insert(uts_auth_import_handoffs).values([
+      {
+        id: ids.observation,
+        user_id: user.id,
+        receipt_provider: retainedMethod.provider,
+        receipt_method: retainedMethod.provider_account_id,
+        receipt_at: older,
+        observation: { observedAt: older },
+        expires_at: expired,
+      },
+      {
+        id: ids.fenceNew,
+        user_id: user.id,
+        receipt_provider: supersededMethod.provider,
+        receipt_method: supersededMethod.provider_account_id,
+        receipt_at: newerExpired,
+        expires_at: expired,
+      },
+      {
+        id: ids.fenceOld,
+        user_id: user.id,
+        receipt_provider: supersededMethod.provider,
+        receipt_method: supersededMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.tieLow,
+        user_id: user.id,
+        receipt_provider: tieMethod.provider,
+        receipt_method: tieMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.tieHigh,
+        user_id: user.id,
+        receipt_provider: tieMethod.provider,
+        receipt_method: tieMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.settledNew,
+        user_id: null,
+        receipt_provider: settledMethod.provider,
+        receipt_method: settledMethod.provider_account_id,
+        receipt_at: newerExpired,
+        settlement: { marker: 'settled' },
+        expires_at: expired,
+      },
+      {
+        id: ids.settledOld,
+        user_id: user.id,
+        receipt_provider: settledMethod.provider,
+        receipt_method: settledMethod.provider_account_id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.liveOld,
+        user_id: user.id,
+        receipt_provider: liveMethod.provider,
+        receipt_method: liveMethod.provider_account_id,
+        receipt_at: older,
+        observation: { observedAt: older },
+        expires_at: expired,
+      },
+      {
+        id: ids.liveNew,
+        user_id: user.id,
+        receipt_provider: liveMethod.provider,
+        receipt_method: liveMethod.provider_account_id,
+        receipt_at: future,
+        observation: { observedAt: future },
+        expires_at: future,
+      },
+      {
+        id: ids.unreceipted,
+        user_id: user.id,
+        expires_at: expired,
+      },
+      {
+        id: ids.nullBoth,
+        user_id: user.id,
+        receipt_at: older,
+        expires_at: expired,
+      },
+      {
+        id: ids.nullMethod,
+        user_id: user.id,
+        receipt_provider: 'github',
+        receipt_at: older,
+        expires_at: expired,
+      },
+    ]);
+
+    await cleanupExpiredPendingAuthLinks();
+
+    const remaining = await db
+      .select({
+        id: uts_auth_import_handoffs.id,
+        observation: uts_auth_import_handoffs.observation,
+        settlement: uts_auth_import_handoffs.settlement,
+      })
+      .from(uts_auth_import_handoffs)
+      .where(inArray(uts_auth_import_handoffs.id, allIds));
+    const byId = new Map(remaining.map(row => [row.id, row]));
+
+    expect(byId.get(ids.observation)).toMatchObject({ observation: null });
+    expect(byId.get(ids.fenceNew)).toBeDefined();
+    expect(byId.has(ids.fenceOld)).toBe(false);
+    expect(byId.get(ids.tieHigh)).toBeDefined();
+    expect(byId.has(ids.tieLow)).toBe(false);
+    expect(byId.get(ids.settledNew)).toMatchObject({ settlement: { marker: 'settled' } });
+    expect(byId.has(ids.settledOld)).toBe(false);
+    expect(byId.get(ids.liveOld)).toMatchObject({ observation: null });
+    expect(byId.get(ids.liveNew)).toMatchObject({ observation: { observedAt: future } });
+    expect(byId.has(ids.unreceipted)).toBe(false);
+    expect(byId.has(ids.nullBoth)).toBe(true);
+    expect(byId.has(ids.nullMethod)).toBe(true);
+  } finally {
+    await db.delete(uts_auth_import_handoffs).where(inArray(uts_auth_import_handoffs.id, allIds));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});

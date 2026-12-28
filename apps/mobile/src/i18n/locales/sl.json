@@ -4857,7 +4857,36 @@
     "importConfigIncludeSection": "Vključi {{name}} v uvoz",
     "importConfigOverwriteTitle": "Prepisati obstoječe definicije?",
     "importConfigOverwriteMessage": "Definicije, ki so že na tem profilu, se nadomestijo s tistimi, ki jih izbere uvoz. Vse ostalo ostane nespremenjeno.",
-    "importConfigApplied": "Konfiguracija uvožena"
+    "importConfigApplied": "Konfiguracija uvožena",
+    "networkSecrets": {
+      "title": "Omrežne skrivnosti",
+      "add": "Dodaj omrežno skrivnost",
+      "empty": "Še ni omrežnih skrivnosti",
+      "hint": "Kilo vsako skrivnost pošlje samo dovoljenim domenam. Ukazi vidijo nadomestno vrednost, ne dejanske vrednosti.",
+      "guidance": "Uporabite ključ z najmanjšim obsegom. Deluje v peskovnikih Cloudflare; spremembe veljajo za nove delovne prostore, obstoječi delovni prostori pa obdržijo prejšnje vrednosti, dokler ne izbrišete skrivnosti.",
+      "allowedHostsLabel": "Dovoljene domene",
+      "allowedHostsPlaceholder": "primer.com, us.primer.com",
+      "allowedHostsHint": "Domene ločite z vejicami ali presledki. Vrednost se pošlje samo tem domenam; zahteva na katero koli drugo domeno bo blokirana.",
+      "replaceValue": "Zamenjaj vrednost",
+      "replaceValueLabel": "Zamenjaj vrednost za {{key}}",
+      "deleteLabel": "Izbriši omrežno skrivnost {{key}}",
+      "deleteTitle": "Izbriši omrežno skrivnost {{key}}?",
+      "deleteMessage": "Nove seje, ki uporabljajo ta profil, za svoje dovoljene domene ne bodo več prejele te vrednosti. Tega ni mogoče razveljaviti.",
+      "deleteConfirm": "Izbriši omrežno skrivnost",
+      "saveFailed": "Omrežne skrivnosti ni bilo mogoče shraniti",
+      "deleteFailed": "Omrežne skrivnosti ni bilo mogoče izbrisati",
+      "limitReached": "Profil lahko vsebuje največ {{max}} omrežnih skrivnosti. Izbrišite eno, da dodate drugo.",
+      "sharedLimitReached": "Profil lahko vsebuje največ {{max}} spremenljivk in omrežnih skrivnosti. Izbrišite eno, da dodate drugo.",
+      "keyInvalid": "Uporabite črke, številke in podčrtaje; začnite s črko ali podčrtajem",
+      "keyManagedScm": "Ta ključ pripada upravljanemu SCM. Uporabite drugo ime, na primer NPM_TOKEN",
+      "valueTooLong": "Vrednost mora imeti največ 8192 znakov",
+      "valueInvalid": "Omrežna skrivnost ne sme vsebovati nove vrstice ali NUL.",
+      "hostsRequired": "Vnesite vsaj eno dovoljeno domeno",
+      "hostsTooMany": "Vnesite največ {{max}} dovoljenih domen",
+      "hostTooLong": "Dovoljene domene morajo imeti največ 253 znakov",
+      "hostInvalid": "Vnesite veljavne domene, na primer primer.com",
+      "hostForbidden": "Omrežne skrivnosti ni mogoče usmeriti na Kilo, upravljani SCM ali zasebne domene"
+    }
   },
   "credits": {
     "history": {

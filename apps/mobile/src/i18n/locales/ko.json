@@ -4607,7 +4607,36 @@
     "importConfigIncludeSection": "가져오기에 {{name}} 포함",
     "importConfigOverwriteTitle": "기존 정의를 덮어쓸까요?",
     "importConfigOverwriteMessage": "이 프로필에 이미 있는 정의는 가져오기에서 선택한 정의로 대체됩니다. 나머지는 그대로 유지됩니다.",
-    "importConfigApplied": "Config를 가져왔습니다"
+    "importConfigApplied": "Config를 가져왔습니다",
+    "networkSecrets": {
+      "title": "네트워크 시크릿",
+      "add": "네트워크 시크릿 추가",
+      "empty": "아직 네트워크 시크릿이 없습니다",
+      "hint": "Kilo는 각 시크릿을 허용된 도메인으로만 전송합니다. 명령은 실제 값이 아닌 자리 표시자만 봅니다.",
+      "guidance": "가장 작은 범위의 키를 사용하세요. Cloudflare 샌드박스에서 작동하며, 변경 사항은 새 워크스페이스에 적용되고 기존 워크스페이스는 시크릿을 삭제할 때까지 이전 값을 유지합니다.",
+      "allowedHostsLabel": "허용된 도메인",
+      "allowedHostsPlaceholder": "예를 들어 sentry.io, us.sentry.io",
+      "allowedHostsHint": "쉼표나 공백으로 도메인을 구분하세요. 값은 이러한 도메인으로만 전송되며, 다른 도메인으로의 요청은 차단됩니다.",
+      "replaceValue": "값 교체",
+      "replaceValueLabel": "{{key}}의 값 교체",
+      "deleteLabel": "{{key}} 네트워크 시크릿 삭제",
+      "deleteTitle": "{{key}} 네트워크 시크릿을 삭제하시겠습니까?",
+      "deleteMessage": "이 프로필을 사용하는 새 세션은 허용된 도메인에 대해 이 값을 더 이상 받지 않습니다. 이 작업은 취소할 수 없습니다.",
+      "deleteConfirm": "네트워크 시크릿 삭제",
+      "saveFailed": "네트워크 시크릿을 저장할 수 없습니다",
+      "deleteFailed": "네트워크 시크릿을 삭제할 수 없습니다",
+      "limitReached": "프로필에는 네트워크 시크릿을 최대 {{max}}개까지 저장할 수 있습니다. 하나 더 추가하려면 하나를 삭제하세요.",
+      "sharedLimitReached": "프로필에는 변수와 네트워크 시크릿을 합쳐 최대 {{max}}개까지 저장할 수 있습니다. 하나 더 추가하려면 하나를 삭제하세요.",
+      "keyInvalid": "문자나 밑줄로 시작하며 문자, 숫자, 밑줄만 사용하세요",
+      "keyManagedScm": "이 키는 관리형 SCM에 속합니다. NPM_TOKEN과 같은 다른 이름을 사용하세요",
+      "valueTooLong": "값은 8192자 이하여야 합니다",
+      "valueInvalid": "네트워크 시크릿에는 줄바꿈이나 NUL 문자를 포함할 수 없습니다.",
+      "hostsRequired": "허용된 도메인을 하나 이상 입력하세요",
+      "hostsTooMany": "허용된 도메인을 최대 {{max}}개까지 입력하세요",
+      "hostTooLong": "허용된 도메인은 253자 이하여야 합니다",
+      "hostInvalid": "example.com과 같은 유효한 도메인을 입력하세요",
+      "hostForbidden": "네트워크 시크릿은 Kilo, 관리형 SCM 또는 사설 도메인을 대상으로 할 수 없습니다"
+    }
   },
   "credits": {
     "history": {

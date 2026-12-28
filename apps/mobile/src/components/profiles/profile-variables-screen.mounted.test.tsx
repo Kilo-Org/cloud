@@ -20,6 +20,7 @@ import {
   type TestVars,
   toggleSecret,
 } from '@/components/profiles/profile-variables-screen.test-helpers';
+import { MAX_NETWORK_SECRETS } from '@/components/profiles/profile-network-secrets-model';
 import { SECRET_MASK } from '@/components/profiles/profile-variables-model';
 import { MAX_PROFILE_VARS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
@@ -72,6 +73,7 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  I18nManager: { isRTL: false },
   useColorScheme: () => 'light',
   View: 'View',
   ScrollView: 'ScrollView',
@@ -101,7 +103,10 @@ vi.mock('@/components/empty-state', () => ({
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/ui/text', () => ({
+  EYEBROW_LATIN_DISPLAY: 'uppercase tracking-[1.5px]',
+  Text: 'Text',
+}));
 vi.mock('@/components/ui/icons', () => ({
   Eye: 'Eye',
   EyeOff: 'EyeOff',
@@ -720,7 +725,9 @@ describe('ProfileVariablesScreen', () => {
       rerenderScreen(renderer, queryClient);
       await Promise.resolve();
     });
-    expect(findAll(renderer.root, 'Pressable')).toHaveLength(0);
+    expect(
+      findAll(renderer.root, 'Pressable').some(node => node.props.accessibilityLabel === 'API_KEY')
+    ).toBe(false);
 
     unmount();
   });
@@ -1071,5 +1078,338 @@ describe('ProfileVariablesScreen delete confirmation', () => {
     });
 
     unmount();
+  });
+});
+
+describe('ProfileVariablesScreen network secrets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.permission = 'allowed';
+    h.connectivity = 'online';
+    h.query.data = testVars();
+    h.query.error = undefined;
+    h.query.isError = false;
+    h.query.isPending = false;
+    h.query.isRefetching = false;
+    Object.assign(h.mutations.setVar, { isPending: false });
+    Object.assign(h.mutations.deleteVar, { isPending: false });
+  });
+
+  const networkRow = (
+    key = 'NPM_TOKEN',
+    allowedHosts: readonly string[] = ['registry.npmjs.org']
+  ) => ({
+    key,
+    value: '***',
+    isSecret: true,
+    delivery: 'network' as const,
+    allowedHosts,
+    locations: ['header'],
+  });
+
+  it('adds a network secret with normalized hosts and the header location', async () => {
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, 'Add network secret');
+    changeText(renderer.root, 'Key', 'NPM_TOKEN');
+    changeText(renderer.root, 'Value', 'npm-secret');
+    changeText(
+      renderer.root,
+      'Allowed domains',
+      'Registry.NPMJS.org., npm.pkg.github.com registry.npmjs.org'
+    );
+    pressButton(renderer.root, 'Save');
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'NPM_TOKEN',
+      value: 'npm-secret',
+      isSecret: true,
+      networkSecret: {
+        allowedHosts: ['npm.pkg.github.com', 'registry.npmjs.org'],
+        locations: ['header'],
+      },
+    });
+    await waitFor(() => findAll(renderer.root, 'FormField').length === 0);
+    expect(h.error).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('validates network secret fields in key, value, allowed-domain order', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, 'Add network secret');
+    pressButton(renderer.root, 'Save');
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Key').props.error).toBe('required');
+
+    changeText(renderer.root, 'Key', 'NPM_TOKEN');
+    pressButton(renderer.root, 'Save');
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Value').props.error).toBe('Enter a value');
+
+    changeText(renderer.root, 'Value', 'npm-secret');
+    pressButton(renderer.root, 'Save');
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Allowed domains').props.error).toBe(
+      'Enter at least one allowed domain'
+    );
+
+    changeText(renderer.root, 'Allowed domains', 'api.github.com');
+    pressButton(renderer.root, 'Save');
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Allowed domains').props.error).toBe(
+      i18n.t('profiles.networkSecrets.hostForbidden')
+    );
+
+    unmount();
+  });
+
+  it('rejects a new network key that collides with an environment variable key', async () => {
+    h.query.data = testVars([{ key: 'SHARED_KEY', value: '1', isSecret: false }]);
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, 'Add network secret');
+    changeText(renderer.root, 'Key', 'SHARED_KEY');
+    changeText(renderer.root, 'Value', 'npm-secret');
+    changeText(renderer.root, 'Allowed domains', 'registry.npmjs.org');
+    pressButton(renderer.root, 'Save');
+
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Key').props.error).toBe(
+      'This key already exists in the profile'
+    );
+
+    unmount();
+  });
+
+  it('keeps network rows out of environment rows and renders their allowed hosts', async () => {
+    h.query.data = testVars([
+      { key: 'API_KEY', value: '1', isSecret: false, delivery: 'env' },
+      networkRow('NPM_TOKEN', ['NPM.Pkg.GitHub.com', 'registry.npmjs.org']),
+    ]);
+    const { renderer, unmount } = await mountScreen();
+
+    expect(findPressable(renderer.root, 'API_KEY')).toBeDefined();
+    expect(
+      findAll(renderer.root, 'Pressable').some(
+        node => node.props.accessibilityLabel === 'NPM_TOKEN'
+      )
+    ).toBe(false);
+    const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain('NPM_TOKEN');
+    expect(texts).toContain('npm.pkg.github.com');
+    expect(texts).toContain('registry.npmjs.org');
+
+    unmount();
+  });
+
+  it('opens replace with an empty secret, the stored key and existing allowed hosts', async () => {
+    h.query.data = testVars([
+      networkRow('NPM_TOKEN', ['registry.npmjs.org', 'npm.pkg.github.com']),
+    ]);
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, 'Replace value for NPM_TOKEN');
+    const keyField = findField(renderer.root, 'Key');
+    expect(keyField.props.disabled).toBe(true);
+    expect(keyField.props.defaultValue).toBe('NPM_TOKEN');
+    const valueField = findField(renderer.root, 'Value');
+    expect(valueField.props.defaultValue).toBe('');
+    expect(valueField.props.secureTextEntry).toBe(true);
+    expect(findField(renderer.root, 'Allowed domains').props.defaultValue).toBe(
+      'npm.pkg.github.com, registry.npmjs.org'
+    );
+
+    changeText(renderer.root, 'Value', 'rotated-secret');
+    pressButton(renderer.root, 'Save');
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'NPM_TOKEN',
+      value: 'rotated-secret',
+      isSecret: true,
+      networkSecret: {
+        allowedHosts: ['npm.pkg.github.com', 'registry.npmjs.org'],
+        locations: ['header'],
+      },
+    });
+
+    unmount();
+  });
+
+  it('confirms network secret deletion with bidi-isolated key and deletes that key', async () => {
+    h.query.data = testVars([networkRow('NPM_TOKEN')]);
+    h.mutations.deleteVar.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, 'Delete network secret NPM_TOKEN');
+    expect(h.mutations.deleteVar.mutateAsync).not.toHaveBeenCalled();
+    const request = h.confirm.mock.calls[0]?.[0] as {
+      title: string;
+      message: string;
+      confirmLabel: string;
+      onConfirm: () => void;
+    };
+    expect(request).toMatchObject({
+      title: i18n.t('profiles.networkSecrets.deleteTitle', {
+        key: isolateLtrBidiText('NPM_TOKEN'),
+      }),
+      message: i18n.t('profiles.networkSecrets.deleteMessage'),
+      confirmLabel: i18n.t('profiles.networkSecrets.deleteConfirm'),
+    });
+    expect(request.title).toContain('\u2066NPM_TOKEN\u2069');
+    expect(request.title.split('\u2066')).toHaveLength(2);
+    expect(request.title.split('\u2069')).toHaveLength(2);
+
+    await act(async () => {
+      confirmRequest(h.confirm as TestConfirmMock);
+      await Promise.resolve();
+    });
+    await waitFor(() => h.mutations.deleteVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.deleteVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'NPM_TOKEN',
+    });
+
+    unmount();
+  });
+
+  it('read-only: renders network rows without replace, delete or add controls', async () => {
+    h.permission = 'read-only';
+    h.query.data = testVars([
+      { key: 'API_KEY', value: '1', isSecret: false, delivery: 'env' },
+      networkRow('NPM_TOKEN'),
+    ]);
+    const { renderer, unmount } = await mountScreen();
+
+    const labels = findAll(renderer.root, 'Pressable').map(node =>
+      String(node.props.accessibilityLabel)
+    );
+    expect(labels).not.toContain('Add network secret');
+    expect(labels.some(label => label.startsWith('Delete network secret'))).toBe(false);
+    expect(labels.some(label => label.startsWith('Replace value for'))).toBe(false);
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+    const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain('NPM_TOKEN');
+    expect(texts).toContain('registry.npmjs.org');
+    expect(
+      texts.filter(child => child === i18n.t('profiles.organizationRoleRequired'))
+    ).toHaveLength(1);
+
+    unmount();
+  });
+
+  it('disables add at the network cap while still allowing replace', async () => {
+    h.query.data = testVars(
+      Array.from({ length: MAX_NETWORK_SECRETS }, (_, index) => networkRow(`NET_${String(index)}`))
+    );
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    const addAction = findPressable(renderer.root, 'Add network secret');
+    expect(addAction.props.disabled).toBe(true);
+    pressPressable(renderer.root, 'Add network secret');
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
+    const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain(
+      i18n.t('profiles.networkSecrets.limitReached', { max: MAX_NETWORK_SECRETS })
+    );
+
+    pressPressable(renderer.root, 'Replace value for NET_0');
+    changeText(renderer.root, 'Value', 'rotated');
+    pressButton(renderer.root, 'Save');
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
+      key: 'NET_0',
+      value: 'rotated',
+      networkSecret: { allowedHosts: ['registry.npmjs.org'], locations: ['header'] },
+    });
+
+    unmount();
+  });
+
+  it('disables add at the shared profile variable cap while still allowing replace', async () => {
+    h.query.data = testVars([
+      networkRow('NET_0'),
+      ...Array.from({ length: MAX_PROFILE_VARS - 1 }, (_, index) => ({
+        key: `VAR_${String(index)}`,
+        value: 'v',
+        isSecret: false,
+        delivery: 'env' as const,
+      })),
+    ]);
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    const addAction = findPressable(renderer.root, 'Add network secret');
+    expect(addAction.props.disabled).toBe(true);
+    pressPressable(renderer.root, 'Add network secret');
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
+
+    pressPressable(renderer.root, 'Replace value for NET_0');
+    changeText(renderer.root, 'Value', 'rotated');
+    pressButton(renderer.root, 'Save');
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
+      key: 'NET_0',
+      value: 'rotated',
+    });
+
+    unmount();
+  });
+
+  it('restores the network editor draft across remounts and clears it on cancel', async () => {
+    const first = await mountScreen();
+    pressPressable(first.renderer.root, 'Add network secret');
+    changeText(first.renderer.root, 'Key', 'DRAFT_TOKEN');
+    changeText(first.renderer.root, 'Value', 'draft-secret');
+    changeText(first.renderer.root, 'Allowed domains', 'registry.npmjs.org');
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findField(second.renderer.root, 'Key').props.defaultValue).toBe('DRAFT_TOKEN');
+    expect(findField(second.renderer.root, 'Value').props.defaultValue).toBe('draft-secret');
+    expect(findField(second.renderer.root, 'Allowed domains').props.defaultValue).toBe(
+      'registry.npmjs.org'
+    );
+
+    pressButton(second.renderer.root, 'Cancel');
+    expect(findAll(second.renderer.root, 'FormField')).toHaveLength(0);
+    second.unmount();
+
+    const third = await mountScreen();
+    expect(findAll(third.renderer.root, 'FormField')).toHaveLength(0);
+    third.unmount();
+  });
+
+  it('closes the network editor and clears its draft when permission drops to read-only', async () => {
+    const first = await mountScreen();
+    pressPressable(first.renderer.root, 'Add network secret');
+    changeText(first.renderer.root, 'Key', 'DRAFT_TOKEN');
+    changeText(first.renderer.root, 'Value', 'draft-secret');
+    first.unmount();
+
+    const second = await mountScreen();
+    h.permission = 'read-only';
+    act(() => {
+      rerenderScreen(second.renderer, second.queryClient);
+    });
+    expect(findAll(second.renderer.root, 'FormField')).toHaveLength(0);
+
+    h.permission = 'allowed';
+    act(() => {
+      rerenderScreen(second.renderer, second.queryClient);
+    });
+    expect(findAll(second.renderer.root, 'FormField')).toHaveLength(0);
+    pressPressable(second.renderer.root, 'Add network secret');
+    expect(findField(second.renderer.root, 'Key').props.defaultValue).toBe('');
+    second.unmount();
   });
 });

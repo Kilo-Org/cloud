@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "{{name}} importga kiritilsin",
     "importConfigOverwriteTitle": "Mavjud ta'riflar almashtirilsinmi?",
     "importConfigOverwriteMessage": "Ushbu profilda mavjud ta'riflar import tanlagan ta'riflar bilan almashtiriladi. Qolgan hamma narsa o'zgarishsiz qoladi.",
-    "importConfigApplied": "Config import qilindi"
+    "importConfigApplied": "Config import qilindi",
+    "networkSecrets": {
+      "title": "Tarmoq sirlari",
+      "add": "Tarmoq sirini qo'shish",
+      "empty": "Hozircha tarmoq sirlari yo'q",
+      "hint": "Kilo har bir sirni faqat ruxsat etilgan domenlarga yuboradi. Buyruqlar qiymatni emas, o'rinbosarni ko'radi.",
+      "guidance": "Eng kichik qamrovga ega kalitdan foydalaning. Cloudflare sandboxlarida ishlaydi; o'zgarishlar yangi ish maydonlariga qo'llaniladi va mavjud ish maydonlari sirni o'chirmaguningizcha eski qiymatlarni saqlab qoladi.",
+      "allowedHostsLabel": "Ruxsat etilgan domenlar",
+      "allowedHostsPlaceholder": "masalan. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Domenlarni vergullar yoki bo'shliqlar bilan ajrating. Qiymat faqat shu domenlarga yuboriladi; boshqa har qanday domenga so'rov bloklanadi.",
+      "replaceValue": "Qiymatni almashtirish",
+      "replaceValueLabel": "{{key}} uchun qiymatni almashtirish",
+      "deleteLabel": "{{key}} tarmoq sirini o'chirish",
+      "deleteTitle": "{{key}} tarmoq sirini o'chirish?",
+      "deleteMessage": "Bu profildan foydalanadigan yangi seanslar endi bu qiymatni uning ruxsat etilgan domenlari uchun olmaydi. Buni ortga qaytarib bo'lmaydi.",
+      "deleteConfirm": "Tarmoq sirini o'chirish",
+      "saveFailed": "Tarmoq sirini saqlab bo'lmadi",
+      "deleteFailed": "Tarmoq sirini o'chirib bo'lmadi",
+      "limitReached": "Profil {{max}} tagacha tarmoq sirini saqlashi mumkin. Yana birini qo'shish uchun birini o'chiring.",
+      "sharedLimitReached": "Profil {{max}} tagacha o'zgaruvchi va tarmoq sirini saqlashi mumkin. Yana birini qo'shish uchun birini o'chiring.",
+      "keyInvalid": "Harflar, raqamlar va pastki chiziqlardan foydalaning, harf yoki pastki chiziq bilan boshlang",
+      "keyManagedScm": "Bu kalit boshqariladigan SCM ga tegishli. NPM_TOKEN kabi boshqa nomdan foydalaning",
+      "valueTooLong": "Qiymat 8192 belgidan ko'p bo'lmasligi kerak",
+      "valueInvalid": "Tarmoq siri yangi qator yoki NUL ni o'z ichiga olishi mumkin emas.",
+      "hostsRequired": "Kamida bitta ruxsat etilgan domen kiriting",
+      "hostsTooMany": "Ko'pi bilan {{max}} ta ruxsat etilgan domen kiriting",
+      "hostTooLong": "Ruxsat etilgan domenlar 253 belgidan ko'p bo'lmasligi kerak",
+      "hostInvalid": "Yaroqli domenlarni kiriting, masalan example.com",
+      "hostForbidden": "Tarmoq sirlari Kilo, boshqariladigan SCM yoki shaxsiy domenlarga mo'ljallangan bo'lishi mumkin emas"
+    }
   },
   "credits": {
     "history": {

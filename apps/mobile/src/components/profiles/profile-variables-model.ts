@@ -19,8 +19,11 @@ export type ProfileVarSource = Readonly<{
   key: string;
   value: string;
   isSecret: boolean;
-  /** `network` marks a network secret. It is not an environment variable, so it has no row. */
+  /** `network` marks a network secret. It is not an environment variable, so it has no env row. */
   delivery?: 'env' | 'network';
+  /** Domain policy of a network secret; absent on environment variables. */
+  allowedHosts?: readonly string[] | null;
+  locations?: readonly string[] | null;
 }>;
 
 /** One environment-variable row as the screen renders it. */

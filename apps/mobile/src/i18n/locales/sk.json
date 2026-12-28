@@ -4857,7 +4857,36 @@
     "importConfigIncludeSection": "Zahrnúť {{name}} do importu",
     "importConfigOverwriteTitle": "Prepísať existujúce definície?",
     "importConfigOverwriteMessage": "Definície, ktoré už na tomto profile sú, sa nahradia tými, ktoré vyberie import. Všetko ostatné zostane tak, ako je.",
-    "importConfigApplied": "Konfigurácia importovaná"
+    "importConfigApplied": "Konfigurácia importovaná",
+    "networkSecrets": {
+      "title": "Sieťové tajné kľúče",
+      "add": "Pridať sieťový tajný kľúč",
+      "empty": "Zatiaľ žiadne sieťové tajné kľúče",
+      "hint": "Kilo odosiela každý tajný kľúč iba povoleným doménam. Príkazy vidia zástupný symbol, nie hodnotu.",
+      "guidance": "Použite kľúč s najmenším rozsahom. Funguje v sandboxoch Cloudflare; zmeny sa vzťahujú na nové pracovné priestory a existujúce pracovné priestory si ponechajú predchádzajúce hodnoty, kým neodstránite tajný kľúč.",
+      "allowedHostsLabel": "Povolené domény",
+      "allowedHostsPlaceholder": "priklad.sk, us.priklad.sk",
+      "allowedHostsHint": "Domény oddeľujte čiarkami alebo medzerami. Hodnota sa odosiela iba týmto doménam; požiadavka na akúkoľvek inú doménu sa zablokuje.",
+      "replaceValue": "Nahradiť hodnotu",
+      "replaceValueLabel": "Nahradiť hodnotu pre {{key}}",
+      "deleteLabel": "Odstrániť sieťový tajný kľúč {{key}}",
+      "deleteTitle": "Odstrániť sieťový tajný kľúč {{key}}?",
+      "deleteMessage": "Nové relácie, ktoré používajú tento profil, už túto hodnotu pre jeho povolené domény nedostanú. Túto akciu nemožno vrátiť späť.",
+      "deleteConfirm": "Odstrániť sieťový tajný kľúč",
+      "saveFailed": "Sieťový tajný kľúč sa nepodarilo uložiť",
+      "deleteFailed": "Sieťový tajný kľúč sa nepodarilo odstrániť",
+      "limitReached": "Profil môže obsahovať až {{max}} sieťových tajných kľúčov. Odstráňte jeden, aby ste pridali ďalší.",
+      "sharedLimitReached": "Profil môže obsahovať až {{max}} premenných a sieťových tajných kľúčov. Odstráňte jeden, aby ste pridali ďalší.",
+      "keyInvalid": "Použite písmená, čísla a podčiarkovníky, pričom začnite písmenom alebo podčiarkovníkom",
+      "keyManagedScm": "Tento kľúč patrí spravovanému SCM. Použite iný názov, napríklad NPM_TOKEN",
+      "valueTooLong": "Hodnota musí mať najviac 8192 znakov",
+      "valueInvalid": "Sieťový tajný kľúč nemôže obsahovať nový riadok ani znak NUL.",
+      "hostsRequired": "Zadajte aspoň jednu povolenú doménu",
+      "hostsTooMany": "Zadajte maximálne {{max}} povolených domén",
+      "hostTooLong": "Povolené domény musia mať najviac 253 znakov",
+      "hostInvalid": "Zadajte platné domény, napríklad priklad.sk",
+      "hostForbidden": "Sieťové tajné kľúče nemôžu smerovať na domény Kilo, spravovaného SCM ani súkromné domény"
+    }
   },
   "credits": {
     "history": {

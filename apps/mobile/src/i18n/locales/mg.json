@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Ampidiro ao amin'ny fanafarana ny {{name}}",
     "importConfigOverwriteTitle": "Hisolo ny famaritana efa misy?",
     "importConfigOverwriteMessage": "Nosoloin'ny safidina ao amin'ny fanafarana ny famaritana efa ao amin'ity mombamomba ity. Mijanona tsy miova ny zavatra hafa rehetra.",
-    "importConfigApplied": "Voadika ny config"
+    "importConfigApplied": "Voadika ny config",
+    "networkSecrets": {
+      "title": "Tsiambaratelon'ny tambazotra",
+      "add": "Ampio tsiambaratelon'ny tambazotra",
+      "empty": "Tsy mbola misy tsiambaratelon'ny tambazotra",
+      "hint": "Alefan'i Kilo any amin'ireo sehatra azo alalana ihany ny tsiambaratelo tsirairay. Ny baiko dia mahita toerana famenoana, fa tsy ny sanda.",
+      "guidance": "Ampiasao fanalahidy misy faritra kely indrindra. Miasa ao amin'ireo sandbox Cloudflare; mihatra amin'ireo toeram-piasana vaovao ny fanovana, ary ireo toeram-piasana efa misy dia mitahiry ny sanda teo aloha mandra-pamafanao ny tsiambaratelo.",
+      "allowedHostsLabel": "Sehatra azo alalana",
+      "allowedHostsPlaceholder": "oh. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Saraho amin'ny koma na elanelana ny sehatra. Any amin'ireo sehatra ireo ihany no alefa ny sanda; voasakana ny fangatahana any amin'ny sehatra hafa rehetra.",
+      "replaceValue": "Soloy ny sanda",
+      "replaceValueLabel": "Soloy ny sanda ho an'ny {{key}}",
+      "deleteLabel": "Fafao ny tsiambaratelon'ny tambazotra {{key}}",
+      "deleteTitle": "Fafao ny tsiambaratelon'ny tambazotra {{key}}?",
+      "deleteMessage": "Ny fivoriana vaovao mampiasa ity mombamomba ity dia tsy handray intsony ity sanda ity ho an'ireo sehatra azo alalana aminy. Tsy azo averina izany.",
+      "deleteConfirm": "Fafao ny tsiambaratelon'ny tambazotra",
+      "saveFailed": "Tsy afaka nitahiry ny tsiambaratelon'ny tambazotra",
+      "deleteFailed": "Tsy afaka namafa ny tsiambaratelon'ny tambazotra",
+      "limitReached": "Afaka mitahiry hatramin'ny {{max}} tsiambaratelon'ny tambazotra ny mombamomba iray. Fafao ny iray mba hanampy iray hafa.",
+      "sharedLimitReached": "Afaka mitahiry hatramin'ny {{max}} miovaova sy tsiambaratelon'ny tambazotra ny mombamomba iray. Fafao ny iray mba hanampy iray hafa.",
+      "keyInvalid": "Ampiasao litera, tarehimarika, ary tsipika eo ambany, manomboka amin'ny litera na tsipika eo ambany",
+      "keyManagedScm": "Ity fanalahidy ity dia an'ny SCM tantanana. Ampiasao anarana hafa, toy ny NPM_TOKEN",
+      "valueTooLong": "Tsy maintsy 8192 tarehi-tsoratra na latsaka ny sanda",
+      "valueInvalid": "Tsy afaka misy tsipika vaovao na NUL ny tsiambaratelon'ny tambazotra.",
+      "hostsRequired": "Ampidiro farafahakeliny sehatra azo alalana iray",
+      "hostsTooMany": "Ampidiro farafahabetsiny {{max}} sehatra azo alalana",
+      "hostTooLong": "Tsy maintsy 253 tarehi-tsoratra na latsaka ny sehatra azo alalana",
+      "hostInvalid": "Ampidiro sehatra manan-kery, toy ny example.com",
+      "hostForbidden": "Tsy afaka mikendry ny Kilo, ny SCM tantanana, na ny sehatra manokana ny tsiambaratelon'ny tambazotra"
+    }
   },
   "credits": {
     "history": {

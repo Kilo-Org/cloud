@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Sartu {{name}} inportazioan",
     "importConfigOverwriteTitle": "Gainidatzi lehendik dauden definizioak?",
     "importConfigOverwriteMessage": "Profil honetan dagoeneko dauden definizioak inportazioak hautatzen dituenekin ordezkatuko dira. Gainontzeko guztia bere horretan geratuko da.",
-    "importConfigApplied": "Configa inportatuta"
+    "importConfigApplied": "Configa inportatuta",
+    "networkSecrets": {
+      "title": "Sareko sekretuak",
+      "add": "Gehitu sareko sekretua",
+      "empty": "Oraindik ez dago sareko sekreturik",
+      "hint": "Kilok sekretu bakoitza baimendutako domeinuetara bakarrik bidaltzen du. Komandoek lekutxo bat ikusten dute, ez balioa.",
+      "guidance": "Erabili irismena txikiena duen gako bat. Cloudflare-ren sandbox-etan funtzionatzen du; aldaketak lan-eremu berrietan aplikatzen dira, eta lehendik dauden lan-eremuek aurreko balioak gordetzen dituzte sekretua ezabatu arte.",
+      "allowedHostsLabel": "Baimendutako domeinuak",
+      "allowedHostsPlaceholder": "sentry.io, eu.sentry.io",
+      "allowedHostsHint": "Bereizi domeinuak komaz edo zuriunez. Balioa domeinu horietara bakarrik bidaltzen da; beste edozein domeinutarako eskaera blokeatzen da.",
+      "replaceValue": "Ordezkatu balioa",
+      "replaceValueLabel": "Ordezkatu {{key}} balioa",
+      "deleteLabel": "Ezabatu {{key}} sareko sekretua",
+      "deleteTitle": "Ezabatu {{key}} sareko sekretua?",
+      "deleteMessage": "Profil hau erabiltzen duten saio berriek ez dute balio hau gehiago jasotzen bere baimendutako domeinuetarako. Hau ezin da desegin.",
+      "deleteConfirm": "Ezabatu sareko sekretua",
+      "saveFailed": "Ezin izan da sareko sekretua gorde",
+      "deleteFailed": "Ezin izan da sareko sekretua ezabatu",
+      "limitReached": "Profil batek gehienez {{max}} sareko sekretu eduki ditzake. Ezabatu bat beste bat gehitzeko.",
+      "sharedLimitReached": "Profil batek gehienez {{max}} aldagai eta sareko sekretu eduki ditzake. Ezabatu bat beste bat gehitzeko.",
+      "keyInvalid": "Erabili hizkiak, zenbakiak eta azpimarrak, letra batekin edo azpimarra batekin hasita",
+      "keyManagedScm": "Gako hau kudeatutako SCMkoa da. Erabili beste izen bat, adibidez NPM_TOKEN",
+      "valueTooLong": "Balioak 8192 karaktere edo gutxiago izan behar ditu",
+      "valueInvalid": "Sareko sekretu batek ezin du lerro berri bat edo NUL bat eduki.",
+      "hostsRequired": "Sartu gutxienez baimendutako domeinu bat",
+      "hostsTooMany": "Sartu gehienez {{max}} baimendutako domeinu",
+      "hostTooLong": "Baimendutako domeinuek 253 karaktere edo gutxiago izan behar dute",
+      "hostInvalid": "Sartu baliozko domeinuak, adibidez example.com",
+      "hostForbidden": "Sareko sekretuek ezin dituzte Kilo, kudeatutako SCM edo domeinu pribatuak bideratu"
+    }
   },
   "credits": {
     "history": {

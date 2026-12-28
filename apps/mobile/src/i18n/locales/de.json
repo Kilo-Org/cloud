@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "{{name}} in den Import einbeziehen",
     "importConfigOverwriteTitle": "Vorhandene Definitionen überschreiben?",
     "importConfigOverwriteMessage": "Bereits auf diesem Profil vorhandene Definitionen werden durch die ersetzt, die der Import auswählt. Alles andere bleibt unverändert.",
-    "importConfigApplied": "Config importiert"
+    "importConfigApplied": "Config importiert",
+    "networkSecrets": {
+      "title": "Netzwerkgeheimnisse",
+      "add": "Netzwerkgeheimnis hinzufügen",
+      "empty": "Noch keine Netzwerkgeheimnisse",
+      "hint": "Kilo sendet jedes Geheimnis nur an die erlaubten Domains. Befehle sehen einen Platzhalter, nicht den Wert.",
+      "guidance": "Verwende einen Schlüssel mit dem kleinsten Geltungsbereich. Funktioniert in Cloudflare-Sandboxes; Änderungen gelten für neue Workspaces, und bestehende Workspaces behalten frühere Werte, bis du das Geheimnis löschst.",
+      "allowedHostsLabel": "Erlaubte Domains",
+      "allowedHostsPlaceholder": "z.B. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Trenne Domains durch Kommas oder Leerzeichen. Der Wert wird nur an diese Domains gesendet; eine Anfrage an jede andere Domain wird blockiert.",
+      "replaceValue": "Wert ersetzen",
+      "replaceValueLabel": "Wert für {{key}} ersetzen",
+      "deleteLabel": "Netzwerkgeheimnis {{key}} löschen",
+      "deleteTitle": "Netzwerkgeheimnis {{key}} löschen?",
+      "deleteMessage": "Neue Sitzungen, die dieses Profil verwenden, erhalten diesen Wert für die erlaubten Domains nicht mehr. Dies kann nicht rückgängig gemacht werden.",
+      "deleteConfirm": "Netzwerkgeheimnis löschen",
+      "saveFailed": "Netzwerkgeheimnis konnte nicht gespeichert werden",
+      "deleteFailed": "Netzwerkgeheimnis konnte nicht gelöscht werden",
+      "limitReached": "Ein Profil kann bis zu {{max}} Netzwerkgeheimnisse enthalten. Lösche eines, um ein weiteres hinzuzufügen.",
+      "sharedLimitReached": "Ein Profil kann bis zu {{max}} Variablen und Netzwerkgeheimnisse enthalten. Lösche eines, um ein weiteres hinzuzufügen.",
+      "keyInvalid": "Verwende Buchstaben, Zahlen und Unterstriche, beginnend mit einem Buchstaben oder Unterstrich",
+      "keyManagedScm": "Dieser Schlüssel gehört zu Managed SCM. Verwende einen anderen Namen, z.B. NPM_TOKEN",
+      "valueTooLong": "Der Wert darf höchstens 8192 Zeichen lang sein",
+      "valueInvalid": "Ein Netzwerkgeheimnis darf weder einen Zeilenumbruch noch NUL enthalten.",
+      "hostsRequired": "Gib mindestens eine erlaubte Domain ein",
+      "hostsTooMany": "Gib höchstens {{max}} erlaubte Domains ein",
+      "hostTooLong": "Erlaubte Domains dürfen höchstens 253 Zeichen lang sein",
+      "hostInvalid": "Gib gültige Domains ein, z.B. example.com",
+      "hostForbidden": "Netzwerkgeheimnisse dürfen nicht auf Kilo, Managed SCM oder private Domains abzielen"
+    }
   },
   "credits": {
     "history": {

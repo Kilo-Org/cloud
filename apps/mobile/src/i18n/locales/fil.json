@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Isama ang {{name}} sa import",
     "importConfigOverwriteTitle": "Palitan ang mga umiiral na depinisyon?",
     "importConfigOverwriteMessage": "Ang mga definition na nasa profile na ito ay papalitan ng mga pinipili ng import. Mananatiling gaya ng dati ang lahat ng iba pa.",
-    "importConfigApplied": "Na-import ang config"
+    "importConfigApplied": "Na-import ang config",
+    "networkSecrets": {
+      "title": "Mga network secret",
+      "add": "Magdagdag ng network secret",
+      "empty": "Wala pang mga network secret",
+      "hint": "Ipinapadala lang ng Kilo ang bawat secret sa mga pinapayagang domain. Nakikita ng mga utos ang placeholder, hindi ang value.",
+      "guidance": "Gumamit ng key na may pinakamaliit na saklaw. Gumagana sa mga Cloudflare sandbox; nalalapat ang mga pagbabago sa mga bagong workspace, at pinapanatili ng mga umiiral na workspace ang mga naunang value hanggang tanggalin mo ang secret.",
+      "allowedHostsLabel": "Mga pinapayagang domain",
+      "allowedHostsPlaceholder": "hal. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Paghiwalayin ang mga domain gamit ang mga kuwit o mga espasyo. Ipinapadala lang ang value sa mga domain na ito; bina-block ang kahilingan sa anumang iba pang domain.",
+      "replaceValue": "Palitan ang value",
+      "replaceValueLabel": "Palitan ang value para sa {{key}}",
+      "deleteLabel": "Tanggalin ang network secret {{key}}",
+      "deleteTitle": "Tanggalin ang network secret {{key}}?",
+      "deleteMessage": "Hindi na matatanggap ng mga bagong session na gumagamit ng profile na ito ang value na ito para sa mga pinapayagang domain nito. Hindi na ito maaaring bawiin.",
+      "deleteConfirm": "Burahin ang network secret",
+      "saveFailed": "Hindi ma-save ang network secret",
+      "deleteFailed": "Hindi matanggal ang network secret",
+      "limitReached": "Maaaring maglaman ang isang profile ng hanggang {{max}} network secret. Tanggalin ang isa para makapagdagdag ng isa pa.",
+      "sharedLimitReached": "Maaaring maglaman ang isang profile ng hanggang {{max}} variable at network secret. Tanggalin ang isa para makapagdagdag ng isa pa.",
+      "keyInvalid": "Gumamit ng mga titik, numero, at underscore, na nagsisimula sa titik o underscore",
+      "keyManagedScm": "Ang key na ito ay pagmamay-ari ng managed SCM. Gumamit ng ibang pangalan, tulad ng NPM_TOKEN",
+      "valueTooLong": "Dapat ay 8192 character o mas kaunti ang value",
+      "valueInvalid": "Hindi maaaring maglaman ng newline o NUL ang network secret.",
+      "hostsRequired": "Maglagay ng kahit isang pinapayagang domain",
+      "hostsTooMany": "Maglagay ng hindi hihigit sa {{max}} pinapayagang domain",
+      "hostTooLong": "Dapat ay 253 character o mas kaunti ang mga pinapayagang domain",
+      "hostInvalid": "Maglagay ng mga wastong domain, tulad ng example.com",
+      "hostForbidden": "Hindi maaaring i-target ng mga network secret ang Kilo, managed SCM, o mga pribadong domain"
+    }
   },
   "credits": {
     "history": {

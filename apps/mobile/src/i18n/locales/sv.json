@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Skriv över befintliga definitioner?",
     "importConfigOverwriteMessage": "Definitioner som redan finns på den här profilen ersätts av dem som importen väljer. Allt annat förblir som det är.",
-    "importConfigApplied": "Konfig importerad"
+    "importConfigApplied": "Konfig importerad",
+    "networkSecrets": {
+      "title": "Nätverkshemligheter",
+      "add": "Lägg till nätverkshemlighet",
+      "empty": "Inga nätverkshemligheter än",
+      "hint": "Kilo skickar varje hemlighet endast till de tillåtna domänerna. Kommandon ser en platshållare, inte värdet.",
+      "guidance": "Använd en nyckel med minsta möjliga omfattning. Fungerar i Cloudflare-sandlådor; ändringar gäller nya arbetsytor, och befintliga arbetsytor behåller tidigare värden tills du tar bort hemligheten.",
+      "allowedHostsLabel": "Tillåtna domäner",
+      "allowedHostsPlaceholder": "till exempel sentry.io, us.sentry.io",
+      "allowedHostsHint": "Separera domäner med kommatecken eller mellanslag. Värdet skickas endast till dessa domäner; en begäran till någon annan domän blockeras.",
+      "replaceValue": "Ersätt värde",
+      "replaceValueLabel": "Ersätt värde för {{key}}",
+      "deleteLabel": "Ta bort nätverkshemlighet {{key}}",
+      "deleteTitle": "Ta bort nätverkshemlighet {{key}}?",
+      "deleteMessage": "Nya sessioner som använder den här profilen får inte längre det här värdet för hemlighetens tillåtna domäner. Detta kan inte ångras.",
+      "deleteConfirm": "Ta bort nätverkshemlighet",
+      "saveFailed": "Det gick inte att spara nätverkshemligheten",
+      "deleteFailed": "Det gick inte att ta bort nätverkshemligheten",
+      "limitReached": "En profil kan innehålla upp till {{max}} nätverkshemligheter. Ta bort en för att lägga till en annan.",
+      "sharedLimitReached": "En profil kan innehålla upp till {{max}} variabler och nätverkshemligheter. Ta bort en för att lägga till en annan.",
+      "keyInvalid": "Använd bokstäver, siffror och understreck. Börja med en bokstav eller ett understreck",
+      "keyManagedScm": "Den här nyckeln tillhör managed SCM. Använd ett annat namn, till exempel NPM_TOKEN",
+      "valueTooLong": "Värdet får vara högst 8192 tecken",
+      "valueInvalid": "En nätverkshemlighet får inte innehålla en radbrytning eller NUL.",
+      "hostsRequired": "Ange minst en tillåten domän",
+      "hostsTooMany": "Ange högst {{max}} tillåtna domäner",
+      "hostTooLong": "Tillåtna domäner får vara högst 253 tecken",
+      "hostInvalid": "Ange giltiga domäner, till exempel example.com",
+      "hostForbidden": "Nätverkshemligheter kan inte rikta sig mot Kilo, managed SCM eller privata domäner"
+    }
   },
   "credits": {
     "history": {

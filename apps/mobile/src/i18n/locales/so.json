@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Ku dar {{name}} soo dejinta",
     "importConfigOverwriteTitle": "Ma la beddelo qeexitaannada jira?",
     "importConfigOverwriteMessage": "Qeexitaannada hore ugu jira profile-kan waxaa lagu beddelaa kuwa ay soo xushayso soo-gelinta. Wax kasta oo kale sida uu yahay ayuu u sii ahaanayaa.",
-    "importConfigApplied": "Config la soo dejiyay"
+    "importConfigApplied": "Config la soo dejiyay",
+    "networkSecrets": {
+      "title": "Sirar shabakad",
+      "add": "Ku dar sir shabakad",
+      "empty": "Weli sirar shabakad ma jiraan",
+      "hint": "Kilo waxay sir kasta u dirtaa oo keliya domain-yada la oggol yahay. Amarrada waxay arkaan meel-qabtaha, ma aha qiimaha.",
+      "guidance": "Isticmaal furaha leh baaxadda ugu yar. Waxay ku shaqaysaa sandbox-yada Cloudflare; isbeddellada waxay khuseeyaan goobaha shaqo ee cusub, halka goobaha shaqo ee jira ay sii haystaan qiimayaashii hore ilaa aad tirtirto sirta.",
+      "allowedHostsLabel": "Domain-yada la oggol yahay",
+      "allowedHostsPlaceholder": "tusaale. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Ku kala sooc domain-yada komada ama boosaska. Qiimaha waxaa loo diraa oo keliya domain-yadan; codsiga ku socda domain kale oo kasta waa la xannibaa.",
+      "replaceValue": "Beddel qiimaha",
+      "replaceValueLabel": "Beddel qiimaha {{key}}",
+      "deleteLabel": "Tirtir sirta shabakadda {{key}}",
+      "deleteTitle": "Tirtir sirta shabakadda {{key}}?",
+      "deleteMessage": "Fadhiyada cusub ee isticmaalaan profile-kan mar dambe ma heli doonaan qiimahan domain-yada la oggol yahay. Tan lama celin karo.",
+      "deleteConfirm": "Tirtir sirta shabakadda",
+      "saveFailed": "Ma kaydin kari waayay sirta shabakadda",
+      "deleteFailed": "Waa la tirtiri waayay sirta shabakadda",
+      "limitReached": "Profile-ku wuxuu hayn karaa ilaa {{max}} sirar shabakad. Tirtir mid si aad mid kale ugu darto.",
+      "sharedLimitReached": "Profile-ku wuxuu hayn karaa ilaa {{max}} doorsoomayaal iyo sirar shabakad. Tirtir mid si aad mid kale ugu darto.",
+      "keyInvalid": "Isticmaal xarfo, lambarro, iyo xariiqyo hoose, oo ka bilow xaraf ama xariiq-hoose",
+      "keyManagedScm": "Furahan wuxuu ka tirsan yahay SCM-ga la maareeyo. Isticmaal magac kale, sida NPM_TOKEN",
+      "valueTooLong": "Qiimaha waa inuu ahaadaa 8192 xaraf ama ka yar",
+      "valueInvalid": "Sirta shabakadda ma yeelan karto xariiq cusub ama NUL.",
+      "hostsRequired": "Geli ugu yaraan hal domain oo la oggol yahay",
+      "hostsTooMany": "Geli ugu badnaan {{max}} domain oo la oggol yahay",
+      "hostTooLong": "Domain-yada la oggol yahay waa inay ahaadaan 253 xaraf ama ka yar",
+      "hostInvalid": "Geli domain-yada saxda ah, sida example.com",
+      "hostForbidden": "Sirar shabakad ma beegsan karaan Kilo, SCM-ga la maareeyo, ama domain-yada gaarka ah"
+    }
   },
   "credits": {
     "history": {

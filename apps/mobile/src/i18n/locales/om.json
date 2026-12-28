@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "{{name}} alagaa keessatti dabalii",
     "importConfigOverwriteTitle": "Ibsa jiru jijjiiruu?",
     "importConfigOverwriteMessage": "Hiikkaaleen duraan profaayilii kana irra jiran kanneen importiin filatuun bakka bu'u. Wanti kaan hundi akkuma jirutti hafa.",
-    "importConfigApplied": "Qindaa'inni alagameera"
+    "importConfigApplied": "Qindaa'inni alagameera",
+    "networkSecrets": {
+      "title": "Icciitiiwwan networkii",
+      "add": "Icciitii networkii ida'i",
+      "empty": "Ammatti icciitiiwwan networkii hin jiran",
+      "hint": "Kilo icciitii tokko tokkoo domainiiwwan hayyamamaniif qofa erga. Ajajoonni gatii osoo hin taane bakka bu'aa arguu.",
+      "guidance": "Furtuu bal'ina isa xiqqaa qabu fayyadami. Sandboxoota Cloudflare keessatti hojjeta; jijjiiramoonni bakka hojii haaraatti hojjetu, bakka hojii jiran immoo gatiiwwan durii eeggatu hanga icciitii sana balleessutti.",
+      "allowedHostsLabel": "Domainiiwwan hayyamaman",
+      "allowedHostsPlaceholder": "fkn. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Domainiiwwan virgulaa yookaan bakka duwwaatiin adda baasi. Gatichi domainiiwwan kanneen qofaaf ergame; gaaffiin gara domainii biraa kamiyyuu cufamaadha.",
+      "replaceValue": "Gatii bakka buusi",
+      "replaceValueLabel": "Gatii {{key}} bakka buusi",
+      "deleteLabel": "Icciitii networkii {{key}} balleessi",
+      "deleteTitle": "Icciitii networkii {{key}} haquu?",
+      "deleteMessage": "Turtiiwwan haaraan profaayilii kana fayyadaman gatii kana domainiiwwan hayyamamaniif hin argatan. Kun duubatti deebi'uu hin danda'u.",
+      "deleteConfirm": "Icciitii networkii balleessi",
+      "saveFailed": "Icciitii networkii qusachuu hin dandeenye",
+      "deleteFailed": "Icciitii networkii haquu hin dandeenye",
+      "limitReached": "Profaayilii tokko hanga {{max}} icciitiiwwan networkii qabachuu danda'a. Biraa ida'uuf tokko haqi.",
+      "sharedLimitReached": "Profaayilii tokko hanga {{max}} jijjiiramoota fi icciitiiwwan networkii qabachuu danda'a. Biraa ida'uuf tokko haqi.",
+      "keyInvalid": "Qubee, lakkoofsa, fi sarara jalaa fayyadami, qubee yookaan sarara jalaatiin jalqabi",
+      "keyManagedScm": "Furtuun kun SCM gaggeeffamaaf ti. Maqaa biraa fayyadami, fkn. NPM_TOKEN",
+      "valueTooLong": "Gatichi qubbeewwan 8192 yookaan isa gadii ta'uu qaba",
+      "valueInvalid": "Icciitiin networkii sarara haaraa yookaan NUL of keessatti qabachuu hin danda'u.",
+      "hostsRequired": "Domainii hayyamamaa tokko yookaan isaa ol galchi",
+      "hostsTooMany": "Domainiiwwan hayyamamanii hanga {{max}} qofa galchi",
+      "hostTooLong": "Domainiiwwan hayyamaman qubbeewwan 253 yookaan isa gadii ta'uu qabu",
+      "hostInvalid": "Domainiiwwan sirrii galchi, fkn. example.com",
+      "hostForbidden": "Icciitiiwwan networkii gara Kilo, SCM gaggeeffamaa, yookaan domainiiwwan dhuunfaa deemuu hin danda'an"
+    }
   },
   "credits": {
     "history": {

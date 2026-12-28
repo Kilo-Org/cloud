@@ -4772,7 +4772,36 @@
     "importConfigIncludeSection": "Inclure {{name}} dans l'import",
     "importConfigOverwriteTitle": "Écraser les définitions existantes ?",
     "importConfigOverwriteMessage": "Les définitions déjà présentes sur ce profil sont remplacées par celles sélectionnées lors de l'importation. Tout le reste reste inchangé.",
-    "importConfigApplied": "Config importée"
+    "importConfigApplied": "Config importée",
+    "networkSecrets": {
+      "title": "Secrets réseau",
+      "add": "Ajouter un secret réseau",
+      "empty": "Aucun secret réseau pour l'instant",
+      "hint": "Kilo envoie chaque secret uniquement aux domaines autorisés. Les commandes voient un espace réservé, pas la valeur.",
+      "guidance": "Utilisez une clé avec la portée la plus limitée. Fonctionne dans les bacs à sable Cloudflare; les modifications s'appliquent aux nouveaux espaces de travail, et les espaces de travail existants conservent les valeurs précédentes jusqu'à ce que vous supprimiez le secret.",
+      "allowedHostsLabel": "Domaines autorisés",
+      "allowedHostsPlaceholder": "exemple.com, us.exemple.com",
+      "allowedHostsHint": "Séparez les domaines par des virgules ou des espaces. La valeur n'est envoyée qu'à ces domaines; une requête à tout autre domaine est bloquée.",
+      "replaceValue": "Remplacer la valeur",
+      "replaceValueLabel": "Remplacer la valeur pour {{key}}",
+      "deleteLabel": "Supprimer le secret réseau {{key}}",
+      "deleteTitle": "Supprimer le secret réseau {{key}}?",
+      "deleteMessage": "Les nouvelles sessions qui utilisent ce profil ne reçoivent plus cette valeur pour ses domaines autorisés. Cette action est irréversible.",
+      "deleteConfirm": "Supprimer le secret réseau",
+      "saveFailed": "Impossible d'enregistrer le secret réseau",
+      "deleteFailed": "Impossible de supprimer le secret réseau",
+      "limitReached": "Un profil peut contenir jusqu'à {{max}} secrets réseau. Supprimez-en un pour en ajouter un autre.",
+      "sharedLimitReached": "Un profil peut contenir jusqu'à {{max}} variables et secrets réseau. Supprimez-en un pour en ajouter un autre.",
+      "keyInvalid": "Utilisez des lettres, des chiffres et des caractères de soulignement, en commençant par une lettre ou un caractère de soulignement",
+      "keyManagedScm": "Cette clé appartient au SCM géré. Utilisez un autre nom, par exemple NPM_TOKEN",
+      "valueTooLong": "La valeur doit comporter 8192 caractères ou moins",
+      "valueInvalid": "Un secret réseau ne peut pas contenir de saut de ligne ni de caractère NUL.",
+      "hostsRequired": "Entrez au moins un domaine autorisé",
+      "hostsTooMany": "Entrez au maximum {{max}} domaines autorisés",
+      "hostTooLong": "Les domaines autorisés doivent comporter 253 caractères ou moins",
+      "hostInvalid": "Entrez des domaines valides, par exemple exemple.com",
+      "hostForbidden": "Les secrets réseau ne peuvent pas cibler Kilo, le SCM géré ou des domaines privés"
+    }
   },
   "credits": {
     "history": {

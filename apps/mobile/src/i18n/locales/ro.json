@@ -4772,7 +4772,36 @@
     "importConfigIncludeSection": "Include {{name}} în import",
     "importConfigOverwriteTitle": "Suprascrii definițiile existente?",
     "importConfigOverwriteMessage": "Definițiile existente deja pe acest profil sunt înlocuite cu cele selectate la import. Restul rămâne neschimbat.",
-    "importConfigApplied": "Configurație importată"
+    "importConfigApplied": "Configurație importată",
+    "networkSecrets": {
+      "title": "Secrete de rețea",
+      "add": "Adăugați un secret de rețea",
+      "empty": "Niciun secret de rețea încă",
+      "hint": "Kilo trimite fiecare secret doar către domeniile permise. Comenzile văd un substituent, nu valoarea.",
+      "guidance": "Utilizați o cheie cu cel mai mic domeniu de aplicare. Funcționează în sandbox-urile Cloudflare; modificările se aplică spațiilor de lucru noi, iar spațiile de lucru existente păstrează valorile anterioare până când ștergeți secretul.",
+      "allowedHostsLabel": "Domenii permise",
+      "allowedHostsPlaceholder": "de ex. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Separați domeniile cu virgule sau spații. Valoarea este trimisă doar către aceste domenii; o solicitare către orice alt domeniu este blocată.",
+      "replaceValue": "Înlocuiți valoarea",
+      "replaceValueLabel": "Înlocuiți valoarea pentru {{key}}",
+      "deleteLabel": "Ștergeți secretul de rețea {{key}}",
+      "deleteTitle": "Ștergeți secretul de rețea {{key}}?",
+      "deleteMessage": "Sesiunile noi care utilizează acest profil nu mai primesc această valoare pentru domeniile sale permise. Acțiunea nu poate fi anulată.",
+      "deleteConfirm": "Ștergeți secretul de rețea",
+      "saveFailed": "Nu s-a putut salva secretul de rețea",
+      "deleteFailed": "Nu s-a putut șterge secretul de rețea",
+      "limitReached": "Un profil poate conține până la {{max}} secrete de rețea. Ștergeți unul pentru a adăuga altul.",
+      "sharedLimitReached": "Un profil poate conține până la {{max}} variabile și secrete de rețea. Ștergeți unul pentru a adăuga altul.",
+      "keyInvalid": "Utilizați litere, cifre și caractere de subliniere, începând cu o literă sau un caracter de subliniere",
+      "keyManagedScm": "Această cheie aparține SCM gestionat. Utilizați un alt nume, de ex. NPM_TOKEN",
+      "valueTooLong": "Valoarea trebuie să aibă cel mult 8192 de caractere",
+      "valueInvalid": "Un secret de rețea nu poate conține un caracter de linie nouă sau NUL.",
+      "hostsRequired": "Introduceți cel puțin un domeniu permis",
+      "hostsTooMany": "Introduceți cel mult {{max}} domenii permise",
+      "hostTooLong": "Domeniile permise trebuie să aibă cel mult 253 de caractere",
+      "hostInvalid": "Introduceți domenii valide, de ex. example.com",
+      "hostForbidden": "Secretele de rețea nu pot fi direcționate către Kilo, SCM gestionat sau domenii private"
+    }
   },
   "credits": {
     "history": {

@@ -4942,7 +4942,36 @@
     "importConfigIncludeSection": "Áirigh {{name}} san iompórtáil",
     "importConfigOverwriteTitle": "An bhfuil fonn ort sainmhínithe atá ann cheana a fhorscríobh?",
     "importConfigOverwriteMessage": "Cuirtear na sainmhínithe a roghnaíonn an iompórtáil in ionad na gceann atá ar an bpróifíl seo cheana. Fanann gach rud eile mar atá.",
-    "importConfigApplied": "Iompórtáladh an chumraíocht"
+    "importConfigApplied": "Iompórtáladh an chumraíocht",
+    "networkSecrets": {
+      "title": "Rúin líonra",
+      "add": "Cuir rún líonra leis",
+      "empty": "Níl rúin líonra ann fós",
+      "hint": "Seolann Kilo gach rún chuig na fearainn cheadaithe amháin. Feiceann na horduithe ionadaí, ní an luach.",
+      "guidance": "Úsáid eochair a bhfuil an scóip is lú aici. Oibríonn sí i mboscaí gainimh Cloudflare; baineann na hathruithe le spásanna oibre nua, agus coinníonn spásanna oibre atá ann cheana na luachanna níos luaithe go dtí go scriosann tú an rún.",
+      "allowedHostsLabel": "Fearainn cheadaithe",
+      "allowedHostsPlaceholder": "m.sh. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Scar na fearainn le camóga nó spásanna. Ní sheoltar an luach ach chuig na fearainn seo; cuirtear bac ar iarratas chuig aon fhearann eile.",
+      "replaceValue": "Athchuir an luach",
+      "replaceValueLabel": "Athchuir an luach do {{key}}",
+      "deleteLabel": "Scrios an rún líonra {{key}}",
+      "deleteTitle": "Scrios an rún líonra {{key}}?",
+      "deleteMessage": "Ní fhaigheann seisiúin nua a úsáideann an phróifíl seo an luach seo dá fhearainn cheadaithe níos mó. Ní féidir é seo a chur ar ais.",
+      "deleteConfirm": "Scrios an rún líonra",
+      "saveFailed": "Níorbh fhéidir an rún líonra a shábháil",
+      "deleteFailed": "Níorbh fhéidir an rún líonra a scriosadh",
+      "limitReached": "Is féidir le próifíl suas le {{max}} rún líonra a choinneáil. Scrios ceann amháin chun ceann eile a chur leis.",
+      "sharedLimitReached": "Is féidir le próifíl suas le {{max}} athróg agus rún líonra a choinneáil. Scrios ceann amháin chun ceann eile a chur leis.",
+      "keyInvalid": "Úsáid litreacha, uimhreacha, agus fostríoca, ag tosú le litir nó le fostríoc",
+      "keyManagedScm": "Baineann an eochair seo le SCM bainistithe. Úsáid ainm eile, amhail NPM_TOKEN",
+      "valueTooLong": "Caithfidh an luach a bheith 8192 carachtar nó níos lú",
+      "valueInvalid": "Ní féidir go mbeadh líne nua nó NUL i rún líonra.",
+      "hostsRequired": "Iontráil ar a laghad fearann ceadaithe amháin",
+      "hostsTooMany": "Iontráil {{max}} fearann ceadaithe ar a mhéad",
+      "hostTooLong": "Caithfidh fearainn cheadaithe a bheith 253 carachtar nó níos lú",
+      "hostInvalid": "Iontráil fearainn bhailí, amhail example.com",
+      "hostForbidden": "Ní féidir le rúin líonra a dhíriú ar Kilo, SCM bainistithe, nó fearainn phríobháideacha"
+    }
   },
   "credits": {
     "history": {

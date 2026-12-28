@@ -4772,7 +4772,36 @@
     "importConfigIncludeSection": "Uključi {{name}} u uvoz",
     "importConfigOverwriteTitle": "Zameniti postojeće definicije?",
     "importConfigOverwriteMessage": "Definicije koje već postoje na ovom profilu biće zamenjene onima koje uvoz izabere. Sve ostalo ostaje kako jeste.",
-    "importConfigApplied": "Konfiguracija uvezena"
+    "importConfigApplied": "Konfiguracija uvezena",
+    "networkSecrets": {
+      "title": "Mrežne tajne",
+      "add": "Dodajte mrežnu tajnu",
+      "empty": "Još nema mrežnih tajni",
+      "hint": "Kilo šalje svaku mrežnu tajnu samo na dozvoljene domene. Komande vide rezervisano mesto, a ne vrednost.",
+      "guidance": "Koristite ključ sa najmanjim opsegom. Radi u Cloudflare sandbox okruženjima; promene se primenjuju na nove radne prostore, a postojeći radni prostori zadržavaju ranije vrednosti dok ne obrišete tajnu.",
+      "allowedHostsLabel": "Dozvoljeni domeni",
+      "allowedHostsPlaceholder": "npr. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Odvojite domene zapetama ili razmacima. Vrednost se šalje samo na ove domene; zahtev ka bilo kom drugom domenu se blokira.",
+      "replaceValue": "Zamenite vrednost",
+      "replaceValueLabel": "Zamenite vrednost za {{key}}",
+      "deleteLabel": "Obrišite mrežnu tajnu {{key}}",
+      "deleteTitle": "Obrišite mrežnu tajnu {{key}}?",
+      "deleteMessage": "Nove sesije koje koriste ovaj profil više ne dobijaju ovu vrednost za dozvoljene domene ove tajne. Ovo se ne može poništiti.",
+      "deleteConfirm": "Obrišite mrežnu tajnu",
+      "saveFailed": "Nije moguće sačuvati mrežnu tajnu",
+      "deleteFailed": "Nije moguće obrisati mrežnu tajnu",
+      "limitReached": "Profil može da sadrži najviše {{max}} mrežnih tajni. Obrišite jednu da biste dodali drugu.",
+      "sharedLimitReached": "Profil može da sadrži najviše {{max}} promenljivih i mrežnih tajni. Obrišite jednu da biste dodali drugu.",
+      "keyInvalid": "Koristite slova, brojeve i donje crte, počevši od slova ili donje crte",
+      "keyManagedScm": "Ovaj ključ pripada upravljanom SCM-u. Koristite drugi naziv, npr. NPM_TOKEN",
+      "valueTooLong": "Vrednost mora da sadrži najviše 8192 znaka",
+      "valueInvalid": "Mrežna tajna ne može da sadrži novi red ili NUL znak.",
+      "hostsRequired": "Unesite najmanje jedan dozvoljeni domen",
+      "hostsTooMany": "Unesite najviše {{max}} dozvoljenih domena",
+      "hostTooLong": "Dozvoljeni domeni moraju da imaju najviše 253 znaka",
+      "hostInvalid": "Unesite ispravne domene, npr. example.com",
+      "hostForbidden": "Mrežne tajne ne mogu da ciljaju Kilo, upravljani SCM ili privatne domene"
+    }
   },
   "credits": {
     "history": {

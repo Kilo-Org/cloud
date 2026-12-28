@@ -4608,7 +4608,36 @@
     "importConfigIncludeSection": "在导入中包括 {{name}}",
     "importConfigOverwriteTitle": "覆盖现有定义？",
     "importConfigOverwriteMessage": "此配置文件中已有的定义将被导入所选的定​​义替换。其他内容保持不变。",
-    "importConfigApplied": "配置已导入"
+    "importConfigApplied": "配置已导入",
+    "networkSecrets": {
+      "title": "网络机密",
+      "add": "添加网络机密",
+      "empty": "还没有网络机密",
+      "hint": "Kilo 仅将每个网络机密发送到允许的域名。命令看到的是占位符，而不是该值。",
+      "guidance": "使用作用域最小的键。在 Cloudflare 沙箱中可用；更改将应用于新的工作区，而现有工作区会保留之前的值，直到您删除该机密。",
+      "allowedHostsLabel": "允许的域名",
+      "allowedHostsPlaceholder": "sentry.io、us.sentry.io",
+      "allowedHostsHint": "用逗号或空格分隔域名。该值仅发送到这些域名；对任何其他域名的请求都会被阻止。",
+      "replaceValue": "替换值",
+      "replaceValueLabel": "替换 {{key}} 的值",
+      "deleteLabel": "删除网络机密 {{key}}",
+      "deleteTitle": "删除网络机密 {{key}}？",
+      "deleteMessage": "使用此配置文件的新会话将不再针对其允许的域名收到此值。此操作无法撤消。",
+      "deleteConfirm": "删除网络机密",
+      "saveFailed": "无法保存网络机密",
+      "deleteFailed": "无法删除网络机密",
+      "limitReached": "一个配置文件最多可存储 {{max}} 个网络机密。删除一个后即可添加另一个。",
+      "sharedLimitReached": "一个配置文件最多可存储 {{max}} 个变量和网络机密。删除一个后即可添加另一个。",
+      "keyInvalid": "使用字母、数字和下划线，并以字母或下划线开头",
+      "keyManagedScm": "此键属于托管 SCM。使用其他名称，例如 NPM_TOKEN",
+      "valueTooLong": "值必须不超过 8192 个字符",
+      "valueInvalid": "网络机密不能包含换行符或 NUL。",
+      "hostsRequired": "输入至少一个允许的域名",
+      "hostsTooMany": "最多输入 {{max}} 个允许的域名",
+      "hostTooLong": "允许的域名必须不超过 253 个字符",
+      "hostInvalid": "输入有效的域名，例如 example.com",
+      "hostForbidden": "网络机密不能指向 Kilo、托管 SCM 或私有域名"
+    }
   },
   "credits": {
     "history": {

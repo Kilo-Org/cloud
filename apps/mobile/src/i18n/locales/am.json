@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "{{name}} በማስገቢያው ውስጥ አካትት",
     "importConfigOverwriteTitle": "ያሉ ትርጓሜዎች ይተኩ?",
     "importConfigOverwriteMessage": "በዚህ መገለጫ ላይ አስቀድመው ያሉት ትርጓሜዎች በማስገባቱ በሚመረጡት ይተካሉ። ሌላው ሁሉ እንዳለ ይቀራል።",
-    "importConfigApplied": "Config ገብቷል"
+    "importConfigApplied": "Config ገብቷል",
+    "networkSecrets": {
+      "title": "የአውታረ መረብ ሚስጥሮች",
+      "add": "የአውታረ መረብ ሚስጥር ጨምር",
+      "empty": "እስካሁን ምንም የአውታረ መረብ ሚስጥሮች የሉም",
+      "hint": "Kilo እያንዳንዱን ሚስጥር ለተፈቀዱት ጎራዎች ብቻ ይልካል። ትዕዛዞች እሴቱን ሳይሆን የመጠባበቂያ ቦታን ይመለከታሉ።",
+      "guidance": "በጣም ትንሹን ወሰን ያለው ቁልፍ ይጠቀሙ። በCloudflare ሳንድቦክሶች ውስጥ ይሠራል፤ ለውጦቹ ለአዳዲስ የሥራ ቦታዎች ይተገበራሉ፣ ነባር የሥራ ቦታዎች ደግሞ ሚስጥሩን እስኪሰርዙ ድረስ ቀድሞ ያሉ እሴቶችን ይይዛሉ።",
+      "allowedHostsLabel": "የተፈቀዱ ጎራዎች",
+      "allowedHostsPlaceholder": "sentry.io፣ us.sentry.io",
+      "allowedHostsHint": "ጎራዎችን በኮማዎች ወይም በክፍተቶች ይለዩ። እሴቱ ወደ እነዚህ ጎራዎች ብቻ ይላካል፤ ወደ ሌላ ማንኛውም ጎራ የሚደረግ ጥያቄ ይዘጋል።",
+      "replaceValue": "እሴቱን ተካ",
+      "replaceValueLabel": "ለ{{key}} እሴቱን ተካ",
+      "deleteLabel": "የአውታረ መረብ ሚስጥር {{key}} ሰርዝ",
+      "deleteTitle": "የአውታረ መረብ ሚስጥር {{key}} ሰርዝ?",
+      "deleteMessage": "ይህን መገለጫ የሚጠቀሙ አዳዲስ ክፍለ-ጊዜዎች ከአሁን በኋላ ለተፈቀዱ ጎራዎቹ ይህን እሴት አይቀበሉም። ይህ ሊቀለበስ አይችልም።",
+      "deleteConfirm": "የአውታረ መረብ ሚስጥር ሰርዝ",
+      "saveFailed": "የአውታረ መረብ ሚስጥር ማስቀመጥ አልተቻለም",
+      "deleteFailed": "የአውታረ መረብ ሚስጥር መሰረዝ አልተቻለም",
+      "limitReached": "አንድ መገለጫ እስከ {{max}} የአውታረ መረብ ሚስጥሮችን መያዝ ይችላል። ሌላ ለመጨመር አንድን ሰርዝ።",
+      "sharedLimitReached": "አንድ መገለጫ እስከ {{max}} ተለዋዋጮችን እና የአውታረ መረብ ሚስጥሮችን መያዝ ይችላል። ሌላ ለመጨመር አንድን ሰርዝ።",
+      "keyInvalid": "በፊደል ወይም በየታች መስመር በመጀመር ፊደሎችን፣ ቁጥሮችን እና የታች መስመሮችን ይጠቀሙ",
+      "keyManagedScm": "ይህ ቁልፍ የሚተዳደር SCM አካል ነው። እንደ NPM_TOKEN ያለ ሌላ ስም ይጠቀሙ",
+      "valueTooLong": "እሴቱ 8192 ቁምፊዎች ወይም ያነሱ መሆን አለበት",
+      "valueInvalid": "የአውታረ መረብ ሚስጥር አዲስ መስመር ወይም NUL ሊይዝ አይችልም።",
+      "hostsRequired": "ቢያንስ አንድ የተፈቀደ ጎራ አስገባ",
+      "hostsTooMany": "እስከ {{max}} ድረስ የተፈቀዱ ጎራዎችን አስገባ",
+      "hostTooLong": "የተፈቀዱ ጎራዎች 253 ቁምፊዎች ወይም ያነሱ መሆን አለባቸው",
+      "hostInvalid": "እንደ example.com ያሉ ትክክለኛ ጎራዎችን አስገባ",
+      "hostForbidden": "የአውታረ መረብ ሚስጥሮች Kiloን፣ የሚተዳደር SCMን ወይም የግል ጎራዎችን ኢላማ ማድረግ አይችሉም"
+    }
   },
   "credits": {
     "history": {

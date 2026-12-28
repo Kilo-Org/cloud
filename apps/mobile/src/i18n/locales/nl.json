@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "{{name}} opnemen in de import",
     "importConfigOverwriteTitle": "Bestaande definities overschrijven?",
     "importConfigOverwriteMessage": "Definities die al op dit profiel staan, worden vervangen door de definities die de import selecteert. Al het overige blijft ongewijzigd.",
-    "importConfigApplied": "Config geïmporteerd"
+    "importConfigApplied": "Config geïmporteerd",
+    "networkSecrets": {
+      "title": "Netwerkgeheimen",
+      "add": "Netwerkgeheim toevoegen",
+      "empty": "Nog geen netwerkgeheimen",
+      "hint": "Kilo stuurt elk geheim alleen naar de toegestane domeinen. Opdrachten zien een tijdelijke aanduiding, niet de waarde.",
+      "guidance": "Gebruik een sleutel met de kleinste reikwijdte. Werkt in Cloudflare-sandboxes; wijzigingen gelden voor nieuwe werkruimtes en bestaande werkruimtes behouden eerdere waarden totdat je het geheim verwijdert.",
+      "allowedHostsLabel": "Toegestane domeinen",
+      "allowedHostsPlaceholder": "bijv. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Scheid domeinen met komma's of spaties. De waarde wordt alleen naar deze domeinen verzonden; een verzoek naar een ander domein wordt geblokkeerd.",
+      "replaceValue": "Waarde vervangen",
+      "replaceValueLabel": "Waarde vervangen voor {{key}}",
+      "deleteLabel": "Netwerkgeheim {{key}} verwijderen",
+      "deleteTitle": "Netwerkgeheim {{key}} verwijderen?",
+      "deleteMessage": "Nieuwe sessies die dit profiel gebruiken, ontvangen deze waarde voor de toegestane domeinen ervan niet langer. Dit kan niet ongedaan worden gemaakt.",
+      "deleteConfirm": "Netwerkgeheim verwijderen",
+      "saveFailed": "Kan netwerkgeheim niet opslaan",
+      "deleteFailed": "Kan netwerkgeheim niet verwijderen",
+      "limitReached": "Een profiel kan maximaal {{max}} netwerkgeheimen bevatten. Verwijder er een om er nog een toe te voegen.",
+      "sharedLimitReached": "Een profiel kan maximaal {{max}} variabelen en netwerkgeheimen bevatten. Verwijder er een om er nog een toe te voegen.",
+      "keyInvalid": "Gebruik letters, cijfers en onderstrepingstekens, beginnend met een letter of onderstrepingsteken",
+      "keyManagedScm": "Deze sleutel behoort tot managed SCM. Gebruik een andere naam, zoals NPM_TOKEN",
+      "valueTooLong": "Waarde moet 8192 tekens of minder zijn",
+      "valueInvalid": "Een netwerkgeheim mag geen regeleinde of NUL bevatten.",
+      "hostsRequired": "Voer ten minste één toegestaan domein in",
+      "hostsTooMany": "Voer maximaal {{max}} toegestane domeinen in",
+      "hostTooLong": "Toegestane domeinen moeten 253 tekens of minder lang zijn",
+      "hostInvalid": "Voer geldige domeinen in, zoals example.com",
+      "hostForbidden": "Netwerkgeheimen kunnen niet worden gericht op Kilo, managed SCM of privédomeinen"
+    }
   },
   "credits": {
     "history": {

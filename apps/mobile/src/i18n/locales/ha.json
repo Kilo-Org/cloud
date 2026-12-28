@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Haɗa {{name}} cikin shigo da shi",
     "importConfigOverwriteTitle": "A maye gurbin ma'anoni da ke akwai?",
     "importConfigOverwriteMessage": "Abubuwan da aka riga aka ajiye a wannan bayanin ana maye gurbinsu da waɗanda shigo da suka zaɓa. Duk sauran abubuwa suna nan yadda suke.",
-    "importConfigApplied": "An shigo da Config ɗin"
+    "importConfigApplied": "An shigo da Config ɗin",
+    "networkSecrets": {
+      "title": "Sirran hanyar sadarwa",
+      "add": "Ƙara sirrin hanyar sadarwa",
+      "empty": "Babu sirran hanyar sadarwa tukuna",
+      "hint": "Kilo yana aika kowanne sirri kawai ga yankunan da aka yarda da su. Umarnin suna ganin mai riƙe wuri, ba darajar ba.",
+      "guidance": "Yi amfani da maɓalli mai mafi ƙaramin iyaka. Yana aiki a cikin sandboxen Cloudflare; canje-canjen sun shafi sabbin wuraren aiki, kuma wuraren aikin da ke akwai suna riƙe darajar da suka gabata har sai ka share sirrin.",
+      "allowedHostsLabel": "Yankunan da aka yarda da su",
+      "allowedHostsPlaceholder": "misali sentry.io, us.sentry.io",
+      "allowedHostsHint": "Raba yankunan da barkwanci ko sarari. Ana aika darajar kawai ga waɗannan yankunan; ana toshe duk wata buƙata zuwa wani yanki.",
+      "replaceValue": "Maye gurbin daraja",
+      "replaceValueLabel": "Maye gurbin darajar {{key}}",
+      "deleteLabel": "Share sirrin hanyar sadarwa {{key}}",
+      "deleteTitle": "Share sirrin hanyar sadarwa {{key}}?",
+      "deleteMessage": "Sabbin zaman da suke amfani da wannan bayanin martaba ba za su sake karɓar wannan darajar ga yankunan sa da aka yarda da su ba. Ba za a iya soke wannan ba.",
+      "deleteConfirm": "Share sirrin hanyar sadarwa",
+      "saveFailed": "An kasa ajiye sirrin hanyar sadarwa",
+      "deleteFailed": "An kasa share sirrin hanyar sadarwa",
+      "limitReached": "Bayanin martaba na iya ɗaukar har zuwa {{max}} sirran hanyar sadarwa. Share ɗaya don ƙara wani.",
+      "sharedLimitReached": "Bayanin martaba na iya ɗaukar har zuwa {{max}} masu canji da sirran hanyar sadarwa. Share ɗaya don ƙara wani.",
+      "keyInvalid": "Yi amfani da haruffa, lambobi, da layukan ƙasa, farawa da harafi ko layin ƙasa",
+      "keyManagedScm": "Wannan maɓallin mallakin SCM da aka sarrafa ne. Yi amfani da wani suna, kamar NPM_TOKEN",
+      "valueTooLong": "Dole ne darajar ta ƙunshi haruffa 8192 ko ƙasa da haka",
+      "valueInvalid": "Sirrin hanyar sadarwa ba zai iya ƙunshe da sabon layi ko NUL ba.",
+      "hostsRequired": "Shigar da akalla yanki ɗaya da aka yarda da shi",
+      "hostsTooMany": "Shigar da har zuwa {{max}} yankuna da aka yarda da su",
+      "hostTooLong": "Dole ne yankunan da aka yarda da su su zama haruffa 253 ko ƙasa da haka",
+      "hostInvalid": "Shigar da yankuna masu inganci, kamar misali.com",
+      "hostForbidden": "Sirran hanyar sadarwa ba za su iya nufar Kilo, SCM da aka sarrafa, ko yankunan sirri ba"
+    }
   },
   "credits": {
     "history": {

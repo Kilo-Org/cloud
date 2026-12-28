@@ -5027,7 +5027,36 @@
     "importConfigIncludeSection": "Cynnwys {{name}} yn y mewnforiad",
     "importConfigOverwriteTitle": "Trosysgrifo diffiniadau sy'n bodoli?",
     "importConfigOverwriteMessage": "Caiff y diffiniadau sydd eisoes ar y proffil hwn eu disodli gan y rhai y mae'r mewnforio yn eu dewis. Mae popeth arall yn aros fel y mae.",
-    "importConfigApplied": "Config wedi'i fewnforio"
+    "importConfigApplied": "Config wedi'i fewnforio",
+    "networkSecrets": {
+      "title": "Cyfrinachau rhwydwaith",
+      "add": "Ychwanegu cyfrinach rhwydwaith",
+      "empty": "Dim cyfrinachau rhwydwaith eto",
+      "hint": "Mae Kilo yn anfon pob cyfrinach i'r parthau a ganiateir yn unig. Mae'r gorchmynion yn gweld deilydd lle, nid y gwerth.",
+      "guidance": "Defnyddiwch allwedd gyda'r cwmpas lleiaf. Mae'n gweithio mewn blychau tywod Cloudflare; mae newidiadau yn berthnasol i fannau gwaith newydd, ac mae mannau gwaith presennol yn cadw gwerthoedd cynharach nes i chi ddileu'r gyfrinach.",
+      "allowedHostsLabel": "Parthau a ganiateir",
+      "allowedHostsPlaceholder": "enghraifft.io, us.enghraifft.io",
+      "allowedHostsHint": "Gwahanwch barthau â choma neu fylchau. Dim ond i'r parthau hyn y caiff y gwerth ei anfon; caiff cais i unrhyw barth arall ei rwystro.",
+      "replaceValue": "Amnewid gwerth",
+      "replaceValueLabel": "Amnewid gwerth ar gyfer {{key}}",
+      "deleteLabel": "Dileu cyfrinach rhwydwaith {{key}}",
+      "deleteTitle": "Dileu cyfrinach rhwydwaith {{key}}?",
+      "deleteMessage": "Ni fydd sesiynau newydd sy'n defnyddio'r proffil hwn yn derbyn y gwerth hwn ar gyfer ei barthau a ganiateir mwyach. Ni ellir ei ddadwneud.",
+      "deleteConfirm": "Dileu cyfrinach rhwydwaith",
+      "saveFailed": "Methu cadw cyfrinach rhwydwaith",
+      "deleteFailed": "Methu dileu cyfrinach rhwydwaith",
+      "limitReached": "Gall proffil ddal hyd at {{max}} cyfrinach rhwydwaith. Dilëwch un i ychwanegu un arall.",
+      "sharedLimitReached": "Gall proffil ddal hyd at {{max}} newidyn a chyfrinach rhwydwaith. Dilëwch un i ychwanegu un arall.",
+      "keyInvalid": "Defnyddiwch lythrennau, rhifau, a thanlinellau, gan ddechrau â llythyren neu danlinell",
+      "keyManagedScm": "Mae'r allwedd hon yn perthyn i SCM a reolir. Defnyddiwch enw arall, megis NPM_TOKEN",
+      "valueTooLong": "Rhaid i'r gwerth fod yn 8192 nod neu lai",
+      "valueInvalid": "Ni all cyfrinach rhwydwaith gynnwys llinell newydd na NUL.",
+      "hostsRequired": "Nodwch o leiaf un parth a ganiateir",
+      "hostsTooMany": "Nodwch hyd at {{max}} parth a ganiateir",
+      "hostTooLong": "Rhaid i'r parthau a ganiateir fod yn 253 nod neu lai",
+      "hostInvalid": "Nodwch barthau dilys, megis enghraifft.com",
+      "hostForbidden": "Ni allant anelu at Kilo, SCM a reolir, na pharthau preifat"
+    }
   },
   "credits": {
     "history": {

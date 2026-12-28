@@ -4772,7 +4772,36 @@
     "importConfigIncludeSection": "Inclou {{name}} a la importació",
     "importConfigOverwriteTitle": "Vols sobreescriure les definicions existents?",
     "importConfigOverwriteMessage": "Les definicions que ja hi ha en aquest perfil se substitueixen per les que selecciona la importació. La resta es manté tal com és.",
-    "importConfigApplied": "Configuració importada"
+    "importConfigApplied": "Configuració importada",
+    "networkSecrets": {
+      "title": "Secrets de xarxa",
+      "add": "Afegeix un secret de xarxa",
+      "empty": "Encara no hi ha secrets de xarxa",
+      "hint": "Kilo envia cada secret només als dominis permesos. Les ordres veuen un marcador de posició, no el valor.",
+      "guidance": "Utilitza una clau amb l'abast més reduït. Funciona als sandboxes de Cloudflare; els canvis s'apliquen als espais de treball nous, i els espais de treball existents conserven els valors anteriors fins que suprimeixis el secret.",
+      "allowedHostsLabel": "Dominis permesos",
+      "allowedHostsPlaceholder": "us.sentry.io, sentry.io",
+      "allowedHostsHint": "Separa els dominis amb comes o espais. El valor s'envia només a aquests dominis; una sol·licitud a qualsevol altre domini es bloqueja.",
+      "replaceValue": "Substitueix el valor",
+      "replaceValueLabel": "Substitueix el valor de {{key}}",
+      "deleteLabel": "Suprimeix el secret de xarxa {{key}}",
+      "deleteTitle": "Suprimeix el secret de xarxa {{key}}?",
+      "deleteMessage": "Les sessions noves que utilitzin aquest perfil ja no rebran aquest valor per als seus dominis permesos. Això no es pot desfer.",
+      "deleteConfirm": "Suprimeix el secret de xarxa",
+      "saveFailed": "No s'ha pogut desar el secret de xarxa",
+      "deleteFailed": "No s'ha pogut suprimir el secret de xarxa",
+      "limitReached": "Un perfil pot contenir fins a {{max}} secrets de xarxa. Suprimeix-ne un per afegir-ne un altre.",
+      "sharedLimitReached": "Un perfil pot contenir fins a {{max}} variables i secrets de xarxa. Suprimeix-ne un per afegir-ne un altre.",
+      "keyInvalid": "Utilitza lletres, números i guions baixos, començant amb una lletra o un guió baix",
+      "keyManagedScm": "Aquesta clau pertany a l'SCM gestionat. Utilitza un altre nom, p. ex. NPM_TOKEN",
+      "valueTooLong": "El valor ha de tenir 8192 caràcters o menys",
+      "valueInvalid": "Un secret de xarxa no pot contenir un salt de línia ni NUL.",
+      "hostsRequired": "Introdueix almenys un domini permès",
+      "hostsTooMany": "Introdueix com a màxim {{max}} dominis permesos",
+      "hostTooLong": "Els dominis permesos han de tenir 253 caràcters o menys",
+      "hostInvalid": "Introdueix dominis vàlids, p. ex. exemple.com",
+      "hostForbidden": "Els secrets de xarxa no es poden dirigir a Kilo, a l'SCM gestionat ni a dominis privats"
+    }
   },
   "credits": {
     "history": {

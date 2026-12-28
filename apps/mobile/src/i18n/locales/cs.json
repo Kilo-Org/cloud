@@ -4857,7 +4857,36 @@
     "importConfigIncludeSection": "Zahrnout {{name}} do importu",
     "importConfigOverwriteTitle": "Přepsat existující definice?",
     "importConfigOverwriteMessage": "Definice, které jsou již v tomto profilu, budou nahrazeny těmi, které import vybere. Vše ostatní zůstane beze změny.",
-    "importConfigApplied": "Konfigurace importována"
+    "importConfigApplied": "Konfigurace importována",
+    "networkSecrets": {
+      "title": "Síťová tajemství",
+      "add": "Přidat síťové tajemství",
+      "empty": "Zatím žádná síťová tajemství",
+      "hint": "Kilo odešle každé síťové tajemství pouze povoleným doménám. Příkazy vidí zástupný znak, nikoli hodnotu.",
+      "guidance": "Použijte klíč s nejmenším rozsahem. Funguje v sandboxech Cloudflare; změny se vztahují na nové pracovní prostory a stávající pracovní prostory si zachovají dřívější hodnoty, dokud tajemství nesmažete.",
+      "allowedHostsLabel": "Povolené domény",
+      "allowedHostsPlaceholder": "např. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Oddělujte domény čárkami nebo mezerami. Hodnota se odešle pouze těmto doménám; požadavek na jakoukoli jinou doménu je zablokován.",
+      "replaceValue": "Nahradit hodnotu",
+      "replaceValueLabel": "Nahradit hodnotu pro {{key}}",
+      "deleteLabel": "Smazat síťové tajemství {{key}}",
+      "deleteTitle": "Smazat síťové tajemství {{key}}?",
+      "deleteMessage": "Nové relace, které používají tento profil, již tuto hodnotu pro povolené domény tohoto tajemství neobdrží. Tuto akci nelze vrátit zpět.",
+      "deleteConfirm": "Smazat síťové tajemství",
+      "saveFailed": "Síťové tajemství se nepodařilo uložit",
+      "deleteFailed": "Síťové tajemství se nepodařilo smazat",
+      "limitReached": "Profil může obsahovat až {{max}} síťových tajemství. Chcete-li přidat další, smažte jedno.",
+      "sharedLimitReached": "Profil může obsahovat až {{max}} proměnných a síťových tajemství. Chcete-li přidat další, smažte jedno.",
+      "keyInvalid": "Použijte písmena, číslice a podtržítka, počínaje písmenem nebo podtržítkem",
+      "keyManagedScm": "Tento klíč patří do spravovaného SCM. Použijte jiný název, například NPM_TOKEN",
+      "valueTooLong": "Hodnota musí mít nejvýše 8192 znaků",
+      "valueInvalid": "Síťové tajemství nesmí obsahovat nový řádek ani NUL.",
+      "hostsRequired": "Zadejte alespoň jednu povolenou doménu",
+      "hostsTooMany": "Zadejte nejvýše {{max}} povolených domén",
+      "hostTooLong": "Povolené domény musí mít nejvýše 253 znaků",
+      "hostInvalid": "Zadejte platné domény, například example.com",
+      "hostForbidden": "Síťová tajemství nemohou cílit na Kilo, spravované SCM ani soukromé domény"
+    }
   },
   "credits": {
     "history": {

@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Sisällytä {{name}} tuontiin",
     "importConfigOverwriteTitle": "Korvataanko olemassa olevat määritelmät?",
     "importConfigOverwriteMessage": "Tällä profiililla jo olevat määritelmät korvataan niillä, jotka tuonti valitsee. Kaikki muu pysyy ennallaan.",
-    "importConfigApplied": "Config tuotu"
+    "importConfigApplied": "Config tuotu",
+    "networkSecrets": {
+      "title": "Verkkosalaisuudet",
+      "add": "Lisää verkkosalaisuus",
+      "empty": "Ei vielä verkkosalaisuuksia",
+      "hint": "Kilo lähettää kunkin salaisuuden vain sallittuihin verkkotunnuksiin. Komennot näkevät arvon sijaan paikanvaraajan.",
+      "guidance": "Käytä avainta, jolla on pienin mahdollinen käyttöalue. Toimii Cloudflare-sandboxeissa; muutokset tulevat voimaan uusissa työtiloissa, ja olemassa olevat työtilat säilyttävät aiemmat arvot, kunnes poistat salaisuuden.",
+      "allowedHostsLabel": "Sallitut verkkotunnukset",
+      "allowedHostsPlaceholder": "esim. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Erota verkkotunnukset pilkuilla tai välilyönneillä. Arvo lähetetään vain näihin verkkotunnuksiin; pyyntö mihin tahansa muuhun verkkotunnukseen estetään.",
+      "replaceValue": "Korvaa arvo",
+      "replaceValueLabel": "Korvaa avaimen {{key}} arvo",
+      "deleteLabel": "Poista verkkosalaisuus {{key}}",
+      "deleteTitle": "Poista verkkosalaisuus {{key}}?",
+      "deleteMessage": "Uudet istunnot, jotka käyttävät tätä profiilia, eivät enää saa tätä arvoa sen sallittuihin verkkotunnuksiin. Tätä ei voi kumota.",
+      "deleteConfirm": "Poista verkkosalaisuus",
+      "saveFailed": "Verkkosalaisuutta ei voitu tallentaa",
+      "deleteFailed": "Verkkosalaisuutta ei voitu poistaa",
+      "limitReached": "Profiili voi sisältää enintään {{max}} verkkosalaisuutta. Poista yksi lisätäksesi toisen.",
+      "sharedLimitReached": "Profiili voi sisältää enintään {{max}} muuttujaa ja verkkosalaisuutta. Poista yksi lisätäksesi toisen.",
+      "keyInvalid": "Käytä kirjaimia, numeroita ja alaviivoja niin, että avain alkaa kirjaimella tai alaviivalla",
+      "keyManagedScm": "Tämä avain kuuluu hallinnoituun SCM:ään. Käytä toista nimeä, kuten NPM_TOKEN",
+      "valueTooLong": "Arvon pituus saa olla enintään 8192 merkkiä",
+      "valueInvalid": "Verkkosalaisuus ei saa sisältää rivinvaihtoa tai NUL-merkkiä.",
+      "hostsRequired": "Anna vähintään yksi sallittu verkkotunnus",
+      "hostsTooMany": "Anna enintään {{max}} sallittua verkkotunnusta",
+      "hostTooLong": "Sallittujen verkkotunnusten pituus saa olla enintään 253 merkkiä",
+      "hostInvalid": "Anna kelvollisia verkkotunnuksia, kuten esimerkki.com",
+      "hostForbidden": "Verkkosalaisuudet eivät voi kohdistua Kiloon, hallinnoituun SCM:ään tai yksityisiin verkkotunnuksiin"
+    }
   },
   "credits": {
     "history": {

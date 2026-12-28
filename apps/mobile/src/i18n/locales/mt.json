@@ -4942,7 +4942,36 @@
     "importConfigIncludeSection": "Inkludi {{name}} fl-importazzjoni",
     "importConfigOverwriteTitle": "Tissostitwixxi d-definizzjonijiet eżistenti?",
     "importConfigOverwriteMessage": "Id-definizzjonijiet li diġà jinsabu fuq dan il-profil jiġu sostitwiti b'dawk li tagħżel l-importazzjoni. Kollox ieħor jibqa' kif inhu.",
-    "importConfigApplied": "Il-config ġie importat"
+    "importConfigApplied": "Il-config ġie importat",
+    "networkSecrets": {
+      "title": "Sigrieti tan-netwerk",
+      "add": "Żid sigriet tan-netwerk",
+      "empty": "Għadu l-ebda sigriet tan-netwerk",
+      "hint": "Kilo jibgħat kull sigriet biss lid-dominji permessi. Il-kmandi jaraw placeholder, mhux il-valur.",
+      "guidance": "Uża ċavetta bl-iżgħar ambitu. Jaħdem fis-sandboxes ta' Cloudflare; il-bidliet japplikaw għal spazji tax-xogħol ġodda, u spazji tax-xogħol eżistenti jżommu l-valuri ta' qabel sakemm tħassar is-sigriet.",
+      "allowedHostsLabel": "Dominji permessi",
+      "allowedHostsPlaceholder": "eż. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Ifrad id-dominji b'virgoli jew bi spazji. Il-valur jintbagħat biss lil dawn id-dominji; talba lejn xi dominju ieħor tiġi mblokkata.",
+      "replaceValue": "Ibdel il-valur",
+      "replaceValueLabel": "Ibdel il-valur għal {{key}}",
+      "deleteLabel": "Ħassar is-sigriet tan-netwerk {{key}}",
+      "deleteTitle": "Ħassar is-sigriet tan-netwerk {{key}}?",
+      "deleteMessage": "Sessjonijiet ġodda li jużaw dan il-profil ma jibqgħux jirċievu dan il-valur għad-dominji permessi tiegħu. Dan ma jistax jiġi annullat.",
+      "deleteConfirm": "Ħassar is-sigriet tan-netwerk",
+      "saveFailed": "Ma setgħetx issalva s-sigriet tan-netwerk",
+      "deleteFailed": "Ma setgħetx tħassar is-sigriet tan-netwerk",
+      "limitReached": "Profil jista' jkollu sa {{max}} sigriet tan-netwerk. Ħassar wieħed biex iżid ieħor.",
+      "sharedLimitReached": "Profil jista' jkollu sa {{max}} varjabbli u sigrieti tan-netwerk. Ħassar wieħed biex iżid ieħor.",
+      "keyInvalid": "Uża ittri, numri, u sottolinji, li jibdew b'ittra jew sottolinja",
+      "keyManagedScm": "Din iċ-ċavetta hija ta' SCM immaniġġjat. Uża isem ieħor, bħal NPM_TOKEN",
+      "valueTooLong": "Il-valur għandu jkun 8192 karattri jew inqas",
+      "valueInvalid": "Sigriet tan-netwerk ma jistax ikun fih linja ġdida jew NUL.",
+      "hostsRequired": "Daħħal mill-inqas dominju wieħed permess",
+      "hostsTooMany": "Daħħal massimu ta' {{max}} dominju permess",
+      "hostTooLong": "Id-dominji permessi għandhom ikunu 253 karattri jew inqas",
+      "hostInvalid": "Daħħal dominji validi, bħal example.com",
+      "hostForbidden": "Is-sigrieti tan-netwerk ma jistgħux jimmiraw lejn Kilo, SCM immaniġġjat, jew dominji privati"
+    }
   },
   "credits": {
     "history": {

@@ -4612,7 +4612,36 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam impor",
     "importConfigOverwriteTitle": "Timpa definisi yang ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada di profil ini akan digantikan oleh definisi yang dipilih saat impor. Hal lainnya tetap seperti semula.",
-    "importConfigApplied": "Config diimpor"
+    "importConfigApplied": "Config diimpor",
+    "networkSecrets": {
+      "title": "Rahasia jaringan",
+      "add": "Tambahkan rahasia jaringan",
+      "empty": "Belum ada rahasia jaringan",
+      "hint": "Kilo mengirim setiap rahasia hanya ke domain yang diizinkan. Perintah melihat placeholder, bukan nilainya.",
+      "guidance": "Gunakan kunci dengan cakupan terkecil. Berfungsi di sandbox Cloudflare; perubahan berlaku untuk workspace baru, dan workspace yang sudah ada tetap menggunakan nilai sebelumnya hingga Anda menghapus rahasia tersebut.",
+      "allowedHostsLabel": "Domain yang diizinkan",
+      "allowedHostsPlaceholder": "misalnya sentry.io, us.sentry.io",
+      "allowedHostsHint": "Pisahkan domain dengan koma atau spasi. Nilai hanya dikirim ke domain ini; permintaan ke domain lain akan diblokir.",
+      "replaceValue": "Ganti nilai",
+      "replaceValueLabel": "Ganti nilai untuk {{key}}",
+      "deleteLabel": "Hapus rahasia jaringan {{key}}",
+      "deleteTitle": "Hapus rahasia jaringan {{key}}?",
+      "deleteMessage": "Sesi baru yang menggunakan profil ini tidak lagi menerima nilai ini untuk domain yang diizinkan. Hal ini tidak dapat dibatalkan.",
+      "deleteConfirm": "Hapus rahasia jaringan",
+      "saveFailed": "Tidak dapat menyimpan rahasia jaringan",
+      "deleteFailed": "Tidak dapat menghapus rahasia jaringan",
+      "limitReached": "Profil dapat menampung hingga {{max}} rahasia jaringan. Hapus salah satunya untuk menambahkan yang lain.",
+      "sharedLimitReached": "Profil dapat menampung hingga {{max}} variabel dan rahasia jaringan. Hapus salah satunya untuk menambahkan yang lain.",
+      "keyInvalid": "Gunakan huruf, angka, dan garis bawah, diawali dengan huruf atau garis bawah",
+      "keyManagedScm": "Kunci ini milik SCM terkelola. Gunakan nama lain, misalnya NPM_TOKEN",
+      "valueTooLong": "Nilai harus 8192 karakter atau kurang",
+      "valueInvalid": "Rahasia jaringan tidak boleh berisi baris baru atau NUL.",
+      "hostsRequired": "Masukkan minimal satu domain yang diizinkan",
+      "hostsTooMany": "Masukkan paling banyak {{max}} domain yang diizinkan",
+      "hostTooLong": "Domain yang diizinkan harus 253 karakter atau kurang",
+      "hostInvalid": "Masukkan domain yang valid, misalnya example.com",
+      "hostForbidden": "Rahasia jaringan tidak dapat menargetkan Kilo, SCM terkelola, atau domain pribadi"
+    }
   },
   "credits": {
     "history": {

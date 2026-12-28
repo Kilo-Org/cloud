@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Faka {{name}} ekungenisweni",
     "importConfigOverwriteTitle": "Ungabhalisa phezu kwezincazelo ezikhona?",
     "importConfigOverwriteMessage": "Izincazelo ezivele zikule phrofayela zithathelwa indawo yilezo ezikhethwa ukungenisa. Konke okunye kuhlala njengoba kunjalo.",
-    "importConfigApplied": "Ikhonsifigi ingenisiwe"
+    "importConfigApplied": "Ikhonsifigi ingenisiwe",
+    "networkSecrets": {
+      "title": "Izimfihlo zenethiwekhi",
+      "add": "Engeza imfihlo yenethiwekhi",
+      "empty": "Azikho izimfihlo zenethiwekhi okwamanje",
+      "hint": "I-Kilo ithumela imfihlo ngayinye kuphela ezizindeni ezivunyelwe. Imiyalo ibona isibambeli sendawo, hhayi inani.",
+      "guidance": "Sebenzisa isikhiye esinobubanzi obuncane kakhulu. Kusebenza kuma-sandbox e-Cloudflare; izinguquko zisetshenziswa ezindaweni zokusebenzela ezintsha, futhi izindawo zokusebenzela ezikhona zigcina amanani amadala kuze ususe imfihlo.",
+      "allowedHostsLabel": "Izizinda ezivunyelwe",
+      "allowedHostsPlaceholder": "isib. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Hlukanisa izizinda ngamakhoma noma ngezikhala. Inani lithunyelwa kuphela kulezi zizinda; isicelo esiya kunoma yisiphi esinye isizinda siyavinjelwa.",
+      "replaceValue": "Shintsha inani",
+      "replaceValueLabel": "Shintsha inani le-{{key}}",
+      "deleteLabel": "Susa imfihlo yenethiwekhi {{key}}",
+      "deleteTitle": "Susa imfihlo yenethiwekhi {{key}}?",
+      "deleteMessage": "Izikhathi ezintsha ezisebenzisa le phrofayela azisatholi leli nani ezizindeni zayo ezivunyelwe. Lokhu akukwazi ukuhlehliswa.",
+      "deleteConfirm": "Susa imfihlo yenethiwekhi",
+      "saveFailed": "Ayikwazanga ukulondoloza imfihlo yenethiwekhi",
+      "deleteFailed": "Ayikwazanga ukususa imfihlo yenethiwekhi",
+      "limitReached": "Iphrofayela ingagcina izimfihlo zenethiwekhi ezifika ku {{max}}. Susa eyodwa ukuze wengeze enye.",
+      "sharedLimitReached": "Iphrofayela ingagcina okuguquguqukayo nezimfihlo zenethiwekhi ezifika ku {{max}}. Susa eyodwa ukuze wengeze enye.",
+      "keyInvalid": "Sebenzisa izinhlamvu, izinombolo, nemigqa engaphansi, uqale ngenhlamvu noma ngomugqa ongaphansi",
+      "keyManagedScm": "Lesi sikhiye sika-managed SCM. Sebenzisa elinye igama, isib. NPM_TOKEN",
+      "valueTooLong": "Inani akufanele libe ngaphezu kwezinhlamvu eziyi-8192",
+      "valueInvalid": "Imfihlo yenethiwekhi ayikwazi ukufaka umugqa omusha noma i-NUL.",
+      "hostsRequired": "Faka okungenani isizinda esisodwa esivunyelwe",
+      "hostsTooMany": "Faka izizinda ezivunyelwe ezifika ku {{max}}",
+      "hostTooLong": "Izizinda ezivunyelwe akufanele zibe ngaphezu kwezinhlamvu eziyi-253",
+      "hostInvalid": "Faka izizinda ezivumelekile, isib. example.com",
+      "hostForbidden": "Izimfihlo zenethiwekhi azikwazi ukuqondisa ku-Kilo, i-managed SCM, noma izizinda eziyimfihlo"
+    }
   },
   "credits": {
     "history": {

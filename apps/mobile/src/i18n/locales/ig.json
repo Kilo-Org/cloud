@@ -4614,7 +4614,36 @@
     "importConfigIncludeSection": "Tinye {{name}} na mbubata",
     "importConfigOverwriteTitle": "Dochie nkọwa ndị dị adị?",
     "importConfigOverwriteMessage": "A na-eji ndị mbubata ahọpụtara dochie nkọwa ndị dịworị na profaịlụ a. Ihe ndị ọzọ niile na-anọgide ka ọ dị.",
-    "importConfigApplied": "Ebubere nhazi"
+    "importConfigApplied": "Ebubere nhazi",
+    "networkSecrets": {
+      "title": "Nzuzo netwọk",
+      "add": "Tinye nzuzo netwọk",
+      "empty": "Enweghị nzuzo netwọk ọ bụla ruo ugbu a",
+      "hint": "Kilo na-eziga nzuzo ọ bụla naanị na domeini ndị a kwere. Iwu na-ahụ ihe nọchiri anya, ọ bụghị urua ahụ.",
+      "guidance": "Jiri igodo nwere oke kachasị nta. Ọ na-arụ ọrụ na sandbox Cloudflare; mgbanwe na-emetụta ebe ọrụ ọhụrụ, ebe ọrụ ndị dị adị na-ejigide urua ndị mbụ ruo mgbe ị hichapụrụ nzuzo ahụ.",
+      "allowedHostsLabel": "Domeini ndị a kwere",
+      "allowedHostsPlaceholder": "eg. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Kewaa domeini na kọma ma ọ bụ oghere. A na-eziga urua ahụ naanị na domeini ndị a; a ga-egbochi arịrịọ na domeini ọ bụla ọzọ.",
+      "replaceValue": "Dochie urua",
+      "replaceValueLabel": "Dochie urua maka {{key}}",
+      "deleteLabel": "Hichapụ nzuzo netwọk {{key}}",
+      "deleteTitle": "Hichapụ nzuzo netwọk {{key}}?",
+      "deleteMessage": "Nnọkọ ọhụrụ ndị na-eji profaịlụ a agaghị anata urua a ọzọ maka domeini ndị a kwere. Enweghị ike ịkagbu nke a.",
+      "deleteConfirm": "Hichapụ nzuzo netwọk",
+      "saveFailed": "Enweghị ike ịchekwa nzuzo netwọk",
+      "deleteFailed": "Enweghị ike ihichapụ nzuzo netwọk",
+      "limitReached": "Profaịlụ nwere ike ịnwe ihe ruru {{max}} nzuzo netwọk. Hichapụ otu iji tinye nke ọzọ.",
+      "sharedLimitReached": "Profaịlụ nwere ike ịnwe ihe ruru {{max}} mgbanwe na nzuzo netwọk. Hichapụ otu iji tinye nke ọzọ.",
+      "keyInvalid": "Jiri mkpụrụedemede, nọmba, na akara n'okpuru, na-amalite na mkpụrụedemede ma ọ bụ akara n'okpuru",
+      "keyManagedScm": "Igodo a bụ nke SCM a na-achịkwa. Jiri aha ọzọ, dị ka NPM_TOKEN",
+      "valueTooLong": "Urua ga-abụrịrị mkpụrụedemede 8192 ma ọ bụ ihe na-erughị ya",
+      "valueInvalid": "Nzuzo netwọk enweghị ike ịnwe ahịrị ọhụrụ ma ọ bụ NUL.",
+      "hostsRequired": "Tinye opekata mpe otu domeini ndị a kwere",
+      "hostsTooMany": "Tinye ihe ruru {{max}} domeini ndị a kwere",
+      "hostTooLong": "Domeini ndị a kwere ga-abụrịrị mkpụrụedemede 253 ma ọ bụ ihe na-erughị ya",
+      "hostInvalid": "Tinye domeini dị irè, dị ka example.com",
+      "hostForbidden": "Nzuzo netwọk apụghị ilekwasị Kilo, SCM a na-achịkwa, ma ọ bụ domeini nkeonwe"
+    }
   },
   "credits": {
     "history": {

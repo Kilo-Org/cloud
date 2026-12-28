@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Kaasa {{name}} importi",
     "importConfigOverwriteTitle": "Kas kirjutada olemasolevad määratlused üle?",
     "importConfigOverwriteMessage": "Sellel profiilil juba olevad definitsioonid asendatakse nendega, mille import valib. Kõik muu jääb muutmata.",
-    "importConfigApplied": "Konfiguratsioon imporditud"
+    "importConfigApplied": "Konfiguratsioon imporditud",
+    "networkSecrets": {
+      "title": "Võrgusaladused",
+      "add": "Lisa võrgusaladus",
+      "empty": "Võrgusaladusi ei ole veel",
+      "hint": "Kilo saadab iga saladuse ainult lubatud domeenidele. Käsud näevad kohatäidet, mitte väärtust.",
+      "guidance": "Kasuta võimalikult väikese ulatusega võtit. Toimib Cloudflare'i liivakastikeskkondades; muudatused rakenduvad uutele tööruumidele ja olemasolevad tööruumid säilitavad varasemad väärtused kuni saladuse kustutamiseni.",
+      "allowedHostsLabel": "Lubatud domeenid",
+      "allowedHostsPlaceholder": "us.sentry.io, sentry.io",
+      "allowedHostsHint": "Eralda domeenid komadega või tühikutega. Väärtus saadetakse ainult neile domeenidele; päring mõnele muule domeenile blokeeritakse.",
+      "replaceValue": "Asenda väärtus",
+      "replaceValueLabel": "Asenda võtme {{key}} väärtus",
+      "deleteLabel": "Kustuta võrgusaladus {{key}}",
+      "deleteTitle": "Kustuta võrgusaladus {{key}}?",
+      "deleteMessage": "Uued seansid, mis seda profiili kasutavad, ei saa enam seda väärtust selle lubatud domeenide jaoks. Seda ei saa tagasi võtta.",
+      "deleteConfirm": "Kustuta võrgusaladus",
+      "saveFailed": "Võrgusaladust ei saanud salvestada",
+      "deleteFailed": "Võrgusaladust ei saanud kustutada",
+      "limitReached": "Profiil võib sisaldada kuni {{max}} võrgusaladust. Kustuta üks, et lisada teine.",
+      "sharedLimitReached": "Profiil võib sisaldada kuni {{max}} muutujat ja võrgusaladust. Kustuta üks, et lisada teine.",
+      "keyInvalid": "Kasuta tähti, numbreid ja allkriipse, alustades tähest või allkriipsust",
+      "keyManagedScm": "See võti kuulub hallatavale SCM-ile. Kasuta teist nime, näiteks NPM_TOKEN",
+      "valueTooLong": "Väärtuse pikkus peab olema 8192 märki või vähem",
+      "valueInvalid": "Võrgusaladus ei tohi sisaldada reavahetust ega NUL-märki.",
+      "hostsRequired": "Sisesta vähemalt üks lubatud domeen",
+      "hostsTooMany": "Sisesta kõige rohkem {{max}} lubatud domeeni",
+      "hostTooLong": "Lubatud domeenide pikkus peab olema 253 märki või vähem",
+      "hostInvalid": "Sisesta kehtivad domeenid, näiteks example.com",
+      "hostForbidden": "Võrgusaladused ei tohi olla suunatud Kilole, hallatavale SCM-ile ega privaatsetele domeenidele"
+    }
   },
   "credits": {
     "history": {

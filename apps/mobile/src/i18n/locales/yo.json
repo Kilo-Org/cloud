@@ -4615,7 +4615,36 @@
     "importConfigIncludeSection": "Fi {{name}} kún nínú ìgbàwọlé",
     "importConfigOverwriteTitle": "Ṣé kí a rọ́pò àwọn ìtumọ̀ tó wà tẹ́lẹ̀?",
     "importConfigOverwriteMessage": "Àwọn ìtumọ̀ tí ó ti wà lórí profáìlì yìí ni ìgbàlódé ti ń rọ́pò pẹ̀lú àwọn tí ìgbàlódé yàn. Ohun gbogbo mìíràn yóò wà bí ó ti rí.",
-    "importConfigApplied": "A ti gba Config wọlé"
+    "importConfigApplied": "A ti gba Config wọlé",
+    "networkSecrets": {
+      "title": "Awọn aṣiri nẹtiwọọki",
+      "add": "Fi aṣiri nẹtiwọọki kun",
+      "empty": "Ko si awọn aṣiri nẹtiwọọki sibẹsibẹ",
+      "hint": "Kilo n fi aṣiri kọọkan ranṣẹ si awọn domain ti a gba laaye nìkan. Awọn pipaṣẹ n ri ami aropo, kii ṣe iye naa.",
+      "guidance": "Lo bọtini pẹlu opin ti o kere julọ. O n ṣiṣẹ ninu awọn sandbox Cloudflare; awọn ayipada yoo kan awọn ibi iṣẹ tuntun, awọn ibi iṣẹ ti o ti wa tẹlẹ yoo si tọju awọn iye iṣaaju titi iwọ o fi pa aṣiri naa.",
+      "allowedHostsLabel": "Awọn domain ti a gba laaye",
+      "allowedHostsPlaceholder": "apere.io, us.apere.io",
+      "allowedHostsHint": "Ya awọn domain sọtọ pẹlu awọn koma tabi awọn alafo. A fi iye naa ranṣẹ si awọn domain wọnyi nìkan; a dina ibeere si eyikeyi domain miiran.",
+      "replaceValue": "Rọpo iye naa",
+      "replaceValueLabel": "Rọpo iye fun {{key}}",
+      "deleteLabel": "Pa aṣiri nẹtiwọọki {{key}}",
+      "deleteTitle": "Pa aṣiri nẹtiwọọki {{key}}?",
+      "deleteMessage": "Awọn akoko tuntun ti o lo profaili yii kii yoo gba iye yii mọ fun awọn domain ti a gba laaye rẹ. Eyi ko le ṣe atunṣe.",
+      "deleteConfirm": "Pa aṣiri nẹtiwọọki",
+      "saveFailed": "Ko le fi aṣiri nẹtiwọọki pamọ",
+      "deleteFailed": "Ko le pa aṣiri nẹtiwọọki",
+      "limitReached": "Profaili kan le ni to {{max}} aṣiri nẹtiwọọki. Pa ọkan rẹ lati fi mìíràn kun.",
+      "sharedLimitReached": "Profaili kan le ni to {{max}} oniyipada ati awọn aṣiri nẹtiwọọki. Pa ọkan rẹ lati fi mìíràn kun.",
+      "keyInvalid": "Lo awọn lẹta, awọn nọmba, ati awọn ami abẹlẹ, ti o bẹrẹ pẹlu lẹta tabi ami abẹlẹ",
+      "keyManagedScm": "Bọtini yii jẹ ti SCM ti a ṣakoso. Lo orukọ mìíràn, bii NPM_TOKEN",
+      "valueTooLong": "Iye naa gbọdọ ni awọn ohun kikọ 8192 tabi kere si i",
+      "valueInvalid": "Aṣiri nẹtiwọọki ko le ni ila tuntun tabi NUL.",
+      "hostsRequired": "Tẹ domain o kere ju ọkan ti a gba laaye sii",
+      "hostsTooMany": "Tẹ to {{max}} awọn domain ti a gba laaye sii",
+      "hostTooLong": "Awọn domain ti a gba laaye gbọdọ ni awọn ohun kikọ 253 tabi kere si i",
+      "hostInvalid": "Tẹ awọn domain ti o tọ sii, bii example.com",
+      "hostForbidden": "Awọn aṣiri nẹtiwọọki ko le fojusi Kilo, SCM ti a ṣakoso, tabi awọn domain aladani"
+    }
   },
   "credits": {
     "history": {

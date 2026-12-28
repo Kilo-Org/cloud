@@ -4609,7 +4609,36 @@
     "importConfigIncludeSection": "インポートに{{name}}を含める",
     "importConfigOverwriteTitle": "既存の定義を上書きしますか？",
     "importConfigOverwriteMessage": "このプロファイルに既にある定義は、インポートで選択されたものに置き換えられます。それ以外はそのままです。",
-    "importConfigApplied": "Configをインポートしました"
+    "importConfigApplied": "Configをインポートしました",
+    "networkSecrets": {
+      "title": "ネットワークシークレット",
+      "add": "ネットワークシークレットの追加",
+      "empty": "まだネットワークシークレットがありません",
+      "hint": "Kilo は各シークレットを許可されたドメインにのみ送信します。コマンドには値ではなくプレースホルダーが表示されます。",
+      "guidance": "スコープが最も小さいキーを使用してください。Cloudflare のサンドボックスで機能します。変更は新しいワークスペースに適用され、既存のワークスペースではシークレットを削除するまで以前の値が保持されます。",
+      "allowedHostsLabel": "許可されたドメイン",
+      "allowedHostsPlaceholder": "sentry.io、us.sentry.io",
+      "allowedHostsHint": "ドメインはカンマまたはスペースで区切ってください。値はこれらのドメインにのみ送信されます。その他のドメインへのリクエストはブロックされます。",
+      "replaceValue": "値を置き換える",
+      "replaceValueLabel": "{{key}} の値を置き換える",
+      "deleteLabel": "ネットワークシークレット {{key}} を削除",
+      "deleteTitle": "ネットワークシークレット {{key}} を削除しますか？",
+      "deleteMessage": "このプロフィールを使用する新しいセッションでは、許可されたドメインに対してこの値が提供されなくなります。これを元に戻すことはできません。",
+      "deleteConfirm": "ネットワークシークレットを削除",
+      "saveFailed": "ネットワークシークレットを保存できませんでした",
+      "deleteFailed": "ネットワークシークレットを削除できませんでした",
+      "limitReached": "プロフィールには最大 {{max}} 件のネットワークシークレットを保存できます。もう 1 件追加するには、1 件削除してください。",
+      "sharedLimitReached": "プロフィールには変数とネットワークシークレットを合わせて最大 {{max}} 件まで保存できます。もう 1 件追加するには、1 件削除してください。",
+      "keyInvalid": "文字またはアンダースコアで始まるようにし、文字、数字、アンダースコアのみを使用してください",
+      "keyManagedScm": "このキーは管理対象の SCM に属しています。NPM_TOKEN のような別の名前を使用してください",
+      "valueTooLong": "値は 8192 文字以下である必要があります",
+      "valueInvalid": "ネットワークシークレットに改行または NUL を含めることはできません。",
+      "hostsRequired": "許可されたドメインを 1 つ以上入力してください",
+      "hostsTooMany": "許可されたドメインを最大 {{max}} 件まで入力してください",
+      "hostTooLong": "許可されたドメインは 253 文字以下である必要があります",
+      "hostInvalid": "example.com のような有効なドメインを入力してください",
+      "hostForbidden": "ネットワークシークレットでは Kilo、管理対象の SCM、プライベートドメインを対象にできません"
+    }
   },
   "credits": {
     "history": {

@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Jumuisha {{name}} katika uingizaji",
     "importConfigOverwriteTitle": "Gharimua fasili zilizopo?",
     "importConfigOverwriteMessage": "Ufafanuzi ulio tayari kwenye wasifu huu unabadilishwa na ule ambao uingizaji unachagua. Kila kitu kingine kinabaki kama kilivyo.",
-    "importConfigApplied": "Config imeingizwa"
+    "importConfigApplied": "Config imeingizwa",
+    "networkSecrets": {
+      "title": "Siri za mtandao",
+      "add": "Ongeza siri ya mtandao",
+      "empty": "Bado hakuna siri za mtandao",
+      "hint": "Kilo hutuma kila siri kwa vikoa vilivyoruhusiwa pekee. Amri huona kibadala, si thamani.",
+      "guidance": "Tumia ufunguo wenye wigo mdogo zaidi. Inafanya kazi katika sandboxes za Cloudflare; mabadiliko yanatumika kwa maeneo mapya ya kazi, na maeneo ya kazi yaliyopo huhifadhi thamani za awali hadi ufute siri.",
+      "allowedHostsLabel": "Vikoa vilivyoruhusiwa",
+      "allowedHostsPlaceholder": "k.m. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Tenganisha vikoa kwa koma au nafasi. Thamani hutumwa kwa vikoa hivi pekee; ombi kwa kikoa kingine chochote huzuiwa.",
+      "replaceValue": "Badili thamani",
+      "replaceValueLabel": "Badili thamani kwa {{key}}",
+      "deleteLabel": "Futa siri ya mtandao {{key}}",
+      "deleteTitle": "Futa siri ya mtandao {{key}}?",
+      "deleteMessage": "Vipindi vipya vinavyotumia wasifu huu havipokei tena thamani hii kwa vikoa vyake vilivyoruhusiwa. Hili haliwezi kutenduliwa.",
+      "deleteConfirm": "Futa siri ya mtandao",
+      "saveFailed": "Haikuweza kuhifadhi siri ya mtandao",
+      "deleteFailed": "Haikuweza kufuta siri ya mtandao",
+      "limitReached": "Wasifu unaweza kuwa na hadi {{max}} siri za mtandao. Futa moja ili kuongeza nyingine.",
+      "sharedLimitReached": "Wasifu unaweza kuwa na hadi {{max}} vigezo na siri za mtandao. Futa moja ili kuongeza nyingine.",
+      "keyInvalid": "Tumia herufi, nambari, na mistari ya chini, ukianza na herufi au mstari wa chini",
+      "keyManagedScm": "Ufunguo huu ni wa SCM inayosimamiwa. Tumia jina lingine, kama NPM_TOKEN",
+      "valueTooLong": "Thamani lazima iwe na herufi 8192 au chini",
+      "valueInvalid": "Siri ya mtandao haiwezi kuwa na mstari mpya au NUL.",
+      "hostsRequired": "Ingiza angalau kikoa kimoja kilichoruhusiwa",
+      "hostsTooMany": "Ingiza hadi {{max}} vikoa vilivyoruhusiwa",
+      "hostTooLong": "Vikoa vilivyoruhusiwa lazima viwe na herufi 253 au chini",
+      "hostInvalid": "Ingiza vikoa halali, kama example.com",
+      "hostForbidden": "Siri za mtandao haziwezi kulenga Kilo, SCM inayosimamiwa, au vikoa vya faragha"
+    }
   },
   "credits": {
     "history": {

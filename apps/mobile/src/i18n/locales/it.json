@@ -4772,7 +4772,36 @@
     "importConfigIncludeSection": "Includi {{name}} nell'importazione",
     "importConfigOverwriteTitle": "Sovrascrivere le definizioni esistenti?",
     "importConfigOverwriteMessage": "Le definizioni già presenti su questo profilo vengono sostituite da quelle selezionate dall'importazione. Tutto il resto rimane invariato.",
-    "importConfigApplied": "Config importato"
+    "importConfigApplied": "Config importato",
+    "networkSecrets": {
+      "title": "Segreti di rete",
+      "add": "Aggiungi segreto di rete",
+      "empty": "Nessun segreto di rete ancora",
+      "hint": "Kilo invia ogni segreto solo ai domini consentiti. I comandi vedono un segnaposto, non il valore.",
+      "guidance": "Usa una chiave con l'ambito più ridotto. Funziona nelle sandbox di Cloudflare; le modifiche si applicano ai nuovi spazi di lavoro e gli spazi di lavoro esistenti mantengono i valori precedenti finché non elimini il segreto.",
+      "allowedHostsLabel": "Domini consentiti",
+      "allowedHostsPlaceholder": "esempio.sentry.io, us.sentry.io",
+      "allowedHostsHint": "Separa i domini con virgole o spazi. Il valore viene inviato solo a questi domini; una richiesta a qualsiasi altro dominio viene bloccata.",
+      "replaceValue": "Sostituisci il valore",
+      "replaceValueLabel": "Sostituisci il valore di {{key}}",
+      "deleteLabel": "Elimina segreto di rete {{key}}",
+      "deleteTitle": "Elimina segreto di rete {{key}}?",
+      "deleteMessage": "Le nuove sessioni che utilizzano questo profilo non ricevono più questo valore per i suoi domini consentiti. L'operazione non può essere annullata.",
+      "deleteConfirm": "Elimina segreto di rete",
+      "saveFailed": "Impossibile salvare il segreto di rete",
+      "deleteFailed": "Impossibile eliminare il segreto di rete",
+      "limitReached": "Un profilo può contenere fino a {{max}} segreti di rete. Elimina un segreto per aggiungerne un altro.",
+      "sharedLimitReached": "Un profilo può contenere fino a {{max}} variabili e segreti di rete. Elimina un elemento per aggiungerne un altro.",
+      "keyInvalid": "Usa lettere, numeri e caratteri di sottolineatura, a partire da una lettera o un carattere di sottolineatura",
+      "keyManagedScm": "Questa chiave appartiene a SCM gestito. Usa un altro nome, come NPM_TOKEN",
+      "valueTooLong": "Il valore deve contenere al massimo 8192 caratteri",
+      "valueInvalid": "Un segreto di rete non può contenere un carattere di nuova riga o NUL.",
+      "hostsRequired": "Inserisci almeno un dominio consentito",
+      "hostsTooMany": "Inserisci al massimo {{max}} domini consentiti",
+      "hostTooLong": "I domini consentiti devono contenere al massimo 253 caratteri",
+      "hostInvalid": "Inserisci domini validi, come esempio.com",
+      "hostForbidden": "I segreti di rete non possono avere come destinazione Kilo, SCM gestito o domini privati"
+    }
   },
   "credits": {
     "history": {

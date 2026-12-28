@@ -4857,7 +4857,36 @@
     "importConfigIncludeSection": "Uwzględnij {{name}} w imporcie",
     "importConfigOverwriteTitle": "Nadpisać istniejące definicje?",
     "importConfigOverwriteMessage": "Definicje już obecne w tym profilu zostaną zastąpione tymi wybranymi do importu. Wszystko inne pozostaje bez zmian.",
-    "importConfigApplied": "Konfiguracja zaimportowana"
+    "importConfigApplied": "Konfiguracja zaimportowana",
+    "networkSecrets": {
+      "title": "Sekrety sieciowe",
+      "add": "Dodaj sekret sieciowy",
+      "empty": "Nie ma jeszcze sekretów sieciowych",
+      "hint": "Kilo wysyła każdy sekret tylko do dozwolonych domen. Polecenia widzą symbol zastępczy, a nie wartość.",
+      "guidance": "Użyj klucza o najmniejszym zakresie. Działa w sandboxach Cloudflare; zmiany dotyczą nowych obszarów roboczych, a istniejące obszary robocze zachowują wcześniejsze wartości do czasu usunięcia sekretu.",
+      "allowedHostsLabel": "Dozwolone domeny",
+      "allowedHostsPlaceholder": "np. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Oddziel domeny przecinkami lub spacjami. Wartość jest wysyłana tylko do tych domen; żądanie do dowolnej innej domeny jest blokowane.",
+      "replaceValue": "Zastąp wartość",
+      "replaceValueLabel": "Zastąp wartość dla {{key}}",
+      "deleteLabel": "Usuń sekret sieciowy {{key}}",
+      "deleteTitle": "Usuń sekret sieciowy {{key}}?",
+      "deleteMessage": "Nowe sesje korzystające z tego profilu nie otrzymują już tej wartości dla dozwolonych domen. Tej operacji nie można cofnąć.",
+      "deleteConfirm": "Usuń sekret sieciowy",
+      "saveFailed": "Nie udało się zapisać sekretu sieciowego",
+      "deleteFailed": "Nie udało się usunąć sekretu sieciowego",
+      "limitReached": "Profil może zawierać co najwyżej {{max}} sekretów sieciowych. Usuń jeden, aby dodać kolejny.",
+      "sharedLimitReached": "Profil może zawierać co najwyżej {{max}} zmiennych i sekretów sieciowych. Usuń jeden, aby dodać kolejny.",
+      "keyInvalid": "Użyj liter, cyfr i znaków podkreślenia, zaczynając od litery lub znaku podkreślenia",
+      "keyManagedScm": "Ten klucz należy do zarządzanego SCM. Użyj innej nazwy, na przykład NPM_TOKEN",
+      "valueTooLong": "Wartość musi mieć co najwyżej 8192 znaków",
+      "valueInvalid": "Sekret sieciowy nie może zawierać nowej linii ani znaku NUL.",
+      "hostsRequired": "Wprowadź co najmniej jedną dozwoloną domenę",
+      "hostsTooMany": "Wprowadź co najwyżej {{max}} dozwolonych domen",
+      "hostTooLong": "Dozwolone domeny muszą mieć co najwyżej 253 znaków",
+      "hostInvalid": "Wprowadź poprawne domeny, na przykład example.com",
+      "hostForbidden": "Sekrety sieciowe nie mogą dotyczyć Kilo, zarządzanego SCM ani prywatnych domen"
+    }
   },
   "credits": {
     "history": {

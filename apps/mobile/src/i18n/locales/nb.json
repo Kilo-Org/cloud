@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Overskrive eksisterende definisjoner?",
     "importConfigOverwriteMessage": "Definisjoner som allerede finnes på denne profilen, erstattes av dem importen velger. Alt annet forblir som det er.",
-    "importConfigApplied": "Konfigurasjonen er importert"
+    "importConfigApplied": "Konfigurasjonen er importert",
+    "networkSecrets": {
+      "title": "Nettverkshemmeligheter",
+      "add": "Legg til nettverkshemmelighet",
+      "empty": "Ingen nettverkshemmeligheter ennå",
+      "hint": "Kilo sender hver hemmelighet kun til de tillatte domenene. Kommandoer ser en plassholder, ikke verdien.",
+      "guidance": "Bruk en nøkkel med minst mulig omfang. Fungerer i Cloudflare-sandkasser; endringer gjelder for nye arbeidsområder, og eksisterende arbeidsområder beholder tidligere verdier til du sletter hemmeligheten.",
+      "allowedHostsLabel": "Tillatte domener",
+      "allowedHostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Skill domener med komma eller mellomrom. Verdien sendes kun til disse domenene; en forespørsel til et hvilket som helst annet domene blokkeres.",
+      "replaceValue": "Erstatt verdi",
+      "replaceValueLabel": "Erstatt verdi for {{key}}",
+      "deleteLabel": "Slett nettverkshemmelighet {{key}}",
+      "deleteTitle": "Slett nettverkshemmelighet {{key}}?",
+      "deleteMessage": "Nye økter som bruker denne profilen mottar ikke lenger denne verdien for de tillatte domenene. Dette kan ikke angres.",
+      "deleteConfirm": "Slett nettverkshemmelighet",
+      "saveFailed": "Kunne ikke lagre nettverkshemmeligheten",
+      "deleteFailed": "Kunne ikke slette nettverkshemmeligheten",
+      "limitReached": "En profil kan inneholde opptil {{max}} nettverkshemmeligheter. Slett én for å legge til en annen.",
+      "sharedLimitReached": "En profil kan inneholde opptil {{max}} variabler og nettverkshemmeligheter. Slett én for å legge til en annen.",
+      "keyInvalid": "Bruk bokstaver, tall og understreker, og start med en bokstav eller understrek",
+      "keyManagedScm": "Denne nøkkelen tilhører administrert SCM. Bruk et annet navn, for eksempel NPM_TOKEN",
+      "valueTooLong": "Verdien må være på 8192 tegn eller færre",
+      "valueInvalid": "En nettverkshemmelighet kan ikke inneholde et linjeskift eller NUL.",
+      "hostsRequired": "Skriv inn minst ett tillatt domene",
+      "hostsTooMany": "Skriv inn maksimalt {{max}} tillatte domener",
+      "hostTooLong": "Tillatte domener må være på 253 tegn eller færre",
+      "hostInvalid": "Skriv inn gyldige domener, for eksempel example.com",
+      "hostForbidden": "Nettverkshemmeligheter kan ikke rettes mot Kilo, administrert SCM eller private domener"
+    }
   },
   "credits": {
     "history": {

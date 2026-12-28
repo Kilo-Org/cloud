@@ -4857,7 +4857,36 @@
     "importConfigIncludeSection": "Incluir {{name}} na importação",
     "importConfigOverwriteTitle": "Sobrescrever definições existentes?",
     "importConfigOverwriteMessage": "As definições que já existem neste perfil serão substituídas pelas que a importação selecionar. Todo o resto permanece como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "networkSecrets": {
+      "title": "Segredos de rede",
+      "add": "Adicionar segredo de rede",
+      "empty": "Ainda não há segredos de rede",
+      "hint": "O Kilo envia cada segredo somente para os domínios permitidos. Os comandos veem um espaço reservado, não o valor.",
+      "guidance": "Use uma chave com o menor escopo. Funciona em sandboxes do Cloudflare; as alterações se aplicam a novos espaços de trabalho, e os espaços de trabalho existentes mantêm os valores anteriores até você excluir o segredo.",
+      "allowedHostsLabel": "Domínios permitidos",
+      "allowedHostsPlaceholder": "exemplo.com, api.exemplo.com",
+      "allowedHostsHint": "Separe os domínios com vírgulas ou espaços. O valor é enviado somente para esses domínios; uma solicitação para qualquer outro domínio é bloqueada.",
+      "replaceValue": "Substituir valor",
+      "replaceValueLabel": "Substituir valor de {{key}}",
+      "deleteLabel": "Excluir segredo de rede {{key}}",
+      "deleteTitle": "Excluir segredo de rede {{key}}?",
+      "deleteMessage": "As novas sessões que usarem este perfil não receberão mais este valor para seus domínios permitidos. Isso não pode ser desfeito.",
+      "deleteConfirm": "Excluir segredo de rede",
+      "saveFailed": "Não foi possível salvar o segredo de rede",
+      "deleteFailed": "Não foi possível excluir o segredo de rede",
+      "limitReached": "Um perfil pode ter até {{max}} segredos de rede. Exclua um para adicionar outro.",
+      "sharedLimitReached": "Um perfil pode ter até {{max}} variáveis e segredos de rede. Exclua um para adicionar outro.",
+      "keyInvalid": "Use letras, números e sublinhados, começando com uma letra ou um sublinhado",
+      "keyManagedScm": "Esta chave pertence ao SCM gerenciado. Use outro nome, como NPM_TOKEN",
+      "valueTooLong": "O valor deve ter 8192 caracteres ou menos",
+      "valueInvalid": "Um segredo de rede não pode conter uma quebra de linha ou NUL.",
+      "hostsRequired": "Insira pelo menos um domínio permitido",
+      "hostsTooMany": "Insira no máximo {{max}} domínios permitidos",
+      "hostTooLong": "Os domínios permitidos devem ter 253 caracteres ou menos",
+      "hostInvalid": "Insira domínios válidos, como exemplo.com",
+      "hostForbidden": "Os segredos de rede não podem ter como destino o Kilo, o SCM gerenciado ou domínios privados"
+    }
   },
   "credits": {
     "history": {

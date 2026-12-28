@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "{{name}} belefoglalása az importálásba",
     "importConfigOverwriteTitle": "Felülírod a meglévő definíciókat?",
     "importConfigOverwriteMessage": "A profilon már meglévő definíciókat felváltják azok, amelyeket az importálás kiválaszt. Minden más változatlan marad.",
-    "importConfigApplied": "Konfiguráció importálva"
+    "importConfigApplied": "Konfiguráció importálva",
+    "networkSecrets": {
+      "title": "Hálózati titkok",
+      "add": "Hálózati titok hozzáadása",
+      "empty": "Még nincsenek hálózati titkok",
+      "hint": "A Kilo minden titkot csak az engedélyezett domaineknek küld el. A parancsok egy helyőrzőt látnak, nem az értéket.",
+      "guidance": "Használjon egy kulcsot a lehető legkisebb hatókörrel. A Cloudflare sandboxokban működik; a módosítások az új munkaterületekre vonatkoznak, a meglévő munkaterületek pedig megtartják a korábbi értékeket, amíg nem törli a titkot.",
+      "allowedHostsLabel": "Engedélyezett domainek",
+      "allowedHostsPlaceholder": "pelda.hu, us.pelda.hu",
+      "allowedHostsHint": "A domaineket vesszővel vagy szóközökkel válassza el. Az érték csak ezekre a domainekre kerül elküldésre; minden más domainre irányuló kérés blokkolva lesz.",
+      "replaceValue": "Érték cseréje",
+      "replaceValueLabel": "Érték cseréje: {{key}}",
+      "deleteLabel": "{{key}} hálózati titok törlése",
+      "deleteTitle": "{{key}} hálózati titok törlése?",
+      "deleteMessage": "Az ezt a profilt használó új munkamenetek többé nem kapják meg ezt az értéket a titok engedélyezett domaineihez. Ezt nem lehet visszavonni.",
+      "deleteConfirm": "Hálózati titok törlése",
+      "saveFailed": "Nem sikerült menteni a hálózati titkot",
+      "deleteFailed": "Nem sikerült törölni a hálózati titkot",
+      "limitReached": "Egy profil legfeljebb {{max}} hálózati titkot tartalmazhat. Egy újabb hozzáadásához töröljön egyet.",
+      "sharedLimitReached": "Egy profil legfeljebb {{max}} változót és hálózati titkot tartalmazhat. Egy újabb hozzáadásához töröljön egyet.",
+      "keyInvalid": "Használjon betűket, számokat és aláhúzásjeleket, és a kulcs betűvel vagy aláhúzásjellel kezdődjön",
+      "keyManagedScm": "Ez a kulcs egy felügyelt SCM-hez tartozik. Használjon másik nevet, például NPM_TOKEN",
+      "valueTooLong": "Az érték legfeljebb 8192 karakter hosszú lehet",
+      "valueInvalid": "A hálózati titok nem tartalmazhat sortörést vagy NUL karaktert.",
+      "hostsRequired": "Adjon meg legalább egy engedélyezett domaint",
+      "hostsTooMany": "Adjon meg legfeljebb {{max}} engedélyezett domaint",
+      "hostTooLong": "Az engedélyezett domainek legfeljebb 253 karakter hosszúak lehetnek",
+      "hostInvalid": "Adjon meg érvényes domaineket, például example.com",
+      "hostForbidden": "A hálózati titkok nem irányulhatnak a Kilóra, a felügyelt SCM-re vagy privát domainekre"
+    }
   },
   "credits": {
     "history": {

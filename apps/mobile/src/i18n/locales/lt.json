@@ -4857,7 +4857,36 @@
     "importConfigIncludeSection": "Įtraukti {{name}} į importą",
     "importConfigOverwriteTitle": "Perrašyti esamus apibrėžimus?",
     "importConfigOverwriteMessage": "Šiame profilyje jau esančios apibrėžtys bus pakeistos tomis, kurias pasirenka importavimas. Visa kita lieka taip, kaip yra.",
-    "importConfigApplied": "Konfigūracija importuota"
+    "importConfigApplied": "Konfigūracija importuota",
+    "networkSecrets": {
+      "title": "Tinklo paslaptys",
+      "add": "Pridėti tinklo paslaptį",
+      "empty": "Dar nėra tinklo paslapčių",
+      "hint": "Kilo kiekvieną paslaptį siunčia tik leistiniems domenams. Komandos mato pakaitalą, o ne reikšmę.",
+      "guidance": "Naudokite raktą su mažiausia apimtimi. Veikia Cloudflare smėlio dėžėse; pakeitimai taikomi naujoms darbo vietoms, o esamos darbo vietos išlaiko ankstesnes reikšmes, kol neištrinsite paslapties.",
+      "allowedHostsLabel": "Leistini domenai",
+      "allowedHostsPlaceholder": "pvz. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Atskir kite domenus kableliais arba tarpais. Reikšmė siunčiama tik šiems domenams; užklausa į bet kurį kitą domeną blokuojama.",
+      "replaceValue": "Pakeisti reikšmę",
+      "replaceValueLabel": "Pakeisti {{key}} reikšmę",
+      "deleteLabel": "Ištrinti tinklo paslaptį {{key}}",
+      "deleteTitle": "Ištrinti tinklo paslaptį {{key}}?",
+      "deleteMessage": "Nauji seansai, naudojantys šį profilį, nebegaus šios reikšmės jo leistiniems domenams. Šio veiksmo atšaukti negalima.",
+      "deleteConfirm": "Ištrinti tinklo paslaptį",
+      "saveFailed": "Nepavyko išsaugoti tinklo paslapties",
+      "deleteFailed": "Nepavyko ištrinti tinklo paslapties",
+      "limitReached": "Profilis gali turėti iki {{max}} tinklo paslapčių. Ištrinkite vieną, kad pridėtumėte kitą.",
+      "sharedLimitReached": "Profilis gali turėti iki {{max}} kintamųjų ir tinklo paslapčių. Ištrinkite vieną, kad pridėtumėte kitą.",
+      "keyInvalid": "Naudokite raides, skaičius ir pabraukimus, pradedant raide arba pabraukimu",
+      "keyManagedScm": "Šis raktas priklauso valdomai SCM sistemai. Naudokite kitą pavadinimą, pvz. NPM_TOKEN",
+      "valueTooLong": "Reikšmė turi būti ne ilgesnė nei 8192 simbolių",
+      "valueInvalid": "Tinklo paslaptyje negali būti naujos eilutės arba NUL simbolio.",
+      "hostsRequired": "Įveskite bent vieną leistiną domeną",
+      "hostsTooMany": "Įveskite ne daugiau kaip {{max}} leistinių domenų",
+      "hostTooLong": "Leistini domenai turi būti ne ilgesni nei 253 simbolių",
+      "hostInvalid": "Įveskite galiojančius domenus, pvz. example.com",
+      "hostForbidden": "Tinklo paslaptys negali būti nukreiptos į Kilo, valdomą SCM sistemą ar privačius domenus"
+    }
   },
   "credits": {
     "history": {

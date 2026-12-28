@@ -4772,7 +4772,36 @@
     "importConfigIncludeSection": "Iekļaut {{name}} importā",
     "importConfigOverwriteTitle": "Pārrakstīt esošās definīcijas?",
     "importConfigOverwriteMessage": "Definīcijas, kas jau ir šajā profilā, tiks aizstātas ar tām, kuras atlasīs imports. Viss pārējais paliek nemainīgs.",
-    "importConfigApplied": "Konfigurācija importēta"
+    "importConfigApplied": "Konfigurācija importēta",
+    "networkSecrets": {
+      "title": "Tīkla noslēpumi",
+      "add": "Pievienot tīkla noslēpumu",
+      "empty": "Vēl nav neviena tīkla noslēpuma",
+      "hint": "Kilo katru noslēpumu nosūta tikai uz atļautajiem domēniem. Komandas redz vietturi, nevis vērtību.",
+      "guidance": "Izmantojiet atslēgu ar vismazāko darbības apjomu. Darbojas Cloudflare smilškastēs; izmaiņas tiek piemērotas jaunām darbvietām, un esošās darbvietas saglabā iepriekšējās vērtības, līdz izdzēšat noslēpumu.",
+      "allowedHostsLabel": "Atļautie domēni",
+      "allowedHostsPlaceholder": "example.lv, us.example.lv",
+      "allowedHostsHint": "Atdaliet domēnus ar komatiem vai atstarpēm. Vērtība tiek nosūtīta tikai uz šiem domēniem; pieprasījums uz jebkuru citu domēnu tiek bloķēts.",
+      "replaceValue": "Aizstāt vērtību",
+      "replaceValueLabel": "Aizstāt {{key}} vērtību",
+      "deleteLabel": "Dzēst tīkla noslēpumu {{key}}",
+      "deleteTitle": "Dzēst tīkla noslēpumu {{key}}?",
+      "deleteMessage": "Jaunas sesijas, kurās izmanto šo profilu, vairs nesaņem šo vērtību tā atļautajiem domēniem. To nevar atsaukt.",
+      "deleteConfirm": "Dzēst tīkla noslēpumu",
+      "saveFailed": "Nevarēja saglabāt tīkla noslēpumu",
+      "deleteFailed": "Nevarēja dzēst tīkla noslēpumu",
+      "limitReached": "Profils var saturēt līdz {{max}} tīkla noslēpumu. Dzēsiet vienu, lai pievienotu citu.",
+      "sharedLimitReached": "Profils var saturēt līdz {{max}} mainīgo un tīkla noslēpumu. Dzēsiet vienu, lai pievienotu citu.",
+      "keyInvalid": "Izmantojiet burtus, ciparus un pasvītrojumus, sākot ar burtu vai pasvītrojumu",
+      "keyManagedScm": "Šī atslēga pieder pārvaldītajam SCM. Izmantojiet citu nosaukumu, piemēram, NPM_TOKEN",
+      "valueTooLong": "Vērtība nedrīkst būt garāka par 8192 rakstzīmēm",
+      "valueInvalid": "Tīkla noslēpums nedrīkst saturēt jaunas rindas rakstzīmi vai NUL.",
+      "hostsRequired": "Ievadiet vismaz vienu atļauto domēnu",
+      "hostsTooMany": "Ievadiet ne vairāk kā {{max}} atļautos domēnus",
+      "hostTooLong": "Atļautie domēni nedrīkst būt garāki par 253 rakstzīmēm",
+      "hostInvalid": "Ievadiet derīgus domēnus, piemēram, example.com",
+      "hostForbidden": "Tīkla noslēpumi nevar mērķēt uz Kilo, pārvaldīto SCM vai privātus domēnus"
+    }
   },
   "credits": {
     "history": {

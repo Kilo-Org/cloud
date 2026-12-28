@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Enkli {{name}} nan enpòtasyon an",
     "importConfigOverwriteTitle": "Ranplase definisyon ki egziste yo?",
     "importConfigOverwriteMessage": "Definisyon ki deja sou pwofil sa a ranplase pa sa yo ke enpòtasyon an chwazi yo. Tout rès la rete jan li ye.",
-    "importConfigApplied": "Config enpòte"
+    "importConfigApplied": "Config enpòte",
+    "networkSecrets": {
+      "title": "Sekrè rezo yo",
+      "add": "Ajoute yon sekrè rezo",
+      "empty": "Pa gen sekrè rezo ankò",
+      "hint": "Kilo voye chak sekrè sèlman bay domèn otorize yo. Kòmandman yo wè yon valè ranplasman, pa valè a.",
+      "guidance": "Itilize yon kle ak pi piti dimansyon an. Li mache nan sandbòks Cloudflare yo; chanjman yo aplike pou nouvo espas travay yo, epi espas travay ki deja egziste yo kenbe valè anvan yo jiska ou efase sekrè a.",
+      "allowedHostsLabel": "Domèn otorize yo",
+      "allowedHostsPlaceholder": "pa egzanp sentry.io, us.sentry.io",
+      "allowedHostsHint": "Separe domèn yo ak virgil oswa espas. Valè a voye sèlman bay domèn sa yo; yo bloke yon demann bay nenpòt lòt domèn.",
+      "replaceValue": "Ranplase valè a",
+      "replaceValueLabel": "Ranplase valè pou {{key}}",
+      "deleteLabel": "Efase sekrè rezo {{key}}",
+      "deleteTitle": "Efase sekrè rezo {{key}}?",
+      "deleteMessage": "Nouvo sesyon ki itilize pwofil sa a pa resevwa valè sa a ankò pou domèn otorize li yo. Sa a pa ka defèt.",
+      "deleteConfirm": "Efase sekrè rezo a",
+      "saveFailed": "Pa t 'kapab sove sekrè rezo a",
+      "deleteFailed": "Pa t 'kapab efase sekrè rezo a",
+      "limitReached": "Yon pwofil ka kenbe jiska {{max}} sekrè rezo. Efase youn pou ajoute yon lòt.",
+      "sharedLimitReached": "Yon pwofil ka kenbe jiska {{max}} varyab ak sekrè rezo. Efase youn pou ajoute yon lòt.",
+      "keyInvalid": "Itilize lèt, chif, ak souliy, kòmanse ak yon lèt oswa yon souliy",
+      "keyManagedScm": "Kle sa a fè pati SCM jere a. Itilize yon lòt non, tankou NPM_TOKEN",
+      "valueTooLong": "Valè a dwe gen 8192 karaktè oswa mwens",
+      "valueInvalid": "Yon sekrè rezo pa ka gen yon nouvo liy oswa NUL.",
+      "hostsRequired": "Antre omwen yon domèn otorize",
+      "hostsTooMany": "Antre pa plis pase {{max}} domèn otorize",
+      "hostTooLong": "Domèn otorize yo dwe gen 253 karaktè oswa mwens",
+      "hostInvalid": "Antre domèn valab, tankou example.com",
+      "hostForbidden": "Sekrè rezo yo pa ka vize Kilo, SCM jere a, oswa domèn prive yo"
+    }
   },
   "credits": {
     "history": {

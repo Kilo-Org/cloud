@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Hafa {{name}} með í innflutningnum",
     "importConfigOverwriteTitle": "Skrifa yfir fyrirliggjandi skilgreiningar?",
     "importConfigOverwriteMessage": "Skilgreiningum sem þegar eru í þessu sniði er skipt út fyrir þær sem innflutningurinn velur. Allt annað helst óbreytt.",
-    "importConfigApplied": "Stillingar fluttar inn"
+    "importConfigApplied": "Stillingar fluttar inn",
+    "networkSecrets": {
+      "title": "Netleyndarmál",
+      "add": "Bæta við netleyndarmáli",
+      "empty": "Engin netleyndarmál ennþá",
+      "hint": "Kilo sendir hvert leyndarmál aðeins til leyfðra léna. Skipanir sjá staðgildi, ekki gildið.",
+      "guidance": "Notaðu lykil með minnsta umfangi. Virkar í sandkössum Cloudflare; breytingar gilda fyrir ný vinnusvæði og núverandi vinnusvæði halda fyrri gildum þar til þú eyðir netleyndarmálinu.",
+      "allowedHostsLabel": "Leyfð lén",
+      "allowedHostsPlaceholder": "dæmi.com, us.dæmi.com",
+      "allowedHostsHint": "Aðgreindu lén með kommum eða bilum. Gildið er sent aðeins til þessara léna; beiðni til annars léns er hindruð.",
+      "replaceValue": "Skipta um gildi",
+      "replaceValueLabel": "Skipta um gildi fyrir {{key}}",
+      "deleteLabel": "Eyða netleyndarmáli {{key}}",
+      "deleteTitle": "Eyða netleyndarmáli {{key}}?",
+      "deleteMessage": "Nýjar lotur sem nota þennan prófíl fá ekki lengur þetta gildi fyrir leyfð lén þess. Þetta er ekki hægt að afturkalla.",
+      "deleteConfirm": "Eyða netleyndarmáli",
+      "saveFailed": "Ekki tókst að vista netleyndarmál",
+      "deleteFailed": "Ekki tókst að eyða netleyndarmálinu",
+      "limitReached": "Prófíll getur innihaldið allt að {{max}} netleyndarmál. Eyðdu einu til að bæta við öðru.",
+      "sharedLimitReached": "Prófíll getur innihaldið allt að {{max}} breytur og netleyndarmál. Eyðdu einu til að bæta við öðru.",
+      "keyInvalid": "Notaðu bókstafi, tölur og undirstrik og láttu fyrsta stafinn vera bókstaf eða undirstrik",
+      "keyManagedScm": "Þessi lykill tilheyrir stýrðu SCM. Notaðu annað nafn, t.d. NPM_TOKEN",
+      "valueTooLong": "Gildið verður að vera 8192 stafir eða færri",
+      "valueInvalid": "Netleyndarmál má ekki innihalda línubil eða NUL.",
+      "hostsRequired": "Sláðu inn að minnsta kosti eitt leyft lén",
+      "hostsTooMany": "Sláðu inn í mesta lagi {{max}} leyfð lén",
+      "hostTooLong": "Leyfð lén verða að vera 253 stafir eða færri",
+      "hostInvalid": "Sláðu inn gild lén, t.d. dæmi.com",
+      "hostForbidden": "Netleyndarmál geta ekki beinst að Kilo, stýrðu SCM eða einkalénum"
+    }
   },
   "credits": {
     "history": {

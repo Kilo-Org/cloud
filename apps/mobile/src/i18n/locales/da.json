@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Medtag {{name}} i importen",
     "importConfigOverwriteTitle": "Overskriv eksisterende definitioner?",
     "importConfigOverwriteMessage": "Definitioner, der allerede findes på denne profil, erstattes af dem, importen vælger. Alt andet forbliver, som det er.",
-    "importConfigApplied": "Konfiguration importeret"
+    "importConfigApplied": "Konfiguration importeret",
+    "networkSecrets": {
+      "title": "Netværkshemmeligheder",
+      "add": "Tilføj netværkshemmelighed",
+      "empty": "Ingen netværkshemmeligheder endnu",
+      "hint": "Kilo sender hver hemmelighed kun til de tilladte domæner. Kommandoer ser en pladsholder, ikke værdien.",
+      "guidance": "Brug en nøgle med det mindste omfang. Virker i Cloudflare-sandkasser; ændringer gælder for nye arbejdsområder, og eksisterende arbejdsområder beholder tidligere værdier, indtil du sletter hemmeligheden.",
+      "allowedHostsLabel": "Tilladte domæner",
+      "allowedHostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Adskil domæner med kommaer eller mellemrum. Værdien sendes kun til disse domæner; en anmodning til et andet domæne blokeres.",
+      "replaceValue": "Erstat værdi",
+      "replaceValueLabel": "Erstat værdi for {{key}}",
+      "deleteLabel": "Slet netværkshemmelighed {{key}}",
+      "deleteTitle": "Slet netværkshemmelighed {{key}}?",
+      "deleteMessage": "Nye sessioner, der bruger denne profil, modtager ikke længere denne værdi for dens tilladte domæner. Dette kan ikke fortrydes.",
+      "deleteConfirm": "Slet netværkshemmelighed",
+      "saveFailed": "Netværkshemmeligheden kunne ikke gemmes",
+      "deleteFailed": "Netværkshemmeligheden kunne ikke slettes",
+      "limitReached": "En profil kan indeholde op til {{max}} netværkshemmeligheder. Slet en for at tilføje en anden.",
+      "sharedLimitReached": "En profil kan indeholde op til {{max}} variabler og netværkshemmeligheder. Slet en for at tilføje en anden.",
+      "keyInvalid": "Brug bogstaver, tal og understregninger, startende med et bogstav eller en understregning",
+      "keyManagedScm": "Denne nøgle tilhører administreret SCM. Brug et andet navn, f.eks. NPM_TOKEN",
+      "valueTooLong": "Værdien skal være højst 8192 tegn",
+      "valueInvalid": "En netværkshemmelighed kan ikke indeholde et linjeskift eller NUL.",
+      "hostsRequired": "Indtast mindst ét tilladt domæne",
+      "hostsTooMany": "Indtast højst {{max}} tilladte domæner",
+      "hostTooLong": "Tilladte domæner skal være højst 253 tegn",
+      "hostInvalid": "Indtast gyldige domæner, f.eks. eksempel.com",
+      "hostForbidden": "Netværkshemmeligheder kan ikke være rettet mod Kilo, administreret SCM eller private domæner"
+    }
   },
   "credits": {
     "history": {

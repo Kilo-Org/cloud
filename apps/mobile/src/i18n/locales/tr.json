@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "{{name}} bölümünü içe aktarmaya dahil et",
     "importConfigOverwriteTitle": "Mevcut tanımların üzerine yazılsın mı?",
     "importConfigOverwriteMessage": "Bu profilde zaten bulunan tanımlar, içe aktarmanın seçtiği tanımlarla değiştirilir. Diğer her şey olduğu gibi kalır.",
-    "importConfigApplied": "Config içe aktarıldı"
+    "importConfigApplied": "Config içe aktarıldı",
+    "networkSecrets": {
+      "title": "Ağ gizli bilgileri",
+      "add": "Ağ gizli bilgisi ekle",
+      "empty": "Henüz ağ gizli bilgisi yok",
+      "hint": "Kilo her gizli bilgiyi yalnızca izin verilen alan adlarına gönderir. Komutlar değeri değil, bir yer tutucuyu görür.",
+      "guidance": "En dar kapsama sahip bir anahtar kullanın. Cloudflare korumalı alanlarında çalışır; değişiklikler yeni çalışma alanlarına uygulanır ve mevcut çalışma alanları, gizli bilgiyi silene kadar eski değerleri korur.",
+      "allowedHostsLabel": "İzin verilen alan adları",
+      "allowedHostsPlaceholder": "ornek.com, api.ornek.com",
+      "allowedHostsHint": "Alan adlarını virgüller veya boşluklarla ayırın. Değer yalnızca bu alan adlarına gönderilir; başka bir alan adına yapılan istek engellenir.",
+      "replaceValue": "Değeri değiştir",
+      "replaceValueLabel": "{{key}} için değeri değiştir",
+      "deleteLabel": "{{key}} ağ gizli bilgisini sil",
+      "deleteTitle": "{{key}} ağ gizli bilgisini silmek istiyor musunuz?",
+      "deleteMessage": "Bu profili kullanan yeni oturumlar artık bu değeri izin verilen alan adları için almaz. Bu geri alınamaz.",
+      "deleteConfirm": "Ağ gizli bilgisini sil",
+      "saveFailed": "Ağ gizli bilgisi kaydedilemedi",
+      "deleteFailed": "Ağ gizli bilgisi silinemedi",
+      "limitReached": "Bir profil en fazla {{max}} ağ gizli bilgisi tutabilir. Başka bir tane eklemek için birini silin.",
+      "sharedLimitReached": "Bir profil en fazla {{max}} değişken ve ağ gizli bilgisi tutabilir. Başka bir tane eklemek için birini silin.",
+      "keyInvalid": "Bir harf veya alt çizgiyle başlayarak harfler, sayılar ve alt çizgiler kullanın",
+      "keyManagedScm": "Bu anahtar yönetilen SCM'ye aittir. NPM_TOKEN gibi başka bir ad kullanın",
+      "valueTooLong": "Değer 8192 karakter veya daha az olmalıdır",
+      "valueInvalid": "Bir ağ gizli bilgisi yeni satır veya NUL içeremez.",
+      "hostsRequired": "En az bir izin verilen alan adı girin",
+      "hostsTooMany": "En fazla {{max}} izin verilen alan adı girin",
+      "hostTooLong": "İzin verilen alan adları 253 karakter veya daha az olmalıdır",
+      "hostInvalid": "example.com gibi geçerli alan adları girin",
+      "hostForbidden": "Ağ gizli bilgileri Kilo'yu, yönetilen SCM'yi veya özel alan adlarını hedefleyemez"
+    }
   },
   "credits": {
     "history": {

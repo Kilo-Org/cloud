@@ -4610,7 +4610,36 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam import",
     "importConfigOverwriteTitle": "Tulis ganti definisi sedia ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada pada profil ini akan digantikan oleh definisi yang dipilih oleh import. Semua yang lain kekal seperti sedia ada.",
-    "importConfigApplied": "Konfigurasi diimport"
+    "importConfigApplied": "Konfigurasi diimport",
+    "networkSecrets": {
+      "title": "Rahsia rangkaian",
+      "add": "Tambah rahsia rangkaian",
+      "empty": "Tiada rahsia rangkaian lagi",
+      "hint": "Kilo menghantar setiap rahsia hanya kepada domain yang dibenarkan. Perintah melihat pemegang tempat, bukan nilai tersebut.",
+      "guidance": "Gunakan kunci dengan skop terkecil. Berfungsi dalam sandbox Cloudflare; perubahan digunakan pada ruang kerja baharu, dan ruang kerja sedia ada mengekalkan nilai terdahulu sehingga anda memadamkan rahsia tersebut.",
+      "allowedHostsLabel": "Domain yang dibenarkan",
+      "allowedHostsPlaceholder": "cth. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Pisahkan domain dengan koma atau ruang. Nilai hanya dihantar kepada domain ini; permintaan kepada mana-mana domain lain disekat.",
+      "replaceValue": "Gantikan nilai",
+      "replaceValueLabel": "Gantikan nilai untuk {{key}}",
+      "deleteLabel": "Padam rahsia rangkaian {{key}}",
+      "deleteTitle": "Padam rahsia rangkaian {{key}}?",
+      "deleteMessage": "Sesi baharu yang menggunakan profil ini tidak lagi menerima nilai ini untuk domain yang dibenarkannya. Ini tidak boleh dibuat asal.",
+      "deleteConfirm": "Padam rahsia rangkaian",
+      "saveFailed": "Tidak dapat menyimpan rahsia rangkaian",
+      "deleteFailed": "Tidak dapat memadamkan rahsia rangkaian",
+      "limitReached": "Profil boleh menyimpan sehingga {{max}} rahsia rangkaian. Padam satu untuk menambah satu lagi.",
+      "sharedLimitReached": "Profil boleh menyimpan sehingga {{max}} pembolehubah dan rahsia rangkaian. Padam satu untuk menambah satu lagi.",
+      "keyInvalid": "Gunakan huruf, nombor dan garis bawah, bermula dengan huruf atau garis bawah",
+      "keyManagedScm": "Kunci ini milik SCM terurus. Gunakan nama lain, seperti NPM_TOKEN",
+      "valueTooLong": "Nilai mesti 8192 aksara atau kurang",
+      "valueInvalid": "Rahsia rangkaian tidak boleh mengandungi baris baharu atau NUL.",
+      "hostsRequired": "Masukkan sekurang-kurangnya satu domain yang dibenarkan",
+      "hostsTooMany": "Masukkan paling banyak {{max}} domain yang dibenarkan",
+      "hostTooLong": "Domain yang dibenarkan mesti 253 aksara atau kurang",
+      "hostInvalid": "Masukkan domain yang sah, seperti example.com",
+      "hostForbidden": "Rahsia rangkaian tidak boleh menyasarkan Kilo, SCM terurus atau domain peribadi"
+    }
   },
   "credits": {
     "history": {

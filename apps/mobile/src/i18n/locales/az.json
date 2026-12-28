@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "İdxala {{name}} daxil et",
     "importConfigOverwriteTitle": "Mövcud təyinatlar üzərinə yazılsın?",
     "importConfigOverwriteMessage": "Bu profildə artıq mövcud olan təyinatlar idxalın seçdiyi təyinatlar ilə əvəz olunur. Qalan hər şey olduğu kimi qalır.",
-    "importConfigApplied": "Config idxal edildi"
+    "importConfigApplied": "Config idxal edildi",
+    "networkSecrets": {
+      "title": "Şəbəkə sirrləri",
+      "add": "Şəbəkə sirri əlavə edin",
+      "empty": "Hələ şəbəkə sirri yoxdur",
+      "hint": "Kilo hər sirri yalnız icazə verilən domenlərə göndərir. Əmrlər dəyəri deyil, yer tutucunu görür.",
+      "guidance": "Ən kiçik əhatə dairəsinə malik açardan istifadə edin. Cloudflare sandbox mühitlərində işləyir; dəyişikliklər yeni iş sahələrinə tətbiq olunur və mövcud iş sahələri sirri silənə qədər əvvəlki dəyərləri saxlayır.",
+      "allowedHostsLabel": "İcazə verilən domenlər",
+      "allowedHostsPlaceholder": "məs. sentry.io, us.sentry.io",
+      "allowedHostsHint": "Domenləri vergüllər və ya boşluqlarla ayırın. Dəyər yalnız bu domenlərə göndərilir; hər hansı başqa domenə sorğu bloklanır.",
+      "replaceValue": "Dəyəri əvəz edin",
+      "replaceValueLabel": "{{key}} üçün dəyəri əvəz edin",
+      "deleteLabel": "{{key}} şəbəkə sirrini silin",
+      "deleteTitle": "{{key}} şəbəkə sirrini silin?",
+      "deleteMessage": "Bu profildən istifadə edən yeni sessiyalar onun icazə verilən domenləri üçün bu dəyəri artıq almayacaq. Bu geri qaytarıla bilməz.",
+      "deleteConfirm": "Şəbəkə sirrini sil",
+      "saveFailed": "Şəbəkə sirrini yadda saxlamaq mümkün olmadı",
+      "deleteFailed": "Şəbəkə sirrini silmək mümkün olmadı",
+      "limitReached": "Bir profil ən çox {{max}} şəbəkə sirri saxlaya bilər. Başqasını əlavə etmək üçün birini silin.",
+      "sharedLimitReached": "Bir profil ən çox {{max}} dəyişən və şəbəkə sirri saxlaya bilər. Başqasını əlavə etmək üçün birini silin.",
+      "keyInvalid": "Hərflər, rəqəmlər və alt xətlərdən istifadə edin, hərflə və ya alt xəttlə başlayın",
+      "keyManagedScm": "Bu açar idarə olunan SCM-ə aiddir. Başqa bir ad istifadə edin, məs. NPM_TOKEN",
+      "valueTooLong": "Dəyər 8192 simvoldan çox olmamalıdır",
+      "valueInvalid": "Şəbəkə sirri yeni sətir və ya NUL ehtiva edə bilməz.",
+      "hostsRequired": "Ən azı bir icazə verilən domen daxil edin",
+      "hostsTooMany": "Ən çox {{max}} icazə verilən domen daxil edin",
+      "hostTooLong": "İcazə verilən domenlər 253 simvoldan çox olmamalıdır",
+      "hostInvalid": "Etibarlı domenlər daxil edin, məs. example.com",
+      "hostForbidden": "Şəbəkə sirrləri Kiloya, idarə olunan SCM-ə və ya şəxsi domenlərə yönləndirilə bilməz"
+    }
   },
   "credits": {
     "history": {

@@ -4687,7 +4687,36 @@
     "importConfigIncludeSection": "Whakaurua {{name}} ki te kawemai",
     "importConfigOverwriteTitle": "Me whakakapi i ngā whakamāramatanga tīariari?",
     "importConfigOverwriteMessage": "Ka whakakapia ngā whakamāramatanga kei tēnei kōtaha e ngā mea ka tīpakohia e te kawemai. Ka noho tonu ngā mea katoa atu.",
-    "importConfigApplied": "Kua kawemai te whirihoranga"
+    "importConfigApplied": "Kua kawemai te whirihoranga",
+    "networkSecrets": {
+      "title": "Ngā muna whatunga",
+      "add": "Tāpirihia he muna whatunga",
+      "empty": "Kāore anō he muna whatunga",
+      "hint": "Ka tukuna e Kilo ia muna ki ngā rohe kua whakaaetia anake. Ka kite ngā whakahau i tētahi tūtohu, ehara i te uara.",
+      "guidance": "Whakamahia he kī me te whānuitanga iti rawa atu. Ka mahi i ngā taiao whakamātautau Cloudflare; ka pā ngā huringa ki ngā putunga hou, ā, ka mau tonu ngā uara o mua i ngā putunga o nāianei tae noa ki te wa ka mukua e koe te muna.",
+      "allowedHostsLabel": "Ngā rohe kua whakaaetia",
+      "allowedHostsPlaceholder": "tauira.io, us.tauira.io",
+      "allowedHostsHint": "Whakawehea ngā rohe ki ngā koma, ki ngā āputa rānei. Ka tukuna anake te uara ki ēnei rohe; ka aukatia tētahi tono ki tētahi atu rohe.",
+      "replaceValue": "Whakakapi i te uara",
+      "replaceValueLabel": "Whakakapi i te uara mō {{key}}",
+      "deleteLabel": "Mukua te muna whatunga {{key}}",
+      "deleteTitle": "Mukua te muna whatunga {{key}}?",
+      "deleteMessage": "Kāore tēnei uara mō ōna rohe kua whakaaetia e tukuna anō ki ngā wātū hou e whakamahi ana i tēnei kōtaha. Kāore e taea te whakakore i tēnei.",
+      "deleteConfirm": "Mukua te muna whatunga",
+      "saveFailed": "Kāore i taea te tiaki i te muna whatunga",
+      "deleteFailed": "Kāore i taea te muku i te muna whatunga",
+      "limitReached": "Ka taea e tētahi kōtaha te pupuri tae noa ki te {{max}} muna whatunga. Mukua tētahi hei tāpiri i tētahi atu.",
+      "sharedLimitReached": "Ka taea e tētahi kōtaha te pupuri tae noa ki te {{max}} taurangi me ngā muna whatunga. Mukua tētahi hei tāpiri i tētahi atu.",
+      "keyInvalid": "Whakamahia ngā reta, ngā tau, me ngā raepokaiti raro, ka tīmata ki tētahi reta, ki tētahi raepokaiti raro rānei",
+      "keyManagedScm": "Ko tēnei kī nō te SCM whakahaeretia. Whakamahia tētahi ingoa kē, pērā i te NPM_TOKEN",
+      "valueTooLong": "Me 8192 pūtohu te roa o te uara, iti iho rānei",
+      "valueInvalid": "Kāore e taea e tētahi muna whatunga te whai i tētahi rarangi hou, i te NUL rānei.",
+      "hostsRequired": "Whakauruhia kotahi te iti rawa o ngā rohe kua whakaaetia",
+      "hostsTooMany": "Whakauruhia kia {{max}} ngā rohe kua whakaaetia, iti iho rānei",
+      "hostTooLong": "Me 253 pūtohu te roa o ngā rohe kua whakaaetia, iti iho rānei",
+      "hostInvalid": "Whakauruhia ngā rohe whaimana, pēnei i te tauira.com",
+      "hostForbidden": "Kāore e taea e ngā muna whatunga te aro ki a Kilo, ki te SCM whakahaeretia, ki ngā rohe tūmataiti rānei"
+    }
   },
   "credits": {
     "history": {

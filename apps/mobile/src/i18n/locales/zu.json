@@ -448,7 +448,9 @@
         "descriptionDisabled": "Izicelo ezingeke zanikezwa ngokhiye be-BYOK benhlangano, ukuxhumana kwe-ChatGPT kwamalungu noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele isabelo, noma kuyahluleka) zihluleka ziveze iphutha esikhundleni salokho. Amakhredithi e-Kilo enhlangano awaze asetshenziswe kuzo.",
         "scopeNote": "Izicelo zamamodeli angenayo indlela ye-BYOK, noma okhiye nokuxhumana kwawo kungaxhunyiwe noma konke kucishiwe, zihlala zisebenzisa amakhredithi e-Kilo. Amamodeli okuzenzakalelayo ahlala ebuyela kumakhredithi e-Kilo.",
         "readOnly": "Kuphela abanikazi benhlangano nabaphathi abangashintsha lesi silungiselelo.",
-        "loadFailed": "Asikwazanga ukulayisha lesi silungiselelo."
+        "loadFailed": "Asikwazanga ukulayisha lesi silungiselelo.",
+        "personalDescriptionEnabled": "Izicelo ezingakwazi ukufeziwa ngokhiye bakho be-BYOK, ukuxhumana kwe-ChatGPT noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele inquota, noma kwehluleka) ziqhubeka kubahlinzeki baka-Kilo uqobo futhi zikhokhelwa kumakhredithi akho e-Kilo.",
+        "personalDescriptionDisabled": "Izicelo ezingakwazi ukufeziwa ngokhiye bakho be-BYOK, ukuxhumana kwe-ChatGPT noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele inquota, noma kwehluleka) ziyahluleka ziveze iphutha esikhundleni salokho. Amakhredithi akho e-Kilo awasetshenziswa neze kulezo zicelo."
       }
     },
     "dataExport": {

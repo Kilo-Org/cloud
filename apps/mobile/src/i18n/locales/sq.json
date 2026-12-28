@@ -448,7 +448,9 @@
         "descriptionDisabled": "Kërkesat që çelësat BYOK të organizatës, lidhjet ChatGPT të anëtarëve ose lidhja Claude nuk mund t'i plotësojnë (kufizim shpejtësie, kuota e mbaruar ose dështim) dështojnë me një gabim në vend të kësaj. Kreditet e Kilo të organizatës nuk përdoren kurrë për to.",
         "scopeNote": "Kërkesat për modele pa rrugë BYOK, ose çelësat dhe lidhjet e të cilave janë shkëputur ose të gjitha të fikura, përdorin gjithmonë kreditet e Kilo. Modelet automatike kthehen gjithmonë te kreditet e Kilo.",
         "readOnly": "Vetëm pronarët dhe administratorët e organizatës mund ta ndryshojnë këtë cilësim.",
-        "loadFailed": "Ky cilësim nuk u ngarkua."
+        "loadFailed": "Ky cilësim nuk u ngarkua.",
+        "personalDescriptionEnabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) vazhdojnë te ofruesit e vetë Kilo-s dhe tarifohen në kreditet e tua të Kilo-s.",
+        "personalDescriptionDisabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) në vend të kësaj dështojnë me një gabim. Kreditet e tua të Kilo-s nuk përdoren kurrë për to."
       }
     },
     "dataExport": {

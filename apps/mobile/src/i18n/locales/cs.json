@@ -450,7 +450,9 @@
         "descriptionDisabled": "Požadavky, které klíče BYOK organizace, připojení ChatGPT členů nebo propojení Claude nedokážou obsloužit (kvůli limitu rychlosti, vyčerpané kvótě nebo chybě), místo toho skončí chybou. Kredity Kilo organizace se pro ně nikdy nepoužijí.",
         "scopeNote": "Požadavky na modely bez trasy BYOK nebo s odpojenými či zcela vypnutými klíči a připojeními vždy používají kredity Kilo. Automatické modely vždy přejdou na kredity Kilo.",
         "readOnly": "Toto nastavení mohou změnit pouze vlastníci a správci organizace.",
-        "loadFailed": "Toto nastavení se nepodařilo načíst."
+        "loadFailed": "Toto nastavení se nepodařilo načíst.",
+        "personalDescriptionEnabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), pokračují u vlastních poskytovatelů Kilo a jsou účtovány na vaše kredity Kilo.",
+        "personalDescriptionDisabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), místo toho selžou s chybou. Vaše kredity Kilo se na ně nikdy nepoužijí."
       }
     },
     "dataExport": {

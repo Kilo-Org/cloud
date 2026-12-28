@@ -451,7 +451,9 @@
         "descriptionDisabled": "Iarratais nach féidir le heochracha BYOK na heagraíochta, le naisc ChatGPT na mball nó le nasc Claude freastal orthu (ráta teoranta, as cuóta, nó ag teip) teipeann siad le hearráid ina ionad sin. Ní úsáidtear creidmheasanna Kilo na heagraíochta dóibh riamh.",
         "scopeNote": "Úsáideann iarratais do mhúnlaí nach bhfuil aon bhealach BYOK acu, nó a bhfuil a n-eochracha agus a naisc dícheangailte nó múchta go léir, creidmheasanna Kilo i gcónaí. Fillfidh múnlaí uathoibríocha ar chreidmheasanna Kilo i gcónaí.",
         "readOnly": "Ní féidir ach le húinéirí agus riarthóirí na heagraíochta an socrú seo a athrú.",
-        "loadFailed": "Níorbh fhéidir an socrú seo a lódáil."
+        "loadFailed": "Níorbh fhéidir an socrú seo a lódáil.",
+        "personalDescriptionEnabled": "Leanann iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) ar aghaidh ar sholáthraithe Kilo féin agus gearrtar ar do chreidmheasanna Kilo iad.",
+        "personalDescriptionDisabled": "Teipeann ar iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) le hearráid ina ionad. Ní úsáidtear do chreidmheasanna Kilo riamh ina gcomhair."
       }
     },
     "dataExport": {

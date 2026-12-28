@@ -448,7 +448,9 @@
         "descriptionDisabled": "Versoeke wat die organisasie se BYOK-sleutels, lede se ChatGPT-verbindings of Claude-skakel nie kan bedien nie (tempo beperk, kwota uitgeput, of wat misluk), misluk eerder met 'n fout. Die organisasie se Kilo-krediete word nooit daarvoor gebruik nie.",
         "scopeNote": "Versoeke vir modelle met geen BYOK-roete nie, of waarvan die sleutels en verbindings ontkoppel is of almal afgeskakel is, gebruik altyd Kilo-krediete. Outomatiese modelle val altyd terug na Kilo-krediete.",
         "readOnly": "Net organisasie-eienaars en administrateurs kan hierdie instelling verander.",
-        "loadFailed": "Hierdie instelling kon nie gelaai word nie."
+        "loadFailed": "Hierdie instelling kon nie gelaai word nie.",
+        "personalDescriptionEnabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), gaan voort op Kilo se eie verskaffers en word teen jou Kilo-krediete gehef.",
+        "personalDescriptionDisabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), misluk eerder met 'n fout. Jou Kilo-krediete word nooit daarvoor gebruik nie."
       }
     },
     "dataExport": {

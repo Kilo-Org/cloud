@@ -448,7 +448,9 @@
         "descriptionDisabled": "Förfrågningar som organisationens BYOK-nycklar, medlemmarnas ChatGPT-anslutningar eller Claude-länk inte kan hantera (hastighetsbegränsade, slut på kvot eller felar) misslyckas med ett fel i stället. Organisationens Kilo-krediter används aldrig för dem.",
         "scopeNote": "Förfrågningar för modeller utan BYOK-väg, eller vars nycklar och anslutningar är frånkopplade eller alla avstängda, använder alltid Kilo-krediter. Automodeller faller alltid tillbaka till Kilo-krediter.",
         "readOnly": "Endast organisationsägare och administratörer kan ändra den här inställningen.",
-        "loadFailed": "Den här inställningen kunde inte läsas in."
+        "loadFailed": "Den här inställningen kunde inte läsas in.",
+        "personalDescriptionEnabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) fortsätter via Kilos egna leverantörer och debiteras mot dina Kilo-krediter.",
+        "personalDescriptionDisabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) misslyckas i stället med ett fel. Dina Kilo-krediter används aldrig för dem."
       }
     },
     "dataExport": {

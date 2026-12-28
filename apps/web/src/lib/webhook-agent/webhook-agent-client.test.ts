@@ -665,6 +665,22 @@ describe('unconfigured webhook agent worker', () => {
     jest.restoreAllMocks();
   });
 
+  it('fences worker trigger deletion on the registry row when requested', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ success: true, data: { message: 'deleted' } }), {
+        status: 200,
+      })
+    );
+    const registryRowId = '00000000-0000-4000-8000-000000000099';
+
+    await expect(
+      deleteWorkerTrigger('user-1', undefined, 'trigger', { registryRowId })
+    ).resolves.toEqual({ success: true });
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      `/api/triggers/user/user-1/trigger?registryRowId=${registryRowId}`
+    );
+  });
+
   // '' is what config.server resolves outside production when the URL is unset or production.
   it.each(['', 'http://webhook-agent.test', '/relative'])(
     'sends nothing and builds no URL for %j',
@@ -920,6 +936,33 @@ describe('webhook agent client execution identity batches', () => {
     if (result.supported) {
       expect(result.executionUserIds.size).toBe(201);
     }
+  });
+
+  it('reports per-trigger failures and missing identities so cleanup can retry', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            executionUserIds: { 'trigger-a': 'user-1' },
+            errors: { 'trigger-b': 'Durable Object unavailable' },
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await getOrgWorkerTriggerExecutionUserIds('org-1', [
+      'trigger-a',
+      'trigger-b',
+      'trigger-c',
+    ]);
+
+    expect(result).toEqual({
+      supported: true,
+      executionUserIds: new Map([['trigger-a', 'user-1']]),
+      unreadableTriggerIds: new Set(['trigger-b', 'trigger-c']),
+    });
   });
 
   it('reports the batch lookup as unsupported when the worker returns 404', async () => {

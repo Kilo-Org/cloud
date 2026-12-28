@@ -9,6 +9,7 @@ import * as z from 'zod';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { deliverUsageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import { primeBouncerAuth } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import {
   DURABLE_OUTBOX_DEFAULT_BUDGET_MS,
   dispatchDurableOutboxPass,
@@ -129,6 +130,7 @@ export async function dispatchQueuedBouncerUsageEvents(params?: {
     requestedConcurrency < 1
       ? DEFAULT_DISPATCH_CONCURRENCY
       : Math.floor(requestedConcurrency);
+  primeBouncerAuth('bouncer:usage.write');
   return dispatchDurableOutboxPass(usageOutboxConfig, { limit, budgetMs, concurrency });
 }
 

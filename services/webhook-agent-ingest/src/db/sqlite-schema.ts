@@ -100,4 +100,7 @@ export const triggerConfig = sqliteTable('trigger_config', {
   cron_timezone: text('cron_timezone').default('UTC'),
   last_scheduled_at: text('last_scheduled_at'),
   next_scheduled_at: text('next_scheduled_at'),
+  /** Registry row that last configured this object; fences stale writes after id reuse. */
+  registry_row_id: text('registry_row_id'),
+  registry_created_at_ms: integer('registry_created_at_ms'),
 });

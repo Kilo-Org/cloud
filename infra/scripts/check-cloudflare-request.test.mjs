@@ -14,7 +14,9 @@ import {
 } from './check-cloudflare-request.mjs';
 
 const script = fileURLToPath(new URL('./check-cloudflare-request.mjs', import.meta.url));
-const realPolicy = JSON.parse(readFileSync(new URL('../change-policy.json', import.meta.url), 'utf8'));
+const realPolicy = JSON.parse(
+  readFileSync(new URL('../change-policy.json', import.meta.url), 'utf8')
+);
 
 const policyWith = enabledArea =>
   structuredClone({
@@ -127,11 +129,7 @@ test('admits D1 and Queue requests with exact types, bounds and increase-only re
   assert.equal(delay.ok, true, delay.error);
 
   const refusals = [
-    [
-      { ...retentionRequest, from: 1209600, to: 345600 },
-      queuePolicy,
-      /must increase/,
-    ],
+    [{ ...retentionRequest, from: 1209600, to: 345600 }, queuePolicy, /must increase/],
     [{ ...retentionRequest, to: retentionRequest.from }, queuePolicy, /must change/],
     [{ ...retentionRequest, from: 59, to: 1209600 }, queuePolicy, /outside the allowed range/],
     [{ ...retentionRequest, from: '345600', to: 1209600 }, queuePolicy, /whole numbers/],
@@ -139,7 +137,11 @@ test('admits D1 and Queue requests with exact types, bounds and increase-only re
     [{ ...d1Request, to: 'replica' }, d1Policy, /not allowed/],
     [{ ...d1Request, from: 'auto', to: 'auto' }, d1Policy, /must change/],
     [{ ...d1Request, extra: true }, d1Policy, /exactly resource, attribute, from and to/],
-    [{ resource: 'approved-replica-pilot', attribute: 'read_replication.mode' }, d1Policy, /exactly/],
+    [
+      { resource: 'approved-replica-pilot', attribute: 'read_replication.mode' },
+      d1Policy,
+      /exactly/,
+    ],
     [{ ...d1Request, resource: 'bad_alias' }, d1Policy, /alias is invalid/],
     [{ ...d1Request, attribute: 'unknown.attr' }, d1Policy, /not in the change policy/],
     [{ ...d1Request, resource: 'long-retention' }, d1Policy, /not approved/],
@@ -246,18 +248,7 @@ const commitAll = (repo, message) => {
 const runCli = (repo, base, head, extra = []) =>
   spawnSync(
     process.execPath,
-    [
-      script,
-      '--repo',
-      repo,
-      '--base',
-      base,
-      '--head',
-      head,
-      '--trusted-rev',
-      base,
-      ...extra,
-    ],
+    [script, '--repo', repo, '--base', base, '--head', head, '--trusted-rev', base, ...extra],
     { encoding: 'utf8' }
   );
 
@@ -274,11 +265,9 @@ const addHeadTreeEntry = (repo, base, path, mode, buffer) => {
     0
   );
   const tree = git(repo, ['write-tree']).stdout.trim();
-  const commit = spawnSync(
-    'git',
-    ['-C', repo, 'commit-tree', tree, '-p', base, '-m', 'head'],
-    { encoding: 'utf8' }
-  );
+  const commit = spawnSync('git', ['-C', repo, 'commit-tree', tree, '-p', base, '-m', 'head'], {
+    encoding: 'utf8',
+  });
   assert.equal(commit.status, 0, commit.stderr);
   return commit.stdout.trim();
 };

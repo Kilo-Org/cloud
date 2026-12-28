@@ -500,7 +500,13 @@ test('change-policy mode admits one exact D1 or Queue update and is mutually exc
     assert.equal(accepted.ok, true, accepted.error);
   }
   const decrease = guardPolicy(
-    policyPlan(updateChange(queueResource, queueBefore('settings.delivery_delay'), queueAfter('settings.delivery_delay'))),
+    policyPlan(
+      updateChange(
+        queueResource,
+        queueBefore('settings.delivery_delay'),
+        queueAfter('settings.delivery_delay')
+      )
+    ),
     { ...queueRequest('settings.delivery_delay'), to: -1 }
   );
   assert.equal(decrease.ok, false);
@@ -559,13 +565,20 @@ test('change-policy mode refuses substituted objects, nested siblings and multip
       /outside the approved request/,
     ],
     [
-      policyPlan([updateChange(resource, d1Before(), d1After()), updateChange(resource, d1Before(), d1After())]),
+      policyPlan([
+        updateChange(resource, d1Before(), d1After()),
+        updateChange(resource, d1Before(), d1After()),
+      ]),
       /duplicate resource addresses/,
     ],
     [
       policyPlan([
         updateChange(resource, d1Before(), d1After()),
-        { address: 'cloudflare_queue.new', type: 'cloudflare_queue', change: { actions: ['create'] } },
+        {
+          address: 'cloudflare_queue.new',
+          type: 'cloudflare_queue',
+          change: { actions: ['create'] },
+        },
       ]),
       /outside the approved request/,
     ],
@@ -612,13 +625,17 @@ test('change-policy mode refuses drift, malformed or empty plans and missing pre
   assert.match(drift.error, /drift/);
 
   const stale = guardPolicy(
-    policyPlan(updateChange(resource, { ...d1Before(), read_replication: { mode: 'auto' } }, d1After()))
+    policyPlan(
+      updateChange(resource, { ...d1Before(), read_replication: { mode: 'auto' } }, d1After())
+    )
   );
   assert.equal(stale.ok, false);
   assert.match(stale.error, /fields other than|does not match/);
 
   const wrongAfter = guardPolicy(
-    policyPlan(updateChange(resource, d1Before(), { ...d1After(), read_replication: { mode: 'disabled' } }))
+    policyPlan(
+      updateChange(resource, d1Before(), { ...d1After(), read_replication: { mode: 'disabled' } })
+    )
   );
   assert.equal(wrongAfter.ok, false);
   assert.match(wrongAfter.error, /after value|fields other than/);
@@ -645,7 +662,10 @@ test('CLI change-policy mode prints safe summaries, refuses disabled areas and r
     const planPath = join(root, 'plan.json');
     const requestPath = join(root, 'request.json');
     const policyPath = join(root, 'policy.json');
-    writeFileSync(planPath, JSON.stringify(policyPlan(updateChange(resource, d1Before(), d1After()))));
+    writeFileSync(
+      planPath,
+      JSON.stringify(policyPlan(updateChange(resource, d1Before(), d1After())))
+    );
     writeFileSync(requestPath, JSON.stringify(d1Request));
     writeFileSync(policyPath, JSON.stringify(changePolicy));
     const accepted = spawnSync(
@@ -656,10 +676,7 @@ test('CLI change-policy mode prints safe summaries, refuses disabled areas and r
     assert.equal(accepted.status, 0, accepted.stderr);
     assert.match(accepted.stdout, /Cloudflare change policy guard passed/);
 
-    const conflicts = [
-      ['--import-only'],
-      ['--create-only'],
-    ];
+    const conflicts = [['--import-only'], ['--create-only']];
     for (const conflict of conflicts) {
       const result = spawnSync(
         process.execPath,

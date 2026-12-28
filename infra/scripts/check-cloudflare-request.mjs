@@ -110,9 +110,7 @@ export function parseStrictJson(
     return fail('Unterminated JSON string.');
   };
   const parseNumber = () => {
-    const match = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(
-      text.slice(index)
-    );
+    const match = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(text.slice(index));
     if (!match) fail('Invalid JSON number.');
     const raw = match[0];
     index += raw.length;
@@ -222,8 +220,7 @@ export function isPlainObject(value) {
 const hasExactKeys = (object, keys) => {
   const actual = Object.keys(object).sort();
   return (
-    actual.length === keys.length &&
-    actual.every((key, index) => key === [...keys].sort()[index])
+    actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index])
   );
 };
 
@@ -244,7 +241,8 @@ function validateAttributeSpec(spec) {
     return fail('Policy attribute is not a valid object.');
   }
   if (spec.kind === 'enum') {
-    if (!hasExactKeys(spec, ['kind', 'values'])) return fail('Policy enum attribute has invalid keys.');
+    if (!hasExactKeys(spec, ['kind', 'values']))
+      return fail('Policy enum attribute has invalid keys.');
     if (
       !Array.isArray(spec.values) ||
       spec.values.length === 0 ||
@@ -304,7 +302,10 @@ function validateAttributeSpec(spec) {
 }
 
 export function validatePolicy(policy) {
-  if (!isPlainObject(policy) || !hasExactKeys(policy, ['schema_version', 'request_path', 'areas'])) {
+  if (
+    !isPlainObject(policy) ||
+    !hasExactKeys(policy, ['schema_version', 'request_path', 'areas'])
+  ) {
     return fail('Policy must have exactly schema_version, request_path and areas.');
   }
   if (policy.schema_version !== 1 || policy.request_path !== REQUEST_PATH) {
@@ -327,7 +328,8 @@ export function validatePolicy(policy) {
     if (!isPlainObject(area.resources)) return fail('Policy area resources must be an object.');
     for (const [attribute, spec] of Object.entries(area.attributes)) {
       if (!validAscii(attribute, ATTRIBUTE, 128)) return fail('Policy attribute name is invalid.');
-      if (attributes.has(attribute)) return fail('Policy attribute is listed in more than one area.');
+      if (attributes.has(attribute))
+        return fail('Policy attribute is listed in more than one area.');
       attributes.add(attribute);
       const checked = validateAttributeSpec(spec);
       if (!checked.ok) return checked;
@@ -360,10 +362,7 @@ export function validatePolicy(policy) {
 export function validateRequestAgainstPolicy(request, policy) {
   const policyCheck = validatePolicy(policy);
   if (!policyCheck.ok) return policyCheck;
-  if (
-    !isPlainObject(request) ||
-    !hasExactKeys(request, ['resource', 'attribute', 'from', 'to'])
-  ) {
+  if (!isPlainObject(request) || !hasExactKeys(request, ['resource', 'attribute', 'from', 'to'])) {
     return fail('A Cloudflare change request must have exactly resource, attribute, from and to.');
   }
   if (!validAscii(request.resource, ALIAS, 64)) return fail('Request resource alias is invalid.');
@@ -383,8 +382,10 @@ export function validateRequestAgainstPolicy(request, policy) {
     }
   }
   if (attributeAreaName === null) return fail('Request attribute is not in the change policy.');
-  if (!area.enabled) return fail(`Cloudflare change area ${attributeAreaName} is not switched on yet.`);
-  if (resourceAreaName === null) return fail('Request resource is not approved in the change policy.');
+  if (!area.enabled)
+    return fail(`Cloudflare change area ${attributeAreaName} is not switched on yet.`);
+  if (resourceAreaName === null)
+    return fail('Request resource is not approved in the change policy.');
   if (resourceAreaName !== attributeAreaName) {
     return fail('Request resource and attribute belong to different change areas.');
   }
@@ -499,9 +500,7 @@ function readGitBlob(repo, revision, path, maxBytes) {
   if (listed.error || listed.status !== 0) {
     return { ok: false, error: 'Failed to read Git tree entries.' };
   }
-  const entries = String(listed.stdout)
-    .split('\0')
-    .filter(Boolean);
+  const entries = String(listed.stdout).split('\0').filter(Boolean);
   if (entries.length === 0) return { ok: true, absent: true };
   if (entries.length !== 1) return { ok: false, error: 'Git tree entry is ambiguous.' };
   const entry = entries[0];
@@ -527,7 +526,8 @@ function readGitBlob(repo, revision, path, maxBytes) {
   if (blob.error || blob.status !== 0 || !Buffer.isBuffer(blob.stdout)) {
     return { ok: false, error: 'Failed to read the Git blob.' };
   }
-  if (blob.stdout.length !== size) return { ok: false, error: 'Git blob size changed while reading.' };
+  if (blob.stdout.length !== size)
+    return { ok: false, error: 'Git blob size changed while reading.' };
   return { ok: true, absent: false, buffer: blob.stdout };
 }
 
@@ -545,10 +545,9 @@ export function checkCloudflareRequestFromGit({ repo, base, head, trustedRev = b
   const headBlob = readGitBlob(repo, head, REQUEST_PATH, MAX_REQUEST_BYTES);
   if (!headBlob.ok) return headBlob;
   const diff = runGit(repo, ['diff', '--name-only', '-z', '--no-renames', base, head]);
-  if (diff.error || diff.status !== 0) return fail('Failed to list changed paths between Git revisions.');
-  const changedPaths = String(diff.stdout)
-    .split('\0')
-    .filter(Boolean);
+  if (diff.error || diff.status !== 0)
+    return fail('Failed to list changed paths between Git revisions.');
+  const changedPaths = String(diff.stdout).split('\0').filter(Boolean);
   return checkCloudflareRequest({
     base: baseBlob.absent ? null : baseBlob.buffer,
     head: headBlob.absent ? null : headBlob.buffer,

@@ -157,7 +157,9 @@ function requestDetail(type, address, requests) {
 const sameJson = (left, right) => {
   if (left === right) return true;
   if (Array.isArray(left) && Array.isArray(right)) {
-    return left.length === right.length && left.every((value, index) => sameJson(value, right[index]));
+    return (
+      left.length === right.length && left.every((value, index) => sameJson(value, right[index]))
+    );
   }
   if (isPlainObject(left) && isPlainObject(right)) {
     const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
@@ -202,10 +204,7 @@ const hasTrue = value => {
 
 const malformedPlan = message => ({ ok: false, violations: [], error: message });
 
-function checkPolicyPlan(
-  plan,
-  { request, policy, allowedKeys = new Set() } = {}
-) {
+function checkPolicyPlan(plan, { request, policy, allowedKeys = new Set() } = {}) {
   if (!isPlainObject(plan)) {
     return malformedPlan('Invalid plan JSON: expected top-level object');
   }
@@ -312,7 +311,9 @@ function checkPolicyPlan(
   }
   const leaves = changedLeaves(before, after);
   if (leaves.length !== 1 || leaves[0] !== attribute) {
-    return malformedPlan('Refusing plan: the plan changes fields other than the requested attribute');
+    return malformedPlan(
+      'Refusing plan: the plan changes fields other than the requested attribute'
+    );
   }
   return {
     ok: true,
@@ -326,8 +327,7 @@ export function checkPlanNoDestroy(
   plan,
   { importOnly = false, createOnly = false, changePolicy = null } = {}
 ) {
-  const modeCount =
-    (importOnly ? 1 : 0) + (createOnly ? 1 : 0) + (changePolicy !== null ? 1 : 0);
+  const modeCount = (importOnly ? 1 : 0) + (createOnly ? 1 : 0) + (changePolicy !== null ? 1 : 0);
   if (modeCount > 1) {
     return malformedPlan(
       'Invalid guard options: --import-only, --create-only and --change-policy are mutually exclusive'
@@ -462,7 +462,10 @@ function main() {
 
   if (changePolicyPath !== null) {
     const resolvedPolicy =
-      policyPath ?? (root ? join(resolve(root), 'change-policy.json') : join(process.cwd(), 'infra/change-policy.json'));
+      policyPath ??
+      (root
+        ? join(resolve(root), 'change-policy.json')
+        : join(process.cwd(), 'infra/change-policy.json'));
     const policyResult = readBoundedJsonFile(
       resolvedPolicy,
       MAX_POLICY_BYTES,

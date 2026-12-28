@@ -6027,6 +6027,18 @@ export const platform_integrations = pgTable(
       .on(table.github_installation_id)
       .concurrently()
       .where(isNotNull(table.github_installation_id)),
+    index('IDX_platform_integrations_github_lower_account_login')
+      .on(sql`lower(${table.platform_account_login})`, table.id)
+      .concurrently()
+      .where(sql`${table.platform} = 'github' AND ${table.platform_account_login} IS NOT NULL`),
+    index('IDX_platform_integrations_github_platform_inst_id')
+      .on(table.platform_installation_id, table.id)
+      .concurrently()
+      .where(sql`${table.platform} = 'github' AND ${table.platform_installation_id} IS NOT NULL`),
+    index('IDX_platform_integrations_github_account_id')
+      .on(table.platform_account_id, table.id)
+      .concurrently()
+      .where(sql`${table.platform} = 'github' AND ${table.platform_account_id} IS NOT NULL`),
     index('IDX_platform_integrations_gitlab_webhook_secret')
       .on(sql`("metadata"->>'webhook_secret')`, table.id)
       .concurrently()
@@ -6102,6 +6114,14 @@ export const github_app_installations = pgTable(
       table.github_app_type,
       table.installation_id
     ),
+    index('IDX_github_app_installations_lower_account_login')
+      .on(sql`lower(${table.account_login})`)
+      .concurrently()
+      .where(sql`${table.account_login} IS NOT NULL`),
+    index('IDX_github_app_installations_account_id')
+      .on(table.account_id)
+      .concurrently()
+      .where(sql`${table.account_id} IS NOT NULL`),
     check(
       'github_app_installations_app_type_check',
       sql`${table.github_app_type} IN ('standard', 'lite')`

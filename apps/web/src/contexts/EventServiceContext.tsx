@@ -9,8 +9,8 @@ import {
   clearKiloChatToken,
   getKiloChatEventServiceToken,
   getKiloChatToken,
-  invalidateKiloChatEventServiceToken,
-  invalidateKiloChatToken,
+  recoverKiloChatEventServiceToken,
+  recoverKiloChatToken,
 } from '@/app/(app)/claw/kilo-chat/token';
 import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
@@ -45,14 +45,7 @@ export function EventServiceProvider({ children }: EventServiceProviderProps) {
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
         getToken: getKiloChatEventServiceToken,
-        // Event Service rejected our token, or the mint refused us, as 401/403.
-        // Drop only the Event credential so the single bounded recovery
-        // refetches a fresh one and the Chat client keeps its own token; a
-        // second refusal stops the client instead of reconnecting forever.
-        onUnauthorized: () => {
-          invalidateKiloChatEventServiceToken();
-          return 'retry';
-        },
+        onUnauthorized: recoverKiloChatEventServiceToken,
       }),
     []
   );
@@ -63,12 +56,7 @@ export function EventServiceProvider({ children }: EventServiceProviderProps) {
         eventService,
         baseUrl: KILO_CHAT_URL,
         getToken: getKiloChatToken,
-        // The Chat service rejected its token: drop only the Chat credential, so
-        // the Event client keeps its own token.
-        onUnauthorized: () => {
-          invalidateKiloChatToken();
-          return 'retry';
-        },
+        onUnauthorized: recoverKiloChatToken,
       }),
     [eventService]
   );

@@ -764,10 +764,9 @@ Design 5.9. A third-party client id is either the HTTPS URL of its Client ID Met
   at `/token`): Kilo MCP authenticates with an STS bearer (audience `uts`, workload `kilo-mcp`,
   scope `uts:token-exchange`). The STS token is checked through the `StsCallerVerifier` port. The
   deployed entry wires the check against this environment's STS key set, so UTS offers the broker
-  exchange grant and lists `token-exchange` in its metadata once the identity store is bound;
-  Kilo MCP itself does not use the grant until its `KILO_MCP_AUTHORIZATION_SERVER` switches from
-  `legacy` to `uts`. The development entry checks tokens of a local fake STS key set
-  (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
+  exchange grant and lists `token-exchange` in its metadata once the identity store is bound; Kilo
+  MCP uses the grant for its exchanges. The development entry checks tokens of a local fake STS
+  key set (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
 
   The subject token is verified against signer keys held in isolate memory (`keys.ts`): a 5-minute
   copy, a re-read for an unknown `kid` at most every 10 seconds, and a copy under 1 hour old kept
@@ -2126,9 +2125,10 @@ admission and every mirror check still run, including stale versions, prepared h
 conflicts, the SSO authority match and deletion revocation. Turning
 `UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` switches every mirror import, the on-demand sign-in copy
 included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
-before the statement, and after it only when the statement returned `imported` (an
-`already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
-pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+both before and after reconciliation regardless of outcome, including `already_imported` replays.
+If readiness expires after reconciliation, it rolls back and returns `not_ready`. Unsetting the
+receiver alone therefore does not pause a running Web drain: stop Web dispatch
+(`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
 scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
 does not reverse already committed imports, and pausing the drain does not fence an
 in-flight send.

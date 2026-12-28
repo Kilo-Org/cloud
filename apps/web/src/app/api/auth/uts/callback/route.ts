@@ -16,13 +16,7 @@ import {
   cookieValues,
   isSecureBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  DBSC_REGISTRATION_HEADER,
-  dbscOriginSupported,
-  dbscRegistrationHeader,
-  dbscRegistrationScope,
-  mintDbscChallenge,
-} from '@kilocode/web-shared/lib/uts-bff/dbsc';
+import { dbscOriginSupported, dbscRegistrationCookie } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import {
   consumeBrowserContinuation,
@@ -77,17 +71,13 @@ function warnCallbackRetry503(reason: string, retryAfterSeconds: number | null =
 }
 
 /**
- * Chrome carries the callback's initiator into its registration POST. A cross-site issuer
- * navigation can leave that POST without Lax cookies. Keep the existing cookie policy: this
- * attempt then gets 401 and the original sign-in still works.
+ * DBSC §8.8 copies the initiating request's origin and initiator into the POST. On this
+ * cross-site redirect Chrome can omit Lax cookies. Defer the offer to the app's session read.
  */
 async function dbscRegistration(appOrigin: string, generation: string): Promise<string | null> {
   if (!dbscOriginSupported(appOrigin)) return null;
   try {
-    const secret = await readNextAuthSecret();
-    return dbscRegistrationHeader(
-      mintDbscChallenge(secret, dbscRegistrationScope(appOrigin, generation))
-    );
+    return dbscRegistrationCookie(await readNextAuthSecret(), appOrigin, generation);
   } catch (error) {
     reportCallbackError('dbsc_registration', error);
     return null;
@@ -268,21 +258,20 @@ export async function GET(request: NextRequest): Promise<Response> {
         }),
         dbscRegistration(setup.appOrigin, generation),
       ]);
-      const response = browserSessionResponse({
+      return browserSessionResponse({
         status: 303,
         location: outcome.location,
         setCookies: [
           ...setCookies,
           ...outcome.setCookies,
           ...(attributionProofCookie === null ? [] : [attributionProofCookie]),
+          ...(registration === null ? [] : [registration]),
           ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]
             : []),
         ],
       });
-      if (registration !== null) response.headers.set(DBSC_REGISTRATION_HEADER, registration);
-      return response;
     }
     case 'retry':
       // The retry page tells the browser to reload, so the claim must be claimable again once the

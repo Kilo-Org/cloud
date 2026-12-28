@@ -65,7 +65,8 @@ const startProof = {
 function callback() {
   return GET(
     new NextRequest(
-      `${APP}/api/auth/uts/callback?${new URLSearchParams({ code: 'synthetic-code', state })}`
+      `${APP}/api/auth/uts/callback?${new URLSearchParams({ code: 'synthetic-code', state })}`,
+      { headers: { 'sec-fetch-site': 'cross-site' } }
     )
   );
 }
@@ -93,14 +94,18 @@ beforeEach(() => {
     });
 });
 
-test('sign-in offers DBSC registration for the published generation on supported origins', async () => {
+test('cross-site sign-in defers DBSC with a challenge for the published generation', async () => {
   const response = await callback();
 
   expect(response.status).toBe(303);
   expect(response.headers.get('location')).toBe(`${APP}/profile`);
+  expect(response.headers.has('secure-session-registration')).toBe(false);
+  const pending = response.headers
+    .getSetCookie()
+    .find(cookie => cookie.startsWith('__Host-kilo-web-dbsc-pending='));
   const match =
-    /^\(ES256 RS256\);path="\/api\/auth\/uts\/dbsc\/register";challenge="([^"]+)"$/.exec(
-      response.headers.get('secure-session-registration') ?? ''
+    /^__Host-kilo-web-dbsc-pending=([^;]+); Max-Age=120; Path=\/; HttpOnly; Secure; SameSite=Strict$/.exec(
+      pending ?? ''
     );
   expect(match).not.toBeNull();
   const challenge = match?.[1] ?? '';
@@ -120,6 +125,6 @@ test('an unreadable challenge key still completes the sign-in, without the offer
 
   expect(response.status).toBe(303);
   expect(response.headers.get('location')).toBe(`${APP}/profile`);
-  expect(response.headers.getSetCookie()).toContain('__Host-kilo-web-authority-new=x');
+  expect(response.headers.getSetCookie()).toEqual(['__Host-kilo-web-authority-new=x']);
   expect(response.headers.get('secure-session-registration')).toBeNull();
 });

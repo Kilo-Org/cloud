@@ -269,22 +269,10 @@ describe('UTS reader workload-oidc service account admission', () => {
       scope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       org: orgId,
     };
-    const pendingDisabled = await signedReader.read(
+    const pendingAccepted = await signedReader.read(
       mint(pendingClaims),
       new Request(signedDeployment.resource, { method: 'POST' }),
       signedDeployment,
-      () => {}
-    );
-    expect(pendingDisabled).toMatchObject({ kind: 'refused', reason: 'scope_unregistered' });
-
-    const pendingDeployment: KiloMcpUtsDeployment = {
-      ...signedDeployment,
-      orgPendingInteractionsEnabled: true,
-    };
-    const pendingAccepted = await signedReader.read(
-      mint(pendingClaims),
-      new Request(pendingDeployment.resource, { method: 'POST' }),
-      pendingDeployment,
       () => {}
     );
     expect(pendingAccepted.kind).toBe('accepted');
@@ -294,8 +282,8 @@ describe('UTS reader workload-oidc service account admission', () => {
 
     const pendingWithoutOrg = await signedReader.read(
       mint({ ...pendingClaims, org: undefined }),
-      new Request(pendingDeployment.resource, { method: 'POST' }),
-      pendingDeployment,
+      new Request(signedDeployment.resource, { method: 'POST' }),
+      signedDeployment,
       () => {}
     );
     expect(pendingWithoutOrg).toMatchObject({

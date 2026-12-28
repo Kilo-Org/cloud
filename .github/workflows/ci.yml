@@ -3929,7 +3929,6 @@ jobs:
                 --filter 'kilo-chat...'
                 --filter 'cloudflare-session-ingest...'
                 --filter 'cloud-agent-next...'
-                --filter 'kilo-ops...'
                 --filter 'cloudflare-ai-attribution...'
                 --filter 'auto-routing-benchmark...'
                 --filter 'auto-routing...'

@@ -4257,6 +4257,13 @@
       "when": 1798460464954,
       "tag": "0607_reserve_unlinked_chatgpt_identities",
       "breakpoints": true
+    },
+    {
+      "idx": 608,
+      "version": "7",
+      "when": 1798461464954,
+      "tag": "0608_service_fee_rollback_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

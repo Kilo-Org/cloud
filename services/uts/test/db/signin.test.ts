@@ -2839,19 +2839,9 @@ describe('device grant', () => {
     );
     expect(stored.rows[0]?.sso_organization_id).toBe(organization);
 
-    // The claim is emitted only while the switch is on.
     const nowSeconds = Math.floor(Date.now() / 1000);
     expect(
       accessTokenClaims(claimConfig, 'kilo-cli', grantId, issued, nowSeconds)[0]
-    ).not.toHaveProperty('sso_org');
-    expect(
-      accessTokenClaims(
-        { ...claimConfig, emitSsoOrgClaim: true },
-        'kilo-cli',
-        grantId,
-        issued,
-        nowSeconds
-      )[0]
     ).toMatchObject({ sso_org: organization });
   });
 

@@ -116,6 +116,153 @@ function feedAll(extractor: ReturnType<typeof createItemExtractor>, json: string
   extractor.tokenizer.end();
 }
 
+describe('queue consumer trace context', () => {
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const r2Key = 'ingest/usr_trace/ses_trace/req';
+
+  function enqueueEnv() {
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      releaseReplayableDiffObjects: async () => {},
+    } as never);
+    return {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: { get: vi.fn(async () => null) },
+    } as never;
+  }
+
+  function rawQueueBody(scoped: boolean, trace_context?: unknown) {
+    const message = {
+      r2Key,
+      kiloUserId: 'usr_trace',
+      sessionId: 'ses_trace',
+      ingestVersion: 1,
+      ingestedAt: 1,
+      ...(trace_context === undefined ? {} : { trace_context }),
+      ...(scoped && { expectedOrganizationId: null }),
+    };
+    return scoped ? { scopedUploadV1: message } : message;
+  }
+
+  function queueBody(scoped: boolean, trace_context?: unknown) {
+    return encodeIngestQueueMessage({
+      r2Key,
+      kiloUserId: 'usr_trace',
+      sessionId: 'ses_trace',
+      ingestVersion: 1,
+      ingestedAt: 1,
+      ...(trace_context === undefined ? {} : { trace_context }),
+      ...(scoped && { expectedOrganizationId: null }),
+    } as never);
+  }
+
+  it.each([false, true])(
+    'correlates consumer logs with traceId and preserves the payload (scoped: %s)',
+    async scoped => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ack = vi.fn();
+      const retry = vi.fn();
+      try {
+        await queue(
+          {
+            messages: [
+              {
+                body: queueBody(scoped, {
+                  traceparent,
+                  tracestate: 'rojo=00f067aa0ba902b7',
+                }),
+                ack,
+                retry,
+              },
+            ],
+          } as never,
+          enqueueEnv(),
+          { waitUntil: vi.fn() } as unknown as ExecutionContext
+        );
+        expect(error).toHaveBeenCalledWith(
+          'Queue message processing failed, will retry',
+          expect.objectContaining({ r2Key, sessionId: 'ses_trace', traceId })
+        );
+        expect(error).not.toHaveBeenCalledWith('Invalid session ingest queue message');
+        expect(ack).not.toHaveBeenCalled();
+        expect(retry).toHaveBeenCalledOnce();
+      } finally {
+        error.mockRestore();
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'omits traceId from consumer logs for untraced messages (scoped: %s)',
+    async scoped => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await queue(
+          {
+            messages: [{ body: queueBody(scoped), ack: vi.fn(), retry: vi.fn() }],
+          } as never,
+          enqueueEnv(),
+          { waitUntil: vi.fn() } as unknown as ExecutionContext
+        );
+        const logged = error.mock.calls.find(
+          ([message]) => message === 'Queue message processing failed, will retry'
+        )?.[1];
+        expect(logged).toEqual(expect.objectContaining({ r2Key, sessionId: 'ses_trace' }));
+        expect(logged).not.toHaveProperty('traceId');
+      } finally {
+        error.mockRestore();
+      }
+    }
+  );
+
+  const malformedWireCarriers: Array<[string, unknown]> = [
+    ['invalid traceparent format', { traceparent: 'not-a-traceparent' }],
+    ['empty traceparent', { traceparent: '' }],
+    ['non-string traceparent', { traceparent: 123 }],
+    ['extra key inside trace_context', { traceparent, unexpected: true }],
+  ];
+
+  it.each([false, true])(
+    'does not drop or ack a message with a malformed raw trace_context (scoped: %s)',
+    async scoped => {
+      for (const [label, carrier] of malformedWireCarriers) {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const ack = vi.fn();
+        const retry = vi.fn();
+        try {
+          await queue(
+            {
+              messages: [
+                {
+                  body: rawQueueBody(scoped, carrier),
+                  ack,
+                  retry,
+                },
+              ],
+            } as never,
+            enqueueEnv(),
+            { waitUntil: vi.fn() } as unknown as ExecutionContext
+          );
+          const logged = error.mock.calls.find(
+            ([message]) => message === 'Queue message processing failed, will retry'
+          )?.[1];
+          expect(logged, label).toEqual(expect.objectContaining({ r2Key, sessionId: 'ses_trace' }));
+          if (label === 'extra key inside trace_context') {
+            expect(logged, label).toEqual(expect.objectContaining({ traceId }));
+          } else {
+            expect(logged, label).not.toHaveProperty('traceId');
+          }
+          expect(error, label).not.toHaveBeenCalledWith('Invalid session ingest queue message');
+          expect(ack, label).not.toHaveBeenCalled();
+          expect(retry, label).toHaveBeenCalledOnce();
+        } finally {
+          error.mockRestore();
+        }
+      }
+    }
+  );
+});
+
 describe('closed turns in the queue', () => {
   it.each([false, true])(
     'preserves producer attribution and retries failed writes: %s',

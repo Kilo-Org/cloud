@@ -36,6 +36,7 @@ import {
 } from './stage-and-enqueue';
 import { validateAndParseIngestPayload } from './validate';
 import { provePersonalDiffUpload } from '../services/session-access';
+import { toQueueTraceCarrier, traceLogFields, type TraceContext } from '../trace';
 
 type DirectIngestContext = { waitUntil(promise: Promise<unknown>): void };
 
@@ -50,6 +51,7 @@ export type DirectIngestRequest = {
   ingestedAt: number;
   ingestRequestId: string;
   executionContext?: DirectIngestContext;
+  traceContext?: TraceContext;
 };
 
 export type DirectIngestResponse = { headers?: Record<string, string> } & (
@@ -193,7 +195,11 @@ export async function handleDirectIngestRequest(
   };
 
   if (!configResult.ok) {
-    console.error({ event: 'direct_ingest_config_error', reason: configResult.reason });
+    console.error({
+      event: 'direct_ingest_config_error',
+      ...traceLogFields(request.traceContext),
+      reason: configResult.reason,
+    });
     return legacyWithBoundedBody('gate_config', unknownMetrics());
   }
 
@@ -267,6 +273,7 @@ export async function handleDirectIngestRequest(
       event: 'direct_ingest_items_skipped',
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
+      ...traceLogFields(request.traceContext),
       skippedItems: validation.skippedItemCount,
       skippedTypes: validation.skippedItemTypes,
       skippedReasons: validation.skippedItemReasons,
@@ -407,6 +414,7 @@ export async function handleDirectIngestRequest(
       event: 'direct_ingest_post_commit_error',
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
+      ...traceLogFields(request.traceContext),
       error: errorMessage(error),
     });
   });
@@ -470,7 +478,12 @@ async function legacy(
     const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
     const outcome = transientFailureOutcome(error);
     if (outcome !== null) {
-      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      console.warn({
+        event: 'direct_ingest_unavailable',
+        ...traceLogFields(request.traceContext),
+        stage: failureStage,
+        outcome,
+      });
       return {
         status: 503,
         body: { success: false, error: 'Service temporarily unavailable' },
@@ -511,7 +524,12 @@ async function fallbackAfterDirectFailure(
     const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
     const outcome = transientFailureOutcome(error);
     if (outcome !== null) {
-      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      console.warn({
+        event: 'direct_ingest_unavailable',
+        ...traceLogFields(request.traceContext),
+        stage: failureStage,
+        outcome,
+      });
       return {
         status: 503,
         body: { success: false, error: 'Service temporarily unavailable' },
@@ -546,6 +564,7 @@ async function runMetadataProjection(
       event: 'direct_ingest_metadata_error',
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
+      ...traceLogFields(request.traceContext),
       ...dbFailureFields('metadata_projection_write', error),
     });
   });
@@ -575,6 +594,7 @@ async function runDirectPostCommitTasks(
         event: 'direct_ingest_agent_notification_mark_error',
         ingestRequestId: request.ingestRequestId,
         sessionId: request.sessionId,
+        ...traceLogFields(request.traceContext),
         notificationId,
         error: errorMessage(error),
       });
@@ -634,6 +654,7 @@ async function runDirectPostCommitTasks(
               event: 'direct_ingest_attention_error',
               ingestRequestId: request.ingestRequestId,
               sessionId: request.sessionId,
+              ...traceLogFields(request.traceContext),
               signalId: signal.signalId,
               error: errorMessage(error),
             });
@@ -645,6 +666,7 @@ async function runDirectPostCommitTasks(
         event: 'direct_ingest_attention_error',
         ingestRequestId: request.ingestRequestId,
         sessionId: request.sessionId,
+        ...traceLogFields(request.traceContext),
         error: errorMessage(error),
       });
     }
@@ -708,6 +730,7 @@ async function dispatchAgentNotificationSignals(
     console.log({
       event: 'agent_push_outcome',
       cliSessionId: request.sessionId,
+      ...traceLogFields(request.traceContext),
       notificationId: signal.notificationId,
       outcome: result.dispatched ? 'dispatched' : (result.reason ?? 'failed'),
     });
@@ -743,6 +766,7 @@ function legacyQueueParams(request: DirectIngestRequest, r2Key: string) {
     ...(request.expectedOrganizationId !== undefined && {
       expectedOrganizationId: request.expectedOrganizationId,
     }),
+    ...toQueueTraceCarrier(request.traceContext),
   };
 }
 
@@ -813,6 +837,7 @@ function eventBase(
     ingestRequestId: request.ingestRequestId,
     sessionId: request.sessionId,
     ingestVersion: request.ingestVersion,
+    ...traceLogFields(request.traceContext),
     declaredBytes: metrics.declaredBytes,
     actualBytes: metrics.actualBytes,
     durationMs: elapsed(startedAt),

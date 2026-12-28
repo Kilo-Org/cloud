@@ -4,10 +4,15 @@ import { encodeIngestQueueMessage, type IngestQueueMessage } from './queue-messa
 import type { SessionIngestDO } from '../dos/SessionIngestDO';
 import { INGEST_CHUNK_MAX_BYTES } from '../util/ingest-limits';
 import { readBoundedStream } from './bounded-stream-reader';
+import { parseQueueTraceContext, toQueueTraceCarrier } from '../trace';
 
-type StageAndEnqueueParams = Omit<IngestQueueMessage, 'r2Key' | 'ingestedAt'> & {
+type StageAndEnqueueParams = Omit<IngestQueueMessage, 'r2Key' | 'ingestedAt' | 'trace_context'> & {
   r2Key: string;
   ingestedAt?: number;
+  trace_context?: {
+    traceparent: string;
+    tracestate?: string;
+  };
 };
 
 export type StageAndEnqueueFailureStage = 'staging_upload' | 'queue_send';
@@ -84,8 +89,11 @@ export async function stageAndEnqueue(
     throw new StageAndEnqueueError('staging_upload', error);
   }
 
+  const { trace_context: rawTraceContext, ...rest } = params;
+  const traceContext = toQueueTraceCarrier(parseQueueTraceContext(rawTraceContext));
   const message: IngestQueueMessage = {
-    ...params,
+    ...rest,
+    ...traceContext,
     ingestedAt: params.ingestedAt ?? Date.now(),
   };
 

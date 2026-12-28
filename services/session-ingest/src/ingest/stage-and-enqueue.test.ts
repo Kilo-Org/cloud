@@ -8,6 +8,8 @@ import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import type { Env } from '../env';
 import { INGEST_CHUNK_MAX_BYTES } from '../util/ingest-limits';
 import { stageAndEnqueue, toRpcBody } from './stage-and-enqueue';
+import { decodeIngestQueueMessage, encodeIngestQueueMessage } from './queue-message';
+import { parseQueueTraceContext } from '../trace';
 
 const encoder = new TextEncoder();
 
@@ -79,6 +81,165 @@ describe('stageAndEnqueue', () => {
     const body = stageR2Object.mock.calls[0]?.[1] as Uint8Array;
     expect(body).toBeInstanceOf(Uint8Array);
     expect(new TextDecoder().decode(body)).toBe('{"data":[]}');
+  });
+});
+
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACESTATE = 'rojo=00f067aa0ba902b7';
+
+describe('trace context queue carrier', () => {
+  it.each([false, true])(
+    'preserves trace_context through enqueue and decode (scoped: %s)',
+    async scoped => {
+      const env = makeEnv();
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        stageR2Object: vi.fn(async () => true),
+      } as never);
+
+      await expect(
+        stageAndEnqueue(
+          env,
+          {
+            ...params,
+            ...(scoped && { expectedOrganizationId: null }),
+            trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+          },
+          new Uint8Array([1]),
+          1
+        )
+      ).resolves.toBe(true);
+
+      const sent = vi.mocked(env.INGEST_QUEUE.send).mock.calls[0]?.[0];
+      expect(sent).toMatchObject({
+        ...(scoped ? { scopedUploadV1: expect.anything() } : {}),
+      });
+      const decoded = decodeIngestQueueMessage(sent);
+      expect(decoded).not.toBeNull();
+      expect(decoded?.trace_context).toEqual({
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+      });
+      expect(parseQueueTraceContext(decoded?.trace_context)).toEqual({
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+        traceId: TRACE_ID,
+      });
+    }
+  );
+
+  function rawMessage(scoped: boolean, extra: Record<string, unknown>) {
+    const message = {
+      r2Key: params.r2Key,
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      ingestVersion: params.ingestVersion,
+      ingestedAt: 1,
+      ...(scoped && { expectedOrganizationId: null }),
+      ...extra,
+    };
+    return scoped ? { scopedUploadV1: message } : message;
+  }
+
+  it.each([false, true])(
+    'drops a malformed traceparent from a raw wire body without dropping the message (scoped: %s)',
+    scoped => {
+      const invalidTraceparents: unknown[] = [
+        'not-a-traceparent',
+        '',
+        123,
+        null,
+        { traceparent: TRACEPARENT },
+      ];
+      for (const traceparent of invalidTraceparents) {
+        const decoded = decodeIngestQueueMessage(
+          rawMessage(scoped, {
+            trace_context: { traceparent, tracestate: TRACESTATE },
+          })
+        );
+        expect(decoded).not.toBeNull();
+        expect(decoded).toMatchObject({
+          r2Key: params.r2Key,
+          kiloUserId: params.kiloUserId,
+          sessionId: params.sessionId,
+          ingestVersion: params.ingestVersion,
+        });
+        expect(decoded).not.toHaveProperty('trace_context');
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'sanitizes an extra key inside trace_context instead of dropping the message (scoped: %s)',
+    scoped => {
+      const decoded = decodeIngestQueueMessage(
+        rawMessage(scoped, {
+          trace_context: { traceparent: TRACEPARENT, unexpected: true },
+        })
+      );
+      expect(decoded).not.toBeNull();
+      expect(decoded?.trace_context).toEqual({ traceparent: TRACEPARENT });
+      expect(decoded?.trace_context).not.toHaveProperty('unexpected');
+    }
+  );
+
+  it.each([
+    ['control character', 'rojo=\u0001'],
+    ['oversized value', 'rojo='.concat('x'.repeat(512))],
+  ])(
+    'drops a malformed raw tracestate (%s) but keeps a valid traceparent (legacy and scoped)',
+    (_label, tracestate) => {
+      for (const scoped of [false, true]) {
+        const decoded = decodeIngestQueueMessage(
+          rawMessage(scoped, {
+            trace_context: { traceparent: TRACEPARENT, tracestate },
+          })
+        );
+        expect(decoded).not.toBeNull();
+        expect(decoded?.trace_context).toEqual({ traceparent: TRACEPARENT });
+      }
+    }
+  );
+
+  it('omits trace_context completely for untraced messages', () => {
+    const message = {
+      r2Key: params.r2Key,
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      ingestVersion: params.ingestVersion,
+      ingestedAt: 1,
+    };
+    const encoded = encodeIngestQueueMessage(message);
+    expect(encoded).not.toHaveProperty('trace_context');
+    expect(decodeIngestQueueMessage(encoded)).toEqual(message);
+  });
+
+  it('still rejects unknown keys while tolerating a malformed trace_context', () => {
+    const base = {
+      r2Key: params.r2Key,
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      ingestVersion: params.ingestVersion,
+      ingestedAt: 1,
+    };
+    expect(decodeIngestQueueMessage({ ...base, unexpected: true })).toBeNull();
+    expect(
+      decodeIngestQueueMessage({
+        ...base,
+        expectedOrganizationId: null,
+        unexpected: true,
+      })
+    ).toBeNull();
+    expect(
+      decodeIngestQueueMessage({
+        scopedUploadV1: { ...base, expectedOrganizationId: null, unexpected: true },
+      })
+    ).toBeNull();
+    const decoded = decodeIngestQueueMessage({
+      ...base,
+      trace_context: { traceparent: 'not-a-traceparent' },
+    });
+    expect(decoded).toEqual(base);
   });
 });
 

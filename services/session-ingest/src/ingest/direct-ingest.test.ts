@@ -94,6 +94,11 @@ function makeRequest(params: {
   sendAgentSessionNotification?: ReturnType<typeof vi.fn>;
   sendCloudAgentSessionNotification?: ReturnType<typeof vi.fn>;
   hasActiveCliSession?: ReturnType<typeof vi.fn>;
+  traceContext?: {
+    traceparent: string;
+    tracestate?: string;
+    traceId: string;
+  };
 }) {
   const bytes = encoder.encode(JSON.stringify({ data: params.items }));
   const defaultIngest = vi.fn(async (items: unknown[]) => ({
@@ -163,6 +168,7 @@ function makeRequest(params: {
       ingestVersion: 1,
       ingestedAt: 1,
       ingestRequestId: 'req_1',
+      ...(params.traceContext === undefined ? {} : { traceContext: params.traceContext }),
     } as DirectIngestRequest,
     sendAgentSessionNotification,
     sendCloudAgentSessionNotification,
@@ -707,6 +713,88 @@ describe('closed turns in direct ingest', () => {
 
     expect((await handleDirectIngestRequest(request)).status).toBe(200);
     expect(recordClosedTurns).not.toHaveBeenCalled();
+  });
+});
+
+describe('direct ingest trace context', () => {
+  const traceContext = {
+    traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    tracestate: 'rojo=00f067aa0ba902b7',
+    traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+  };
+
+  it('forwards trace_context to the legacy queue path and correlates its log', async () => {
+    vi.mocked(stageAndEnqueue).mockClear();
+    vi.mocked(stageAndEnqueue).mockResolvedValueOnce(true);
+    const { request } = makeRequest({
+      items: [{ type: 'message', data: { id: 'msg_1' } }],
+      sessionRow: { parentSessionId: null },
+      traceContext,
+    });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+
+    try {
+      const result = await handleDirectIngestRequest({ ...request, contentLength: undefined });
+
+      expect(result.status).toBe(200);
+      expect(stageAndEnqueue).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          trace_context: {
+            traceparent: traceContext.traceparent,
+            tracestate: traceContext.tracestate,
+          },
+        }),
+        expect.anything(),
+        undefined,
+        expect.any(Number)
+      );
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'direct_ingest_legacy',
+          traceId: traceContext.traceId,
+        })
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('forwards trace_context to the direct-failure fallback queue path and logs traceId', async () => {
+    vi.mocked(recordClosedTurns).mockRejectedValueOnce(new ClosedTurnWriteError('57P01'));
+    vi.mocked(stageAndEnqueue).mockClear();
+    vi.mocked(stageAndEnqueue).mockResolvedValueOnce(true);
+    const { request } = makeRequest({
+      items: [autoTurnClose],
+      sessionRow: { parentSessionId: null },
+      ingest: vi.fn(async () => ({ accepted: true, changes: [], attentionSignals: [] })),
+      traceContext,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const result = await handleDirectIngestRequest(request);
+
+      expect(result.status).toBe(200);
+      expect(stageAndEnqueue).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          trace_context: {
+            traceparent: traceContext.traceparent,
+            tracestate: traceContext.tracestate,
+          },
+        }),
+        expect.anything()
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'direct_ingest_fallback',
+          traceId: traceContext.traceId,
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

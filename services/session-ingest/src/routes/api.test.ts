@@ -1870,6 +1870,82 @@ describe('api routes', () => {
     });
     expect(queueMsg['r2Key']).toMatch(/^ingest\/usr_test\/ses_12345678901234567890123456\//);
     expect(typeof queueMsg['ingestedAt']).toBe('number');
+    expect(queueMsg).not.toHaveProperty('trace_context');
+  });
+
+  it('POST /session/:sessionId/ingest forwards inbound W3C trace context to the queue', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const env = makeTestEnv();
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'rojo=00f067aa0ba902b7';
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/ingest', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          traceparent,
+          tracestate,
+        },
+        body: JSON.stringify({
+          data: [{ type: 'session', data: { title: 'Hello' } }],
+        }),
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const queueMsg = env.INGEST_QUEUE.send.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(queueMsg['trace_context']).toEqual({ traceparent, tracestate });
+  });
+
+  it('POST /session/:sessionId/ingest drops a malformed traceparent from the queue', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const env = makeTestEnv();
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/ingest', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          traceparent: '00-not-a-trace-id-00f067aa0ba902b7-01',
+          tracestate: 'rojo=00f067aa0ba902b7',
+        },
+        body: JSON.stringify({
+          data: [{ type: 'session', data: { title: 'Hello' } }],
+        }),
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const queueMsg = env.INGEST_QUEUE.send.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(queueMsg).not.toHaveProperty('trace_context');
+  });
+
+  it('POST /session/:sessionId/ingest drops an invalid tracestate but keeps traceparent', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const env = makeTestEnv();
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/ingest', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          traceparent,
+          tracestate: 'x'.repeat(513),
+        },
+        body: JSON.stringify({
+          data: [{ type: 'session', data: { title: 'Hello' } }],
+        }),
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const queueMsg = env.INGEST_QUEUE.send.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(queueMsg['trace_context']).toEqual({ traceparent });
   });
 
   it('POST /session/:sessionId/ingest preserves a personal UTS upload tenant sentinel', async () => {

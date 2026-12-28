@@ -957,6 +957,70 @@ describe('Cloud Agent session scope routes', () => {
     );
   });
 
+  it('forwards inbound trace context to v1 ingest', async () => {
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+      kiloSessionId: childSessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: cloudAgentSessionId,
+    } as never);
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'rojo=00f067aa0ba902b7';
+
+    const response = await makeApp().fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=1`, {
+        method: 'POST',
+        headers: { ...assertionHeaders(), traceparent, tracestate },
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(handleDirectIngestRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        traceContext: {
+          traceparent,
+          tracestate,
+          traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        },
+      })
+    );
+  });
+
+  it('omits traceContext when the inbound traceparent is malformed', async () => {
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+      kiloSessionId: childSessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: cloudAgentSessionId,
+    } as never);
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+
+    const response = await makeApp().fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=1`, {
+        method: 'POST',
+        headers: {
+          ...assertionHeaders(),
+          traceparent: '00-not-a-trace-id-00f067aa0ba902b7-01',
+          tracestate: 'rojo=00f067aa0ba902b7',
+        },
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const request = vi.mocked(handleDirectIngestRequest).mock.calls[0]?.[0];
+    expect(request).toBeDefined();
+    expect(request).not.toHaveProperty('traceContext');
+  });
+
   it('denies unrelated sessions through the existing scoped ingest authorization', async () => {
     vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(null);
     const response = await makeApp().fetch(
@@ -1511,6 +1575,42 @@ describe('Cloud Agent session scope v2 routes', () => {
 
     expect(response.status).toBe(409);
     expect(insertedValues).toHaveLength(0);
+  });
+
+  it('forwards inbound trace context to v2 ingest', async () => {
+    vi.mocked(resolveScopedChildSession).mockResolvedValue({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
+    });
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+    const { db } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'rojo=00f067aa0ba902b7';
+
+    const response = await makeApp().fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: v2Headers({ traceparent, tracestate }),
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(handleDirectIngestRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        traceContext: {
+          traceparent,
+          tracestate,
+          traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        },
+      })
+    );
   });
 
   it('allows v2 ingest only after the child predicate passes', async () => {

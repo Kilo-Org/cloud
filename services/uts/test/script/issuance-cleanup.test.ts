@@ -215,3 +215,83 @@ it('finalizeIssuanceRun reports leftover group, port and directory for a non-can
     })
   );
 });
+
+it('applyCleanupResult aggregates run and cleanup errors in order with joined messages', () => {
+  const runError = new Error('run failed');
+  const cleanupError = new Error('cleanup failed');
+  assert.throws(
+    () => applyCleanupResult({ cancelled: false, runError, cleanupError }),
+    error => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors.length, 2);
+      assert.equal(error.errors[0], runError);
+      assert.equal(error.errors[1], cleanupError);
+      assert.equal(error.message, 'run failed; cleanup failed');
+      return true;
+    }
+  );
+});
+
+it('finalizeIssuanceRun aggregates a rejecting cleanup with the run error', async () => {
+  const runError = new Error('run failed');
+  const cleanupError = new Error('cleanup failed');
+  await assert.rejects(
+    finalizeIssuanceRun({ cancelled: false, runError, cleanup: Promise.reject(cleanupError) }),
+    error => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors.length, 2);
+      assert.equal(error.errors[0], runError);
+      assert.equal(error.errors[1], cleanupError);
+      assert.equal(error.message, 'run failed; cleanup failed');
+      return true;
+    }
+  );
+});
+
+it('applyCleanupResult aggregates non-Error and falsy-defined failures', () => {
+  assert.throws(
+    () => applyCleanupResult({ cancelled: false, runError: 'run failed', cleanupError: 0 }),
+    error => {
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(error.errors, ['run failed', 0]);
+      assert.equal(error.message, 'run failed; 0');
+      return true;
+    }
+  );
+  assert.throws(
+    () => applyCleanupResult({ cancelled: false, runError: undefined, cleanupError: 0 }),
+    error => {
+      assert.equal(error, 0);
+      return true;
+    }
+  );
+});
+
+it('cancelled runs suppress combined run and cleanup failures', async () => {
+  assert.doesNotThrow(() =>
+    applyCleanupResult({
+      cancelled: true,
+      runError: new Error('run failed'),
+      cleanupError: new Error('cleanup failed'),
+    })
+  );
+  await assert.doesNotReject(
+    finalizeIssuanceRun({
+      cancelled: true,
+      runError: new Error('run failed'),
+      cleanup: Promise.reject(new Error('cleanup failed')),
+    })
+  );
+});
+
+it('a run error without a cleanup error is rethrown directly', () => {
+  const runError = new Error('run failed');
+  assert.throws(
+    () => applyCleanupResult({ cancelled: false, runError }),
+    error => {
+      assert.equal(error, runError);
+      assert.ok(!(error instanceof AggregateError));
+      return true;
+    }
+  );
+});

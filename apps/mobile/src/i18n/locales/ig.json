@@ -3803,7 +3803,42 @@
       "paymentPending": "Ịkwụ ụgwọ na-echere",
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
-      "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+      "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ.",
+      "detail": {
+        "billingSchedule": "Usoro ịgba ụgwọ",
+        "cancelScheduledSuccess": "A ga-akagbu Kilo Pass na njedebe nke oge akwụgoro ụgwọ ya.",
+        "condition": {
+          "blocked": "Nyochaa nkewata pass na-esote tupu oge Credit na-esote enwee ike ịmalite.",
+          "failed": "Kilo na-anwa ọzọ na-akpaghị aka. Ị nwekwara ike ịnwa ọzọ ọsọ kredit dara ugbu a.",
+          "manual": "Kilo na-enyocha oge Credit na-esote. Kredit ugbu a emetụtaghị.",
+          "overallocated": "Nkewata pass karịrị pass dị maka oge na-esote.",
+          "payment_review": "Ịgba ụgwọ chọrọ nlebara anya tupu enwee ike iwepụta oge Credit na-esote."
+        },
+        "coveredThrough": "Ekpuchiri ruo",
+        "creditsPerPass": "Kredit kwa ọnwa n'otu pass",
+        "currentAssignments": "Nkewata Kilo Pass ugbu a",
+        "endedDescription": "Enweghị kredit ọnwa ọhụrụ akwadoro. Kredit agbakwunyere na-ejigide usoro njedebe oge ha dị.",
+        "loadError": "Enweghị ike ibudata nkọwa Kilo Pass.",
+        "loadErrorDescription": "Lelee njikọ gị ma nwaa ọzọ iji hụ nkọwa ndebanye aha.",
+        "manageSubscription": "Jikwaa ndebanye aha",
+        "noCurrentAllocations": "Enweghị pass ekenyere",
+        "noCurrentPeriod": "Enweghị oge Credit ugbu a",
+        "notScheduled": "Enweghị oge Credit na-abịa",
+        "paidSeatsCovered": "Oche akwụgoro ụgwọ ekpuchiri",
+        "parentOnlyDescription": "A pụrụ ilele na jikwaa Kilo Pass maka Òtù naanị site n'òtù nne.",
+        "parentOnlyTitle": "Òtù nne na-ejikwa ya",
+        "passCount": "{{displayCount}} pass",
+        "paymentPendingDescription": "Kilo ga-agbakwunye Kredit mbụ gị mgbe ekwenyechara ịgba ụgwọ.",
+        "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ịlele nkọwa Kilo Pass ya. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Nwaa ọzọ ọsọ kredit",
+        "retryRunQueued": "Edebere ọsọ kredit n'ahịrị maka ịnwa ọzọ.",
+        "startsOn": "Na-amalite {{date}}",
+        "tier": "Ọkwa",
+        "title": "Kilo Pass maka Òtù",
+        "upcomingAssignments": "Nkewata Kilo Pass na-abịa",
+        "upcomingChangesNote": "Mgbanwe na-emetụta na mmeghari ọhụrụ na-esote. Kredit na ojiji ugbu a na-anọgide otu.",
+        "passCount_other": "{{displayCount}} pass"
+      }
     }
   },
   "authErrors": {

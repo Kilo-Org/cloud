@@ -3862,7 +3862,43 @@
       "paymentPending": "Nakabinbin ang pagbabayad",
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
-      "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+      "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Iskedyul ng pagsingil",
+        "cancelScheduledSuccess": "Makakansela ang Kilo Pass sa katapusan ng binayarang panahon.",
+        "condition": {
+          "blocked": "Suriin ang mga susunod na assignment ng pass bago magsimula ang susunod na panahon ng kredito.",
+          "failed": "Awtomatikong nagsisikap muli ang Kilo. Maaari mo ring subukang muli ang nabigong credit run ngayon.",
+          "manual": "Sinusuri ng Kilo ang susunod na panahon ng kredito. Hindi maaapektuhan ang kasalukuyang mga kredito.",
+          "overallocated": "Lumalampas ang mga assignment ng pass sa mga available na pass para sa susunod na panahon.",
+          "payment_review": "Kailangang bigyang-pansin ang pagbabayad bago maibigay ang susunod na panahon ng kredito."
+        },
+        "coveredThrough": "Sakop hanggang",
+        "creditsPerPass": "Buwanang kredito sa bawat pass",
+        "currentAssignments": "Kasalukuyang mga assignment ng Kilo Pass",
+        "endedDescription": "Walang naka-iskedyul na bagong buwanang kredito. Mananatili ang mga kreditong naidagdag na sa umiiral na mga tuntunin ng pag-expire.",
+        "loadError": "Hindi ma-load ang mga detalye ng Kilo Pass.",
+        "loadErrorDescription": "Suriin ang iyong koneksyon at subukang muli upang makita ang mga detalye ng subscription.",
+        "manageSubscription": "Pamahalaan ang subscription",
+        "noCurrentAllocations": "Walang nakatalagang pass",
+        "noCurrentPeriod": "Walang kasalukuyang panahon ng kredito",
+        "notScheduled": "Walang paparating na panahon ng kredito",
+        "paidSeatsCovered": "Mga bayad na seat na sakop",
+        "parentOnlyDescription": "Ang Kilo Pass para sa Mga Organisasyon ay maaari lamang matingnan at mapamahalaan mula sa magulang na organisasyon.",
+        "parentOnlyTitle": "Pinamamahalaan ng magulang na organisasyon",
+        "passCount": "{{displayCount}} mga pass",
+        "paymentPendingDescription": "Idadagdag ng Kilo ang iyong unang mga kredito pagkatapos na makumpirma ang pagbabayad.",
+        "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng makakita ng mga detalye ng Kilo Pass nito. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Subukang muli ang credit run",
+        "retryRunQueued": "Nakapila ang credit run para subukang muli.",
+        "startsOn": "Magsisimula sa {{date}}",
+        "tier": "Antas",
+        "title": "Kilo Pass para sa Mga Organisasyon",
+        "upcomingAssignments": "Paparating na mga assignment ng Kilo Pass",
+        "upcomingChangesNote": "Magkakabisa ang mga pagbabago sa susunod na pag-renew. Mananatiling pareho ang kasalukuyang mga kredito at paggamit.",
+        "passCount_one": "{{displayCount}} na pass",
+        "passCount_other": "{{displayCount}} mga pass"
+      }
     }
   },
   "authErrors": {

@@ -3805,7 +3805,42 @@
       "processingBlocked": "A ti dí ìmúṣẹ lọ́wọ́",
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
-      "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+      "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀",
+      "detail": {
+        "billingSchedule": "Ìṣètò ìsanwó",
+        "cancelScheduledSuccess": "Kilo Pass yóò fagilé ní ìparí àkókò ìsanwó.",
+        "condition": {
+          "blocked": "Ṣàyẹ̀wò àwọn ìpín Pass tó kàn ṣáájú kí àkókò Kírẹ́dítì tó kàn lè bẹ̀rẹ̀.",
+          "failed": "Kilo ń gbìyànjú lẹ́ẹ̀kan sí i fúnra. O tún lè gbìyànjú ìṣiṣẹ́ kírẹ́dítì tó kùnà báyìí.",
+          "manual": "Kilo ń ṣàyẹ̀wò àkókò Kírẹ́dítì tó kàn. Àwọn Kírẹ́dítì lọ́wọ́lọ́wọ́ kò ní àyípadà.",
+          "overallocated": "Àwọn ìpín Pass kọjá àwọn Pass tó wà fún àkókò tó kàn.",
+          "payment_review": "Ìsanwó nílò àbójútó kí wọ́n tó lè fúnni ní àkókò Kírẹ́dítì tó kàn."
+        },
+        "coveredThrough": "Àbójútó títí dé",
+        "creditsPerPass": "Kírẹ́dítì oṣooṣù fún Pass kọ̀ọ̀kan",
+        "currentAssignments": "Àwọn ìpín Kilo Pass lọ́wọ́lọ́wọ́",
+        "endedDescription": "Kò sí Kírẹ́dítì oṣooṣù tuntun tí a ṣètò. Àwọn Kírẹ́dítì tí a ti fíkún ń pa àwọn ìpinnu ìparí tó wà tẹ́lẹ̀ mọ́.",
+        "loadError": "Kò lè gbé àwọn àlàyé Kilo Pass wọlé.",
+        "loadErrorDescription": "Ṣàyẹ̀wò ìsopọ̀ rẹ kí o sì tún gbìyànjú láti rí àwọn àlàyé ìforúkọsílẹ̀.",
+        "manageSubscription": "Ṣàkóso ìforúkọsílẹ̀",
+        "noCurrentAllocations": "Kò sí Pass tí a pín",
+        "noCurrentPeriod": "Kò sí àkókò Kírẹ́dítì lọ́wọ́lọ́wọ́",
+        "notScheduled": "Kò sí àkókò Kírẹ́dítì tó ń bọ̀",
+        "paidSeatsCovered": "Àwọn ijókò tí a sanwó tí a bo",
+        "parentOnlyDescription": "A lè wo àti ṣàkóso Kilo Pass fún Àwọn Àjọ láti inú àjọ ìbí nìkan.",
+        "parentOnlyTitle": "Àjọ ìbí ń ṣàkóso rẹ̀",
+        "passCount": "{{displayCount}} Pass",
+        "paymentPendingDescription": "Kilo yóò fíkún àwọn Kírẹ́dítì àkọ́kọ́ rẹ lẹ́yìn tí a bá fìdí ìsanwó múlẹ̀.",
+        "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nínú àjọ nìkan ló lè wo àwọn àlàyé Kilo Pass rẹ̀. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Tún ìṣiṣẹ́ kírẹ́dítì ṣe",
+        "retryRunQueued": "A ti fi ìṣiṣẹ́ kírẹ́dítì sínú ìtẹ̀lé fún àtúnṣe.",
+        "startsOn": "Bẹ̀rẹ̀ {{date}}",
+        "tier": "Ìpele",
+        "title": "Kilo Pass fún Àwọn Àjọ",
+        "upcomingAssignments": "Àwọn ìpín Kilo Pass tó ń bọ̀",
+        "upcomingChangesNote": "Àwọn àyípadà yóò wọlé ní ìsọdọ̀tun tó kàn. Kírẹ́dítì àti ìlò lọ́wọ́lọ́wọ́ kò ní yí padà.",
+        "passCount_other": "{{displayCount}} Pass"
+      }
     }
   },
   "authErrors": {

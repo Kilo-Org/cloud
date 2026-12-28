@@ -3862,7 +3862,43 @@
       "paymentPending": "Ordainketa egiteko zain",
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
-      "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+      "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro.",
+      "detail": {
+        "billingSchedule": "Fakturazio-egutegia",
+        "cancelScheduledSuccess": "Kilo Pass ordaindutako aldiaren amaieran baliogabetuko da.",
+        "condition": {
+          "blocked": "Berrikusi hurrengo Pass esleipenak hurrengo Kreditu-aldia hasi aurretik.",
+          "failed": "Kilo automatikoki berriro saiatzen ari da. Zuk ere huts egindako kreditu-exekuzioa orain berriro saia dezakezu.",
+          "manual": "Kilo hurrengo Kreditu-aldia berrikusten ari da. Uneko Kredituak aldatu gabe geratzen dira.",
+          "overallocated": "Pass esleipenek hurrengo aldiko eskuragarri dagoen Pass kopurua gainditzen dute.",
+          "payment_review": "Ordainketak arreta behar du hurrengo Kreditu-aldia eman aurretik."
+        },
+        "coveredThrough": "Honaino estalita",
+        "creditsPerPass": "Hileko Kredituak Pass bakoitzeko",
+        "currentAssignments": "Uneko Kilo Pass esleipenak",
+        "endedDescription": "Ez dago hileko Kreditu berririk programatuta. Dagoeneko gehitutako Kredituek lehendik dituzten iraungitze-baldintzak mantenduko dituzte.",
+        "loadError": "Kilo Pass xehetasunak ezin izan dira kargatu.",
+        "loadErrorDescription": "Egiaztatu zure konexioa eta saiatu berriro harpidetzaren xehetasunak ikusteko.",
+        "manageSubscription": "Harpidetza kudeatu",
+        "noCurrentAllocations": "Ez da Pass-ik esleitu",
+        "noCurrentPeriod": "Ez dago uneko Kreditu-aldirik",
+        "notScheduled": "Ez dago hurrengo Kreditu-aldirik",
+        "paidSeatsCovered": "Estalitako ordaindutako eserlekuak",
+        "parentOnlyDescription": "Erakundeentzako Kilo Pass guraso-erakundetik soilik ikusi eta kudeatu daiteke.",
+        "parentOnlyTitle": "Guraso-erakundeak kudeatua",
+        "passCount": "{{displayCount}} Pass",
+        "paymentPendingDescription": "Kilo-k zure lehen Kredituak gehituko ditu ordainketa baieztatutakoan.",
+        "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik ikus ditzake haren Kilo Pass xehetasunak. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Kreditu-exekuzioa berriro saiatu",
+        "retryRunQueued": "Kreditu-exekuzioa berriro saiatzeko ilaran jarri da.",
+        "startsOn": "{{date}} hasten da",
+        "tier": "Maila",
+        "title": "Erakundeentzako Kilo Pass",
+        "upcomingAssignments": "Hurrengo Kilo Pass esleipenak",
+        "upcomingChangesNote": "Aldaketak hurrengo berritzean aplikatuko dira. Uneko Kredituak eta erabilera berdin mantenduko dira.",
+        "passCount_one": "{{displayCount}} Pass",
+        "passCount_other": "{{displayCount}} Pass"
+      }
     }
   },
   "authErrors": {

@@ -3862,7 +3862,43 @@
       "paymentPending": "भुक्तानी पर्खाइमा",
       "processingBlocked": "प्रशोधन रोकिएको",
       "processingNeedsReview": "प्रशोधनको समीक्षा आवश्यक",
-      "retryHint": "Kilo Pass को स्थिति लोड गर्न पुनः प्रयास गर्छ।"
+      "retryHint": "Kilo Pass को स्थिति लोड गर्न पुनः प्रयास गर्छ।",
+      "detail": {
+        "billingSchedule": "बिलिङ तालिका",
+        "cancelScheduledSuccess": "Kilo Pass भुक्तानी अवधिको अन्त्यमा रद्द हुनेछ।",
+        "condition": {
+          "blocked": "अर्को क्रेडिट अवधि सुरु हुनु अघि अर्को पास असाइनमेन्टहरू समीक्षा गर्नुहोस्।",
+          "failed": "Kilo स्वतः पुनः प्रयास गर्दै छ। तपाईं असफल क्रेडिट रनलाई अहिले पनि पुनः प्रयास गर्न सक्नुहुन्छ।",
+          "manual": "Kilo अर्को क्रेडिट अवधि समीक्षा गर्दै छ। हालका क्रेडिटहरू अप्रभावित छन्।",
+          "overallocated": "पास असाइनमेन्टहरू अर्को अवधिका लागि उपलब्ध पासहरूभन्दा बढी छन्।",
+          "payment_review": "अर्को क्रेडिट अवधि जारी हुनु अघि भुक्तानीलाई ध्यान दिनुपर्छ।"
+        },
+        "coveredThrough": "सम्म कभर गरिएको",
+        "creditsPerPass": "प्रति पास मासिक क्रेडिटहरू",
+        "currentAssignments": "हालका Kilo Pass असाइनमेन्टहरू",
+        "endedDescription": "नयाँ मासिक क्रेडिटहरू निर्धारित छैनन्। पहिले नै थपिएका क्रेडिटहरूले आफ्ना हालका म्याद सर्तहरू कायम राख्छन्।",
+        "loadError": "Kilo Pass विवरणहरू लोड गर्न सकिएन।",
+        "loadErrorDescription": "सदस्यता विवरणहरू हेर्न आफ्नो जडान जाँच गरी फेरि प्रयास गर्नुहोस्।",
+        "manageSubscription": "सदस्यता व्यवस्थापन गर्नुहोस्",
+        "noCurrentAllocations": "कुनै पास असाइन गरिएको छैन",
+        "noCurrentPeriod": "हालको क्रेडिट अवधि छैन",
+        "notScheduled": "आगामी क्रेडिट अवधि छैन",
+        "paidSeatsCovered": "कभर गरिएका सशुल्क सिटहरू",
+        "parentOnlyDescription": "संस्थाहरूका लागि Kilo Pass लाई अभिभावक संस्थाबाट मात्र हेर्न र व्यवस्थापन गर्न सकिन्छ।",
+        "parentOnlyTitle": "अभिभावक संस्थाद्वारा व्यवस्थापित",
+        "passCount": "{{displayCount}} पासहरू",
+        "paymentPendingDescription": "भुक्तानी पुष्टि भएपछि Kilo ले तपाईंका पहिलो क्रेडिटहरू थप्नेछ।",
+        "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र यसको Kilo Pass विवरणहरू हेर्न सक्नुहुन्छ। $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "क्रेडिट रन पुनः प्रयास गर्नुहोस्",
+        "retryRunQueued": "क्रेडिट रन पुनः प्रयासका लागि कतारमा राखिएको छ।",
+        "startsOn": "{{date}} मा सुरु हुन्छ",
+        "tier": "स्तर",
+        "title": "संस्थाहरूका लागि Kilo Pass",
+        "upcomingAssignments": "आगामी Kilo Pass असाइनमेन्टहरू",
+        "upcomingChangesNote": "परिवर्तनहरू अर्को नवीकरणमा लागू हुन्छन्। हालका क्रेडिट र प्रयोग उही रहन्छन्।",
+        "passCount_one": "{{displayCount}} पास",
+        "passCount_other": "{{displayCount}} पासहरू"
+      }
     }
   },
   "authErrors": {

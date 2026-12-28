@@ -3862,7 +3862,43 @@
       "paymentPending": "ክፍያው በመጠባበቅ ላይ ነው",
       "processingBlocked": "ሂደቱ ታግዷል",
       "processingNeedsReview": "ሂደቱ ግምገማ ይፈልጋል",
-      "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።"
+      "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።",
+      "detail": {
+        "billingSchedule": "የክፍያ መርሃ ግብር",
+        "cancelScheduledSuccess": "Kilo Pass በተከፈለው ጊዜ መጨረሻ ይሰረዛል።",
+        "condition": {
+          "blocked": "የሚቀጥለው የክሬዲት ጊዜ ከመጀመሩ በፊት የሚቀጥሉትን የፓስ ምደባዎች ይመልከቱ።",
+          "failed": "Kilo በራስ-ሰር እየሞከረ ነው። ያልተሳካውን የክሬዲት ሂደት አሁንም እንደገና መሞከር ይችላሉ።",
+          "manual": "Kilo የሚቀጥለውን የክሬዲት ጊዜ እየመረመረ ነው። አሁን ያሉት ክሬዲቶች አይነኩም።",
+          "overallocated": "የፓስ ምደባዎች ለሚቀጥለው ጊዜ ካሉት ፓሶች በላይ ናቸው።",
+          "payment_review": "የሚቀጥለው የክሬዲት ጊዜ ከመሰጠቱ በፊት ክፍያ ትኩረት ይፈልጋል።"
+        },
+        "coveredThrough": "የተሸፈነው እስከ",
+        "creditsPerPass": "በየፓስ ወርሃዊ ክሬዲቶች",
+        "currentAssignments": "አሁን ያሉ የKilo Pass ምደባዎች",
+        "endedDescription": "አዲስ ወርሃዊ ክሬዲቶች አልተያዙም። አስቀድሞ የተጨመሩ ክሬዲቶች ያሉትን የማብቂያ ውሎች ይጠብቃሉ።",
+        "loadError": "የKilo Pass ዝርዝሮችን መጫን አልተቻለም።",
+        "loadErrorDescription": "የደንበኝነት ዝርዝሮችን ለማየት ግንኙነትዎን ያረጋግጡ እና እንደገና ይሞክሩ።",
+        "manageSubscription": "ምዝገባን አስተዳድር",
+        "noCurrentAllocations": "የተመደበ ፓስ የለም",
+        "noCurrentPeriod": "አሁን ያለ የክሬዲት ጊዜ የለም",
+        "notScheduled": "የሚመጣ የክሬዲት ጊዜ የለም",
+        "paidSeatsCovered": "የተከፈሉ መቀመጫዎች ተሸፍነዋል",
+        "parentOnlyDescription": "Kilo Pass ለድርጅቶች የሚታየውና የሚተዳደረው ከወላጅ ድርጅቱ ብቻ ነው።",
+        "parentOnlyTitle": "በወላጅ ድርጅት የሚተዳደር",
+        "passCount": "{{displayCount}} ፓሶች",
+        "paymentPendingDescription": "Kilo ክፍያው ከተረጋገጠ በኋላ የመጀመሪያ ክሬዲቶችዎን ይጨምራል።",
+        "permissionDenied": "የድርጅቱን Kilo Pass ዝርዝሮች ማየት የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "የክሬዲት ሂደትን እንደገና ሞክር",
+        "retryRunQueued": "የክሬዲት ሂደት ለእንደገና ሙከራ ተሰልፏል።",
+        "startsOn": "ይጀምራል {{date}}",
+        "tier": "ደረጃ",
+        "title": "Kilo Pass ለድርጅቶች",
+        "upcomingAssignments": "የሚመጡ የKilo Pass ምደባዎች",
+        "upcomingChangesNote": "ለውጦች በሚቀጥለው መታደስ ላይ ተግባራዊ ይሆናሉ። አሁን ያሉት ክሬዲቶችና አጠቃቀም እንዳሉት ይቀራሉ።",
+        "passCount_one": "{{displayCount}} ፓስ",
+        "passCount_other": "{{displayCount}} ፓሶች"
+      }
     }
   },
   "authErrors": {

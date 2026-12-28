@@ -3994,7 +3994,45 @@
       "processingNeedsReview": "Нужно проверить обработку",
       "retryHint": "Повторяет загрузку статуса Kilo Pass.",
       "paidSeat_few": "{{displayCount}} оплаченных места",
-      "paidSeat_many": "{{displayCount}} оплаченных мест"
+      "paidSeat_many": "{{displayCount}} оплаченных мест",
+      "detail": {
+        "billingSchedule": "График оплаты",
+        "cancelScheduledSuccess": "Kilo Pass будет отменён в конце оплаченного периода.",
+        "condition": {
+          "blocked": "Проверьте следующие назначения пропусков, прежде чем сможет начаться следующий период кредитов.",
+          "failed": "Kilo автоматически повторяет попытку. Вы также можете повторить неудачный запуск начисления кредитов сейчас.",
+          "manual": "Kilo проверяет следующий период кредитов. Текущие кредиты не затронуты.",
+          "overallocated": "Назначения пропусков превышают количество доступных пропусков на следующий период.",
+          "payment_review": "Оплата требует внимания, прежде чем сможет начаться следующий период кредитов."
+        },
+        "coveredThrough": "Покрыто до",
+        "creditsPerPass": "Ежемесячные кредиты на пропуск",
+        "currentAssignments": "Текущие назначения Kilo Pass",
+        "endedDescription": "Новые ежемесячные кредиты не запланированы. Уже добавленные кредиты сохраняют прежние сроки действия.",
+        "loadError": "Не удалось загрузить сведения о Kilo Pass.",
+        "loadErrorDescription": "Проверьте подключение и повторите попытку, чтобы увидеть сведения о подписке.",
+        "manageSubscription": "Управление подпиской",
+        "noCurrentAllocations": "Пропуска не назначены",
+        "noCurrentPeriod": "Нет текущего периода кредитов",
+        "notScheduled": "Нет предстоящего периода кредитов",
+        "paidSeatsCovered": "Оплаченные места покрыты",
+        "parentOnlyDescription": "Просматривать Kilo Pass для организаций и управлять им можно только в родительской организации.",
+        "parentOnlyTitle": "Управляется родительской организацией",
+        "passCount": "{{displayCount}} пропусков",
+        "paymentPendingDescription": "Kilo добавит ваши первые кредиты после подтверждения оплаты.",
+        "permissionDenied": "Только владелец организации, администратор или ответственный за оплату может просматривать сведения о её Kilo Pass. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Повторить запуск начисления кредитов",
+        "retryRunQueued": "Запуск начисления кредитов поставлен в очередь на повтор.",
+        "startsOn": "Начинается {{date}}",
+        "tier": "Уровень",
+        "title": "Kilo Pass для организаций",
+        "upcomingAssignments": "Предстоящие назначения Kilo Pass",
+        "upcomingChangesNote": "Изменения вступают в силу при следующем продлении. Текущие кредиты и использование не меняются.",
+        "passCount_one": "{{displayCount}} пропуск",
+        "passCount_few": "{{displayCount}} пропуска",
+        "passCount_many": "{{displayCount}} пропусков",
+        "passCount_other": "{{displayCount}} пропуска"
+      }
     }
   },
   "feedback": {

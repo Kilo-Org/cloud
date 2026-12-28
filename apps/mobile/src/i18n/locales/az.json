@@ -3862,7 +3862,43 @@
       "paymentPending": "Ödəniş gözlənilir",
       "processingBlocked": "Emal bloklanıb",
       "processingNeedsReview": "Emalı yoxlamaq lazımdır",
-      "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir."
+      "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir.",
+      "detail": {
+        "billingSchedule": "Ödəniş cədvəli",
+        "cancelScheduledSuccess": "Kilo Pass ödənilmiş dövrün sonunda ləğv ediləcək.",
+        "condition": {
+          "blocked": "Növbəti kredit dövrü başlamazdan əvvəl növbəti keçid təyinatlarını nəzərdən keçirin.",
+          "failed": "Kilo avtomatik olaraq yenidən cəhd edir. Uğursuz kredit icrasını indi də yenidən cəhd edə bilərsiniz.",
+          "manual": "Kilo növbəti kredit dövrünü nəzərdən keçirir. Cari kreditlərə təsir edilmir.",
+          "overallocated": "Keçid təyinatları növbəti dövr üçün mövcud keçidlərin sayını üstələyir.",
+          "payment_review": "Növbəti kredit dövrünün verilə bilməsi üçün ödənişə diqqət tələb olunur."
+        },
+        "coveredThrough": "Əhatə olunduğu tarix",
+        "creditsPerPass": "Hər keçid üçün aylıq kreditlər",
+        "currentAssignments": "Cari Kilo Pass təyinatları",
+        "endedDescription": "Yeni aylıq kreditlər planlaşdırılmır. Artıq əlavə edilmiş kreditlər mövcud bitmə şərtlərini saxlayır.",
+        "loadError": "Kilo Pass detalları yüklənə bilmədi.",
+        "loadErrorDescription": "Bağlantınızı yoxlayın və abunəlik detallarını görmək üçün yenidən cəhd edin.",
+        "manageSubscription": "Abunəliyi idarə edin",
+        "noCurrentAllocations": "Təyin edilmiş keçid yoxdur",
+        "noCurrentPeriod": "Cari kredit dövrü yoxdur",
+        "notScheduled": "Gələcək kredit dövrü yoxdur",
+        "paidSeatsCovered": "Əhatə olunan ödənişli yerlər",
+        "parentOnlyDescription": "Təşkilatlar üçün Kilo Pass yalnız ana təşkilatdan nəzərdən keçirilə və idarə edilə bilər.",
+        "parentOnlyTitle": "Ana təşkilat tərəfindən idarə olunur",
+        "passCount": "{{displayCount}} keçid",
+        "paymentPendingDescription": "Ödəniş təsdiqləndikdən sonra Kilo ilk kreditlərinizi əlavə edəcək.",
+        "permissionDenied": "Kilo Pass detallarını yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri görə bilər. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Kredit icrasını yenidən cəhd edin",
+        "retryRunQueued": "Kredit icrası yenidən cəhd üçün növbəyə qoyuldu.",
+        "startsOn": "{{date}} tarixində başlayır",
+        "tier": "Səviyyə",
+        "title": "Təşkilatlar üçün Kilo Pass",
+        "upcomingAssignments": "Gələcək Kilo Pass təyinatları",
+        "upcomingChangesNote": "Dəyişikliklər növbəti yenilənmədə tətbiq olunur. Cari kreditlər və istifadə eyni qalır.",
+        "passCount_one": "{{displayCount}} keçid",
+        "passCount_other": "{{displayCount}} keçid"
+      }
     }
   },
   "authErrors": {

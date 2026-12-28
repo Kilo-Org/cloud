@@ -6,6 +6,8 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import '@/i18n';
 import { OrganizationBillingScreen } from './billing-screen';
 
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+
 const queries = vi.hoisted(() => ({
   subscription: {
     isPending: false,
@@ -154,6 +156,8 @@ vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
   useOrgAutoTopUpConfig: () => queries.autoTopUp,
 }));
 
+vi.mock('expo-router', () => ({ useRouter: () => router }));
+
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 
 vi.mock('@/lib/credits/add-credits-destination', () => ({
@@ -210,6 +214,8 @@ vi.mock('@/components/ui/kv-row', async () => {
     KvRow: (props: Record<string, unknown>) => h('KvRow', props, props.trailing as never),
   };
 });
+
+vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
 
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
@@ -330,6 +336,7 @@ export function resetBillingQueries() {
   reads.subscription = undefined;
   reads.seats = undefined;
   platform.linkAllowed = true;
+  router.push.mockClear();
   queries.seats.data = { usedSeats: 3, totalSeats: 3 };
   queries.autoTopUp.data = { enabled: true, amountCents: 5000, thresholdCents: 1000 };
 }

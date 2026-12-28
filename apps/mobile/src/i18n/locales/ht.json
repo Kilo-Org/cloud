@@ -3862,7 +3862,43 @@
       "paymentPending": "Peman annatant",
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
-      "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+      "retryHint": "Eseye chaje estati Kilo Pass la ankò.",
+      "detail": {
+        "billingSchedule": "Orè faktirasyon",
+        "cancelScheduledSuccess": "Kilo Pass ap anile nan fen peryòd peye a.",
+        "condition": {
+          "blocked": "Revize atribisyon pas yo anvan pwochen peryòd Kredi a ka kòmanse.",
+          "failed": "Kilo ap reeseye otomatikman. Ou kapab reeseye ekzekisyon Kredi a ki te echwe a kounye a tou.",
+          "manual": "Kilo ap revize pwochen peryòd Kredi a. Kredi aktyèl yo pa afekte.",
+          "overallocated": "Atribisyon pas yo depase pas disponib yo pou pwochen peryòd la.",
+          "payment_review": "Peman an bezwen atansyon anvan yo ka emèt pwochen peryòd Kredi a."
+        },
+        "coveredThrough": "Kouvri jiska",
+        "creditsPerPass": "Kredi mansyèl pa pas",
+        "currentAssignments": "Atribisyon Kilo Pass aktyèl yo",
+        "endedDescription": "Pa gen nouvo Kredi mansyèl ki pwograme. Kredi ki deja ajoute yo kenbe kondisyon ekspirasyon aktyèl yo.",
+        "loadError": "Pa t ka chaje detay Kilo Pass yo.",
+        "loadErrorDescription": "Verifye koneksyon ou a epi eseye ankò pou ou wè detay abònman an.",
+        "manageSubscription": "Jere abònman an",
+        "noCurrentAllocations": "Pa gen pas ki atribiye",
+        "noCurrentPeriod": "Pa gen peryòd Kredi aktyèl",
+        "notScheduled": "Pa gen peryòd Kredi k ap vini",
+        "paidSeatsCovered": "Plas peye ki kouvri yo",
+        "parentOnlyDescription": "Ou ka wè epi jere Kilo Pass pou òganizasyon yo sèlman depi nan òganizasyon paran an.",
+        "parentOnlyTitle": "Jere pa òganizasyon paran an",
+        "passCount": "{{displayCount}} pas",
+        "paymentPendingDescription": "Kilo ap ajoute premye Kredi ou yo apre peman an fin konfime.",
+        "permissionDenied": "Se sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka wè detay Kilo Pass li a. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Reeseye ekzekisyon Kredi a",
+        "retryRunQueued": "Ekzekisyon Kredi a nan fil atant pou yo reeseye l.",
+        "startsOn": "Kòmanse {{date}}",
+        "tier": "Nivo",
+        "title": "Kilo Pass pou òganizasyon yo",
+        "upcomingAssignments": "Atribisyon Kilo Pass k ap vini yo",
+        "upcomingChangesNote": "Chanjman yo ap aplike nan pwochen renouvèlman an. Kredi aktyèl yo ak itilizasyon an rete menm jan an.",
+        "passCount_one": "{{displayCount}} pas",
+        "passCount_other": "{{displayCount}} pas"
+      }
     }
   },
   "authErrors": {

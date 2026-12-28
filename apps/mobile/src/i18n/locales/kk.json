@@ -3862,7 +3862,43 @@
       "paymentPending": "Төлем күтілуде",
       "processingBlocked": "Өңдеу бұғатталған",
       "processingNeedsReview": "Өңдеуді тексеру қажет",
-      "retryHint": "Kilo Pass күйін жүктеуді қайталайды."
+      "retryHint": "Kilo Pass күйін жүктеуді қайталайды.",
+      "detail": {
+        "billingSchedule": "Төлем кестесі",
+        "cancelScheduledSuccess": "Kilo Pass ақылы кезеңнің соңында тоқтатылады.",
+        "condition": {
+          "blocked": "Келесі Кредит кезеңі басталмас бұрын келесі Pass тағайындауларын қарап шығыңыз.",
+          "failed": "Kilo автоматты түрде қайталап көріп жатыр. Сәтсіз кредиттік іске қосуды қазір де қайталап көруге болады.",
+          "manual": "Kilo келесі Кредит кезеңін қарап жатыр. Ағымдағы кредиттерге әсер етпейді.",
+          "overallocated": "Pass тағайындаулары келесі кезеңдегі қолжетімді Pass санынан асып түседі.",
+          "payment_review": "Келесі Кредит кезеңін шығару алдында төлемге назар аудару қажет."
+        },
+        "coveredThrough": "Қамтылған мерзім",
+        "creditsPerPass": "Бір Pass үшін айлық кредиттер",
+        "currentAssignments": "Ағымдағы Kilo Pass тағайындаулары",
+        "endedDescription": "Жаңа айлық кредиттер жоспарланбаған. Қосылған кредиттер өздерінің қолданыстағы мерзіміне дейін сақталады.",
+        "loadError": "Kilo Pass мәліметтерін жүктеу мүмкін болмады.",
+        "loadErrorDescription": "Қосылымды тексеріп, жазылым мәліметтерін көру үшін қайталап көріңіз.",
+        "manageSubscription": "Жазылымды басқару",
+        "noCurrentAllocations": "Тағайындалған Pass жоқ",
+        "noCurrentPeriod": "Ағымдағы Кредит кезеңі жоқ",
+        "notScheduled": "Келесі Кредит кезеңі жоспарланбаған",
+        "paidSeatsCovered": "Ақылы орындар қамтылған",
+        "parentOnlyDescription": "Ұйымдарға арналған Kilo Pass тек басты ұйымнан қарауға және басқаруға болады.",
+        "parentOnlyTitle": "Басты ұйым басқарады",
+        "passCount": "{{displayCount}} Pass",
+        "paymentPendingDescription": "Төлем расталғаннан кейін Kilo алғашқы кредиттеріңізді қосады.",
+        "permissionDenied": "Ұйымның иесі, әкімшісі немесе төлем менеджері ғана оның Kilo Pass мәліметтерін көре алады. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Кредиттік іске қосуды қайталау",
+        "retryRunQueued": "Кредиттік іске қосу қайталауға кезекке қойылды.",
+        "startsOn": "{{date}} басталады",
+        "tier": "Деңгей",
+        "title": "Ұйымдарға арналған Kilo Pass",
+        "upcomingAssignments": "Келесі Kilo Pass тағайындаулары",
+        "upcomingChangesNote": "Өзгерістер келесі жаңартуда қолданылады. Ағымдағы кредиттер мен пайдалану өзгеріссіз қалады.",
+        "passCount_one": "{{displayCount}} Pass",
+        "passCount_other": "{{displayCount}} Pass"
+      }
     }
   },
   "authErrors": {

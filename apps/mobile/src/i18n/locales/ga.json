@@ -4072,7 +4072,46 @@
       "retryHint": "Baintear triail eile as stádas Kilo Pass a lódáil.",
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
-      "paidSeat_many": "{{displayCount}} suíochán íoctha"
+      "paidSeat_many": "{{displayCount}} suíochán íoctha",
+      "detail": {
+        "billingSchedule": "Sceideal billeála",
+        "cancelScheduledSuccess": "Cuirfear Kilo Pass ar ceal ag deireadh na tréimhse íoctha.",
+        "condition": {
+          "blocked": "Déan athbhreithniú ar na sannadh pas eile sula féidir an chéad tréimhse Creidmheasa eile a thosú.",
+          "failed": "Tá Kilo ag ath-thriail go huathoibríoch. Is féidir leat an rith creidmheasa teipthe a ath-thriail anois freisin.",
+          "manual": "Tá Kilo ag athbhreithniú na chéad tréimhse Creidmheasa eile. Níl aon tionchar ar na Creidmheasanna reatha.",
+          "overallocated": "Sáraíonn sannadh pas na pasanna atá ar fáil don chéad tréimhse eile.",
+          "payment_review": "Teastaíonn aird ar an íocaíocht sula féidir an chéad tréimhse Creidmheasa eile a eisiúint."
+        },
+        "coveredThrough": "Clúdaithe go dtí",
+        "creditsPerPass": "Creidmheasanna míosúla in aghaidh an phas",
+        "currentAssignments": "Sannadh Kilo Pass reatha",
+        "endedDescription": "Níl aon Chreidmheasanna míosúla nua sceidealta. Coinníonn Creidmheasanna atá curtha leis cheana a dtéarmaí éaga reatha.",
+        "loadError": "Níorbh fhéidir sonraí Kilo Pass a lódáil.",
+        "loadErrorDescription": "Seiceáil do nasc agus triail arís chun sonraí na síntiúis a fheiceáil.",
+        "manageSubscription": "Bainistigh an síntiús",
+        "noCurrentAllocations": "Níl aon phas sannaithe",
+        "noCurrentPeriod": "Níl aon tréimhse Creidmheasa reatha ann",
+        "notScheduled": "Níl aon tréimhse Creidmheasa atá le teacht ann",
+        "paidSeatsCovered": "Suíocháin íoctha clúdaithe",
+        "parentOnlyDescription": "Ní féidir Kilo Pass d'Eagraíochtaí a fheiceáil agus a bhainistiú ach ón eagraíocht thuismitheora.",
+        "parentOnlyTitle": "Bainistithe ag an eagraíocht thuismitheora",
+        "passCount": "{{displayCount}} pas",
+        "paymentPendingDescription": "Cuirfidh Kilo do chéad Chreidmheasanna leis tar éis an íocaíocht a dheimhniú.",
+        "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta sonraí Kilo Pass na heagraíochta sin a fheiceáil. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Ath-thriail rith creidmheasa",
+        "retryRunQueued": "Tá rith creidmheasa curtha sa scuaine le haghaidh ath-thrialach.",
+        "startsOn": "Tosaíonn {{date}}",
+        "tier": "Sraith",
+        "title": "Kilo Pass d'Eagraíochtaí",
+        "upcomingAssignments": "Sannadh Kilo Pass atá le teacht",
+        "upcomingChangesNote": "Cuirfear athruithe i bhfeidhm ag an gcéad athnuachan eile. Fanann na Creidmheasanna reatha agus an úsáid mar a chéile.",
+        "passCount_one": "{{displayCount}} pas",
+        "passCount_two": "{{displayCount}} phas",
+        "passCount_few": "{{displayCount}} phas",
+        "passCount_many": "{{displayCount}} bpas",
+        "passCount_other": "{{displayCount}} pas"
+      }
     }
   },
   "authErrors": {

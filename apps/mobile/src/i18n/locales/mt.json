@@ -4072,7 +4072,46 @@
       "retryHint": "Jerġa' jipprova jgħabbi l-istatus ta' Kilo Pass.",
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
-      "paidSeat_many": "{{displayCount}}-il post imħallas"
+      "paidSeat_many": "{{displayCount}}-il post imħallas",
+      "detail": {
+        "billingSchedule": "Skeda tal-ħlasijiet",
+        "cancelScheduledSuccess": "Il-Kilo Pass se jitkanċella fl-aħħar tal-perjodu mħallas.",
+        "condition": {
+          "blocked": "Eżamina l-assenjazzjonijiet tal-passijiet li jmissu qabel ma jista' jibda l-perjodu tal-Krediti li jmiss.",
+          "failed": "Kilo qed jipprova mill-ġdid awtomatikament. Tista' wkoll tipprova mill-ġdid issa l-eżekuzzjoni tal-Krediti li falliet.",
+          "manual": "Kilo qed jeżamina l-perjodu tal-Krediti li jmiss. Il-Krediti attwali mhumiex affettwati.",
+          "overallocated": "L-assenjazzjonijiet tal-passijiet jaqbżu l-passijiet disponibbli għall-perjodu li jmiss.",
+          "payment_review": "Il-ħlas jeħtieġ attenzjoni qabel ma jista' jinħareg il-perjodu tal-Krediti li jmiss."
+        },
+        "coveredThrough": "Kopert sa",
+        "creditsPerPass": "Krediti mensili għal kull pass",
+        "currentAssignments": "Assegnazzjonijiet attwali tal-Kilo Pass",
+        "endedDescription": "Ma hemm l-ebda Krediti mensili ġodda skedati. Il-Krediti li diġà żdiedu jżommu t-termini eżistenti ta' skadenza tagħhom.",
+        "loadError": "Id-dettalji tal-Kilo Pass ma setgħux jitgħabbew.",
+        "loadErrorDescription": "Iċċekkja l-konnessjoni tiegħek u erġa' ipprova biex tara d-dettalji tal-abbonament.",
+        "manageSubscription": "Ġestixxi l-abbonament",
+        "noCurrentAllocations": "L-ebda pass assenjat",
+        "noCurrentPeriod": "L-ebda perjodu attwali tal-Krediti",
+        "notScheduled": "L-ebda perjodu tal-Krediti li jmiss",
+        "paidSeatsCovered": "Postijiet mħallsin koperti",
+        "parentOnlyDescription": "Il-Kilo Pass għall-organizzazzjonijiet jista' jintwera u jiġi ġestit biss mill-organizzazzjoni ewlenija.",
+        "parentOnlyTitle": "Ġestit mill-organizzazzjoni ewlenija",
+        "passCount": "{{displayCount}} passijiet",
+        "paymentPendingDescription": "Kilo se jżid l-ewwel Krediti tiegħek wara li l-ħlas jiġi kkonfermat.",
+        "permissionDenied": "Id-dettalji tal-Kilo Pass tagħha jista' jarahom biss sid, amministratur jew maniġer tal-ħlasijiet tal-organizzazzjoni. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Ipprova mill-ġdid l-eżekuzzjoni tal-Krediti",
+        "retryRunQueued": "L-eżekuzzjoni tal-Krediti ġiet fil-kju għal prova mill-ġdid.",
+        "startsOn": "Jibda {{date}}",
+        "tier": "Livell",
+        "title": "Kilo Pass għall-organizzazzjonijiet",
+        "upcomingAssignments": "Assegnazzjonijiet tal-Kilo Pass li jmissu",
+        "upcomingChangesNote": "Il-bidliet japplikaw fit-tiġdid li jmiss. Il-Krediti attwali u l-użu jibqgħu l-istess.",
+        "passCount_one": "{{displayCount}} pass wieħed",
+        "passCount_two": "{{displayCount}} passijiet",
+        "passCount_few": "{{displayCount}} passijiet",
+        "passCount_many": "{{displayCount}} passijiet",
+        "passCount_other": "{{displayCount}} passijiet"
+      }
     }
   },
   "authErrors": {

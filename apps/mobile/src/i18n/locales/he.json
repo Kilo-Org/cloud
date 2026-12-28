@@ -3924,7 +3924,44 @@
       "processingBlocked": "העיבוד נחסם",
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
-      "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+      "paidSeat_two": "רישיונות בתשלום: {{displayCount}}",
+      "detail": {
+        "billingSchedule": "לוח זמני חיוב",
+        "cancelScheduledSuccess": "Kilo Pass יבוטל בתום התקופה ששולמה.",
+        "condition": {
+          "blocked": "יש לבדוק את הקצאות הכרטיסים הבאות לפני שניתן להתחיל את תקופת הקרדיטים הבאה.",
+          "failed": "Kilo מנסה שוב אוטומטית. אפשר גם לנסות שוב עכשיו את הרצת הקרדיטים שנכשלה.",
+          "manual": "Kilo בודקת את תקופת הקרדיטים הבאה. הקרדיטים הנוכחיים לא מושפעים.",
+          "overallocated": "הקצאות הכרטיסים חורגות ממספר הכרטיסים הזמינים לתקופה הבאה.",
+          "payment_review": "התשלום דורש טיפול לפני שניתן להנפיק את תקופת הקרדיטים הבאה."
+        },
+        "coveredThrough": "מכוסה עד",
+        "creditsPerPass": "קרדיטים חודשיים לכל כרטיס",
+        "currentAssignments": "הקצאות Kilo Pass הנוכחיות",
+        "endedDescription": "לא מתוכננים קרדיטים חודשיים חדשים. הקרדיטים שכבר נוספו שומרים על תנאי התוקף הקיימים.",
+        "loadError": "לא ניתן לטעון את פרטי Kilo Pass.",
+        "loadErrorDescription": "בדוק את החיבור ונסה שוב כדי לראות את פרטי המנוי.",
+        "manageSubscription": "ניהול המנוי",
+        "noCurrentAllocations": "לא הוקצו כרטיסים",
+        "noCurrentPeriod": "אין תקופת קרדיטים נוכחית",
+        "notScheduled": "אין תקופת קרדיטים קרובה",
+        "paidSeatsCovered": "מושבים בתשלום מכוסים",
+        "parentOnlyDescription": "ניתן להציג ולנהל את Kilo Pass לארגונים רק מארגון האב.",
+        "parentOnlyTitle": "מנוהל על ידי ארגון האב",
+        "passCount": "{{displayCount}} כרטיסים",
+        "paymentPendingDescription": "Kilo יוסיף את הקרדיטים הראשונים שלך לאחר שהתשלום יאושר.",
+        "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים להציג את פרטי Kilo Pass שלו. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "נסה שוב את הרצת הקרדיטים",
+        "retryRunQueued": "הרצת הקרדיטים נוספה לתור לניסיון חוזר.",
+        "startsOn": "מתחיל ב-{{date}}",
+        "tier": "מסלול",
+        "title": "Kilo Pass לארגונים",
+        "upcomingAssignments": "הקצאות Kilo Pass הקרובות",
+        "upcomingChangesNote": "השינויים יחולו בחידוש הבא. הקרדיטים והשימוש הנוכחיים נשארים ללא שינוי.",
+        "passCount_one": "{{displayCount}} כרטיס",
+        "passCount_two": "{{displayCount}} כרטיסים",
+        "passCount_other": "{{displayCount}} כרטיסים"
+      }
     }
   },
   "feedback": {

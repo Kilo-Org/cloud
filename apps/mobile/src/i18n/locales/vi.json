@@ -3854,7 +3854,43 @@
       "paymentPending": "Đang chờ xử lý thanh toán",
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
-      "retryHint": "Thử tải lại trạng thái Kilo Pass."
+      "retryHint": "Thử tải lại trạng thái Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Lịch thanh toán",
+        "cancelScheduledSuccess": "Kilo Pass sẽ hủy vào cuối kỳ thanh toán.",
+        "condition": {
+          "blocked": "Xem lại các phân bổ lượt tiếp theo trước khi kỳ Tín dụng tiếp theo có thể bắt đầu.",
+          "failed": "Kilo đang tự động thử lại. Bạn cũng có thể thử lại lượt chạy tín dụng bị lỗi ngay bây giờ.",
+          "manual": "Kilo đang xem xét kỳ Tín dụng tiếp theo. Tín dụng hiện tại không bị ảnh hưởng.",
+          "overallocated": "Phân bổ lượt vượt quá số lượt khả dụng cho kỳ tiếp theo.",
+          "payment_review": "Cần xử lý thanh toán trước khi kỳ Tín dụng tiếp theo có thể được phát hành."
+        },
+        "coveredThrough": "Được bao phủ đến",
+        "creditsPerPass": "Tín dụng hàng tháng cho mỗi lượt",
+        "currentAssignments": "Phân bổ Kilo Pass hiện tại",
+        "endedDescription": "Không có Tín dụng hàng tháng mới nào được lên lịch. Tín dụng đã thêm vẫn giữ thời hạn hết hạn hiện có.",
+        "loadError": "Không thể tải chi tiết Kilo Pass.",
+        "loadErrorDescription": "Kiểm tra kết nối của bạn và thử lại để xem chi tiết gói đăng ký.",
+        "manageSubscription": "Quản lý gói đăng ký",
+        "noCurrentAllocations": "Chưa phân bổ lượt nào",
+        "noCurrentPeriod": "Không có kỳ Tín dụng hiện tại",
+        "notScheduled": "Không có kỳ Tín dụng sắp tới",
+        "paidSeatsCovered": "Số ghế trả phí được bao phủ",
+        "parentOnlyDescription": "Kilo Pass cho Tổ chức chỉ có thể được xem và quản lý từ tổ chức gốc.",
+        "parentOnlyTitle": "Được quản lý bởi tổ chức gốc",
+        "passCount": "{{displayCount}} lượt",
+        "paymentPendingDescription": "Kilo sẽ thêm Tín dụng đầu tiên của bạn sau khi thanh toán được xác nhận.",
+        "permissionDenied": "Chỉ chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức mới có thể xem chi tiết Kilo Pass của tổ chức. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Thử lại lượt chạy tín dụng",
+        "retryRunQueued": "Đã xếp hàng lượt chạy tín dụng để thử lại.",
+        "startsOn": "Bắt đầu {{date}}",
+        "tier": "Cấp độ",
+        "title": "Kilo Pass cho Tổ chức",
+        "upcomingAssignments": "Phân bổ Kilo Pass sắp tới",
+        "upcomingChangesNote": "Thay đổi được áp dụng vào lần gia hạn tiếp theo. Tín dụng và mức sử dụng hiện tại giữ nguyên.",
+        "passCount_other": "{{displayCount}} lượt",
+        "passCount_one": "{{displayCount}} lượt"
+      }
     }
   },
   "feedback": {

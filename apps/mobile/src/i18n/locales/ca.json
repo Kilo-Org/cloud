@@ -3932,7 +3932,44 @@
       "processingBlocked": "Processament bloquejat",
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
-      "paidSeat_many": "{{displayCount}} llicències de pagament"
+      "paidSeat_many": "{{displayCount}} llicències de pagament",
+      "detail": {
+        "billingSchedule": "Calendari de facturació",
+        "cancelScheduledSuccess": "Kilo Pass es cancel·larà al final del període de pagament.",
+        "condition": {
+          "blocked": "Revisa les properes assignacions de passis abans que pugui començar el proper període de Crèdits.",
+          "failed": "Kilo ho està reintentant automàticament. També pots reintentar ara l'execució de Crèdits fallida.",
+          "manual": "Kilo està revisant el proper període de Crèdits. Els Crèdits actuals no es veuen afectats.",
+          "overallocated": "Les assignacions de passis superen els passis disponibles per al proper període.",
+          "payment_review": "El pagament requereix atenció abans que es pugui emetre el proper període de Crèdits."
+        },
+        "coveredThrough": "Cobert fins a",
+        "creditsPerPass": "Crèdits mensuals per passi",
+        "currentAssignments": "Assignacions actuals de Kilo Pass",
+        "endedDescription": "No hi ha nous Crèdits mensuals programats. Els Crèdits ja afegits mantenen les seves condicions de caducitat existents.",
+        "loadError": "No s'han pogut carregar els detalls de Kilo Pass.",
+        "loadErrorDescription": "Comprova la connexió i torna-ho a provar per veure els detalls de la subscripció.",
+        "manageSubscription": "Gestiona la subscripció",
+        "noCurrentAllocations": "No hi ha passis assignats",
+        "noCurrentPeriod": "No hi ha cap període de Crèdits actual",
+        "notScheduled": "No hi ha cap proper període de Crèdits",
+        "paidSeatsCovered": "Seients de pagament coberts",
+        "parentOnlyDescription": "Kilo Pass per a Organitzacions només es pot veure i gestionar des de l'organització principal.",
+        "parentOnlyTitle": "Gestionat per l'organització principal",
+        "passCount": "{{displayCount}} passis",
+        "paymentPendingDescription": "Kilo afegirà els teus primers Crèdits després que es confirmi el pagament.",
+        "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot veure'n els detalls de Kilo Pass. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Reintenta l'execució de Crèdits",
+        "retryRunQueued": "Execució de Crèdits en cua per reintentar.",
+        "startsOn": "Comença el {{date}}",
+        "tier": "Nivell",
+        "title": "Kilo Pass per a Organitzacions",
+        "upcomingAssignments": "Properes assignacions de Kilo Pass",
+        "upcomingChangesNote": "Els canvis s'apliquen a la propera renovació. Els Crèdits i l'ús actuals es mantenen igual.",
+        "passCount_one": "{{displayCount}} passi",
+        "passCount_many": "{{displayCount}} passis",
+        "passCount_other": "{{displayCount}} passis"
+      }
     }
   },
   "authErrors": {

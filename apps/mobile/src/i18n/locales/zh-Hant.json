@@ -3791,7 +3791,42 @@
       "paymentPending": "付款待處理",
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
-      "retryHint": "重新載入 Kilo Pass 狀態。"
+      "retryHint": "重新載入 Kilo Pass 狀態。",
+      "detail": {
+        "billingSchedule": "帳單排程",
+        "cancelScheduledSuccess": "Kilo Pass 將於已付費期間結束時取消。",
+        "condition": {
+          "blocked": "請先檢閱下一個 Pass 指派，才能開始下一個點數期間。",
+          "failed": "Kilo 正在自動重試。您也可以立即重試失敗的點數發放作業。",
+          "manual": "Kilo 正在審核下一個點數期間。目前的點數不受影響。",
+          "overallocated": "Pass 指派數量超過下一個期間可用的 Pass 數量。",
+          "payment_review": "必須先處理付款事項，才能發放下一個點數期間的點數。"
+        },
+        "coveredThrough": "已涵蓋至",
+        "creditsPerPass": "每個 Pass 的每月點數",
+        "currentAssignments": "目前的 Kilo Pass 指派",
+        "endedDescription": "未排定新的每月點數。已加入的點數維持原有的到期條件。",
+        "loadError": "無法載入 Kilo Pass 詳細資料。",
+        "loadErrorDescription": "請檢查您的連線，然後再試一次以查看訂閱詳細資料。",
+        "manageSubscription": "管理訂閱",
+        "noCurrentAllocations": "尚未指派任何 Pass",
+        "noCurrentPeriod": "目前沒有點數期間",
+        "notScheduled": "沒有即將到來的點數期間",
+        "paidSeatsCovered": "已涵蓋的付費席次",
+        "parentOnlyDescription": "組織的 Kilo Pass 僅能從父組織檢視與管理。",
+        "parentOnlyTitle": "由父組織管理",
+        "passCount": "{{displayCount}} 個 Pass",
+        "paymentPendingDescription": "付款確認後，Kilo 會加入您的首批點數。",
+        "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以查看其 Kilo Pass 詳細資料。 $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "重試點數發放作業",
+        "retryRunQueued": "點數發放作業已排入重試佇列。",
+        "startsOn": "{{date}} 開始",
+        "tier": "等級",
+        "title": "組織的 Kilo Pass",
+        "upcomingAssignments": "即將到來的 Kilo Pass 指派",
+        "upcomingChangesNote": "變更將於下次續約時生效。目前的點數與用量維持不變。",
+        "passCount_other": "{{displayCount}} 個 Pass"
+      }
     }
   },
   "feedback": {

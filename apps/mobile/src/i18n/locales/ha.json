@@ -3862,7 +3862,43 @@
       "paymentPending": "Ana jiran biyan kuɗi",
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
-      "retryHint": "Yana sake gwada loda halin Kilo Pass."
+      "retryHint": "Yana sake gwada loda halin Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Jadawalin biyan kuɗi",
+        "cancelScheduledSuccess": "Za a soke Kilo Pass a ƙarshen lokacin biyan kuɗi.",
+        "condition": {
+          "blocked": "Duba rabon fas na gaba kafin lokacin Kiredit na gaba ya fara.",
+          "failed": "Kilo yana sake gwadawa ta atomatik. Kuna iya kuma sake gwada gudanar da kiredit ɗin da ya kasa yanzu.",
+          "manual": "Kilo yana nazarin lokacin Kiredit na gaba. Kiredit ɗin yanzu ba a shafa ba.",
+          "overallocated": "Rabon fas ya zarce fas ɗin da ke akwai na lokaci na gaba.",
+          "payment_review": "Biyan kuɗi yana buƙatar kulawa kafin a iya bayar da lokacin Kiredit na gaba."
+        },
+        "coveredThrough": "An rufe har zuwa",
+        "creditsPerPass": "Kiredit na wata-wata ga kowane fas",
+        "currentAssignments": "Rabon Kilo Pass na yanzu",
+        "endedDescription": "Babu sabbin Kiredit na wata-wata da aka tsara. Kiredit ɗin da aka riga aka ƙara suna riƙe da sharuɗɗan ƙarewa na yanzu.",
+        "loadError": "Ba a iya loda bayanan Kilo Pass ba.",
+        "loadErrorDescription": "Duba haɗin ku kuma sake gwadawa don ganin bayanan biyan kuɗi.",
+        "manageSubscription": "Sarrafa biyan kuɗi",
+        "noCurrentAllocations": "Babu fas ɗin da aka sanya",
+        "noCurrentPeriod": "Babu lokacin Kiredit na yanzu",
+        "notScheduled": "Babu lokacin Kiredit mai zuwa",
+        "paidSeatsCovered": "Kujerun da aka biya an rufe su",
+        "parentOnlyDescription": "Ana iya duba da sarrafa Kilo Pass na Ƙungiyoyi daga babbar ƙungiya kaɗai.",
+        "parentOnlyTitle": "Babbar ƙungiya ce ke sarrafawa",
+        "passCount": "{{displayCount}} fas",
+        "paymentPendingDescription": "Kilo zai ƙara Kiredit ɗinku na farko bayan an tabbatar da biyan kuɗi.",
+        "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya duba bayanan Kilo Pass na ƙungiyarsa. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Sake gwada gudanar da kiredit",
+        "retryRunQueued": "An jera gudanar da kiredit don sake gwadawa.",
+        "startsOn": "Yana farawa {{date}}",
+        "tier": "Mataki",
+        "title": "Kilo Pass na Ƙungiyoyi",
+        "upcomingAssignments": "Rabon Kilo Pass mai zuwa",
+        "upcomingChangesNote": "Canje-canje suna aiki a sabuntawa na gaba. Kiredit ɗin yanzu da amfani ba su canzawa.",
+        "passCount_one": "{{displayCount}} fas",
+        "passCount_other": "{{displayCount}} fas"
+      }
     }
   },
   "authErrors": {

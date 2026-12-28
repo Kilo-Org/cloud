@@ -3932,7 +3932,44 @@
       "processingBlocked": "Procesare blocată",
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
-      "paidSeat_few": "{{displayCount}} locuri plătite"
+      "paidSeat_few": "{{displayCount}} locuri plătite",
+      "detail": {
+        "billingSchedule": "Program de facturare",
+        "cancelScheduledSuccess": "Kilo Pass se va anula la sfârșitul perioadei plătite.",
+        "condition": {
+          "blocked": "Revizuiește următoarele atribuiri de pass-uri înainte de începerea următoarei perioade de credite.",
+          "failed": "Kilo reîncearcă automat. Poți reîncerca acum și rularea de credite eșuată.",
+          "manual": "Kilo analizează următoarea perioadă de credite. Creditele actuale nu sunt afectate.",
+          "overallocated": "Atribuirile de pass-uri depășesc pass-urile disponibile pentru următoarea perioadă.",
+          "payment_review": "Plata necesită atenție înainte de a putea fi emisă următoarea perioadă de credite."
+        },
+        "coveredThrough": "Acoperit până la",
+        "creditsPerPass": "Credite lunare pe pass",
+        "currentAssignments": "Atribuirile actuale Kilo Pass",
+        "endedDescription": "Nu sunt programate noi credite lunare. Creditele deja adăugate își păstrează termenele de expirare existente.",
+        "loadError": "Nu s-au putut încărca detaliile Kilo Pass.",
+        "loadErrorDescription": "Verifică conexiunea și încearcă din nou pentru a vedea detaliile abonamentului.",
+        "manageSubscription": "Gestionează abonamentul",
+        "noCurrentAllocations": "Niciun pass atribuit",
+        "noCurrentPeriod": "Nicio perioadă de credite curentă",
+        "notScheduled": "Nicio perioadă de credite viitoare",
+        "paidSeatsCovered": "Locuri plătite acoperite",
+        "parentOnlyDescription": "Kilo Pass pentru organizații poate fi vizualizat și gestionat doar din organizația părinte.",
+        "parentOnlyTitle": "Gestionat de organizația părinte",
+        "passCount": "{{displayCount}} pass-uri",
+        "paymentPendingDescription": "Kilo va adăuga primele tale credite după confirmarea plății.",
+        "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate vizualiza detaliile Kilo Pass ale acesteia. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Reîncearcă rularea de credite",
+        "retryRunQueued": "Rularea de credite a fost pusă în coadă pentru reîncercare.",
+        "startsOn": "Începe {{date}}",
+        "tier": "Nivel",
+        "title": "Kilo Pass pentru organizații",
+        "upcomingAssignments": "Atribuirile Kilo Pass viitoare",
+        "upcomingChangesNote": "Modificările se aplică la următoarea reînnoire. Creditele și utilizarea actuale rămân neschimbate.",
+        "passCount_one": "{{displayCount}} abonament",
+        "passCount_few": "{{displayCount}} pass-uri",
+        "passCount_other": "{{displayCount}} pass-uri"
+      }
     }
   },
   "authErrors": {

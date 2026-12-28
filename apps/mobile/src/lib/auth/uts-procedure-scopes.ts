@@ -296,10 +296,14 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.creditTransactionsPage': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.getCreditBlocks': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.invoicesPage': KILO_API_UTS_SCOPES.organizationsBillingRead,
+  'organizations.kiloPass.detail': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.kiloPass.summary': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.subscription.get': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'spendAlerts.get': KILO_API_UTS_SCOPES.organizationsBillingRead,
   // kilo-api:organizations.billing.write
+  'organizations.kiloPass.cancel': KILO_API_UTS_SCOPES.organizationsBillingWrite,
+  'organizations.kiloPass.resume': KILO_API_UTS_SCOPES.organizationsBillingWrite,
+  'organizations.kiloPass.retryRun': KILO_API_UTS_SCOPES.organizationsBillingWrite,
   'spendAlerts.save': KILO_API_UTS_SCOPES.organizationsBillingWrite,
   // kilo-api:organizations.integrations.write
   'discord.uninstallApp': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,

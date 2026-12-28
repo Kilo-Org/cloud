@@ -3862,7 +3862,43 @@
       "paymentPending": "ਭੁਗਤਾਨ ਬਕਾਇਆ",
       "processingBlocked": "ਪ੍ਰਕਿਰਿਆ ਰੁਕੀ ਹੋਈ ਹੈ",
       "processingNeedsReview": "ਪ੍ਰਕਿਰਿਆ ਦੀ ਸਮੀਖਿਆ ਦੀ ਲੋੜ ਹੈ",
-      "retryHint": "Kilo Pass ਦੀ ਸਥਿਤੀ ਲੋਡ ਕਰਨ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਦਾ ਹੈ।"
+      "retryHint": "Kilo Pass ਦੀ ਸਥਿਤੀ ਲੋਡ ਕਰਨ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਦਾ ਹੈ।",
+      "detail": {
+        "billingSchedule": "ਬਿਲਿੰਗ ਸ਼ਡਿਊਲ",
+        "cancelScheduledSuccess": "Kilo Pass ਭੁਗਤਾਨ ਵਾਲੀ ਮਿਆਦ ਦੇ ਅੰਤ 'ਤੇ ਰੱਦ ਹੋ ਜਾਵੇਗਾ।",
+        "condition": {
+          "blocked": "ਅਗਲੀ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਸ਼ੁਰੂ ਹੋਣ ਤੋਂ ਪਹਿਲਾਂ ਅਗਲੇ ਪਾਸ ਅਸਾਈਨਮੈਂਟਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ।",
+          "failed": "Kilo ਆਪਣੇ ਆਪ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰ ਰਿਹਾ ਹੈ। ਤੁਸੀਂ ਅਸਫਲ ਕ੍ਰੈਡਿਟ ਰਨ ਨੂੰ ਹੁਣੇ ਦੁਬਾਰਾ ਚਲਾ ਸਕਦੇ ਹੋ।",
+          "manual": "Kilo ਅਗਲੀ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਦੀ ਸਮੀਖਿਆ ਕਰ ਰਿਹਾ ਹੈ। ਮੌਜੂਦਾ ਕ੍ਰੈਡਿਟ ਪ੍ਰਭਾਵਿਤ ਨਹੀਂ ਹਨ।",
+          "overallocated": "ਪਾਸ ਅਸਾਈਨਮੈਂਟ ਅਗਲੀ ਮਿਆਦ ਲਈ ਉਪਲਬਧ ਪਾਸਾਂ ਤੋਂ ਵੱਧ ਹਨ।",
+          "payment_review": "ਅਗਲੀ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਜਾਰੀ ਹੋਣ ਤੋਂ ਪਹਿਲਾਂ ਭੁਗਤਾਨ 'ਤੇ ਧਿਆਨ ਦੇਣ ਦੀ ਲੋੜ ਹੈ।"
+        },
+        "coveredThrough": "ਕਵਰੇਜ ਇਸ ਤੱਕ",
+        "creditsPerPass": "ਪ੍ਰਤੀ ਪਾਸ ਮਾਸਿਕ ਕ੍ਰੈਡਿਟ",
+        "currentAssignments": "ਮੌਜੂਦਾ Kilo Pass ਅਸਾਈਨਮੈਂਟਾਂ",
+        "endedDescription": "ਕੋਈ ਨਵਾਂ ਮਾਸਿਕ ਕ੍ਰੈਡਿਟ ਤਹਿ ਨਹੀਂ ਕੀਤਾ ਗਿਆ। ਪਹਿਲਾਂ ਹੀ ਜੋੜੇ ਗਏ ਕ੍ਰੈਡਿਟ ਆਪਣੀਆਂ ਮੌਜੂਦਾ ਮਿਆਦ ਪੂਰੀ ਹੋਣ ਦੀਆਂ ਸ਼ਰਤਾਂ ਬਣਾਈ ਰੱਖਦੇ ਹਨ।",
+        "loadError": "Kilo Pass ਵੇਰਵੇ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
+        "loadErrorDescription": "ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਵੇਰਵੇ ਦੇਖਣ ਲਈ ਆਪਣਾ ਕਨੈਕਸ਼ਨ ਜਾਂਚੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+        "manageSubscription": "ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਪ੍ਰਬੰਧਿਤ ਕਰੋ",
+        "noCurrentAllocations": "ਕੋਈ ਪਾਸ ਅਸਾਈਨ ਨਹੀਂ",
+        "noCurrentPeriod": "ਕੋਈ ਮੌਜੂਦਾ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਨਹੀਂ",
+        "notScheduled": "ਕੋਈ ਆਉਣ ਵਾਲੀ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਨਹੀਂ",
+        "paidSeatsCovered": "ਕਵਰ ਕੀਤੀਆਂ ਭੁਗਤਾਨ ਵਾਲੀਆਂ ਸੀਟਾਂ",
+        "parentOnlyDescription": "ਸੰਸਥਾਵਾਂ ਲਈ Kilo Pass ਨੂੰ ਸਿਰਫ਼ ਪੇਰੈਂਟ ਸੰਸਥਾ ਤੋਂ ਦੇਖਿਆ ਅਤੇ ਪ੍ਰਬੰਧਿਤ ਕੀਤਾ ਜਾ ਸਕਦਾ ਹੈ।",
+        "parentOnlyTitle": "ਪੇਰੈਂਟ ਸੰਸਥਾ ਦੁਆਰਾ ਪ੍ਰਬੰਧਿਤ",
+        "passCount": "{{displayCount}} ਪਾਸ",
+        "paymentPendingDescription": "ਭੁਗਤਾਨ ਦੀ ਪੁਸ਼ਟੀ ਹੋਣ ਤੋਂ ਬਾਅਦ Kilo ਤੁਹਾਡੇ ਪਹਿਲੇ ਕ੍ਰੈਡਿਟ ਜੋੜੇਗਾ।",
+        "permissionDenied": "ਸੰਸਥਾ ਦੇ Kilo Pass ਵੇਰਵਿਆਂ ਨੂੰ ਸਿਰਫ਼ ਉਸਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਦੇਖ ਸਕਦਾ ਹੈ। $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "ਕ੍ਰੈਡਿਟ ਰਨ ਦੁਬਾਰਾ ਚਲਾਓ",
+        "retryRunQueued": "ਕ੍ਰੈਡਿਟ ਰਨ ਦੁਬਾਰਾ ਚਲਾਉਣ ਲਈ ਕਤਾਰ ਵਿੱਚ ਹੈ।",
+        "startsOn": "{{date}} ਨੂੰ ਸ਼ੁਰੂ ਹੁੰਦਾ ਹੈ",
+        "tier": "ਟੀਅਰ",
+        "title": "ਸੰਸਥਾਵਾਂ ਲਈ Kilo Pass",
+        "upcomingAssignments": "ਆਉਣ ਵਾਲੀਆਂ Kilo Pass ਅਸਾਈਨਮੈਂਟਾਂ",
+        "upcomingChangesNote": "ਬਦਲਾਅ ਅਗਲੇ ਨਵੀਨੀਕਰਨ 'ਤੇ ਲਾਗੂ ਹੁੰਦੇ ਹਨ। ਮੌਜੂਦਾ ਕ੍ਰੈਡਿਟ ਅਤੇ ਵਰਤੋਂ ਉਸੇ ਤਰ੍ਹਾਂ ਰਹਿੰਦੇ ਹਨ।",
+        "passCount_one": "{{displayCount}} ਪਾਸ",
+        "passCount_other": "{{displayCount}} ਪਾਸ"
+      }
     }
   },
   "authErrors": {

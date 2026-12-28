@@ -22,3 +22,13 @@ export const ORGANIZATION_HUB_ROUTE_NAME = 'index';
  * screen that cannot pick an organization can still make one.
  */
 export const CREATE_ORGANIZATION_HREF = '/(app)/(tabs)/(3_profile)/organization/create' as Href;
+
+/** The parent organization's Kilo Pass detail screen inside the organization Stack. */
+const ORGANIZATION_KILO_PASS_PATH = '/(app)/(tabs)/(3_profile)/organization/kilo-pass';
+
+export function orgKiloPassHrefFor(organizationId?: string | null): Href {
+  if (organizationId == null || organizationId === '') {
+    return ORGANIZATION_KILO_PASS_PATH as Href;
+  }
+  return `${ORGANIZATION_KILO_PASS_PATH}?org=${encodeURIComponent(organizationId)}` as Href;
+}

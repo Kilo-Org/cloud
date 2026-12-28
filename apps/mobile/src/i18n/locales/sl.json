@@ -4002,7 +4002,45 @@
       "processingNeedsReview": "Potreben je pregled obdelave",
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
-      "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+      "paidSeat_few": "{{displayCount}} plačana uporabniška mesta",
+      "detail": {
+        "billingSchedule": "Razpored obračunavanja",
+        "cancelScheduledSuccess": "Kilo Pass bo preklican ob koncu plačanega obdobja.",
+        "condition": {
+          "blocked": "Preglejte naslednje dodelitve prepustnic, preden se lahko začne naslednje kreditno obdobje.",
+          "failed": "Kilo samodejno poskuša znova. Neuspešni kreditni zagon lahko zdaj znova poskusite tudi sami.",
+          "manual": "Kilo pregleduje naslednje kreditno obdobje. Trenutni krediti niso prizadeti.",
+          "overallocated": "Dodelitve prepustnic presegajo razpoložljive prepustnice za naslednje obdobje.",
+          "payment_review": "Plačilo je treba urediti, preden se lahko izda naslednje kreditno obdobje."
+        },
+        "coveredThrough": "Pokrito do",
+        "creditsPerPass": "Mesečni krediti na prepustnico",
+        "currentAssignments": "Trenutne dodelitve Kilo Pass",
+        "endedDescription": "Novi mesečni krediti niso načrtovani. Že dodani krediti ohranijo obstoječe roke veljavnosti.",
+        "loadError": "Podrobnosti Kilo Pass ni bilo mogoče naložiti.",
+        "loadErrorDescription": "Preverite povezavo in poskusite znova, da si ogledate podrobnosti naročnine.",
+        "manageSubscription": "Upravljaj naročnino",
+        "noCurrentAllocations": "Ni dodeljenih prepustnic",
+        "noCurrentPeriod": "Ni trenutnega kreditnega obdobja",
+        "notScheduled": "Ni prihajajočega kreditnega obdobja",
+        "paidSeatsCovered": "Pokriti plačani sedeži",
+        "parentOnlyDescription": "Kilo Pass za organizacije si lahko ogledate in upravljate samo iz nadrejene organizacije.",
+        "parentOnlyTitle": "Upravlja ga nadrejena organizacija",
+        "passCount": "{{displayCount}} prepustnic",
+        "paymentPendingDescription": "Kilo bo vaše prve kredite dodal po potrditvi plačila.",
+        "permissionDenied": "Podrobnosti Kilo Pass lahko vidi samo lastnik organizacije, skrbnik ali skrbnik obračunavanja. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Znova poskusi kreditni zagon",
+        "retryRunQueued": "Kreditni zagon je v čakalni vrsti za ponovni poskus.",
+        "startsOn": "Začne se {{date}}",
+        "tier": "Stopnja",
+        "title": "Kilo Pass za organizacije",
+        "upcomingAssignments": "Prihajajoče dodelitve Kilo Pass",
+        "upcomingChangesNote": "Spremembe začnejo veljati ob naslednji obnovitvi. Trenutni krediti in uporaba ostanejo nespremenjeni.",
+        "passCount_one": "{{displayCount}} prepustnica",
+        "passCount_two": "{{displayCount}} prepustnici",
+        "passCount_few": "{{displayCount}} prepustnice",
+        "passCount_other": "{{displayCount}} prepustnic"
+      }
     }
   },
   "authErrors": {

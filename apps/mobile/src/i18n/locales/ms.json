@@ -3800,7 +3800,42 @@
       "processingBlocked": "Pemprosesan disekat",
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
-      "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+      "paidSeat_one": "{{displayCount}} slot pengguna berbayar",
+      "detail": {
+        "billingSchedule": "Jadual pengebilan",
+        "cancelScheduledSuccess": "Kilo Pass akan dibatalkan pada akhir tempoh berbayar.",
+        "condition": {
+          "blocked": "Semak penetapan pas seterusnya sebelum tempoh Kredit seterusnya boleh bermula.",
+          "failed": "Kilo sedang mencuba semula secara automatik. Anda juga boleh mencuba semula larian kredit yang gagal sekarang.",
+          "manual": "Kilo sedang menyemak tempoh Kredit seterusnya. Kredit semasa tidak terjejas.",
+          "overallocated": "Penetapan pas melebihi pas tersedia untuk tempoh seterusnya.",
+          "payment_review": "Pembayaran memerlukan perhatian sebelum tempoh Kredit seterusnya boleh dikeluarkan."
+        },
+        "coveredThrough": "Dilindungi hingga",
+        "creditsPerPass": "Kredit bulanan setiap pas",
+        "currentAssignments": "Penetapan Kilo Pass semasa",
+        "endedDescription": "Tiada Kredit bulanan baharu dijadualkan. Kredit yang telah ditambah mengekalkan terma tamat tempoh sedia ada.",
+        "loadError": "Tidak dapat memuatkan butiran Kilo Pass.",
+        "loadErrorDescription": "Semak sambungan anda dan cuba lagi untuk melihat butiran langganan.",
+        "manageSubscription": "Urus langganan",
+        "noCurrentAllocations": "Tiada pas ditetapkan",
+        "noCurrentPeriod": "Tiada tempoh Kredit semasa",
+        "notScheduled": "Tiada tempoh Kredit akan datang",
+        "paidSeatsCovered": "Tempat duduk berbayar dilindungi",
+        "parentOnlyDescription": "Kilo Pass untuk Organisasi hanya boleh dilihat dan diurus daripada organisasi induk.",
+        "parentOnlyTitle": "Diurus oleh organisasi induk",
+        "passCount": "{{displayCount}} pas",
+        "paymentPendingDescription": "Kilo akan menambah Kredit pertama anda selepas pembayaran disahkan.",
+        "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh melihat butiran Kilo Passnya. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Cuba semula larian kredit",
+        "retryRunQueued": "Larian kredit dalam baris gilir untuk dicuba semula.",
+        "startsOn": "Bermula {{date}}",
+        "tier": "Tahap",
+        "title": "Kilo Pass untuk Organisasi",
+        "upcomingAssignments": "Penetapan Kilo Pass akan datang",
+        "upcomingChangesNote": "Perubahan dikenakan pada pembaharuan seterusnya. Kredit dan penggunaan semasa kekal sama.",
+        "passCount_other": "{{displayCount}} pas"
+      }
     }
   },
   "authErrors": {

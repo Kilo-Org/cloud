@@ -216,6 +216,26 @@ export function useOrgKiloPassSummary(organizationId: string | null, enabled: bo
   );
 }
 
+/**
+ * Parent organization's Kilo Pass for Orgs detail. The API is restricted to
+ * the parent agreement owner (`organizationParentBillingProcedure` rejects
+ * child orgs and non-billing roles), so `enabled` must only be true when the
+ * user has a billing-capable role AND no payload reports a parent id.
+ */
+export function useOrgKiloPassDetail(organizationId: string | null, enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.kiloPass.detail.queryOptions(
+      { organizationId: organizationId ?? '' },
+      {
+        enabled: enabled && organizationId != null,
+        // A paused first read leaves the detail screen with no exit.
+        ...SETTLE_WHILE_OFFLINE,
+      }
+    )
+  );
+}
+
 export function useOrgUsageStats(organizationId: string | null) {
   const trpc = useTRPC();
   return useQuery(

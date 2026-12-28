@@ -3862,7 +3862,43 @@
       "paymentPending": "در انتظار پرداخت",
       "processingBlocked": "پردازش متوقف شده است",
       "processingNeedsReview": "پردازش نیاز به بررسی دارد",
-      "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند."
+      "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند.",
+      "detail": {
+        "billingSchedule": "زمان‌بندی صورتحساب",
+        "cancelScheduledSuccess": "Kilo Pass در پایان دوره پرداخت‌شده لغو خواهد شد.",
+        "condition": {
+          "blocked": "پیش از آغاز دوره اعتبار بعدی، تخصیص‌های پاس بعدی را بررسی کنید.",
+          "failed": "Kilo به‌طور خودکار در حال تلاش مجدد است. می‌توانید اجرای اعتبار ناموفق را همین حالا دوباره امتحان کنید.",
+          "manual": "Kilo در حال بررسی دوره اعتبار بعدی است. اعتبارهای فعلی تحت تأثیر قرار نمی‌گیرند.",
+          "overallocated": "تخصیص‌های پاس از پاس‌های موجود برای دوره بعدی بیشتر است.",
+          "payment_review": "پیش از صدور دوره اعتبار بعدی، پرداخت نیاز به بررسی دارد."
+        },
+        "coveredThrough": "پوشش‌داده‌شده تا",
+        "creditsPerPass": "اعتبار ماهانه به ازای هر پاس",
+        "currentAssignments": "تخصیص‌های فعلی Kilo Pass",
+        "endedDescription": "هیچ اعتبار ماهانه جدیدی زمان‌بندی نشده است. اعتبارهایی که قبلاً اضافه شده‌اند شرایط انقضای فعلی خود را حفظ می‌کنند.",
+        "loadError": "جزئیات Kilo Pass بارگذاری نشد.",
+        "loadErrorDescription": "اتصال خود را بررسی کنید و دوباره تلاش کنید تا جزئیات اشتراک را ببینید.",
+        "manageSubscription": "مدیریت اشتراک",
+        "noCurrentAllocations": "هیچ پاسی تخصیص داده نشده است",
+        "noCurrentPeriod": "دوره اعتبار فعلی وجود ندارد",
+        "notScheduled": "دوره اعتبار آینده‌ای وجود ندارد",
+        "paidSeatsCovered": "صندلی‌های پرداخت‌شده تحت پوشش",
+        "parentOnlyDescription": "Kilo Pass برای سازمان‌ها فقط از سازمان والد قابل مشاهده و مدیریت است.",
+        "parentOnlyTitle": "توسط سازمان والد مدیریت می‌شود",
+        "passCount": "{{displayCount}} پاس",
+        "paymentPendingDescription": "Kilo پس از تأیید پرداخت، اولین اعتبارهای شما را اضافه می‌کند.",
+        "permissionDenied": "فقط مالک، مدیر یا مدیر صورتحساب سازمان می‌تواند جزئیات Kilo Pass آن را ببیند. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "تلاش مجدد اجرای اعتبار",
+        "retryRunQueued": "اجرای اعتبار برای تلاش مجدد در صف قرار گرفت.",
+        "startsOn": "از {{date}} شروع می‌شود",
+        "tier": "سطح",
+        "title": "Kilo Pass برای سازمان‌ها",
+        "upcomingAssignments": "تخصیص‌های پیش‌روی Kilo Pass",
+        "upcomingChangesNote": "تغییرات در تمدید بعدی اعمال می‌شوند. اعتبارها و استفاده فعلی بدون تغییر می‌مانند.",
+        "passCount_one": "{{displayCount}} پاس",
+        "passCount_other": "{{displayCount}} پاس"
+      }
     }
   },
   "authErrors": {

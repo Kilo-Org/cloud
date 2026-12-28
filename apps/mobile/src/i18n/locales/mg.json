@@ -3862,7 +3862,43 @@
       "paymentPending": "Miandry fandoavana",
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
-      "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+      "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Fandaharam-potoanan'ny faktiora",
+        "cancelScheduledSuccess": "Hofoanana ny Kilo Pass amin'ny faran'ny vanim-potoana efa voaloa.",
+        "condition": {
+          "blocked": "Jereo ny fanendrena fahazoan-dalana manaraka alohan'ny hanombohan'ny vanim-potoanan'ny kireditra manaraka.",
+          "failed": "Manandrana indray ho azy ny Kilo. Azonao averina koa izao ny fandehanana kireditra tsy nahomby.",
+          "manual": "Manamarina ny vanim-potoanan'ny kireditra manaraka ny Kilo. Tsy voakasika izany ny kireditra ankehitriny.",
+          "overallocated": "Ny fanendrena fahazoan-dalana dia mihoatra ny fahazoan-dalana misy ho an'ny vanim-potoana manaraka.",
+          "payment_review": "Mila jerena ny fandoavana vola alohan'ny hamoahana ny vanim-potoanan'ny kireditra manaraka."
+        },
+        "coveredThrough": "Voarakotra hatramin'ny",
+        "creditsPerPass": "Kireditra isam-bolana isaky ny fahazoan-dalana",
+        "currentAssignments": "Fanendrena Kilo Pass ankehitriny",
+        "endedDescription": "Tsy misy kireditra isam-bolana vaovao voalahatra. Ny kireditra efa nampidirina dia mitazona ny fepetra efa misy momba ny fahataperana.",
+        "loadError": "Tsy afaka nampiditra ny antsipirian'ny Kilo Pass.",
+        "loadErrorDescription": "Jereo ny fifandraisanao ary andramo indray mba hijerena ny antsipirian'ny famandrihana.",
+        "manageSubscription": "Hitantana ny famandrihana",
+        "noCurrentAllocations": "Tsy misy fahazoan-dalana voatendry",
+        "noCurrentPeriod": "Tsy misy vanim-potoanan'ny kireditra ankehitriny",
+        "notScheduled": "Tsy misy vanim-potoanan'ny kireditra ho avy",
+        "paidSeatsCovered": "Seza voaloa voarakotra",
+        "parentOnlyDescription": "Ny Kilo Pass ho an'ny fikambanana dia azo jerena sy tantanana avy amin'ny fikambanana reny ihany.",
+        "parentOnlyTitle": "Tantanin'ny fikambanana reny",
+        "passCount": "{{displayCount}} fahazoan-dalana",
+        "paymentPendingDescription": "Hanampy ny kireditrao voalohany ny Kilo rehefa voamarina ny fandoavana vola.",
+        "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mijery ny antsipirian'ny Kilo Pass-ny. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Andramo indray ny fandehanana kireditra",
+        "retryRunQueued": "Voalahatra ho averina ny fandehanana kireditra.",
+        "startsOn": "Manomboka {{date}}",
+        "tier": "Sokajy",
+        "title": "Kilo Pass ho an'ny fikambanana",
+        "upcomingAssignments": "Fanendrena Kilo Pass ho avy",
+        "upcomingChangesNote": "Ny fanovana dia mihatra amin'ny fanavaozana manaraka. Ny kireditra ankehitriny sy ny fampiasana dia tsy miova.",
+        "passCount_one": "{{displayCount}} fahazoan-dalana",
+        "passCount_other": "{{displayCount}} fahazoan-dalana"
+      }
     }
   },
   "authErrors": {

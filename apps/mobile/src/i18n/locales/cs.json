@@ -4002,7 +4002,45 @@
       "processingNeedsReview": "Zpracování vyžaduje kontrolu",
       "retryHint": "Znovu načte stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} placená místa",
-      "paidSeat_many": "{{displayCount}} placeného místa"
+      "paidSeat_many": "{{displayCount}} placeného místa",
+      "detail": {
+        "billingSchedule": "Fakturační plán",
+        "cancelScheduledSuccess": "Kilo Pass bude zrušen na konci zaplaceného období.",
+        "condition": {
+          "blocked": "Před zahájením dalšího období kreditů zkontrolujte přiřazení dalších Kilo Pass.",
+          "failed": "Kilo to automaticky zkouší znovu. Neúspěšné spuštění kreditů můžete také zopakovat hned.",
+          "manual": "Kilo kontroluje další období kreditů. Aktuální kredity to neovlivní.",
+          "overallocated": "Přiřazení Kilo Pass překračuje dostupné Kilo Passy pro další období.",
+          "payment_review": "Před vydáním dalšího období kreditů je třeba vyřešit platbu."
+        },
+        "coveredThrough": "Pokryto do",
+        "creditsPerPass": "Měsíční kredity na jeden Kilo Pass",
+        "currentAssignments": "Aktuální přiřazení Kilo Pass",
+        "endedDescription": "Nejsou naplánovány žádné nové měsíční kredity. Již přidané kredity si zachovají stávající podmínky vypršení platnosti.",
+        "loadError": "Nepodařilo se načíst podrobnosti Kilo Pass.",
+        "loadErrorDescription": "Zkontrolujte připojení a zkuste to znovu, abyste viděli podrobnosti předplatného.",
+        "manageSubscription": "Spravovat předplatné",
+        "noCurrentAllocations": "Nejsou přiřazeny žádné Kilo Passy",
+        "noCurrentPeriod": "Žádné aktuální období kreditů",
+        "notScheduled": "Žádné nadcházející období kreditů",
+        "paidSeatsCovered": "Pokrytá placená místa",
+        "parentOnlyDescription": "Kilo Pass pro organizace lze zobrazit a spravovat pouze z nadřazené organizace.",
+        "parentOnlyTitle": "Spravuje nadřazená organizace",
+        "passCount": "{{displayCount}} Kilo Passů",
+        "paymentPendingDescription": "Kilo přidá vaše první kredity po potvrzení platby.",
+        "permissionDenied": "Podrobnosti Kilo Pass organizace si může prohlížet jen její vlastník, správce nebo správce fakturace. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Zopakovat spuštění kreditů",
+        "retryRunQueued": "Spuštění kreditů bylo zařazeno k opakování.",
+        "startsOn": "Začíná {{date}}",
+        "tier": "Úroveň",
+        "title": "Kilo Pass pro organizace",
+        "upcomingAssignments": "Nadcházející přiřazení Kilo Pass",
+        "upcomingChangesNote": "Změny se projeví při dalším obnovení. Aktuální kredity a využití zůstávají stejné.",
+        "passCount_one": "{{displayCount}} Kilo Pass",
+        "passCount_few": "{{displayCount}} Kilo Passy",
+        "passCount_many": "{{displayCount}} Kilo Passů",
+        "passCount_other": "{{displayCount}} Kilo Passu"
+      }
     }
   },
   "authErrors": {

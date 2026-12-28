@@ -4134,7 +4134,47 @@
       "paidSeat_zero": "عدد المقاعد المدفوعة: {{displayCount}}",
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
-      "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+      "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا",
+      "detail": {
+        "billingSchedule": "جدول الفوترة",
+        "cancelScheduledSuccess": "سيتم إلغاء Kilo Pass في نهاية الفترة المدفوعة.",
+        "condition": {
+          "blocked": "راجع تعيينات التمريرات التالية قبل أن تبدأ فترة الرصيد التالية.",
+          "failed": "تعيد Kilo المحاولة تلقائيًا. يمكنك أيضًا إعادة محاولة تشغيل الرصيد الفاشل الآن.",
+          "manual": "تراجع Kilo فترة الرصيد التالية. الرصيد الحالي غير متأثر.",
+          "overallocated": "يتجاوز عدد تعيينات التمريرات عدد التمريرات المتاحة للفترة التالية.",
+          "payment_review": "يلزم الانتباه إلى الدفع قبل إصدار فترة الرصيد التالية."
+        },
+        "coveredThrough": "مغطى حتى",
+        "creditsPerPass": "الرصيد الشهري لكل تمريرة",
+        "currentAssignments": "تعيينات Kilo Pass الحالية",
+        "endedDescription": "لا يوجد رصيد شهري جديد مجدول. يحتفظ الرصيد المضاف بالفعل بشروط انتهاء صلاحيته الحالية.",
+        "loadError": "تعذر تحميل تفاصيل Kilo Pass.",
+        "loadErrorDescription": "تحقق من اتصالك وحاول مرة أخرى لعرض تفاصيل الاشتراك.",
+        "manageSubscription": "إدارة الاشتراك",
+        "noCurrentAllocations": "لم يتم تعيين أي تمريرات",
+        "noCurrentPeriod": "لا توجد فترة رصيد حالية",
+        "notScheduled": "لا توجد فترة رصيد قادمة",
+        "paidSeatsCovered": "المقاعد المدفوعة المغطاة",
+        "parentOnlyDescription": "لا يمكن عرض Kilo Pass للمؤسسات وإدارته إلا من المؤسسة الأصلية.",
+        "parentOnlyTitle": "تُدار بواسطة المؤسسة الأصلية",
+        "passCount": "{{displayCount}} تمريرة",
+        "paymentPendingDescription": "ستضيف Kilo رصيدك الأول بعد تأكيد الدفع.",
+        "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها عرض تفاصيل Kilo Pass الخاصة بها. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "إعادة محاولة تشغيل الرصيد",
+        "retryRunQueued": "تمت جدولة تشغيل الرصيد لإعادة المحاولة.",
+        "startsOn": "يبدأ في {{date}}",
+        "tier": "المستوى",
+        "title": "Kilo Pass للمؤسسات",
+        "upcomingAssignments": "تعيينات Kilo Pass القادمة",
+        "upcomingChangesNote": "تُطبَّق التغييرات عند التجديد التالي. يظل الرصيد الحالي والاستخدام كما هما.",
+        "passCount_zero": "{{displayCount}} تمريرة",
+        "passCount_one": "{{displayCount}} تمريرة",
+        "passCount_two": "{{displayCount}} تمريرتان",
+        "passCount_few": "{{displayCount}} تمريرات",
+        "passCount_many": "{{displayCount}} تمريرة",
+        "passCount_other": "{{displayCount}} تمريرة"
+      }
     }
   },
   "feedback": {

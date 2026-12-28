@@ -3932,7 +3932,44 @@
       "processingBlocked": "Apstrāde bloķēta",
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
-      "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+      "paidSeat_zero": "{{displayCount}} apmaksātu vietu",
+      "detail": {
+        "billingSchedule": "Norēķinu grafiks",
+        "cancelScheduledSuccess": "Kilo Pass tiks atcelts apmaksātā perioda beigās.",
+        "condition": {
+          "blocked": "Pārskatiet nākamos Kilo Pass piešķīrumus, pirms var sākties nākamais kredītu periods.",
+          "failed": "Kilo automātiski mēģina vēlreiz. Varat arī tagad atkārtoti palaist neizdevušos kredītu palaidi.",
+          "manual": "Kilo pārskata nākamo kredītu periodu. Pašreizējie kredīti nav ietekmēti.",
+          "overallocated": "Kilo Pass piešķīrumi pārsniedz pieejamo caurlaidju skaitu nākamajam periodam.",
+          "payment_review": "Maksājumam jāpievērš uzmanība, pirms var izsniegt nākamo kredītu periodu."
+        },
+        "coveredThrough": "Segts līdz",
+        "creditsPerPass": "Mēneša kredīti uz vienu caurlaidi",
+        "currentAssignments": "Pašreizējie Kilo Pass piešķīrumi",
+        "endedDescription": "Jauni mēneša kredīti nav ieplānoti. Jau pievienotajiem kredītiem saglabājas esošie derīguma termiņi.",
+        "loadError": "Neizdevās ielādēt Kilo Pass informāciju.",
+        "loadErrorDescription": "Pārbaudiet savienojumu un mēģiniet vēlreiz, lai skatītu abonementa informāciju.",
+        "manageSubscription": "Pārvaldīt abonementu",
+        "noCurrentAllocations": "Nav piešķirtu caurlaidju",
+        "noCurrentPeriod": "Nav pašreizējā kredītu perioda",
+        "notScheduled": "Nav ieplānots nākamais kredītu periods",
+        "paidSeatsCovered": "Segtas apmaksātās vietas",
+        "parentOnlyDescription": "Kilo Pass organizācijām var skatīt un pārvaldīt tikai no mātesorganizācijas.",
+        "parentOnlyTitle": "Pārvalda mātesorganizācija",
+        "passCount": "{{displayCount}} caurlaides",
+        "paymentPendingDescription": "Kilo pievienos jūsu pirmos kredītus pēc maksājuma apstiprināšanas.",
+        "permissionDenied": "Tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks var skatīt tās Kilo Pass informāciju. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Atkārtoti palaist kredītu palaidi",
+        "retryRunQueued": "Kredītu palaide ievietota atkārtotas palaišanas rindā.",
+        "startsOn": "Sākas {{date}}",
+        "tier": "Līmenis",
+        "title": "Kilo Pass organizācijām",
+        "upcomingAssignments": "Gaidāmie Kilo Pass piešķīrumi",
+        "upcomingChangesNote": "Izmaiņas tiks piemērotas nākamajā atjaunošanā. Pašreizējie kredīti un lietojums nemainās.",
+        "passCount_zero": "{{displayCount}} caurlaidju",
+        "passCount_one": "{{displayCount}} caurlaide",
+        "passCount_other": "{{displayCount}} caurlaides"
+      }
     }
   },
   "authErrors": {

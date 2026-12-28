@@ -3862,7 +3862,43 @@
       "paymentPending": "تادیه په تمه ده",
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
-      "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+      "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي.",
+      "detail": {
+        "billingSchedule": "د بلونو مهالویش",
+        "cancelScheduledSuccess": "Kilo Pass به د تادیې شوې دورې په پای کې لغوه شي.",
+        "condition": {
+          "blocked": "د راتلونکې کریډیټ دورې له پیل مخکې د راتلونکو پاس ګمارنو بیاکتنه وکړئ.",
+          "failed": "Kilo په اتومات ډول بیا هڅه کوي. تاسو هم کولی شئ ناکام کریډیټ بهیر اوس بیا هڅه کړئ.",
+          "manual": "Kilo د راتلونکې کریډیټ دورې بیاکتنه کوي. اوسني کریډیټ اغیزمن نه کیږي.",
+          "overallocated": "د پاس ګمارنې د راتلونکې دورې لپاره د موجودو پاسونو له شمېر ډېرې دي.",
+          "payment_review": "د راتلونکې کریډیټ دورې له صادرېدو مخکې تادیې ته پاملرنه اړینه ده."
+        },
+        "coveredThrough": "تر دې پورې پوښل شوي",
+        "creditsPerPass": "د هر پاس لپاره میاشتني کریډیټ",
+        "currentAssignments": "د Kilo Pass اوسنۍ ګمارنې",
+        "endedDescription": "نوي میاشتني کریډیټ نه ټاکل شوي. هغه کریډیټ چې لا دمخه اضافه شوي خپل اوسني د پای شرایط ساتي.",
+        "loadError": "د Kilo Pass توضیحات بار نشول.",
+        "loadErrorDescription": "خپل اړیکه وګورئ او بیا هڅه وکړئ ترڅو د ګډون توضیحات ووینئ.",
+        "manageSubscription": "ګډون مدیریت کړئ",
+        "noCurrentAllocations": "هیڅ پاس نه دی ګمارل شوی",
+        "noCurrentPeriod": "اوسنۍ کریډیټ دوره نشته",
+        "notScheduled": "راتلونکې کریډیټ دوره نه ده ټاکل شوې",
+        "paidSeatsCovered": "تادیه شوي څوکۍ پوښل شوي",
+        "parentOnlyDescription": "د سازمانونو لپاره Kilo Pass یوازې د اصلي سازمان څخه لیدل او مدیریت کېدی شي.",
+        "parentOnlyTitle": "د اصلي سازمان لخوا مدیریت کېږي",
+        "passCount": "{{displayCount}} پاسونه",
+        "paymentPendingDescription": "Kilo به ستاسو لومړني کریډیټ وروسته له هغه اضافه کړي چې تادیه تایید شي.",
+        "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي د هغه د Kilo Pass توضیحات وویني. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "د کریډیټ بهیر بیا هڅه کړئ",
+        "retryRunQueued": "د کریډیټ بهیر د بیا هڅې لپاره په قطار کې ځای پرځای شو.",
+        "startsOn": "{{date}} پیلېږي",
+        "tier": "کچه",
+        "title": "د سازمانونو لپاره Kilo Pass",
+        "upcomingAssignments": "د Kilo Pass راتلونکې ګمارنې",
+        "upcomingChangesNote": "بدلونونه د راتلونکي نوي کېدو په وخت پلي کېږي. اوسني کریډیټ او کارول ورته پاتې کېږي.",
+        "passCount_one": "{{displayCount}} پاس",
+        "passCount_other": "{{displayCount}} پاسونه"
+      }
     }
   },
   "authErrors": {

@@ -3862,7 +3862,43 @@
       "paymentPending": "Makse ootel",
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
-      "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+      "retryHint": "Proovib Kilo Passi oleku laadimist uuesti.",
+      "detail": {
+        "billingSchedule": "Arveldusgraafik",
+        "cancelScheduledSuccess": "Kilo Pass tühistatakse tasutud perioodi lõpus.",
+        "condition": {
+          "blocked": "Vaadake järgmised pääsmete määramised üle enne järgmise krediidiperioodi algust.",
+          "failed": "Kilo proovib automaatselt uuesti. Võite ka nurjunud krediidikäivituse kohe uuesti käivitada.",
+          "manual": "Kilo vaatab järgmist krediidiperioodi üle. Praegused krediidid ei muutu.",
+          "overallocated": "Pääsmete määramised ületavad järgmise perioodi saadaolevate pääsmete arvu.",
+          "payment_review": "Makse vajab tähelepanu enne järgmise krediidiperioodi väljastamist."
+        },
+        "coveredThrough": "Kaetud kuni",
+        "creditsPerPass": "Igakuised krediidid pääsme kohta",
+        "currentAssignments": "Praegused Kilo Passi määramised",
+        "endedDescription": "Uusi igakuiseid krediite ei ole kavandatud. Juba lisatud krediidid säilitavad olemasolevad aegumistingimused.",
+        "loadError": "Kilo Passi üksikasju ei õnnestunud laadida.",
+        "loadErrorDescription": "Kontrollige ühendust ja proovige uuesti, et tellimuse üksikasju näha.",
+        "manageSubscription": "Halda tellimust",
+        "noCurrentAllocations": "Pääsmeid ei ole määratud",
+        "noCurrentPeriod": "Praegust krediidiperioodi pole",
+        "notScheduled": "Tulevast krediidiperioodi pole",
+        "paidSeatsCovered": "Kaetud tasulised kohad",
+        "parentOnlyDescription": "Organisatsioonide Kilo Passi saab vaadata ja hallata ainult ülemorganisatsioonist.",
+        "parentOnlyTitle": "Ülemorganisatsiooni hallatav",
+        "passCount": "{{displayCount}} pääset",
+        "paymentPendingDescription": "Kilo lisab esimesed krediidid pärast makse kinnitamist.",
+        "permissionDenied": "Kilo Passi üksikasju saavad vaadata ainult organisatsiooni omanik, administraator või arveldushaldur. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Proovi krediidikäivitust uuesti",
+        "retryRunQueued": "Krediidikäivitus on uuesti proovimiseks järjekorda pandud.",
+        "startsOn": "Algab {{date}}",
+        "tier": "Tase",
+        "title": "Kilo Pass organisatsioonidele",
+        "upcomingAssignments": "Tulevased Kilo Passi määramised",
+        "upcomingChangesNote": "Muudatused jõustuvad järgmisel uuendamisel. Praegused krediidid ja kasutus jäävad samaks.",
+        "passCount_one": "{{displayCount}} pääse",
+        "passCount_other": "{{displayCount}} pääset"
+      }
     }
   },
   "authErrors": {

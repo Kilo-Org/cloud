@@ -3789,7 +3789,42 @@
       "processingBlocked": "처리 차단됨",
       "processingNeedsReview": "처리 검토 필요",
       "retryHint": "Kilo Pass 상태를 다시 불러옵니다.",
-      "paidSeat_one": "유료 라이선스 {{displayCount}}개"
+      "paidSeat_one": "유료 라이선스 {{displayCount}}개",
+      "detail": {
+        "billingSchedule": "결제 일정",
+        "cancelScheduledSuccess": "Kilo Pass는 유료 기간이 끝나면 취소됩니다.",
+        "condition": {
+          "blocked": "다음 크레딧 기간을 시작하기 전에 다음 패스 할당을 검토하세요.",
+          "failed": "Kilo가 자동으로 다시 시도하고 있습니다. 실패한 크레딧 실행을 지금 다시 시도할 수도 있습니다.",
+          "manual": "Kilo가 다음 크레딧 기간을 검토하고 있습니다. 현재 크레딧은 영향을 받지 않습니다.",
+          "overallocated": "패스 할당이 다음 기간의 사용 가능한 패스를 초과합니다.",
+          "payment_review": "다음 크레딧 기간이 발급되기 전에 결제를 확인해야 합니다."
+        },
+        "coveredThrough": "적용 기간",
+        "creditsPerPass": "패스당 월 크레딧",
+        "currentAssignments": "현재 Kilo Pass 할당",
+        "endedDescription": "새 월 크레딧이 예약되지 않았습니다. 이미 추가된 크레딧은 기존 만료 조건을 유지합니다.",
+        "loadError": "Kilo Pass 세부 정보를 불러올 수 없습니다.",
+        "loadErrorDescription": "연결을 확인한 후 다시 시도하여 구독 세부 정보를 확인하세요.",
+        "manageSubscription": "구독 관리",
+        "noCurrentAllocations": "할당된 패스 없음",
+        "noCurrentPeriod": "현재 크레딧 기간 없음",
+        "notScheduled": "예정된 크레딧 기간 없음",
+        "paidSeatsCovered": "유료 좌석 적용",
+        "parentOnlyDescription": "조직용 Kilo Pass는 상위 조직에서만 보고 관리할 수 있습니다.",
+        "parentOnlyTitle": "상위 조직에서 관리됨",
+        "passCount": "패스 {{displayCount}}개",
+        "paymentPendingDescription": "결제가 확인되면 Kilo가 첫 크레딧을 추가합니다.",
+        "permissionDenied": "조직 소유자, 관리자 또는 결제 관리자만 해당 조직의 Kilo Pass 세부 정보를 볼 수 있습니다. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "크레딧 실행 다시 시도",
+        "retryRunQueued": "크레딧 실행이 재시도 대기열에 추가되었습니다.",
+        "startsOn": "{{date}}에 시작",
+        "tier": "티어",
+        "title": "조직용 Kilo Pass",
+        "upcomingAssignments": "예정된 Kilo Pass 할당",
+        "upcomingChangesNote": "변경 사항은 다음 갱신 시 적용됩니다. 현재 크레딧과 사용량은 동일하게 유지됩니다.",
+        "passCount_other": "패스 {{displayCount}}개"
+      }
     }
   },
   "feedback": {

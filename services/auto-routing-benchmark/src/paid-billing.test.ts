@@ -306,6 +306,58 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<v
   }
 }
 
+type CapturedLogLine = {
+  level: 'warn' | 'error';
+  raw: string;
+  record: Record<string, unknown>;
+};
+
+const BOUNDED_LOG_REASONS = new Set([
+  'credential_unavailable',
+  'fetch_failed',
+  'http_error',
+  'invalid_response',
+  'request_not_completed',
+  'serving_evidence_pending',
+  'request_missing',
+  'quote_missing',
+  'plan_invalid',
+  'no_usable_targets',
+  'serving_evidence_gone',
+  'pins_payload_invalid',
+  'pool_changed',
+  'pin_not_adopted',
+  'pin_delivery_unaccounted',
+  'pin_target_withdrawn',
+  'serving_evidence_pending_no_progress',
+]);
+
+function captureLogs(): CapturedLogLine[] {
+  const lines: CapturedLogLine[] = [];
+  const capture =
+    (level: 'warn' | 'error') =>
+    (message?: unknown): void => {
+      const raw = String(message);
+      lines.push({ level, raw, record: JSON.parse(raw) as Record<string, unknown> });
+    };
+  vi.spyOn(console, 'warn').mockImplementation(capture('warn'));
+  vi.spyOn(console, 'error').mockImplementation(capture('error'));
+  return lines;
+}
+
+function stateChangeLogs(lines: CapturedLogLine[]): CapturedLogLine[] {
+  return lines.filter(
+    line =>
+      line.record.event === 'benchmark_paid_pool_pins_retry' ||
+      line.record.event === 'benchmark_paid_pool_pins_abandoned'
+  );
+}
+
+function expectBoundedStateChangeLogs(lines: CapturedLogLine[]): void {
+  for (const line of stateChangeLogs(lines))
+    expect(BOUNDED_LOG_REASONS.has(String(line.record.reason))).toBe(true);
+}
+
 beforeEach(() => {
   const opened = openPaidDatabase();
   sqlite = opened.sqlite;
@@ -317,6 +369,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -873,6 +926,470 @@ describe('paid billing outbox', () => {
       expect(seen).toHaveLength(0);
       expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
     });
+  });
+});
+
+describe('paid billing outbox telemetry', () => {
+  const OTHER_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+
+  function seedDeliverablePinIntent(): void {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`);
+  }
+
+  function lastError(id: string): string | null | undefined {
+    const row = sqlite
+      .prepare('SELECT last_error FROM paid_benchmark_billing_outbox WHERE id = ?')
+      .get(id) as { last_error: string | null } | undefined;
+    return row?.last_error;
+  }
+
+  function failingOutboxWriteDb(sqlMarker: string): D1Database {
+    const baseDb = sqliteD1(sqlite);
+    return new Proxy(baseDb, {
+      get(target, property) {
+        if (property !== 'prepare') return Reflect.get(target, property, target);
+        return (sqlText: string) => {
+          const statement = target.prepare(sqlText);
+          if (!sqlText.includes(sqlMarker)) return statement;
+          return new Proxy(statement, {
+            get(stmt, stmtProperty) {
+              if (stmtProperty !== 'bind') return Reflect.get(stmt, stmtProperty, stmt);
+              return (...values: unknown[]) => {
+                const bound = stmt.bind(...(values as never[]));
+                return new Proxy(bound, {
+                  get(boundStmt, boundProperty) {
+                    if (boundProperty !== 'run')
+                      return Reflect.get(boundStmt, boundProperty, boundStmt);
+                    return async () => {
+                      throw new Error('outbox write failed');
+                    };
+                  },
+                });
+              };
+            },
+          });
+        };
+      },
+    }) as D1Database;
+  }
+
+  it('emits no failure telemetry when every intent delivers cleanly', async () => {
+    seedDeliverablePinIntent();
+    const logs = captureLogs();
+
+    expect(await drainPaidBillingOutbox(env(), { limit: 5, now: 0 })).toEqual({
+      delivered: 1,
+      retried: 0,
+      abandoned: 0,
+      pinned: 1,
+    });
+    expect(logs).toEqual([]);
+  });
+
+  it('logs one bounded retry warning for a failed transport without leaking the raw failure', async () => {
+    seedDeliverablePinIntent();
+    const logs = captureLogs();
+    const rawFailure = 'socket reset at https://internal.example/secret-path for vendor/alpha';
+
+    const summary = await drainPaidBillingOutbox(env(), {
+      limit: 5,
+      now: 1_000,
+      fetchImpl: (async () => {
+        throw new Error(rawFailure);
+      }) as typeof fetch,
+    });
+
+    expect(summary).toEqual({ delivered: 0, retried: 1, abandoned: 0, pinned: 0 });
+    const retries = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_retry');
+    expect(retries).toHaveLength(1);
+    expect(retries[0]?.level).toBe('warn');
+    expect(retries[0]?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_retry',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'fetch_failed',
+    });
+    const incomplete = logs.filter(
+      line => line.record.event === 'benchmark_paid_billing_outbox_drain_incomplete'
+    );
+    expect(incomplete).toHaveLength(1);
+    expect(incomplete[0]?.level).toBe('warn');
+    expect(incomplete[0]?.record).toEqual({
+      event: 'benchmark_paid_billing_outbox_drain_incomplete',
+      delivered: 0,
+      retried: 1,
+      abandoned: 0,
+      pinned: 0,
+    });
+    expect(logs.filter(line => line.level === 'error')).toHaveLength(0);
+    expectBoundedStateChangeLogs(logs);
+    for (const line of logs) {
+      expect(line.raw).not.toContain(rawFailure);
+      expect(line.raw).not.toContain('https://internal.example');
+      expect(line.raw).not.toContain('vendor/alpha');
+    }
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe(rawFailure);
+  });
+
+  it('logs numeric status for HTTP failures and a bounded reason for invalid responses', async () => {
+    seedDeliverablePinIntent();
+    seedExtraCompletedRequest(OTHER_REQUEST_ID);
+    seedOutbox(`pins:${OTHER_REQUEST_ID}`, OTHER_REQUEST_ID);
+    const logs = captureLogs();
+
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      if (parsed.requestId === REQUEST_ID) return new Response('down', { status: 503 });
+      return json({ unexpected: true });
+    }) as typeof fetch;
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0, fetchImpl });
+
+    expect(summary).toEqual({ delivered: 0, retried: 2, abandoned: 0, pinned: 0 });
+    const retries = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_retry');
+    expect(retries).toHaveLength(2);
+    expect(retries.find(line => line.record.requestId === REQUEST_ID)?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_retry',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'http_error',
+      httpStatus: 503,
+    });
+    expect(retries.find(line => line.record.requestId === OTHER_REQUEST_ID)?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_retry',
+      intentId: `pins:${OTHER_REQUEST_ID}`,
+      requestId: OTHER_REQUEST_ID,
+      reason: 'invalid_response',
+    });
+    expect(
+      logs.filter(line => line.record.event === 'benchmark_paid_billing_outbox_drain_incomplete')
+    ).toHaveLength(1);
+    expect(logs.filter(line => line.level === 'error')).toHaveLength(0);
+    expectBoundedStateChangeLogs(logs);
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe('pool pins HTTP 503');
+    expect(lastError(`pins:${OTHER_REQUEST_ID}`)).toBe('pool pins response shape is invalid');
+  });
+
+  it('logs credential failures with the closed credential reason', async () => {
+    seedDeliverablePinIntent();
+    const logs = captureLogs();
+
+    const summary = await drainPaidBillingOutbox(
+      { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
+      { limit: 5, now: 1_000 }
+    );
+
+    expect(summary).toEqual({ delivered: 0, retried: 1, abandoned: 0, pinned: 0 });
+    const retries = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_retry');
+    expect(retries).toHaveLength(1);
+    expect(retries[0]?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_retry',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'credential_unavailable',
+      credentialReason: 'sts_binding_missing',
+    });
+    expectBoundedStateChangeLogs(logs);
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe('pool pins credential sts_binding_missing');
+  });
+
+  it('logs bounded abandonment reasons and skipped details while preserving durable errors', async () => {
+    seedDeliverablePinIntent();
+    seedExtraCompletedRequest(OTHER_REQUEST_ID);
+    seedOutbox(`pins:${OTHER_REQUEST_ID}`, OTHER_REQUEST_ID);
+    const logs = captureLogs();
+
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      if (parsed.requestId === REQUEST_ID) {
+        return json({ routerId: parsed.routerId, poolUnchanged: false, applied: [], skipped: [] });
+      }
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: [],
+        skipped: parsed.aliases.map(alias => ({ model: alias.model, reason: 'entry_missing' })),
+      });
+    }) as typeof fetch;
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0, fetchImpl });
+
+    expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 2, pinned: 0 });
+    const errors = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_abandoned');
+    expect(errors).toHaveLength(2);
+    expect(errors.every(line => line.level === 'error')).toBe(true);
+    expect(errors.find(line => line.record.requestId === REQUEST_ID)?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'pool_changed',
+    });
+    expect(errors.find(line => line.record.requestId === OTHER_REQUEST_ID)?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      intentId: `pins:${OTHER_REQUEST_ID}`,
+      requestId: OTHER_REQUEST_ID,
+      reason: 'pin_not_adopted',
+      skippedReason: 'entry_missing',
+    });
+    const incomplete = logs.filter(
+      line => line.record.event === 'benchmark_paid_billing_outbox_drain_incomplete'
+    );
+    expect(incomplete).toHaveLength(1);
+    expect(incomplete[0]?.record).toEqual({
+      event: 'benchmark_paid_billing_outbox_drain_incomplete',
+      delivered: 0,
+      retried: 0,
+      abandoned: 2,
+      pinned: 0,
+    });
+    expectBoundedStateChangeLogs(logs);
+    for (const line of logs) {
+      expect(line.raw).not.toContain('~vendor/latest');
+      expect(line.raw).not.toContain('vendor/alpha');
+    }
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe('pool_changed');
+    expect(lastError(`pins:${OTHER_REQUEST_ID}`)).toBe('pin_not_adopted:entry_missing');
+  });
+
+  it('logs a bounded reason for an unaccounted alias without exposing its model identifier', async () => {
+    const first = PLAN.pairs[0];
+    if (!first) throw new Error('fixture plan lost its pair');
+    const twoAlias: PaidBenchmarkPlan = {
+      ...PLAN,
+      pairs: [first],
+      aliases: [
+        { model: '~vendor/latest', target: 'vendor/alpha' },
+        { model: '~vendor/other', target: 'vendor/alpha' },
+      ],
+    };
+    seedRequest('completed');
+    sqlite.prepare('UPDATE paid_benchmark_quotes SET plan = ?').run(JSON.stringify(twoAlias));
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const logs = captureLogs();
+    const partial = (async () =>
+      json({
+        routerId: ROUTER_ID,
+        poolUnchanged: true,
+        applied: [{ model: '~vendor/latest', target: 'vendor/alpha', pinnedAt: AT }],
+        skipped: [],
+      })) as typeof fetch;
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, fetchImpl: partial, now: 0 });
+
+    expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 1 });
+    const errors = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_abandoned');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'pin_delivery_unaccounted',
+    });
+    expectBoundedStateChangeLogs(logs);
+    for (const line of logs) {
+      expect(line.raw).not.toContain('~vendor/other');
+      expect(line.raw).not.toContain('~vendor/latest');
+      expect(line.raw).not.toContain('vendor/alpha');
+    }
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe('pin_delivery_unaccounted:~vendor/other');
+  });
+
+  it('logs a bounded reason for a withdrawn target without exposing its model identifier', async () => {
+    const first = PLAN.pairs[0];
+    if (!first) throw new Error('fixture plan lost its pair');
+    const mixed: PaidBenchmarkPlan = {
+      ...PLAN,
+      pairs: [
+        { ...first, serving: true, missing: btoa('\0'), cost: [0] },
+        {
+          model: 'vendor/beta',
+          variant: '',
+          serving: false,
+          missing: btoa('\u0001'),
+          covered: btoa('\0'),
+          cost: [20_000],
+        },
+      ],
+      aliases: [
+        { model: '~vendor/latest', target: 'vendor/alpha' },
+        { model: '~vendor/other', target: 'vendor/beta' },
+      ],
+    };
+    seedRequest('completed');
+    sqlite.prepare('UPDATE paid_benchmark_quotes SET plan = ?').run(JSON.stringify(mixed));
+    const insertCase = sqlite.prepare(
+      `INSERT INTO paid_benchmark_request_cases
+        (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+          charged_microdollars, reason, updated_at)
+      VALUES (?, 'engine-test', ?, '', 0, 'case-a', ?, 0, 0, ?, ?)`
+    );
+    insertCase.run(REQUEST_ID, 'vendor/alpha', 'reused', 'serving_reuse', AT);
+    insertCase.run(REQUEST_ID, 'vendor/beta', 'done', null, AT);
+    seedReadyProfile('vendor/beta', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const logs = captureLogs();
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0 });
+
+    expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 1 });
+    const errors = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_abandoned');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'pin_target_withdrawn',
+    });
+    expectBoundedStateChangeLogs(logs);
+    for (const line of logs) {
+      expect(line.raw).not.toContain('vendor/alpha');
+      expect(line.raw).not.toContain('vendor/beta');
+      expect(line.raw).not.toContain('~vendor/');
+    }
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe('pin_target_withdrawn:vendor/alpha');
+  });
+
+  it('logs request_missing when an outbox intent has no request row', async () => {
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const logs = captureLogs();
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0 });
+
+    expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 0 });
+    const errors = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_abandoned');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'request_missing',
+    });
+    expect(
+      logs.filter(line => line.record.event === 'benchmark_paid_billing_outbox_drain_incomplete')
+    ).toHaveLength(1);
+    expectBoundedStateChangeLogs(logs);
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe('benchmark request row is missing');
+  });
+
+  it('logs request_not_completed when the request has not finished yet', async () => {
+    seedRequest('active');
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const logs = captureLogs();
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0 });
+
+    expect(summary).toEqual({ delivered: 0, retried: 1, abandoned: 0, pinned: 0 });
+    const retries = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_retry');
+    expect(retries).toHaveLength(1);
+    expect(retries[0]?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_retry',
+      intentId: `pins:${REQUEST_ID}`,
+      requestId: REQUEST_ID,
+      reason: 'request_not_completed',
+    });
+    expectBoundedStateChangeLogs(logs);
+    expect(lastError(`pins:${REQUEST_ID}`)).toBe('request_not_completed');
+  });
+
+  it('logs abandonment with the bounded no-progress reason after pending attempts exhaust', async () => {
+    const first = PLAN.pairs[0];
+    if (!first) throw new Error('fixture plan lost its pair');
+    const pinOnly: PaidBenchmarkPlan = {
+      ...PLAN,
+      pairs: [{ ...first, serving: true, missing: btoa('\0'), cost: [0] }],
+      counts: { reused: 3, covered: 0, shared: 0, exclusive: 0 },
+      estimateMicrodollars: 0,
+      maximumMicrodollars: 0,
+    };
+    seedRequest('completed');
+    sqlite.prepare('UPDATE paid_benchmark_quotes SET plan = ?').run(JSON.stringify(pinOnly));
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'reused', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedRun('run-live', 'running');
+    seedRunningProfile('vendor/alpha', 'run-live');
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const intent = `pins:${REQUEST_ID}`;
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_billing_outbox
+        SET attempts = 48, last_error = 'serving_evidence_pending', available_at = 0
+        WHERE id = ?`
+      )
+      .run(intent);
+    const logs = captureLogs();
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0 });
+
+    expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 0 });
+    const errors = logs.filter(line => line.record.event === 'benchmark_paid_pool_pins_abandoned');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.record).toEqual({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      intentId: intent,
+      requestId: REQUEST_ID,
+      reason: 'serving_evidence_pending_no_progress',
+    });
+    expect(
+      logs.filter(line => line.record.event === 'benchmark_paid_billing_outbox_drain_incomplete')
+    ).toHaveLength(1);
+    expectBoundedStateChangeLogs(logs);
+    expect(lastError(intent)).toBe('serving_evidence_pending:no_progress');
+  });
+
+  it('emits no state-change logs when the outbox write itself fails', async () => {
+    seedDeliverablePinIntent();
+    const logs = captureLogs();
+
+    await expect(
+      drainPaidBillingOutbox(env(failingOutboxWriteDb("SET status = 'abandoned'")), {
+        limit: 5,
+        fetchImpl: refusedPins('pool_changed'),
+        now: 0,
+      })
+    ).rejects.toThrow('outbox write failed');
+    expect(logs).toEqual([]);
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
+
+    await expect(
+      drainPaidBillingOutbox(env(failingOutboxWriteDb('SET attempts = 1 +')), {
+        limit: 5,
+        fetchImpl: (async () => {
+          throw new Error('network down');
+        }) as typeof fetch,
+        now: 0,
+      })
+    ).rejects.toThrow('outbox write failed');
+    expect(logs).toEqual([]);
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
   });
 });
 

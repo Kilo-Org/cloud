@@ -13,6 +13,7 @@ import {
   isCustomRouterPoolPinsSkippedReasonAdoption,
   type CustomRouterPoolPinsRequest,
   type CustomRouterPoolPinsResponse,
+  type CustomRouterPoolPinsSkippedReason,
 } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -43,6 +44,7 @@ import {
   webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
+  type WebInternalCredentialFailure,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
@@ -62,12 +64,44 @@ export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> &
     STS_ENVIRONMENT?: string;
   };
 
+/** Closed low-cardinality reasons this intent can report in structured logs. */
+type PaidPinsTelemetryReason =
+  | 'credential_unavailable'
+  | 'fetch_failed'
+  | 'http_error'
+  | 'invalid_response'
+  | 'request_not_completed'
+  | 'serving_evidence_pending'
+  | 'request_missing'
+  | 'quote_missing'
+  | 'plan_invalid'
+  | 'no_usable_targets'
+  | 'serving_evidence_gone'
+  | 'pins_payload_invalid'
+  | 'pool_changed'
+  | 'pin_not_adopted'
+  | 'pin_delivery_unaccounted'
+  | 'pin_target_withdrawn'
+  | 'serving_evidence_pending_no_progress';
+
+/** Closed-domain details logged only when they apply to the bounded reason. */
+type PaidPinsTelemetry = {
+  reason: PaidPinsTelemetryReason;
+  httpStatus?: number;
+  credentialReason?: WebInternalCredentialFailure;
+  skippedReason?: CustomRouterPoolPinsSkippedReason;
+};
+
+type PaidPoolPinsDeliveryResult =
+  | { ok: true; response: CustomRouterPoolPinsResponse }
+  | { ok: false; error: string; telemetry: PaidPinsTelemetry };
+
 async function deliverPaidPoolPins(
   env: PaidBillingEnv,
   body: CustomRouterPoolPinsRequest,
   fetchImpl: typeof fetch = fetch,
   ctx?: SecretsExecutionContext
-): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
+): Promise<PaidPoolPinsDeliveryResult> {
   const url = new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL).href;
   // Production and the local stack send a `web:auto-routing.pool-pins.write` STS token; any other
   // development deployment sends the internal secret. Without one the intent stays pending.
@@ -82,7 +116,11 @@ async function deliverPaidPoolPins(
     { brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
-    return { ok: false, error: `pool pins credential ${credential.reason}` };
+    return {
+      ok: false,
+      error: `pool pins credential ${credential.reason}`,
+      telemetry: { reason: 'credential_unavailable', credentialReason: credential.reason },
+    };
   }
   let response: Response;
   try {
@@ -94,15 +132,28 @@ async function deliverPaidPoolPins(
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     });
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'pool pins fetch failed' };
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'pool pins fetch failed',
+      telemetry: { reason: 'fetch_failed' },
+    };
   }
-  if (!response.ok) return { ok: false, error: `pool pins HTTP ${response.status}` };
+  if (!response.ok)
+    return {
+      ok: false,
+      error: `pool pins HTTP ${response.status}`,
+      telemetry: { reason: 'http_error', httpStatus: response.status },
+    };
   const parsed = CustomRouterPoolPinsResponseSchema.safeParse(
     await response.json().catch(() => null)
   );
   return parsed.success
     ? { ok: true, response: parsed.data }
-    : { ok: false, error: 'pool pins response shape is invalid' };
+    : {
+        ok: false,
+        error: 'pool pins response shape is invalid',
+        telemetry: { reason: 'invalid_response' },
+      };
 }
 
 /**
@@ -149,6 +200,52 @@ export type PaidPinsPublication =
   | { outcome: 'pending'; reason: string; applied: number; pinOnly: boolean }
   | { outcome: 'abandoned'; reason: string; applied: number; pinOnly: boolean };
 
+/**
+ * The same publication plus bounded telemetry for the drain's log sink. The exported
+ * publication deliberately keeps its durable reason strings, which can carry a dynamic model
+ * name or raw transport error that must never become a structured log field.
+ */
+type PaidPinsPublicationInternal =
+  | { outcome: 'nothing' }
+  | { outcome: 'delivered'; applied: number }
+  | {
+      outcome: 'pending';
+      reason: string;
+      applied: number;
+      pinOnly: boolean;
+      telemetry: PaidPinsTelemetry;
+    }
+  | {
+      outcome: 'abandoned';
+      reason: string;
+      applied: number;
+      pinOnly: boolean;
+      telemetry: PaidPinsTelemetry;
+    };
+
+function withoutTelemetry(result: PaidPinsPublicationInternal): PaidPinsPublication {
+  switch (result.outcome) {
+    case 'nothing':
+      return { outcome: 'nothing' };
+    case 'delivered':
+      return { outcome: 'delivered', applied: result.applied };
+    case 'pending':
+      return {
+        outcome: 'pending',
+        reason: result.reason,
+        applied: result.applied,
+        pinOnly: result.pinOnly,
+      };
+    case 'abandoned':
+      return {
+        outcome: 'abandoned',
+        reason: result.reason,
+        applied: result.applied,
+        pinOnly: result.pinOnly,
+      };
+  }
+}
+
 /** A live run is finalizing a confirmed target; the next drain publishes it. */
 const PINS_EVIDENCE_PENDING = 'serving_evidence_pending';
 /** Nothing is measuring a confirmed target, so only a fresh estimate can pin it. */
@@ -192,25 +289,59 @@ export async function publishPaidPoolPins(
   fetchImpl: typeof fetch = fetch,
   ctx?: SecretsExecutionContext
 ): Promise<PaidPinsPublication> {
+  return withoutTelemetry(await publishPaidPoolPinsInternal(env, request, fetchImpl, ctx));
+}
+
+async function publishPaidPoolPinsInternal(
+  env: PaidBillingEnv,
+  request: PaidBenchmarkRequestRow,
+  fetchImpl: typeof fetch = fetch,
+  ctx?: SecretsExecutionContext
+): Promise<PaidPinsPublicationInternal> {
   // The intent and the completion are written in one batch, so a request that is not completed
   // is a transient read. Stay pending: the same deterministic intent delivers once it is.
   if (request.status !== 'completed')
-    return { outcome: 'pending', reason: 'request_not_completed', applied: 0, pinOnly: false };
+    return {
+      outcome: 'pending',
+      reason: 'request_not_completed',
+      applied: 0,
+      pinOnly: false,
+      telemetry: { reason: 'request_not_completed' },
+    };
   const quote: PaidBenchmarkQuoteRow | null = await readPaidBenchmarkQuote(
     env.BENCH_DB,
     request.quote_id
   );
   // Neither shape can know whether the plan was pin-only, so neither reports a withdrawn claim.
-  if (!quote) return { outcome: 'abandoned', reason: 'quote_missing', applied: 0, pinOnly: false };
+  if (!quote)
+    return {
+      outcome: 'abandoned',
+      reason: 'quote_missing',
+      applied: 0,
+      pinOnly: false,
+      telemetry: { reason: 'quote_missing' },
+    };
   let parsedPlan: unknown;
   try {
     parsedPlan = JSON.parse(quote.plan);
   } catch {
-    return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
+    return {
+      outcome: 'abandoned',
+      reason: 'plan_invalid',
+      applied: 0,
+      pinOnly: false,
+      telemetry: { reason: 'plan_invalid' },
+    };
   }
   const plan = PaidBenchmarkPlanSchema.safeParse(parsedPlan);
   if (!plan.success)
-    return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
+    return {
+      outcome: 'abandoned',
+      reason: 'plan_invalid',
+      applied: 0,
+      pinOnly: false,
+      telemetry: { reason: 'plan_invalid' },
+    };
   // A pin-only plan measures nothing, so completing it claims the pool now serves the confirmed
   // target. That is the one shape whose whole effect can be withdrawn by a failed pin, which is
   // what the drain reports back on the request instead of leaving a bare success.
@@ -234,7 +365,13 @@ export async function publishPaidPoolPins(
   const usableModels = new Set(usable.results.map(row => row.model));
   const aliases = plan.data.aliases.filter(alias => usableModels.has(alias.target));
   if (aliases.length === 0)
-    return { outcome: 'abandoned', reason: PINS_NO_USABLE_TARGET, applied: 0, pinOnly };
+    return {
+      outcome: 'abandoned',
+      reason: PINS_NO_USABLE_TARGET,
+      applied: 0,
+      pinOnly,
+      telemetry: { reason: 'no_usable_targets' },
+    };
   // A `reused` progress row is not by itself proof that its target still serves: a plan-time
   // `serving` pair stages its rows from the quote's claim, and the launch reconcile converts a
   // queued row the same way, while the registry evidence behind either can be withdrawn before
@@ -323,8 +460,20 @@ export async function publishPaidPoolPins(
   const withdrawn = withdrawnAliases[0]?.target;
   if (readyAliases.length === 0)
     return finalizingAliases.length > 0
-      ? { outcome: 'pending', reason: PINS_EVIDENCE_PENDING, applied: 0, pinOnly }
-      : { outcome: 'abandoned', reason: PINS_EVIDENCE_GONE, applied: 0, pinOnly };
+      ? {
+          outcome: 'pending',
+          reason: PINS_EVIDENCE_PENDING,
+          applied: 0,
+          pinOnly,
+          telemetry: { reason: 'serving_evidence_pending' },
+        }
+      : {
+          outcome: 'abandoned',
+          reason: PINS_EVIDENCE_GONE,
+          applied: 0,
+          pinOnly,
+          telemetry: { reason: 'serving_evidence_gone' },
+        };
 
   const body = CustomRouterPoolPinsRequestSchema.safeParse({
     routerId: request.router_id,
@@ -337,22 +486,47 @@ export async function publishPaidPoolPins(
     aliases: readyAliases,
   });
   if (!body.success)
-    return { outcome: 'abandoned', reason: 'pins_payload_invalid', applied: 0, pinOnly };
+    return {
+      outcome: 'abandoned',
+      reason: 'pins_payload_invalid',
+      applied: 0,
+      pinOnly,
+      telemetry: { reason: 'pins_payload_invalid' },
+    };
   const delivery = await deliverPaidPoolPins(env, body.data, fetchImpl, ctx);
-  if (!delivery.ok) return { outcome: 'pending', reason: delivery.error, applied: 0, pinOnly };
+  if (!delivery.ok)
+    return {
+      outcome: 'pending',
+      reason: delivery.error,
+      applied: 0,
+      pinOnly,
+      telemetry: delivery.telemetry,
+    };
   const applied = delivery.response.applied.length;
   // A pool edited after the click pins nothing: the confirmation named a pool state that no
   // longer exists. No retry can change that, and a pin-only request's one effect is lost, so
   // the intent closes as abandoned instead of being counted as delivered.
   if (!delivery.response.poolUnchanged)
-    return { outcome: 'abandoned', reason: PINS_POOL_CHANGED, applied, pinOnly };
+    return {
+      outcome: 'abandoned',
+      reason: PINS_POOL_CHANGED,
+      applied,
+      pinOnly,
+      telemetry: { reason: 'pool_changed' },
+    };
   // `unchanged` (already pinned by this request) and `superseded` (a newer confirmation won)
   // are adoptions, not refusals. Anything else means this confirmed alias will never pin.
   const refused = delivery.response.skipped.find(
     skipped => !isCustomRouterPoolPinsSkippedReasonAdoption(skipped.reason)
   );
   if (refused !== undefined)
-    return { outcome: 'abandoned', reason: `pin_not_adopted:${refused.reason}`, applied, pinOnly };
+    return {
+      outcome: 'abandoned',
+      reason: `pin_not_adopted:${refused.reason}`,
+      applied,
+      pinOnly,
+      telemetry: { reason: 'pin_not_adopted', skippedReason: refused.reason },
+    };
   // `decideServingPins` answers for exactly the aliases it was sent — each is applied or
   // skipped — so an alias the answer does not mention has no adoption evidence. That answer is
   // a pure function of the pool, the alias list and `confirmedAt`, so a retry of the same
@@ -371,15 +545,28 @@ export async function publishPaidPoolPins(
       reason: `pin_delivery_unaccounted:${unaccounted.model}`,
       applied,
       pinOnly,
+      telemetry: { reason: 'pin_delivery_unaccounted' },
     };
   // Ready aliases were delivered above; one intent still waits for the siblings a live run is
   // finalizing, so the next drain sends them (re-sending the adopted ones is a no-op). A
   // withdrawn sibling cannot be recovered by this intent either, so it closes with its name
   // rather than dying silently beside the one that did pin.
   if (finalizingAliases.length > 0)
-    return { outcome: 'pending', reason: PINS_EVIDENCE_PENDING, applied, pinOnly };
+    return {
+      outcome: 'pending',
+      reason: PINS_EVIDENCE_PENDING,
+      applied,
+      pinOnly,
+      telemetry: { reason: 'serving_evidence_pending' },
+    };
   if (withdrawn !== undefined)
-    return { outcome: 'abandoned', reason: `pin_target_withdrawn:${withdrawn}`, applied, pinOnly };
+    return {
+      outcome: 'abandoned',
+      reason: `pin_target_withdrawn:${withdrawn}`,
+      applied,
+      pinOnly,
+      telemetry: { reason: 'pin_target_withdrawn' },
+    };
   return { outcome: 'delivered', applied };
 }
 
@@ -429,6 +616,46 @@ async function closeAbandonedOutboxIntent(
   ]);
 }
 
+function logPaidPoolPinsRetry(
+  row: Pick<PaidBillingOutboxRow, 'id' | 'request_id'>,
+  telemetry: PaidPinsTelemetry
+): void {
+  console.warn(
+    JSON.stringify({
+      event: 'benchmark_paid_pool_pins_retry',
+      intentId: row.id,
+      requestId: row.request_id,
+      ...telemetry,
+    })
+  );
+}
+
+function logPaidPoolPinsAbandoned(
+  row: Pick<PaidBillingOutboxRow, 'id' | 'request_id'>,
+  telemetry: PaidPinsTelemetry
+): void {
+  console.error(
+    JSON.stringify({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      intentId: row.id,
+      requestId: row.request_id,
+      ...telemetry,
+    })
+  );
+}
+
+function logPaidBillingOutboxDrainIncomplete(summary: PaidBillingDrain): void {
+  console.warn(
+    JSON.stringify({
+      event: 'benchmark_paid_billing_outbox_drain_incomplete',
+      delivered: summary.delivered,
+      retried: summary.retried,
+      abandoned: summary.abandoned,
+      pinned: summary.pinned,
+    })
+  );
+}
+
 /**
  * Deliver pending bookkeeping in durable order. The only intent kind is `pins`, and the
  * store only hands out a request's next intent when no earlier one is pending, so a later
@@ -476,9 +703,10 @@ export async function drainPaidBillingOutbox(
         now: options.now,
       });
       summary.abandoned += 1;
+      logPaidPoolPinsAbandoned(row, { reason: 'request_missing' });
       return;
     }
-    const publication = await publishPaidPoolPins(env, request, fetchImpl, options.ctx);
+    const publication = await publishPaidPoolPinsInternal(env, request, fetchImpl, options.ctx);
     if (publication.outcome === 'nothing') {
       await markPaidBillingOutboxDelivered(db, { ids: [row.id], now: options.now });
       summary.delivered += 1;
@@ -502,6 +730,7 @@ export async function drainPaidBillingOutbox(
           now: options.now,
         });
         summary.abandoned += 1;
+        logPaidPoolPinsAbandoned(row, publication.telemetry);
         break;
       case 'pending': {
         // Bound consecutive finalization waits, not time spent retrying a different failure.
@@ -519,6 +748,7 @@ export async function drainPaidBillingOutbox(
             now: options.now,
           });
           summary.abandoned += 1;
+          logPaidPoolPinsAbandoned(row, { reason: 'serving_evidence_pending_no_progress' });
           break;
         }
         await failPaidBillingOutbox(db, {
@@ -528,6 +758,7 @@ export async function drainPaidBillingOutbox(
           now: options.now,
         });
         summary.retried += 1;
+        logPaidPoolPinsRetry(row, publication.telemetry);
         break;
       }
     }
@@ -563,6 +794,10 @@ export async function drainPaidBillingOutbox(
       }
     })
   );
-  if (failed) throw firstError;
+  if (failed) {
+    if (summary.retried > 0 || summary.abandoned > 0) logPaidBillingOutboxDrainIncomplete(summary);
+    throw firstError;
+  }
+  if (summary.retried > 0 || summary.abandoned > 0) logPaidBillingOutboxDrainIncomplete(summary);
   return summary;
 }

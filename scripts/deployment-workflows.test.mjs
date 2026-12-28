@@ -1527,56 +1527,56 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       assert.equal(result.status, 0, result.stderr);
       verifyRuntimeSourceCheckout(source, cwd);
     }
-    for (const job of [production.jobs['db-gate'],production.jobs['deploy-github-app-relay']]) {
-    const envFile = join(cwd, '.git/reader-env');
-    writeFileSync(envFile,'');
-    const tools = {};
-    for (const [index, pair] of gatePairs(job).entries()) {
-      const guard = job.steps[pair.checkoutIndex - 1];
-      assert.equal(guard.name, 'Check reader destination');
-      assert.equal(guard.if, DEPLOY_GATE_NONLEGACY_IF);
-      assert.equal(guard['continue-on-error'], undefined);
-      const check = () =>
-        spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', guard.run], {
-          cwd,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            GITHUB_WORKSPACE: cwd,
-            GITHUB_OUTPUT: receipt,
-            GITHUB_ENV: envFile,
-          },
-        });
-      mkdirSync(root);
-      assert.equal(check().status, 1);
-      rmSync(root, { recursive: true });
-      symlinkSync(join(cwd, 'missing'), root);
-      assert.equal(check().status, 1);
-      rmSync(root);
-      writeFileSync(receipt, '');
-      assert.equal(check().status, 0);
-      if (index === 0) {
-        assert.equal(guard.id, 'reader_tools');
-        assert.deepEqual(readFileSync(envFile, 'utf8').trim().split('\n'), [
-          'pnpm_config_ignore_pnpmfile=true',
-          'pnpm_config_verify_deps_before_run=false',
-        ]);
-        for (const row of readFileSync(receipt, 'utf8').trim().split('\n')) {
-          const [name, path] = row.split('=');
-          assert.ok(path.startsWith('/'));
-          tools[name] = path;
+    for (const job of [production.jobs['db-gate'], production.jobs['deploy-github-app-relay']]) {
+      const envFile = join(cwd, '.git/reader-env');
+      writeFileSync(envFile, '');
+      const tools = {};
+      for (const [index, pair] of gatePairs(job).entries()) {
+        const guard = job.steps[pair.checkoutIndex - 1];
+        assert.equal(guard.name, 'Check reader destination');
+        assert.equal(guard.if, DEPLOY_GATE_NONLEGACY_IF);
+        assert.equal(guard['continue-on-error'], undefined);
+        const check = () =>
+          spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', guard.run], {
+            cwd,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              GITHUB_WORKSPACE: cwd,
+              GITHUB_OUTPUT: receipt,
+              GITHUB_ENV: envFile,
+            },
+          });
+        mkdirSync(root);
+        assert.equal(check().status, 1);
+        rmSync(root, { recursive: true });
+        symlinkSync(join(cwd, 'missing'), root);
+        assert.equal(check().status, 1);
+        rmSync(root);
+        writeFileSync(receipt, '');
+        assert.equal(check().status, 0);
+        if (index === 0) {
+          assert.equal(guard.id, 'reader_tools');
+          assert.deepEqual(readFileSync(envFile, 'utf8').trim().split('\n'), [
+            'pnpm_config_ignore_pnpmfile=true',
+            'pnpm_config_verify_deps_before_run=false',
+          ]);
+          for (const row of readFileSync(receipt, 'utf8').trim().split('\n')) {
+            const [name, path] = row.split('=');
+            assert.ok(path.startsWith('/'));
+            tools[name] = path;
+          }
         }
+        const pinned = Object.fromEntries(
+          Object.entries(pair.require.env).map(([name, value]) => [
+            name,
+            evaluateExpression(value.slice(3, -2), { steps: { reader_tools: { outputs: tools } } }),
+          ])
+        );
+        const isolated = execute('0', { ...pinned, PATH: '/nonexistent' });
+        assert.equal(isolated.result.status, 0, isolated.result.stderr);
+        verifyRuntimeSourceCheckout(source, cwd);
       }
-      const pinned = Object.fromEntries(
-        Object.entries(pair.require.env).map(([name, value]) => [
-          name,
-          evaluateExpression(value.slice(3, -2), { steps: { reader_tools: { outputs: tools } } }),
-        ])
-      );
-      const isolated = execute('0', { ...pinned, PATH: '/nonexistent' });
-      assert.equal(isolated.result.status, 0, isolated.result.stderr);
-      verifyRuntimeSourceCheckout(source, cwd);
-    }
     }
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
@@ -1984,7 +1984,12 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
-                ...(['deploy-production/db-gate','deploy-production/deploy-github-app-relay'].includes(key) ? ['Check reader destination'] : []),
+                ...([
+                  'deploy-production/db-gate',
+                  'deploy-production/deploy-github-app-relay',
+                ].includes(key)
+                  ? ['Check reader destination']
+                  : []),
                 'Verify main branch',
                 'Authorize pinned deployment operator',
                 'Authorize manual deployment operator',
@@ -8851,10 +8856,19 @@ test('deploy-github-app-relay deploys only on relay changes, keyless via WIF, be
   const installStep = relayJob.steps.find(step => step.name === 'Install relay dependencies');
   assert.ok(installStep);
   assert.match(installStep.run, /--ignore-scripts/);
-  for(const gate of ['legacy','on']){
-    const installs=relayJob.steps.filter(step=>step.run?.startsWith('pnpm install') && evaluateExpression(step.if.slice(3,-2),{steps:{deploy_gate_mode:{outputs:{gate}}}}));
-    assert.deepEqual(installs.map(step=>step.run),[gate==='legacy'?installStep.run:installStep.run+' --ignore-pnpmfile']);
-    assert.ok(relayJob.steps.indexOf(installs[0])<gatePairs(relayJob)[1].checkoutIndex);
+  for (const gate of ['legacy', 'on']) {
+    const installs = relayJob.steps.filter(
+      step =>
+        step.run?.startsWith('pnpm install') &&
+        evaluateExpression(step.if.slice(3, -2), {
+          steps: { deploy_gate_mode: { outputs: { gate } } },
+        })
+    );
+    assert.deepEqual(
+      installs.map(step => step.run),
+      [gate === 'legacy' ? installStep.run : installStep.run + ' --ignore-pnpmfile']
+    );
+    assert.ok(relayJob.steps.indexOf(installs[0]) < gatePairs(relayJob)[1].checkoutIndex);
   }
 
   const deployStep = relayJob.steps.find(step => step.name === 'Deploy GitHub App relay');

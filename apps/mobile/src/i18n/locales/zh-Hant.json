@@ -4981,7 +4981,9 @@
       "largeSandbox": "大型沙箱",
       "earlierActivity": "較早的活動",
       "now": "現在",
-      "loadFailed": "無法載入運算費用。"
+      "loadFailed": "無法載入運算費用。",
+      "noCharge": "免費",
+      "additionalNoCharge": "額外運算免費執行。"
     },
     "preview": {
       "title": "開啟預覽",

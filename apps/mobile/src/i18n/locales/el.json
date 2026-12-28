@@ -5068,7 +5068,9 @@
       "largeSandbox": "Μεγάλο sandbox",
       "earlierActivity": "Προηγούμενη δραστηριότητα",
       "now": "τώρα",
-      "loadFailed": "Δεν ήταν δυνατή η φόρτωση των χρεώσεων Compute."
+      "loadFailed": "Δεν ήταν δυνατή η φόρτωση των χρεώσεων Compute.",
+      "noCharge": "Χωρίς χρέωση",
+      "additionalNoCharge": "Επιπλέον Compute εκτελέστηκε χωρίς χρέωση."
     },
     "preview": {
       "title": "Άνοιγμα προεπισκόπησης",

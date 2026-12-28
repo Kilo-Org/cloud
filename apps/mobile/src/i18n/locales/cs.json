@@ -5256,7 +5256,9 @@
       "largeSandbox": "Velký sandbox",
       "earlierActivity": "Dřívější aktivita",
       "now": "nyní",
-      "loadFailed": "Poplatky za Compute se nepodařilo načíst."
+      "loadFailed": "Poplatky za Compute se nepodařilo načíst.",
+      "noCharge": "Žádný poplatek",
+      "additionalNoCharge": "Za další Compute se nic neúčtovalo."
     },
     "preview": {
       "title": "Otevřít náhled",

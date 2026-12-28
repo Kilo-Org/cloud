@@ -5068,7 +5068,9 @@
       "largeSandbox": "Том sandbox",
       "earlierActivity": "Өмнөх үйл ажиллагаа",
       "now": "одоо",
-      "loadFailed": "Compute-ийн төлбөрийг ачаалж чадсангүй."
+      "loadFailed": "Compute-ийн төлбөрийг ачаалж чадсангүй.",
+      "noCharge": "Төлбөргүй",
+      "additionalNoCharge": "Нэмэлт Compute төлбөргүй ажилласан."
     },
     "preview": {
       "title": "Урьдчилан харахыг нээх",

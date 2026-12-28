@@ -5068,7 +5068,9 @@
       "largeSandbox": "Katta sandbox",
       "earlierActivity": "Avvalgi faollik",
       "now": "hozir",
-      "loadFailed": "Compute to‘lovlarini yuklab bo‘lmadi."
+      "loadFailed": "Compute to‘lovlarini yuklab bo‘lmadi.",
+      "noCharge": "To‘lov yo‘q",
+      "additionalNoCharge": "Qo‘shimcha Compute to‘lovsiz ishladi."
     },
     "preview": {
       "title": "Oldindan ko‘rishni ochish",

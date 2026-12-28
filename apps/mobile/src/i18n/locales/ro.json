@@ -5162,7 +5162,9 @@
       "largeSandbox": "Sandbox mare",
       "earlierActivity": "Activitate anterioară",
       "now": "acum",
-      "loadFailed": "Costurile Compute nu au putut fi încărcate."
+      "loadFailed": "Costurile Compute nu au putut fi încărcate.",
+      "noCharge": "Fără cost",
+      "additionalNoCharge": "Calcul suplimentar a rulat fără costuri."
     },
     "preview": {
       "title": "Deschide previzualizarea",

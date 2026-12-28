@@ -5068,7 +5068,9 @@
       "largeSandbox": "Nagy homokozó",
       "earlierActivity": "Korábbi tevékenység",
       "now": "most",
-      "loadFailed": "A Compute-díjakat nem sikerült betölteni."
+      "loadFailed": "A Compute-díjakat nem sikerült betölteni.",
+      "noCharge": "Nincs díj",
+      "additionalNoCharge": "A további számítási kapacitás díjmentesen futott."
     },
     "preview": {
       "title": "Előnézet megnyitása",

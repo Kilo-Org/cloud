@@ -306,20 +306,23 @@ export function redirectSystemPath({
     if (creditsPackPrices) {
       return `/(app)/credits-pack-prices-fixture?state=${creditsPackPrices[1]}`;
     }
-    // Dev-only compute charges states (`kiloapp:///dev/compute-charges-fixture?state=happy`
-    // or `.../compute-charges-fixture/<state>`): the fixture renders each fixed
-    // answer state without a backend.
+    // Dev-only compute-billing fixture states
+    // (`kiloapp:///dev/compute-charges-fixture?state=happy`,
+    // `.../compute-charges-fixture/<state>`, or
+    // `kiloapp:///dev/session-compute-fixture?state=no-usage`): the fixtures
+    // render each fixed answer state without a backend.
     const computeChargesFixture =
-      /(?:^|\/)dev\/compute-charges-fixture(?:\/([a-z][a-z-]*))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+      /(?:^|\/)dev\/(compute-charges|session-compute)-fixture(?:\/([a-z][a-z-]*))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
         path
       );
     if (computeChargesFixture) {
-      const state = computeChargesFixture[1];
-      const query = computeChargesFixture[2];
+      const route = `/(auth)/${computeChargesFixture[1]}-fixture`;
+      const state = computeChargesFixture[2];
+      const query = computeChargesFixture[3];
       if (state !== undefined) {
-        return `/(auth)/compute-charges-fixture?state=${state}`;
+        return `${route}?state=${state}`;
       }
-      return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
+      return `${route}${query ? `?${query}` : ''}`;
     }
     // Dev-only subagent callback card states
     // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture

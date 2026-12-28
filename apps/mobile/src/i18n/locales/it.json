@@ -5162,7 +5162,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Attività precedente",
       "now": "ora",
-      "loadFailed": "Impossibile caricare i costi di Compute."
+      "loadFailed": "Impossibile caricare i costi di Compute.",
+      "noCharge": "Nessun addebito",
+      "additionalNoCharge": "Compute aggiuntivo eseguito senza addebito."
     },
     "preview": {
       "title": "Apri anteprima",

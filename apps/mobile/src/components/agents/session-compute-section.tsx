@@ -3,7 +3,7 @@ import { Pressable, View } from 'react-native';
 
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
-import { isolateLtrBidiText } from '@/lib/bidi';
+import { isolateBidiText, isolateLtrBidiText } from '@/lib/bidi';
 import {
   formatClockTime,
   formatDate,
@@ -46,9 +46,8 @@ function formatComputeAmount(microdollars: number): string {
 /** The hour rate a charged run was billed at, from its per-second rate. */
 function formatRunRate(rateCentsPerSecond: number): string {
   return i18n.t('cloudAgent.compute.perHour', {
-    rate: formatPrefixedMoney(
-      computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond),
-      i18n.language
+    rate: isolateLtrBidiText(
+      formatPrefixedMoney(computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond), i18n.language)
     ),
   });
 }
@@ -61,8 +60,8 @@ function formatRunRate(rateCentsPerSecond: number): string {
  */
 function formatRunMeasure(seconds: number, rateCentsPerSecond: number, locale: string): string {
   const duration = formatDuration(seconds, locale);
-  const rate = formatRunRate(rateCentsPerSecond);
-  return duration.length === 0 ? rate : `${duration} × ${rate}`;
+  const rate = isolateBidiText(formatRunRate(rateCentsPerSecond));
+  return duration.length === 0 ? rate : `${isolateBidiText(duration)} × ${rate}`;
 }
 
 /**
@@ -122,7 +121,7 @@ export function SessionComputeSection({
             accessibilityRole="button"
             accessibilityLabel={t('common.retry')}
             hitSlop={8}
-            className="active:opacity-70"
+            className="min-h-9 justify-center active:opacity-70"
             testID="session-compute-retry"
           >
             <Text className="text-sm font-medium text-primary">{t('common.retry')}</Text>
@@ -138,6 +137,7 @@ export function SessionComputeSection({
     (rate): rate is SessionComputeRate & { hourlyUsd: number } =>
       rate.available && rate.hourlyUsd !== null && rate.hourlyUsd > 0
   );
+  const hasChargedRuns = charges.runs.length + (charges.earlierRuns?.count ?? 0) > 0;
 
   return (
     <View
@@ -153,10 +153,19 @@ export function SessionComputeSection({
         </Text>
       </View>
 
-      {charges.runs.length === 0 ? (
-        <Text className="text-xs text-muted-foreground">{t('cloudAgent.compute.noUsage')}</Text>
+      {!hasChargedRuns ? (
+        <Text className="text-xs text-muted-foreground">
+          {t(
+            charges.hasUnchargedUsage ? 'cloudAgent.compute.noCharge' : 'cloudAgent.compute.noUsage'
+          )}
+        </Text>
       ) : (
         <View className="gap-2">
+          {charges.hasUnchargedUsage ? (
+            <Text className="text-xs text-muted-foreground">
+              {t('cloudAgent.compute.additionalNoCharge')}
+            </Text>
+          ) : null}
           {charges.runs.map((run, index) => (
             <ComputeRunRow key={`${run.startedAt}-${index}`} run={run} />
           ))}
@@ -190,11 +199,15 @@ export function SessionComputeSection({
             }
             return (
               <View key={rate.instance} className="flex-row items-center justify-between gap-3">
-                <Text className="text-xs text-foreground">{label}</Text>
-                <Text className="text-xs text-foreground tabular-nums">
-                  {t('cloudAgent.compute.perHour', {
-                    rate: formatPrefixedMoney(rate.hourlyUsd, i18n.language),
-                  })}
+                <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={1}>
+                  {label}
+                </Text>
+                <Text className="shrink-0 text-xs text-foreground tabular-nums" numberOfLines={1}>
+                  {isolateBidiText(
+                    t('cloudAgent.compute.perHour', {
+                      rate: isolateLtrBidiText(formatPrefixedMoney(rate.hourlyUsd, i18n.language)),
+                    })
+                  )}
                 </Text>
               </View>
             );

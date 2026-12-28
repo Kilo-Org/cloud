@@ -4988,7 +4988,9 @@
       "largeSandbox": "Sandbox ńlá",
       "earlierActivity": "Ìṣe ìṣáájú",
       "now": "báyìí",
-      "loadFailed": "Kò ṣeé ṣe láti gbé iye owó Compute wọlé."
+      "loadFailed": "Kò ṣeé ṣe láti gbé iye owó Compute wọlé.",
+      "noCharge": "Kò sí owó",
+      "additionalNoCharge": "Compute àfikún ṣiṣẹ́ láìsí owó."
     },
     "preview": {
       "title": "Ṣí ìwòṣáájú",

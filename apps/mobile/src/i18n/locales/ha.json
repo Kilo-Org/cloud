@@ -5068,7 +5068,9 @@
       "largeSandbox": "Babban sandbox",
       "earlierActivity": "Ayyukan baya",
       "now": "yanzu",
-      "loadFailed": "Ba a iya loda kuɗin Compute ba."
+      "loadFailed": "Ba a iya loda kuɗin Compute ba.",
+      "noCharge": "Babu caji",
+      "additionalNoCharge": "An gudanar da ƙarin Compute ba tare da caji ba."
     },
     "preview": {
       "title": "Buɗe preview",

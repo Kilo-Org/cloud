@@ -4985,7 +4985,9 @@
       "largeSandbox": "Sandbox ຂະໜາດໃຫຍ່",
       "earlierActivity": "ກິດຈະກຳກ່ອນໜ້າ",
       "now": "ດຽວນີ້",
-      "loadFailed": "ບໍ່ສາມາດໂຫຼດຄ່າ Compute ໄດ້."
+      "loadFailed": "ບໍ່ສາມາດໂຫຼດຄ່າ Compute ໄດ້.",
+      "noCharge": "ບໍ່ເສຍຄ່າ",
+      "additionalNoCharge": "Compute ເພີ່ມເຕີມໄດ້ຣັນໂດຍບໍ່ເສຍຄ່າ."
     },
     "preview": {
       "title": "ເປີດຕົວຢ່າງ",

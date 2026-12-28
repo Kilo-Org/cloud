@@ -4980,7 +4980,9 @@
       "largeSandbox": "大型沙盒",
       "earlierActivity": "更早的活动",
       "now": "现在",
-      "loadFailed": "无法加载计算资源费用。"
+      "loadFailed": "无法加载计算资源费用。",
+      "noCharge": "不计费",
+      "additionalNoCharge": "额外的计算资源运行未产生费用。"
     },
     "preview": {
       "title": "打开预览",

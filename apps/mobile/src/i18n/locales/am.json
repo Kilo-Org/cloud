@@ -5068,7 +5068,9 @@
       "largeSandbox": "ትልቅ sandbox",
       "earlierActivity": "ቀደም ያለ እንቅስቃሴ",
       "now": "አሁን",
-      "loadFailed": "የCompute ክፍያዎችን መጫን አልተቻለም።"
+      "loadFailed": "የCompute ክፍያዎችን መጫን አልተቻለም።",
+      "noCharge": "ክፍያ የለም",
+      "additionalNoCharge": "ተጨማሪ Compute ያለ ክፍያ ሮጧል።"
     },
     "preview": {
       "title": "ቅድመ እይታ ክፈት",

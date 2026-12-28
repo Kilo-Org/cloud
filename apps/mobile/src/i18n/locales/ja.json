@@ -4981,7 +4981,9 @@
       "largeSandbox": "大サイズのサンドボックス",
       "earlierActivity": "以前のアクティビティ",
       "now": "現在",
-      "loadFailed": "コンピュート料金を読み込めませんでした。"
+      "loadFailed": "コンピュート料金を読み込めませんでした。",
+      "noCharge": "料金なし",
+      "additionalNoCharge": "追加のコンピュートは料金なしで実行されました。"
     },
     "preview": {
       "title": "プレビューを開く",

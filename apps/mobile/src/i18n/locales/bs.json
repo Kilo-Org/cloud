@@ -5162,7 +5162,9 @@
       "largeSandbox": "Veliki sandbox",
       "earlierActivity": "Ranija aktivnost",
       "now": "sada",
-      "loadFailed": "Troškovi za Compute se nisu mogli učitati."
+      "loadFailed": "Troškovi za Compute se nisu mogli učitati.",
+      "noCharge": "Bez naplate",
+      "additionalNoCharge": "Dodatni Compute je izvršen bez naplate."
     },
     "preview": {
       "title": "Otvori pregled",

@@ -5068,7 +5068,9 @@
       "largeSandbox": "Böyük sandbox",
       "earlierActivity": "Əvvəlki fəaliyyət",
       "now": "indi",
-      "loadFailed": "Compute xərcləri yüklənmədi."
+      "loadFailed": "Compute xərcləri yüklənmədi.",
+      "noCharge": "Ödənişsiz",
+      "additionalNoCharge": "Əlavə compute ödənişsiz işlədi."
     },
     "preview": {
       "title": "Önizləməni aç",

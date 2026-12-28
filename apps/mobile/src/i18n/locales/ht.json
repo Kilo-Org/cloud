@@ -5068,7 +5068,9 @@
       "largeSandbox": "Gwo sandbox",
       "earlierActivity": "Aktivite pi bonè",
       "now": "kounye a",
-      "loadFailed": "Frè Compute yo pa t ka chaje."
+      "loadFailed": "Frè Compute yo pa t ka chaje.",
+      "noCharge": "Pa gen frè",
+      "additionalNoCharge": "Compute adisyonèl te kouri san frè."
     },
     "preview": {
       "title": "Louvri apèsi",

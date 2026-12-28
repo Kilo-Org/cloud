@@ -5444,7 +5444,9 @@
       "largeSandbox": "صندوق رملي كبير",
       "earlierActivity": "النشاط السابق",
       "now": "الآن",
-      "loadFailed": "تعذّر تحميل رسوم الحوسبة."
+      "loadFailed": "تعذّر تحميل رسوم الحوسبة.",
+      "noCharge": "بدون رسوم",
+      "additionalNoCharge": "تم تشغيل الحوسبة الإضافية بدون رسوم."
     },
     "preview": {
       "title": "فتح المعاينة",

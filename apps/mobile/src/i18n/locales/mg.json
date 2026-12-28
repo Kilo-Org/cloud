@@ -5068,7 +5068,9 @@
       "largeSandbox": "Sandbox lehibe",
       "earlierActivity": "Hetsika teo aloha",
       "now": "izao",
-      "loadFailed": "Tsy nety nampidirina ny saran'ny Compute."
+      "loadFailed": "Tsy nety nampidirina ny saran'ny Compute.",
+      "noCharge": "Tsy misy sarany",
+      "additionalNoCharge": "Nihazakazaka tsy misy sarany ny Compute fanampiny."
     },
     "preview": {
       "title": "Sokafy ny topi-maso",

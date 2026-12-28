@@ -5068,7 +5068,9 @@
       "largeSandbox": "Sandbox kubwa",
       "earlierActivity": "Shughuli za awali",
       "now": "sasa",
-      "loadFailed": "Gharama za Compute hazikuweza kupakiwa."
+      "loadFailed": "Gharama za Compute hazikuweza kupakiwa.",
+      "noCharge": "Hakuna gharama",
+      "additionalNoCharge": "Compute ya ziada iliendeshwa bila gharama."
     },
     "preview": {
       "title": "Fungua onyesho la kukagua",

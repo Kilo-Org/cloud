@@ -5068,7 +5068,9 @@
       "largeSandbox": "Stor sandbox",
       "earlierActivity": "Tidligere aktivitet",
       "now": "nu",
-      "loadFailed": "Compute-omkostninger kunne ikke indlæses."
+      "loadFailed": "Compute-omkostninger kunne ikke indlæses.",
+      "noCharge": "Ingen omkostning",
+      "additionalNoCharge": "Yderligere compute kørte uden omkostning."
     },
     "preview": {
       "title": "Åbn forhåndsvisning",

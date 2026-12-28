@@ -5068,7 +5068,9 @@
       "largeSandbox": "Büyük kum havuzu",
       "earlierActivity": "Önceki etkinlik",
       "now": "şimdi",
-      "loadFailed": "İşlem gücü ücretleri yüklenemedi."
+      "loadFailed": "İşlem gücü ücretleri yüklenemedi.",
+      "noCharge": "Ücret yok",
+      "additionalNoCharge": "Ek işlem gücü ücretsiz çalıştı."
     },
     "preview": {
       "title": "Önizlemeyi aç",

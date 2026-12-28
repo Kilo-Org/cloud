@@ -5068,7 +5068,9 @@
       "largeSandbox": "Suuri hiekkalaatikko",
       "earlierActivity": "Aiempi toiminta",
       "now": "nyt",
-      "loadFailed": "Laskentakuluja ei voitu ladata."
+      "loadFailed": "Laskentakuluja ei voitu ladata.",
+      "noCharge": "Ei veloitusta",
+      "additionalNoCharge": "Lisälaskenta suoritettiin ilman veloitusta."
     },
     "preview": {
       "title": "Avaa esikatselu",

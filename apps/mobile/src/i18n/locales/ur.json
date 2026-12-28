@@ -5068,7 +5068,9 @@
       "largeSandbox": "بڑا سینڈ باکس",
       "earlierActivity": "سابقہ سرگرمی",
       "now": "اب",
-      "loadFailed": "کمپیوٹ چارجز لوڈ نہیں ہو سکے۔"
+      "loadFailed": "کمپیوٹ چارجز لوڈ نہیں ہو سکے۔",
+      "noCharge": "کوئی چارج نہیں",
+      "additionalNoCharge": "اضافی کمپیوٹ بغیر کسی چارج کے چلا۔"
     },
     "preview": {
       "title": "پیش منظر کھولیں",

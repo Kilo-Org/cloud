@@ -5068,7 +5068,9 @@
       "largeSandbox": "Sandbox weyn",
       "earlierActivity": "Hawlihii hore",
       "now": "hadda",
-      "loadFailed": "Kharashyada Compute-ka lama soo rari karin."
+      "loadFailed": "Kharashyada Compute-ka lama soo rari karin.",
+      "noCharge": "Kharash la'aan",
+      "additionalNoCharge": "Compute dheeraad ah wuxuu ku socday kharash la'aan."
     },
     "preview": {
       "title": "Fur horudhaca",

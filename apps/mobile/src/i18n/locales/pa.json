@@ -5068,7 +5068,9 @@
       "largeSandbox": "ਵੱਡਾ ਸੈਂਡਬਾਕਸ",
       "earlierActivity": "ਪਿਛਲੀ ਗਤੀਵਿਧੀ",
       "now": "ਹੁਣ",
-      "loadFailed": "ਕੰਪਿਊਟ ਖਰਚੇ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।"
+      "loadFailed": "ਕੰਪਿਊਟ ਖਰਚੇ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
+      "noCharge": "ਕੋਈ ਖਰਚ ਨਹੀਂ",
+      "additionalNoCharge": "ਵਾਧੂ ਕੰਪਿਊਟ ਬਿਨਾਂ ਕਿਸੇ ਖਰਚੇ ਦੇ ਚੱਲਿਆ।"
     },
     "preview": {
       "title": "ਪ੍ਰੀਵਿਊ ਖੋਲ੍ਹੋ",

@@ -5068,7 +5068,9 @@
       "largeSandbox": "Große Sandbox",
       "earlierActivity": "Frühere Aktivität",
       "now": "jetzt",
-      "loadFailed": "Compute-Kosten konnten nicht geladen werden."
+      "loadFailed": "Compute-Kosten konnten nicht geladen werden.",
+      "noCharge": "Keine Kosten",
+      "additionalNoCharge": "Zusätzliches Compute lief kostenlos."
     },
     "preview": {
       "title": "Vorschau öffnen",

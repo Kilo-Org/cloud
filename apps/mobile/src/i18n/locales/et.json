@@ -5068,7 +5068,9 @@
       "largeSandbox": "Suur liivakast",
       "earlierActivity": "Varasem tegevus",
       "now": "praegu",
-      "loadFailed": "Arvutusressursside tasusid ei õnnestunud laadida."
+      "loadFailed": "Arvutusressursside tasusid ei õnnestunud laadida.",
+      "noCharge": "Tasu ei võeta",
+      "additionalNoCharge": "Täiendav arvutusressurss töötas tasuta."
     },
     "preview": {
       "title": "Ava eelvaade",

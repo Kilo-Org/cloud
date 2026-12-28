@@ -5080,6 +5080,8 @@
     "compute": {
       "title": "Compute",
       "noUsage": "No usage yet",
+      "noCharge": "No charge",
+      "additionalNoCharge": "Additional compute ran at no charge.",
       "sharedWorkspace": "Shared by all chats in this workspace",
       "currentRates": "Current rates",
       "perHour": "{{rate}}/h",

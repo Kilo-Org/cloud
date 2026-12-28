@@ -22,6 +22,7 @@ import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
 import timingPathClass from '../../apps/web/src/tests/setup/timing-path-class.cjs';
+import { isMainModule } from '../validate.mjs';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -126,7 +127,8 @@ export function readRecords(input) {
   if (input.endsWith('.log.gz')) {
     return decodeExecutionRecordLines(gunzipSync(readFileSync(input)).toString('utf8')).records;
   }
-  if (input.endsWith('.log')) return decodeExecutionRecordLines(readFileSync(input, 'utf8')).records;
+  if (input.endsWith('.log'))
+    return decodeExecutionRecordLines(readFileSync(input, 'utf8')).records;
   return [];
 }
 
@@ -151,4 +153,4 @@ function main() {
   process.stdout.write(`${JSON.stringify(stats, null, 2)}\n`);
 }
 
-if (import.meta.main) main();
+if (isMainModule(import.meta.url, process.argv[1])) main();

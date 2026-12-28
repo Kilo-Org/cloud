@@ -49,10 +49,7 @@ test('stores the median per file and per path class, independent of record order
     classMediansMs: { 1: 1550, 3: 2500, 4: 7000, 8: 4400 },
     files: { [UNIT]: 600, [OTHER]: 2500, [ROUTER]: 7000 },
   });
-  assert.equal(
-    JSON.stringify(build([...records].reverse()).manifest),
-    JSON.stringify(manifest)
-  );
+  assert.equal(JSON.stringify(build([...records].reverse()).manifest), JSON.stringify(manifest));
   assert.deepEqual(stats.observationsPerFile, { min: 3, median: 3, max: 4 });
 });
 

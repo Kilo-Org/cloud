@@ -16,9 +16,10 @@ const repoRoot = path.resolve(__dirname, '../../../..');
 
 function loadSequencer(readManifest: () => string): SequencerModule {
   const readFileSync = fs.readFileSync;
-  const read = jest.spyOn(fs, 'readFileSync').mockImplementation(((
-    ...args: Parameters<typeof readFileSync>
-  ) => (args[0] === manifestPath ? readManifest() : readFileSync(...args))) as typeof readFileSync);
+  const read = jest
+    .spyOn(fs, 'readFileSync')
+    .mockImplementation(((...args: Parameters<typeof readFileSync>) =>
+      args[0] === manifestPath ? readManifest() : readFileSync(...args)) as typeof readFileSync);
   try {
     let loaded: SequencerModule | undefined;
     jest.isolateModules(() => {
@@ -217,9 +218,7 @@ describe('timing-sequencer', () => {
       shardCount => {
         const partition = (input: TestEntry[]) =>
           Array.from({ length: shardCount }, (_, index) =>
-            measured
-              .shardTests(input, { shardIndex: index + 1, shardCount })
-              .map(test => test.path)
+            measured.shardTests(input, { shardIndex: index + 1, shardCount }).map(test => test.path)
           );
         const shards = partition(tests);
         expect(shards.flat().sort()).toEqual(tests.map(test => test.path).sort());

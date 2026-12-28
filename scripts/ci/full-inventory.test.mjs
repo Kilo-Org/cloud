@@ -203,6 +203,15 @@ test('record reports an unresolved base as invalid', () => {
   assert.equal(inventory.baseValid, false);
 });
 
+test('a BASE_VALID claim cannot rescue an unresolved base', () => {
+  const inventory = runFullInventory({
+    env: { CI_DEPLOY_GATE: 'shadow', BASE_SHA: '', BASE_VALID: 'true' },
+    stdout: { write: () => {} },
+    workspaceRows: fakeRows,
+  });
+  assert.equal(inventory.baseValid, false);
+});
+
 test('record reports a resolved base as valid', () => {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const inventory = runFullInventory({

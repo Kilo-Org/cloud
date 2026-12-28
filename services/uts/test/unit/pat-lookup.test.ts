@@ -1274,9 +1274,12 @@ describe('the credential hash lookup', () => {
       expect(collector.promises).toHaveLength(1);
       await Promise.all(collector.promises);
       expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
-        event: 'uts.grant.personal_domain_sso_unavailable',
+        event: 'uts.grant.personal_domain_sso_timeout',
         flow: 'pat_lookup',
         mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 20,
       });
 
       // 2) Without waitUntil, observe mode bounds the probe under observeTimeoutMs and still admits.
@@ -1293,9 +1296,197 @@ describe('the credential hash lookup', () => {
       );
       expect(observedBounded.status).toBe('found');
       expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
-        event: 'uts.grant.personal_domain_sso_unavailable',
+        event: 'uts.grant.personal_domain_sso_timeout',
         flow: 'pat_lookup',
         mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 20,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('aborts the observe-mode domain authority fetch on timeout and never starts it after a late email lookup', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const row = { ...patRow('pat-observe-timeout'), primaryEmail: 'alice@corp.example' };
+      const seen: Array<{ signal?: AbortSignal; timeoutMs?: number } | undefined> = [];
+      const gate = Promise.withResolvers<UtsSsoResolveResponse>();
+      const sso: SsoAuthority = async (_input, options) => {
+        seen.push(options);
+        return await gate.promise;
+      };
+      const collector = waitUntilCollector();
+      const observed = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', waitUntil: collector.context, observeTimeoutMs: 20 }
+      );
+      expect(observed.status).toBe('found');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.timeoutMs).toBe(20);
+      expect(seen[0]?.signal).toBeInstanceOf(AbortSignal);
+      expect(seen[0]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(20);
+      await Promise.all(collector.promises);
+      expect(seen[0]?.signal?.aborted).toBe(true);
+      const reason: unknown = seen[0]?.signal?.reason;
+      expect(reason).toBeInstanceOf(Error);
+      expect((reason as Error).name).toBe('TimeoutError');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'pat_lookup',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 20,
+      });
+
+      warn.mockClear();
+      const lateEmail = Promise.withResolvers<string | null>();
+      const lateSso = vi.fn(async () => liveSso());
+      const lateCollector = waitUntilCollector();
+      const lateObserved = await lookupPatHash(
+        HASH,
+        async () => patRow('pat-observe-late-email'),
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        lateSso,
+        {
+          personalDomainSsoMode: 'observe',
+          waitUntil: lateCollector.context,
+          observeTimeoutMs: 20,
+          primaryEmailLookup: () => lateEmail.promise,
+        }
+      );
+      expect(lateObserved.status).toBe('found');
+      await vi.advanceTimersByTimeAsync(20);
+      await Promise.all(lateCollector.promises);
+      expect(lateSso).not.toHaveBeenCalled();
+      lateEmail.resolve('alice@corp.example');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lateSso).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'pat_lookup',
+        mode: 'observe',
+        timeoutMs: 20,
+      });
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('classifies an expired observe deadline before the authority fetch starts as a timeout', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const row = { ...patRow('pat-observe-expired'), primaryEmail: 'alice@corp.example' };
+      const sso = vi.fn(async () => liveSso());
+      const collector = waitUntilCollector();
+      const observed = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', waitUntil: collector.context, observeTimeoutMs: 0 }
+      );
+      expect(observed.status).toBe('found');
+      await Promise.all(collector.promises);
+      expect(sso).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'pat_lookup',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 0,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('classifies an authority TimeoutError as a timeout and skips email lookup past the deadline', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const row = { ...patRow('pat-observe-inner-timeout'), primaryEmail: 'alice@corp.example' };
+      const timeout = new Error('authority timed out');
+      timeout.name = 'TimeoutError';
+      const sso: SsoAuthority = async () => {
+        throw timeout;
+      };
+      const collector = waitUntilCollector();
+      const observed = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', waitUntil: collector.context, observeTimeoutMs: 50 }
+      );
+      expect(observed.status).toBe('found');
+      await Promise.all(collector.promises);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'pat_lookup',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 50,
+      });
+
+      warn.mockClear();
+      const emailLookup = vi.fn(async () => 'alice@corp.example');
+      const expiredSso = vi.fn(async () => liveSso());
+      const expiredCollector = waitUntilCollector();
+      const expired = await lookupPatHash(
+        HASH,
+        async () => patRow('pat-observe-expired-email'),
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        expiredSso,
+        {
+          personalDomainSsoMode: 'observe',
+          waitUntil: expiredCollector.context,
+          observeTimeoutMs: 0,
+          primaryEmailLookup: emailLookup,
+        }
+      );
+      expect(expired.status).toBe('found');
+      await Promise.all(expiredCollector.promises);
+      expect(emailLookup).not.toHaveBeenCalled();
+      expect(expiredSso).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'pat_lookup',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 0,
       });
     } finally {
       warn.mockRestore();

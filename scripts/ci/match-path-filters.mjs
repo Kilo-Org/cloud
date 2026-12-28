@@ -79,9 +79,16 @@ const RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS = 150;
 const RELATED_WEB_PER_SOURCE_SECONDS = 25;
 const RELATED_WEB_IMBALANCE = 1.5;
 
+// Test files have no importers, so --findRelatedTests returns the file itself
+// and they never saturate a high-fanout root. Suffixes mirror testMatch in
+// apps/web/jest.config.ts (`**/src/**/*.test.ts(x)` plus its `.test.mts` files).
+const RELATED_WEB_TEST_FILE_RE = /\.test\.(?:ts|tsx|mts)$/;
+
 const relatedWebShardCount = webSourceFiles => {
-  const highFanout = webSourceFiles.filter(file =>
-    HIGH_FANOUT_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
+  const highFanout = webSourceFiles.filter(
+    file =>
+      !RELATED_WEB_TEST_FILE_RE.test(file) &&
+      HIGH_FANOUT_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
   ).length;
   const summedSeconds =
     RELATED_WEB_GUARD_SECONDS +
@@ -298,6 +305,7 @@ export function evaluateFilters({
     outputs.manifests = 'true';
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
+    outputs.web_test_shard_count = String(FULL_WEB_SHARDS.length);
     outputs.web_test_files = '[]';
     outputs.cloud_agent_next_targeted_parts = '[]';
     outputs.cloud_agent_next_targeted_files = '[]';

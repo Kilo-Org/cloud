@@ -40,6 +40,11 @@ test('explicit full forces every filter even when main was reused', () => {
     assert.equal(out[name], 'true', name);
   }
   assert.equal(out.web_test_mode, 'full');
+  assert.equal(
+    out.web_test_shards,
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+  );
+  assert.equal(out.web_test_shard_count, '36');
   assert.equal(JSON.parse(out.uts_postgres_suites).length, 6);
 });
 
@@ -224,6 +229,19 @@ test('related web-test shard count follows the predicted single-job test time', 
   assert.equal(three.web_test_mode, 'related');
   assert.equal(three.web_test_shards, '[1]');
   assert.equal(three.web_test_shard_count, '1');
+
+  const testOnly = select(['apps/web/src/routers/user-router.test.ts']);
+  assert.equal(testOnly.web_test_mode, 'related');
+  assert.equal(testOnly.web_test_shards, '[1]');
+  assert.equal(testOnly.web_test_shard_count, '1');
+
+  const testPlusSource = select([
+    'apps/web/src/routers/user-router.test.ts',
+    'apps/web/src/routers/user-router.ts',
+  ]);
+  assert.equal(testPlusSource.web_test_mode, 'related-sharded');
+  assert.equal(testPlusSource.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]');
+  assert.equal(testPlusSource.web_test_shard_count, '10');
 
   const four = select(components(4));
   assert.equal(four.web_test_mode, 'related-sharded');

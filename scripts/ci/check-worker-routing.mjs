@@ -7,9 +7,10 @@ import { effectiveRoutes } from '../deploy-bundle.mjs';
 import { jsoncToJson } from '../jsonc.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const isNonAscii = value => [...value].some(char => char.charCodeAt(0) > 0x7f);
-export const normalizeHost = pattern =>
-  String(pattern ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split('/')[0]
-    .toLowerCase().replace(/\.+$/, '');
+export function normalizeHost(pattern) {
+  const value = String(pattern ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  return value.split('/')[0].toLowerCase().replace(/\.+$/, '');
+}
 const escapeHost = host => host.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
 const overlaps = (left, right) =>
   left === right ||
@@ -18,7 +19,9 @@ const overlaps = (left, right) =>
 const routesFor = (config, environment) => {
   if (!environment) return effectiveRoutes(config);
   const block = config.env?.[environment] ?? {};
-  return effectiveRoutes({ route: block.route ?? config.route, routes: block.routes ?? config.routes });
+  const route = block.route ?? config.route;
+  const routes = block.routes ?? config.routes;
+  return effectiveRoutes({ route, routes });
 };
 export function checkWorkerRouting(repoRoot = REPO_ROOT) {
   const services = join(repoRoot, 'services');

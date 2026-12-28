@@ -112,6 +112,11 @@ test('extension units have one owner in the full inventory', () => {
   assert.ok(inventory.families.extension.includes('verify'));
   assert.ok(!inventory.families.workspaces.some(id => id.startsWith('kilo-extension#')));
   assert.deepEqual(duplicateOwnershipProblems(inventory), []);
+  assert.deepEqual(
+    missingObligations(inventory, { workspaceIdentities: expandWorkspaceRows(rows) }),
+    [],
+    'a complete inventory reports nothing missing for the real workspace rows'
+  );
   inventory.families.workspaces.push('kilo-extension#shard-1');
   assert.equal(duplicateOwnershipProblems(inventory).length, 1);
 });
@@ -317,6 +322,7 @@ const mobileExtensionInputs = () => {
     mobileJobNames: Object.keys(mobileDoc.jobs),
     extensionJobNames: Object.keys(extensionDoc.jobs),
     mobileShards: mobileDoc.jobs['mobile-test'].strategy.matrix.shard,
+    mobileTestRuns: mobileDoc.jobs['mobile-test'].steps.map(step => step.run ?? '').filter(Boolean),
     extensionShards: extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard,
     extensionVerifyRuns: extensionDoc.jobs.verify.steps.map(step => step.run ?? '').filter(Boolean),
   };
@@ -345,6 +351,20 @@ test('mobile extension coverage rejects a missing mobile shard', () => {
   inputs.mobileShards = inputs.mobileShards.filter(shard => shard !== 6);
   assert.ok(
     mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('mobile shard 6'))
+  );
+});
+
+test('mobile extension coverage rejects a shard denominator that differs from the matrix', () => {
+  const inputs = mobileExtensionInputs();
+  inputs.mobileTestRuns = inputs.mobileTestRuns.map(run =>
+    run.replace('--shard="$SHARD/6"', '--shard="$SHARD/7"')
+  );
+  assert.ok(
+    inputs.mobileTestRuns.some(run => run.includes('--shard="$SHARD/7"')),
+    'the fixture must carry the mutated denominator'
+  );
+  assert.ok(
+    mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('denominator'))
   );
 });
 

@@ -6259,12 +6259,51 @@ test('force_full runs every mobile and extension job and changes nothing when fa
       run_id: 42,
     },
   };
-  for (const doc of [mobileDoc, extensionDoc]) {
+  for (const [doc, prefix] of [
+    [mobileDoc, 'mobile-full-'],
+    [extensionDoc, 'extension-full-'],
+  ]) {
     assert.equal(renderGha(doc.concurrency.group, pullRequest), 'caller-7');
     assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], pullRequest), true);
     const forced = { ...pullRequest, inputs: { force_full: true } };
-    assert.equal(renderGha(doc.concurrency.group, forced), 'caller-42');
+    assert.equal(renderGha(doc.concurrency.group, forced), `${prefix}caller-42`);
     assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], forced), false);
+  }
+  const ciDoc = workflows['ci.yml'];
+  for (const eventName of ['push', 'merge_group', 'pull_request']) {
+    const context = {
+      github: {
+        workflow: 'CI',
+        event_name: eventName,
+        event: { pull_request: { number: 7 } },
+        run_id: 42,
+      },
+    };
+    const suffix = eventName === 'pull_request' ? '7' : '42';
+    for (const doc of [mobileDoc, extensionDoc]) {
+      assert.equal(
+        renderGha(doc.concurrency.group, context),
+        `CI-${suffix}`,
+        `unforced group is today's string on ${eventName}`
+      );
+      assert.equal(
+        renderGha(doc.concurrency.group, { ...context, inputs: { force_full: false } }),
+        `CI-${suffix}`,
+        `explicitly false group is today's string on ${eventName}`
+      );
+    }
+    const forcedContext = { ...context, inputs: { force_full: true } };
+    const groups = [
+      renderGha(ciDoc.concurrency.group, context),
+      renderGha(mobileDoc.concurrency.group, forcedContext),
+      renderGha(extensionDoc.concurrency.group, forcedContext),
+    ];
+    assert.deepEqual(
+      groups,
+      [`CI-${suffix}`, 'mobile-full-CI-42', 'extension-full-CI-42'],
+      `forced groups are caller-qualified per workflow on ${eventName}`
+    );
+    assert.equal(new Set(groups).size, 3, `no concurrency collision on ${eventName}`);
   }
   const pushMain = {
     github: {

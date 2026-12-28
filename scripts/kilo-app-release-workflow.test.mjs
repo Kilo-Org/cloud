@@ -423,7 +423,7 @@ function validate(workflow) {
   );
   assert.equal(
     mobileWorkflow.concurrency?.group,
-    "${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}",
+    "${{ inputs.force_full && 'mobile-full-' || '' }}${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}",
     'the mobile workflow must keep one concurrency group per pull request and unique run groups on main'
   );
   assert.equal(

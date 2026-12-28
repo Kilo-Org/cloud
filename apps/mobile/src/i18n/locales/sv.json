@@ -457,7 +457,9 @@
         "descriptionDisabled": "Förfrågningar som organisationens BYOK-nycklar, medlemmarnas ChatGPT-anslutningar eller Claude-länk inte kan hantera (hastighetsbegränsade, slut på kvot eller felar) misslyckas med ett fel i stället. Organisationens Kilo-krediter används aldrig för dem.",
         "scopeNote": "Förfrågningar för modeller utan BYOK-väg, eller vars nycklar och anslutningar är frånkopplade eller alla avstängda, använder alltid Kilo-krediter. Automodeller faller alltid tillbaka till Kilo-krediter.",
         "readOnly": "Endast organisationsägare och administratörer kan ändra den här inställningen.",
-        "loadFailed": "Den här inställningen kunde inte läsas in."
+        "loadFailed": "Den här inställningen kunde inte läsas in.",
+        "personalDescriptionEnabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) fortsätter via Kilos egna leverantörer och debiteras mot dina Kilo-krediter.",
+        "personalDescriptionDisabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) misslyckas i stället med ett fel. Dina Kilo-krediter används aldrig för dem."
       }
     },
     "dataExport": {
@@ -3757,7 +3759,8 @@
       "ownerAuthority": "Endast en organisationsägare kan hantera ägare.",
       "ownRoleChange": "Du kan inte ändra din egen roll.",
       "inviteExpired": "Den här inbjudan har gått ut.",
-      "inviteAccepted": "Den här inbjudan har redan accepterats."
+      "inviteAccepted": "Den här inbjudan har redan accepterats.",
+      "childTeamsSummary": "Barnteam: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisationsinställningar på webben",
@@ -3872,6 +3875,14 @@
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
       "retryHint": "Försöker läsa in Kilo Pass-status igen."
+    },
+    "memberChildOrgs": {
+      "description": "Tilldela den här överordnade medlemmen till barnteam.",
+      "emptyDescription": "Den här organisationen har inga barnteam än.",
+      "emptyTitle": "Inga barnteam",
+      "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
+      "roleInChildTeam": "{{role}} i barnteam",
+      "title": "Barnteam"
     }
   },
   "authErrors": {

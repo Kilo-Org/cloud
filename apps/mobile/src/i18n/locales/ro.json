@@ -458,7 +458,9 @@
         "descriptionDisabled": "Cererile pe care cheile BYOK ale organizației, conexiunile ChatGPT ale membrilor sau legătura Claude nu le pot deservi (limită de rată atinsă, cotă epuizată sau eroare) eșuează în schimb cu o eroare. Creditele Kilo ale organizației nu sunt niciodată folosite pentru ele.",
         "scopeNote": "Cererile pentru modele fără rută BYOK sau ale căror chei și conexiuni sunt deconectate sau toate dezactivate folosesc întotdeauna creditele Kilo. Modelele auto trec întotdeauna pe creditele Kilo.",
         "readOnly": "Doar proprietarii și administratorii organizației pot modifica această setare.",
-        "loadFailed": "Această setare nu a putut fi încărcată."
+        "loadFailed": "Această setare nu a putut fi încărcată.",
+        "personalDescriptionEnabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) continuă pe furnizorii proprii ai Kilo și sunt debitate din creditele tale Kilo.",
+        "personalDescriptionDisabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) eșuează în schimb cu o eroare. Creditele tale Kilo nu sunt niciodată folosite pentru ele."
       }
     },
     "dataExport": {
@@ -3825,7 +3827,8 @@
       "ownerAuthority": "Doar un proprietar al organizației poate gestiona proprietarii.",
       "ownRoleChange": "Nu îți poți schimba propriul rol.",
       "inviteExpired": "Această invitație a expirat.",
-      "inviteAccepted": "Această invitație a fost deja acceptată."
+      "inviteAccepted": "Această invitație a fost deja acceptată.",
+      "childTeamsSummary": "Echipe subordonate: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Setările organizației pe web",
@@ -3942,6 +3945,14 @@
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
       "paidSeat_few": "{{displayCount}} locuri plătite"
+    },
+    "memberChildOrgs": {
+      "description": "Atribuiți acest membru părinte echipelor subordonate.",
+      "emptyDescription": "Această organizație nu are încă echipe subordonate.",
+      "emptyTitle": "Nicio echipă subordonată",
+      "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
+      "roleInChildTeam": "{{role}} în echipa subordonată",
+      "title": "Echipe subordonate"
     }
   },
   "authErrors": {

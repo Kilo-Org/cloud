@@ -457,7 +457,9 @@
         "descriptionDisabled": "Forespørsler som organisasjonens BYOK-nøkler, medlemmenes ChatGPT-tilkoblinger eller Claude-koblingen ikke kan betjene (ratebegrenset, kvote brukt opp eller feiler), feiler med en feil i stedet. Organisasjonens Kilo-kreditter brukes aldri for dem.",
         "scopeNote": "Forespørsler for modeller uten BYOK-rute, eller der nøklene og tilkoblingene er frakoblet eller alle er slått av, bruker alltid Kilo-kreditter. Automatiske modeller faller alltid tilbake til Kilo-kreditter.",
         "readOnly": "Bare eiere og administratorer av organisasjonen kan endre denne innstillingen.",
-        "loadFailed": "Denne innstillingen kunne ikke lastes inn."
+        "loadFailed": "Denne innstillingen kunne ikke lastes inn.",
+        "personalDescriptionEnabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), fortsetter på Kilos egne leverandører og belastes Kilo-kredittene dine.",
+        "personalDescriptionDisabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), feiler med en feil i stedet. Kilo-kredittene dine brukes aldri på dem."
       }
     },
     "dataExport": {
@@ -3757,7 +3759,8 @@
       "ownerAuthority": "Bare en organisasjonseier kan administrere eiere.",
       "ownRoleChange": "Du kan ikke endre din egen rolle.",
       "inviteExpired": "Denne invitasjonen er utløpt.",
-      "inviteAccepted": "Denne invitasjonen er allerede akseptert."
+      "inviteAccepted": "Denne invitasjonen er allerede akseptert.",
+      "childTeamsSummary": "Underteam: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisasjonsinnstillinger på nettet",
@@ -3872,6 +3875,14 @@
       "processingBlocked": "Behandling blokkert",
       "processingNeedsReview": "Behandlingen må kontrolleres",
       "retryHint": "Prøver å laste inn status for Kilo Pass på nytt."
+    },
+    "memberChildOrgs": {
+      "description": "Tildel dette overordnede medlemmet til underteam.",
+      "emptyDescription": "Denne organisasjonen har ingen underteam ennå.",
+      "emptyTitle": "Ingen underteam",
+      "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere underteam.",
+      "roleInChildTeam": "{{role}} i underteam",
+      "title": "Underteam"
     }
   },
   "authErrors": {

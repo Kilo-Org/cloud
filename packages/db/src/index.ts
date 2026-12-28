@@ -111,6 +111,8 @@ export {
 export {
   pushRegistrationVersionMatchesSql,
   pushRegistrationVersionSql,
+  registrationVersionMatchesSql,
+  registrationVersionSql,
 } from './push-registration-version';
 export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
 export {

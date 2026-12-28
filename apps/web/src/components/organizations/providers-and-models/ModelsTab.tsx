@@ -1,7 +1,7 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import {
   Table,
@@ -30,6 +30,13 @@ import { PendingModelNotice } from '@/components/organizations/providers-and-mod
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { OrganizationDataRegionSchema } from '@kilocode/db/schema-types';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
+import {
+  accessListCardClassNames,
+  accessListClassName,
+  accessListHeaderClassName,
+  AccessListToolbar,
+  useListTopOnFilterChange,
+} from './AccessListToolbar';
 import { ProviderFilters } from './ProviderFilters';
 import type { PolicyFilters } from './policyFilters';
 
@@ -104,21 +111,6 @@ export function computeModelsTableLayout(
     bottomSpacerHeight: totalHeight - prefixToEnd,
     totalHeight,
   };
-}
-
-export function computeModelsTableWindow(rowCount: number, scrollTop: number) {
-  const count = Math.max(0, Math.floor(rowCount));
-  if (count === 0) return { start: 0, end: 0 };
-  const totalHeight = count * MODELS_TABLE_ROW_HEIGHT;
-  const maxScrollTop = Math.max(0, totalHeight - MODELS_TABLE_VIEWPORT_HEIGHT);
-  const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
-  const firstVisibleRow = Math.floor(clampedScrollTop / MODELS_TABLE_ROW_HEIGHT);
-  const lastVisibleRow = Math.ceil(
-    (clampedScrollTop + MODELS_TABLE_VIEWPORT_HEIGHT) / MODELS_TABLE_ROW_HEIGHT
-  );
-  const start = Math.max(0, firstVisibleRow - MODELS_TABLE_OVERSCAN_ROWS);
-  const end = Math.min(count, Math.max(lastVisibleRow, start + 1) + MODELS_TABLE_OVERSCAN_ROWS);
-  return { start, end };
 }
 
 export function pruneModelsTableRowHeightCache(
@@ -424,12 +416,13 @@ export function ModelsTab({
 }) {
   const id = useId();
   const showEnabledProviders = scope === 'organization';
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const heightCacheRef = useRef<{
     key: string;
     entries: ModelsTableRowHeightCache;
   }>({ key: '', entries: new Map() });
   const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
   const [rowHeightVersion, setRowHeightVersion] = useState(0);
 
   // "Show enabled only" also lists models granted by a provider, which are enabled already.
@@ -498,30 +491,34 @@ export function ModelsTab({
   }, [filteredModelRows, cacheKey, rowHeightVersion]);
 
   const layout = useMemo(
-    () => computeModelsTableLayout(rowHeights, scrollTop),
-    [rowHeights, scrollTop]
+    () => computeModelsTableLayout(rowHeights, scrollTop, viewportHeight),
+    [rowHeights, scrollTop, viewportHeight]
   );
 
-  useEffect(() => {
-    setScrollTop(0);
-    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
-  }, [filterKey]);
-
-  useEffect(() => {
-    if (isLoading) return;
-    const element = scrollContainerRef.current;
-    if (!element) return;
-    const handleScroll = () => {
-      const nextScrollTop = Math.max(0, element.scrollTop);
-      setScrollTop(previous => (previous === nextScrollTop ? previous : nextScrollTop));
-    };
-    element.addEventListener('scroll', handleScroll, { passive: true });
-    return () => element.removeEventListener('scroll', handleScroll);
-  }, [isLoading]);
+  useListTopOnFilterChange(listRef, filterKey);
 
   useLayoutEffect(() => {
     if (isLoading) return;
-    const container = scrollContainerRef.current;
+    const element = listRef.current;
+    if (!element) return;
+    const updateViewport = () => {
+      setScrollTop(Math.max(0, -element.getBoundingClientRect().top));
+      setViewportHeight(window.innerHeight);
+    };
+    updateViewport();
+    // Capturing also receives the scroll events of the drawer, which do not bubble.
+    window.addEventListener('scroll', updateViewport, { capture: true, passive: true });
+    window.addEventListener('resize', updateViewport);
+    return () => {
+      window.removeEventListener('scroll', updateViewport, { capture: true });
+      window.removeEventListener('resize', updateViewport);
+    };
+    // A filter change can scroll the list, so measure it again before painting.
+  }, [isLoading, filterKey]);
+
+  useLayoutEffect(() => {
+    if (isLoading) return;
+    const container = listRef.current;
     if (!container) return;
     const measureRows = (elements: Iterable<Element>) => {
       const measurements: Array<readonly [string, number]> = [];
@@ -556,6 +553,9 @@ export function ModelsTab({
             ? 'Choose which models organization members can use.'
             : 'An enabled model can use any provider, including providers the organization disabled.'}
         </p>
+        {!isLoading && !canEdit && (
+          <p>Only organization owners and admins can change model access.</p>
+        )}
         {routePolicyByModelId && (
           <PolicyExplanation>
             {scope === 'organization' && (
@@ -585,7 +585,7 @@ export function ModelsTab({
         </div>
       ) : (
         <LockableContainer>
-          <div className="rounded-lg border">
+          <div className={cn('@container rounded-lg border', accessListCardClassNames[scope])}>
             <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
               <div className="text-sm font-medium">Models</div>
               <div className="text-muted-foreground text-xs">
@@ -596,14 +596,11 @@ export function ModelsTab({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
-              <Input
-                value={search}
-                onChange={e => onSearchChange(e.target.value)}
-                placeholder="Search models…"
-                aria-label="Search models"
-                className="min-w-40 flex-1"
-              />
+            <AccessListToolbar
+              search={search}
+              onSearchChange={onSearchChange}
+              label="Search models"
+            >
               <label className="flex shrink-0 items-center gap-2 text-sm">
                 <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
                 Show enabled only
@@ -628,7 +625,7 @@ export function ModelsTab({
                   Disable all shown ({modelsToDisable.length})
                 </Button>
               </div>
-            </div>
+            </AccessListToolbar>
             <div className="border-b px-4 pb-3">
               {filters && onFiltersChange && (
                 <div className="pt-3">
@@ -649,16 +646,13 @@ export function ModelsTab({
                 </div>
               )}
             </div>
-            <div
-              ref={scrollContainerRef}
-              className="@container relative max-h-[560px] overflow-y-auto"
-            >
+            <div ref={listRef} className={accessListClassName}>
               <Table
                 aria-label="Models"
                 aria-rowcount={filteredModelRows.length + 1}
                 className="table-fixed [&_td]:py-1"
               >
-                <TableHeader className="bg-card sticky top-0 z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0">
+                <TableHeader className={accessListHeaderClassName}>
                   <TableRow>
                     <TableHead scope="col" className="w-11 pl-4">
                       <span className="sr-only">Allowed</span>
@@ -773,12 +767,6 @@ export function ModelsTab({
               )}
             </div>
           </div>
-
-          {!canEdit ? (
-            <div className="text-muted-foreground text-sm">
-              Only organization owners and admins can change model access.
-            </div>
-          ) : null}
         </LockableContainer>
       )}
     </div>

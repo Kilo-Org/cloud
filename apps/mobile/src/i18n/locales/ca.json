@@ -458,7 +458,9 @@
         "descriptionDisabled": "Les sol·licituds que les claus BYOK de l'organització, les connexions de ChatGPT dels membres o l'enllaç de Claude no poden atendre (per límit de freqüència, quota exhaurida o error) fallen amb un error. Els crèdits de Kilo de l'organització no s'utilitzen mai per a aquestes sol·licituds.",
         "scopeNote": "Les sol·licituds per a models sense ruta BYOK, o les claus i connexions dels quals estan desconnectades o completament desactivades, sempre utilitzen crèdits de Kilo. Els models automàtics sempre utilitzen els crèdits de Kilo com a alternativa.",
         "readOnly": "Només els propietaris i administradors de l'organització poden canviar aquesta configuració.",
-        "loadFailed": "No s'ha pogut carregar aquesta configuració."
+        "loadFailed": "No s'ha pogut carregar aquesta configuració.",
+        "personalDescriptionEnabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) continuen amb els proveïdors propis de Kilo i es carreguen als teus crèdits de Kilo.",
+        "personalDescriptionDisabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) fallen amb un error. Els teus crèdits de Kilo no s'utilitzen mai per a aquestes sol·licituds."
       }
     },
     "dataExport": {
@@ -3825,7 +3827,8 @@
       "ownerAuthority": "Només un propietari de l'organització pot gestionar propietaris.",
       "ownRoleChange": "No pots canviar el teu propi rol.",
       "inviteExpired": "Aquesta invitació ha caducat.",
-      "inviteAccepted": "Aquesta invitació ja s'ha acceptat."
+      "inviteAccepted": "Aquesta invitació ja s'ha acceptat.",
+      "childTeamsSummary": "Equips filials: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Configuració de l'organització al web",
@@ -3942,6 +3945,14 @@
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} llicències de pagament"
+    },
+    "memberChildOrgs": {
+      "description": "Assigna aquest membre principal als equips filials.",
+      "emptyDescription": "Aquesta organització encara no té equips filials.",
+      "emptyTitle": "No hi ha equips filials",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
+      "roleInChildTeam": "{{role}} a l'equip filial",
+      "title": "Equips filials"
     }
   },
   "authErrors": {

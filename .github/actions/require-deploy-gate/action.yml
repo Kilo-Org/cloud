@@ -1,0 +1,83 @@
+name: 'Require deploy gate admission'
+description: >-
+  Fails unless the SHA is admitted by the deploy gate reader
+  (scripts/ci/deploy-candidate.mjs) when CI_DEPLOY_GATE is enforce or hold.
+  Callers skip this action in legacy modes. Trusted-checkout contract: the caller
+  first checks out the calling workflow's own main revision (github.sha on
+  refs/heads/main, fetch-depth 0) into .deploy-gate-trusted and invokes this action
+  from that path (uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate), never
+  from the candidate tree, so candidate code cannot alter its own admission
+  check. This action verifies that checkout's HEAD equals github.sha before
+  running the reader from it, retries evidence errors only and removes the
+  trusted checkout on exit. Each check needs its own fresh checkout.
+  Callers must run on refs/heads/main of
+  Kilo-Org/cloud and grant at least contents: read and actions: read.
+inputs:
+  checkout-path:
+    description: 'Disposable reader checkout; only .deploy-gate-trusted is allowed'
+    required: false
+    default: '.deploy-gate-trusted'
+  mode:
+    description: 'Exact CI_DEPLOY_GATE value from the calling workflow'
+    required: true
+  sha:
+    description: 'Full 40-hex commit SHA that must be admitted before a production mutation'
+    required: true
+  baseline:
+    description: 'Full 40-hex SHA of the currently deployed baseline; the candidate must not predate it'
+    required: false
+    default: ''
+runs:
+  using: 'composite'
+  steps:
+    - name: Require deploy gate admission
+      shell: bash
+      env:
+        CHECKOUT_PATH: ${{ inputs.checkout-path }}
+        INPUT_SHA: ${{ inputs.sha }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        CI_DEPLOY_GATE: ${{ inputs.mode }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        expected="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+        GITHUB_ACTION_PATH=${GITHUB_ACTION_PATH/\/.\//\/}
+        if [[ "$CHECKOUT_PATH" != .deploy-gate-trusted || "$GITHUB_WORKSPACE" != /* ||
+              "$GITHUB_ACTION_PATH" != "$expected/.github/actions/require-deploy-gate" ||
+              -L "$expected" || -L "$expected/.git" || -L "$expected/.github" ||
+              -L "$expected/.github/actions" || -L "$GITHUB_ACTION_PATH" ]]; then
+          echo "::error::Unsafe deploy gate checkout path" >&2
+          exit 1
+        fi
+        trusted_root=$(git -C "$GITHUB_ACTION_PATH" rev-parse --show-toplevel)
+        if [[ "$trusted_root" != "$expected" ]]; then
+          echo "::error::Expected a separate deploy gate checkout" >&2
+          exit 1
+        fi
+        trap 'cd "$GITHUB_WORKSPACE" && rm -rf -- "$trusted_root"' EXIT
+        if [ "$GITHUB_REPOSITORY" != "Kilo-Org/cloud" ] || [ "$GITHUB_REF" != "refs/heads/main" ]; then
+          echo "::error::Deploy gate admission requires the canonical repository on main" >&2
+          exit 1
+        fi
+        if [[ ! "$INPUT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::Deploy gate admission requires a 40-hex SHA" >&2
+          exit 1
+        fi
+        head_sha=$(git -C "$trusted_root" rev-parse HEAD)
+        if [ "$head_sha" != "$GITHUB_SHA" ]; then
+          echo "::error::Trusted deploy gate checkout does not match the calling workflow revision" >&2
+          exit 1
+        fi
+        args=(require --sha "$INPUT_SHA")
+        if [ -n "$INPUT_BASELINE" ]; then
+          args+=(--baseline "$INPUT_BASELINE")
+        fi
+        cd "$trusted_root"
+        for attempt in 1 2 3; do
+          node scripts/ci/deploy-candidate.mjs "${args[@]}" > /dev/null && exit 0
+          status=$?
+          if [[ "$status" != 2 || "$attempt" == 3 ]]; then
+            exit "$status"
+          fi
+          sleep 1
+        done

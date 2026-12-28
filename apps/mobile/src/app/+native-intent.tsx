@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the dense dev-only redirect map keeps every fixture link in one resolver. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -401,10 +402,17 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    const memberChildOrgsFixture =
+      /(?:^|\/)dev\/member-child-orgs-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (memberChildOrgsFixture) {
+      return `/(auth)/member-child-orgs-fixture?state=${memberChildOrgsFixture[1]}`;
+    }
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
-    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (/dev\/profile-edit-fixture(?:[?#/]|$)/.test(path)) return '/(auth)/profile-edit-fixture';
+    if (/(?:^|\/)dev\/profile-edit-fixture\/?(?:[?#].*)?$/.test(path)) {
+      return '/(auth)/profile-edit-fixture';
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

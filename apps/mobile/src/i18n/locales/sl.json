@@ -459,7 +459,9 @@
         "descriptionDisabled": "Zahteve, ki jih organizacijski BYOK ključi, povezave ChatGPT članov ali povezava Claude ne morejo izpolniti (omejitev hitrosti, izčrpana kvota ali napaka), se namesto tega končajo z napako. Organizacijski Kilo krediti se zanje nikoli ne uporabijo.",
         "scopeNote": "Zahteve za modele brez BYOK poti ali katerih ključi in povezave so prekinjeni oziroma so vse izklopljene, vedno uporabijo Kilo kredite. Samodejni modeli se vedno preklopijo na Kilo kredite.",
         "readOnly": "To nastavitev lahko spremenijo samo lastniki in skrbniki organizacije.",
-        "loadFailed": "Te nastavitve ni bilo mogoče naložiti."
+        "loadFailed": "Te nastavitve ni bilo mogoče naložiti.",
+        "personalDescriptionEnabled": "Zahteve, ki jih tvoji ključi BYOK, povezava ChatGPT ali povezava Claude ne morejo izpolniti (omejena hitrost, presežena kvota ali napaka), se nadaljujejo pri lastnih ponudnikih Kila in se zaračunajo na tvoje Kilo kredite.",
+        "personalDescriptionDisabled": "Zahteve, ki jih tvoji ključi BYOK, povezava ChatGPT ali povezava Claude ne morejo izpolniti (omejena hitrost, presežena kvota ali napaka), namesto tega vrnejo napako. Tvoji Kilo krediti se zanje nikoli ne uporabijo."
       }
     },
     "dataExport": {
@@ -3893,7 +3895,8 @@
       "ownerAuthority": "Samo lastnik organizacije lahko upravlja z lastniki.",
       "ownRoleChange": "Svoje vloge ne morete spremeniti.",
       "inviteExpired": "To povabilo je poteklo.",
-      "inviteAccepted": "To povabilo je bilo že sprejeto."
+      "inviteAccepted": "To povabilo je bilo že sprejeto.",
+      "childTeamsSummary": "Podrejene ekipe: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Nastavitve organizacije na spletu",
@@ -4012,6 +4015,14 @@
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
       "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+    },
+    "memberChildOrgs": {
+      "description": "Tega nadrejenega člana dodelite podrejenim ekipam.",
+      "emptyDescription": "Ta organizacija še nima podrejenih ekip.",
+      "emptyTitle": "Ni podrejenih ekip",
+      "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
+      "roleInChildTeam": "{{role}} v podrejeni ekipi",
+      "title": "Podrejene ekipe"
     }
   },
   "authErrors": {

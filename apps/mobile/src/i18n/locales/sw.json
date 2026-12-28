@@ -457,7 +457,9 @@
         "descriptionDisabled": "Maombi ambayo funguo za BYOK za shirika, miunganisho ya ChatGPT ya wanachama au kiungo cha Claude haziwezi kuhudumia (kikomo cha kasi, kiasi kimeisha, au kushindwa) hushindwa kwa hitilafu badala yake. Salio la Kilo la shirika halitumiki kamwe kwa hayo.",
         "scopeNote": "Maombi ya modeli zisizo na njia ya BYOK, au ambazo funguo na miunganisho yake hazijaunganishwa au zimezimwa zote, hutumia salio la Kilo kila wakati. Modeli za kiotomatiki hurudi kwenye salio la Kilo kila wakati.",
         "readOnly": "Ni wamiliki na wasimamizi wa shirika pekee wanaweza kubadilisha mpangilio huu.",
-        "loadFailed": "Mpangilio huu haukuweza kupakiwa."
+        "loadFailed": "Mpangilio huu haukuweza kupakiwa.",
+        "personalDescriptionEnabled": "Maombi ambayo funguo zako za BYOK, muunganisho wa ChatGPT au kiungo cha Claude haziwezi kuhudumia (zimezuiliwa kwa kiwango, zimeisha kikomo, au zinashindwa) yanaendelea kwenye watoa huduma wa Kilo wenyewe na kutozwa kwenye salio lako la Kilo.",
+        "personalDescriptionDisabled": "Maombi ambayo funguo zako za BYOK, muunganisho wa ChatGPT au kiungo cha Claude haziwezi kuhudumia (zimezuiliwa kwa kiwango, zimeisha kikomo, au zinashindwa) yanashindwa kwa hitilafu badala yake. Salio lako la Kilo halitumiki kamwe kwa maombi hayo."
       }
     },
     "dataExport": {
@@ -3757,7 +3759,8 @@
       "ownerAuthority": "Ni mmiliki wa shirika pekee anayeweza kusimamia wamiliki.",
       "ownRoleChange": "Huwezi kubadilisha jukumu lako mwenyewe.",
       "inviteExpired": "Mwaliko huu umeisha muda wake.",
-      "inviteAccepted": "Mwaliko huu tayari umekubaliwa."
+      "inviteAccepted": "Mwaliko huu tayari umekubaliwa.",
+      "childTeamsSummary": "Timu ndogo: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Mipangilio ya shirika kwenye wavuti",
@@ -3872,6 +3875,14 @@
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
       "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Weka mwanachama huyu mzazi kwenye timu ndogo.",
+      "emptyDescription": "Shirika hili bado halina timu ndogo.",
+      "emptyTitle": "Hakuna timu ndogo",
+      "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
+      "roleInChildTeam": "{{role}} katika timu ndogo",
+      "title": "Timu ndogo"
     }
   },
   "authErrors": {

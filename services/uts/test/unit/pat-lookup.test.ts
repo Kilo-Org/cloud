@@ -1313,7 +1313,9 @@ describe('the credential hash lookup', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const row = { ...patRow('pat-observe-timeout'), primaryEmail: 'alice@corp.example' };
-      const seen: Array<{ signal?: AbortSignal; timeoutMs?: number } | undefined> = [];
+      const seen: Array<
+        { allowCachedDomainMiss?: boolean; signal?: AbortSignal; timeoutMs?: number } | undefined
+      > = [];
       const gate = Promise.withResolvers<UtsSsoResolveResponse>();
       const sso: SsoAuthority = async (_input, options) => {
         seen.push(options);
@@ -1334,6 +1336,7 @@ describe('the credential hash lookup', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(seen).toHaveLength(1);
       expect(seen[0]?.timeoutMs).toBe(20);
+      expect(seen[0]?.allowCachedDomainMiss).toBe(true);
       expect(seen[0]?.signal).toBeInstanceOf(AbortSignal);
       expect(seen[0]?.signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(20);

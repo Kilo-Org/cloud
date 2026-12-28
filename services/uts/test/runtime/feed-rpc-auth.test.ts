@@ -602,7 +602,7 @@ describe('UTS feed RPC caller admission', () => {
         gate.resolve();
         await expect(pending).resolves.toEqual(answer);
         expect(captured).toHaveLength(1);
-        expect(captured[0]?.retry).toEqual({ timeoutMs: 950 });
+        expect(captured[0]?.retry).toEqual({ timeoutMs: 850 });
         await waitOnExecutionContext(ctx);
       } finally {
         gate.resolve();
@@ -799,7 +799,7 @@ describe('UTS feed RPC caller admission', () => {
       await waitOnExecutionContext(ctx);
     });
 
-    it('gives a fast-prep head call the full 1350 ms object budget', async () => {
+    it('reserves return headroom on a fast-prep head call object budget', async () => {
       vi.spyOn(Date, 'now').mockReturnValue(NOW);
       const ctx = createExecutionContext();
       const presented = await proof(head, CURRENT, NOW);
@@ -812,7 +812,7 @@ describe('UTS feed RPC caller admission', () => {
       });
       expect(result).toEqual(answer);
       expect(captured).toHaveLength(1);
-      expect(Object.values(captured[0] ?? {})).toEqual([{ timeoutMs: 1350 }]);
+      expect(Object.values(captured[0] ?? {})).toEqual([{ timeoutMs: 1250 }]);
       await waitOnExecutionContext(ctx);
     });
 
@@ -993,9 +993,11 @@ describe('UTS feed RPC caller admission', () => {
       );
 
       it.each([
-        { method: 'list' as const, elapsed: 400, expected: { timeoutMs: 550 } },
+        { method: 'list' as const, elapsed: 350, expected: { timeoutMs: 500 } },
+        { method: 'list' as const, elapsed: 400, expected: { maxRetries: 0 } },
         { method: 'list' as const, elapsed: 500, expected: { maxRetries: 0 } },
-        { method: 'lists' as const, elapsed: 400, expected: { timeoutMs: 550 } },
+        { method: 'lists' as const, elapsed: 350, expected: { timeoutMs: 500 } },
+        { method: 'lists' as const, elapsed: 400, expected: { maxRetries: 0 } },
         { method: 'lists' as const, elapsed: 500, expected: { maxRetries: 0 } },
       ])(
         'charges admission and mint to the $method budget ($elapsed ms elapsed)',
@@ -1067,7 +1069,7 @@ describe('UTS feed RPC caller admission', () => {
             });
             expect(captured).toHaveLength(1);
             expect(captured[0]?.retry).toEqual({
-              timeoutMs: FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS,
+              timeoutMs: FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS - UTS_FEED_CALL_DEADLINE_MARGIN_MS,
             });
             expect(FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS).toBeGreaterThan(500);
             expect(FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS).toBeLessThan(
@@ -1083,7 +1085,7 @@ describe('UTS feed RPC caller admission', () => {
       );
 
       it.each(['list', 'lists'] as const)(
-        'forwards the caller %s deadline to the feed object',
+        'forwards the caller %s deadline with return headroom to the feed object',
         async method => {
           vi.spyOn(Date, 'now').mockReturnValue(NOW);
           const ctx = callerContext();
@@ -1112,7 +1114,9 @@ describe('UTS feed RPC caller admission', () => {
           expect(result).toEqual(answer);
           expect(seen).toHaveLength(1);
           expect(seen[0]?.auth).toBeDefined();
-          expect(seen[0]?.deadlineAt).toBe(NOW + FEED_OBJECT_CALL_DEADLINE_MS);
+          expect(seen[0]?.deadlineAt).toBe(
+            NOW + FEED_OBJECT_CALL_DEADLINE_MS - UTS_FEED_CALL_DEADLINE_MARGIN_MS
+          );
           await waitOnExecutionContext(ctx);
         }
       );

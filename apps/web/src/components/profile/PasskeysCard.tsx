@@ -150,7 +150,7 @@ export function PasskeysCard({
   ) : null;
 
   return (
-    <Card className="h-full w-full rounded-xl shadow-sm">
+    <Card className="w-full rounded-xl shadow-sm">
       <CardContent className="space-y-6 pt-6">
         <div className="space-y-3">
           <div className="flex items-center gap-2">

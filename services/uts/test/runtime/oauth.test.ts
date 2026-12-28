@@ -424,6 +424,78 @@ describe('token endpoint: refresh_token', () => {
     return { grantId, token: firstPartyRefreshToken(grantId, randomCredential()), key: await key };
   };
 
+  it('logs distinct invalid_scope details at warn and keeps refusing ungranted scopes without audit', async () => {
+    const rows: { environment: string; refusal: TokenRefusal }[] = [];
+    const pending: Promise<unknown>[] = [];
+    const refusals: TokenRefusals = {
+      write: async (environment, refusal) => {
+        rows.push({ environment, refusal });
+      },
+      background: work => {
+        pending.push(work);
+      },
+      windows: new Map(),
+      now: () => 1_000_000,
+    };
+    const parse = (spy: { mock: { calls: unknown[][] } }) =>
+      spy.mock.calls.map(([line]) => JSON.parse(String(line)));
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const grant = await firstParty();
+      const details = ['scope_not_granted', 'scope_role_denied'] as const;
+      for (const detail of details) {
+        const grants = fakeGrants({
+          refreshFirstParty: async input => {
+            input.onInvalidScope?.(detail);
+            return { outcome: 'invalid_scope' };
+          },
+        });
+        const refused = await call(
+          formRequest(
+            '/token',
+            {
+              grant_type: 'refresh_token',
+              refresh_token: grant.token,
+              client_id: 'kilo-cli',
+              scope: 'gateway:models.read',
+            },
+            { DPoP: await dpopProof(grant.key) }
+          ),
+          oauthDeps(grants.access, { refusals })
+        );
+        expect(refused.status).toBe(400);
+        expect(await errorOf(refused)).toBe('invalid_scope');
+      }
+      await Promise.all(pending);
+      expect(parse(errors)).toEqual([]);
+      expect(parse(warnings)).toEqual([
+        {
+          event: 'uts.token.refused',
+          error: 'invalid_scope',
+          reason: 'invalid_scope',
+          detail: 'scope_not_granted',
+          grantType: 'refresh_token',
+          clientKind: 'first_party',
+          client: 'kilo-cli',
+        },
+        {
+          event: 'uts.token.refused',
+          error: 'invalid_scope',
+          reason: 'invalid_scope',
+          detail: 'scope_role_denied',
+          grantType: 'refresh_token',
+          clientKind: 'first_party',
+          client: 'kilo-cli',
+        },
+      ]);
+      expect(rows).toEqual([]);
+    } finally {
+      warnings.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   it('mints from a DPoP-bound first-party grant without a new refresh token', async () => {
     const grant = await firstParty();
     const grants = fakeGrants({

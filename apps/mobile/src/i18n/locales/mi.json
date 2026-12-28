@@ -457,7 +457,9 @@
         "descriptionDisabled": "Ko ngā tono kāore e taea e ngā kī BYOK a te rōpū, ngā hononga ChatGPT a ngā mema, te hononga Claude rānei te whakarato (kua whāiti te tere, kua pau te motunga, kua hapa rānei) ka puta he hapa. Kāore rawa e whakamahia ngā moni tōmua Kilo a te rōpū mō ērā.",
         "scopeNote": "Ko ngā tono mō ngā tauira kāore he ara BYOK, kua motuhia rānei ngā kī me ngā hononga, kua whakawetohia rānei katoatia, ka whakamahia i ngā wā katoa ngā moni tōmua Kilo. Ka hoki i ngā wā katoa ngā tauira aunoa ki ngā moni tōmua Kilo.",
         "readOnly": "Ko ngā rangatira me ngā kaiwhakahaere o te rōpū anake ka taea te whakarereke i tēnei tautuhinga.",
-        "loadFailed": "Kāore i taea te uta i tēnei tautuhinga."
+        "loadFailed": "Kāore i taea te uta i tēnei tautuhinga.",
+        "personalDescriptionEnabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka haere tonu mā ngā kaiwhakarato ake a Kilo, ā, ka utua ki ō moni tōmua Kilo.",
+        "personalDescriptionDisabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka whakahokia he hapa kē. Kāore rawa ō moni tōmua Kilo e whakamahia mō ērā."
       }
     },
     "dataExport": {
@@ -3757,7 +3759,8 @@
       "ownerAuthority": "Mā te rangatira anake o te rōpū e taea te whakahaere i ngā rangatira.",
       "ownRoleChange": "Kāore e taea e koe te huri i tō ake tūranga.",
       "inviteExpired": "Kua pau te wā o tēnei pōwhiri.",
-      "inviteAccepted": "Kua whakaaetia kētia tēnei pōwhiri."
+      "inviteAccepted": "Kua whakaaetia kētia tēnei pōwhiri.",
+      "childTeamsSummary": "Ngā kapa tamariki: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ngā tautuhinga rōpū i te ipurangi",
@@ -3872,6 +3875,14 @@
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
       "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Tautapahia tēnei mema matua ki ngā kapa tamariki.",
+      "emptyDescription": "Kāore anō he kapa tamariki a tēnei rōpū.",
+      "emptyTitle": "Kāore he kapa tamariki",
+      "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
+      "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
+      "title": "Ngā kapa tamariki"
     }
   },
   "authErrors": {

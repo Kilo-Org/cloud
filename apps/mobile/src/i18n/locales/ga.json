@@ -460,7 +460,9 @@
         "descriptionDisabled": "Iarratais nach féidir le heochracha BYOK na heagraíochta, le naisc ChatGPT na mball nó le nasc Claude freastal orthu (ráta teoranta, as cuóta, nó ag teip) teipeann siad le hearráid ina ionad sin. Ní úsáidtear creidmheasanna Kilo na heagraíochta dóibh riamh.",
         "scopeNote": "Úsáideann iarratais do mhúnlaí nach bhfuil aon bhealach BYOK acu, nó a bhfuil a n-eochracha agus a naisc dícheangailte nó múchta go léir, creidmheasanna Kilo i gcónaí. Fillfidh múnlaí uathoibríocha ar chreidmheasanna Kilo i gcónaí.",
         "readOnly": "Ní féidir ach le húinéirí agus riarthóirí na heagraíochta an socrú seo a athrú.",
-        "loadFailed": "Níorbh fhéidir an socrú seo a lódáil."
+        "loadFailed": "Níorbh fhéidir an socrú seo a lódáil.",
+        "personalDescriptionEnabled": "Leanann iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) ar aghaidh ar sholáthraithe Kilo féin agus gearrtar ar do chreidmheasanna Kilo iad.",
+        "personalDescriptionDisabled": "Teipeann ar iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) le hearráid ina ionad. Ní úsáidtear do chreidmheasanna Kilo riamh ina gcomhair."
       }
     },
     "dataExport": {
@@ -3961,7 +3963,8 @@
       "ownerAuthority": "Ní féidir ach le húinéir eagraíochta úinéirí a bhainistiú.",
       "ownRoleChange": "Ní féidir leat do ról féin a athrú.",
       "inviteExpired": "Tá an cuireadh seo imithe in éag.",
-      "inviteAccepted": "Tá an cuireadh seo glactha cheana féin."
+      "inviteAccepted": "Tá an cuireadh seo glactha cheana féin.",
+      "childTeamsSummary": "Foirne linbh: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Socruithe eagraíochta ar an ngréasán",
@@ -4082,6 +4085,14 @@
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
       "paidSeat_many": "{{displayCount}} suíochán íoctha"
+    },
+    "memberChildOrgs": {
+      "description": "Sann an ball tuismitheora seo do fhoirne linbh.",
+      "emptyDescription": "Níl aon fhoirne linbh ag an eagraíocht seo fós.",
+      "emptyTitle": "Níl aon fhoirne linbh",
+      "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
+      "roleInChildTeam": "{{role}} i bhfoireann linbh",
+      "title": "Foirne linbh"
     }
   },
   "authErrors": {

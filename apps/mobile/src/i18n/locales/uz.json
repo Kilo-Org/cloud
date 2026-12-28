@@ -457,7 +457,9 @@
         "descriptionDisabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xatolik berayotgan) buning o‘rniga xatolik bilan muvaffaqiyatsiz tugaydi. Ular uchun tashkilotning Kilo kreditlari hech qachon ishlatilmaydi.",
         "scopeNote": "BYOK yo‘nalishi bo‘lmagan yoki kalitlari va ulanishlari uzilgan yoki barchasi o‘chirilgan modellarga qilingan so‘rovlar har doim Kilo kreditlaridan foydalanadi. Avtomatik modellar har doim Kilo kreditlariga o‘tadi.",
         "readOnly": "Bu sozlamani faqat tashkilot egalari va administratorlari o‘zgartira oladi.",
-        "loadFailed": "Bu sozlamani yuklab bo‘lmadi."
+        "loadFailed": "Bu sozlamani yuklab bo‘lmadi.",
+        "personalDescriptionEnabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) Kilo'ning o'z provayderlarida davom etadi va Kilo kreditlaringizdan yechiladi.",
+        "personalDescriptionDisabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) buning o'rniga xato bilan yakunlanadi. Ular uchun Kilo kreditlaringiz hech qachon ishlatilmaydi."
       }
     },
     "dataExport": {
@@ -3757,7 +3759,8 @@
       "ownerAuthority": "Faqat tashkilot egasi egalarni boshqarishi mumkin.",
       "ownRoleChange": "Siz o'z rolingizni o'zgartira olmaysiz.",
       "inviteExpired": "Ushbu taklifnomaning muddati tugagan.",
-      "inviteAccepted": "Ushbu taklifnoma allaqachon qabul qilingan."
+      "inviteAccepted": "Ushbu taklifnoma allaqachon qabul qilingan.",
+      "childTeamsSummary": "Quyi jamoalar: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Veb-saytdagi tashkilot sozlamalari",
@@ -3872,6 +3875,14 @@
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
       "retryHint": "Kilo Pass holatini qayta yuklaydi."
+    },
+    "memberChildOrgs": {
+      "description": "Bu ota a'zoni quyi jamoalarga tayinlang.",
+      "emptyDescription": "Bu tashkilotda hali quyi jamoalar yo'q.",
+      "emptyTitle": "Quyi jamoalar yo'q",
+      "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
+      "roleInChildTeam": "{{role}} quyi jamoada",
+      "title": "Quyi jamoalar"
     }
   },
   "authErrors": {

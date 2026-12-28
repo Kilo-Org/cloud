@@ -137,27 +137,26 @@ export async function assertGitHubIdentityPrecondition(
   userId: string,
   expected: GitHubIdentityPrecondition
 ) {
-  const [user] = await reader
+  const [row] = await reader
     .select({
       blockedReason: kilocode_users.blocked_reason,
       deletionRequestedAt: kilocode_users.account_deletion_requested_at,
+      authorization: user_github_app_tokens,
     })
     .from(kilocode_users)
-    .where(eq(kilocode_users.id, userId))
-    .limit(1);
-  if (!user || isGoneOrDeletingBlockedReason(user.blockedReason) || user.deletionRequestedAt) {
-    throw new GitHubIdentityConflictError();
-  }
-  const [authorization] = await reader
-    .select()
-    .from(user_github_app_tokens)
-    .where(
+    .leftJoin(
+      user_github_app_tokens,
       and(
-        eq(user_github_app_tokens.kilo_user_id, userId),
+        eq(user_github_app_tokens.kilo_user_id, kilocode_users.id),
         eq(user_github_app_tokens.github_app_type, 'standard')
       )
     )
+    .where(eq(kilocode_users.id, userId))
     .limit(1);
+  if (!row || isGoneOrDeletingBlockedReason(row.blockedReason) || row.deletionRequestedAt) {
+    throw new GitHubIdentityConflictError();
+  }
+  const authorization = row.authorization?.id ? row.authorization : undefined;
   if (
     (authorization?.id ?? null) !== expected.authorizationId ||
     (authorization?.credential_version ?? null) !== expected.credentialVersion

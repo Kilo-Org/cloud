@@ -3,7 +3,13 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { CheckCircle2, XCircle, Clock, ArrowRight, GitBranch } from 'lucide-react';
+import { CheckCircle2, XCircle, Clock, ArrowRight, Database } from 'lucide-react';
+import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
+import { DiscordLogo } from '@/components/auth/DiscordLogo';
+import { GitHubLogo } from '@/components/auth/GitHubLogo';
+import { GitLabLogo } from '@/components/auth/GitLabLogo';
+import { LinearIcon } from '@/app/(app)/claw/components/icons/LinearIcon';
+import { SlackIcon } from '@/app/(app)/claw/components/icons/SlackIcon';
 import type { Platform } from '@/lib/integrations/platform-definitions';
 import { cn } from '@/lib/utils';
 
@@ -15,10 +21,26 @@ type PlatformCardProps = {
   onNavigate?: (platformId: string) => void;
 };
 
-const PlatformIcon = () => {
-  // Using GitBranch as placeholder for all, we can add specific icons later
-  return <GitBranch className="size-5" aria-hidden="true" />;
-};
+function PlatformIcon({ platformId }: { platformId: Platform['id'] }) {
+  const className = 'size-5';
+
+  switch (platformId) {
+    case 'github':
+      return <GitHubLogo className={className} />;
+    case 'gitlab':
+      return <GitLabLogo className={className} />;
+    case 'bitbucket':
+      return <BitbucketLogo className={className} />;
+    case 'slack':
+      return <SlackIcon className={className} />;
+    case 'discord':
+      return <DiscordLogo className={className} />;
+    case 'linear':
+      return <LinearIcon className={className} />;
+    default:
+      return <Database className={className} aria-hidden="true" />;
+  }
+}
 
 const StatusBadge = ({ status }: { status: Platform['status'] }) => {
   switch (status) {
@@ -82,25 +104,27 @@ export function PlatformCard({ platform, githubIdentityStatus, onNavigate }: Pla
 
   return (
     <Card
+      data-slot="platform-card"
+      data-platform={platform.id}
       className={cn(
-        'flex flex-col justify-between transition-colors focus-within:border-border-strong',
+        'flex flex-col justify-between transition-colors motion-reduce:transition-none focus-within:border-border-strong',
         platform.enabled ? 'cursor-pointer hover:border-border-strong' : 'cursor-not-allowed'
       )}
       onClick={platform.enabled ? handleClick : undefined}
     >
       <CardHeader>
         <div className="flex items-start gap-3">
-          <div className="bg-surface-inset text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border border-border">
-            <PlatformIcon />
+          <div
+            className="bg-surface-inset text-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border border-border"
+            aria-hidden="true"
+          >
+            <PlatformIcon platformId={platform.id} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle>{platform.name}</CardTitle>
-              {githubIdentityStatus ? (
-                <GitHubIdentityBadge status={githubIdentityStatus} />
-              ) : (
-                <StatusBadge status={platform.status} />
-              )}
+              <StatusBadge status={platform.status} />
+              {githubIdentityStatus ? <GitHubIdentityBadge status={githubIdentityStatus} /> : null}
             </div>
             <CardDescription className="mt-2">{description}</CardDescription>
           </div>
@@ -111,7 +135,7 @@ export function PlatformCard({ platform, githubIdentityStatus, onNavigate }: Pla
           <Button
             type="button"
             variant="outline"
-            className="group min-h-control-touch w-full sm:min-h-9"
+            className="group relative min-h-control-touch w-full sm:min-h-9 sm:after:absolute sm:after:inset-x-0 sm:after:-inset-y-1 sm:after:content-['']"
             onClick={event => {
               event.stopPropagation();
               handleClick();

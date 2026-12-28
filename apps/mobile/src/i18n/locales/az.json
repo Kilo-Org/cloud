@@ -457,7 +457,9 @@
         "descriptionDisabled": "Təşkilatın BYOK açarları, üzvlərin ChatGPT bağlantıları və ya Claude linki tərəfindən xidmət edilə bilməyən (məhdudlaşdırılmış, kvotası bitmiş və ya xəta verən) sorğular əvəzində xəta ilə uğursuz olur. Təşkilatın Kilo kreditləri onlar üçün heç vaxt istifadə edilmir.",
         "scopeNote": "BYOK marşrutu olmayan və ya açarları və bağlantıları kəsilmiş və ya hamısı söndürülmüş modellər üçün sorğular həmişə Kilo kreditlərindən istifadə edir. Avtomatik modellər həmişə Kilo kreditlərinə keçir.",
         "readOnly": "Bu parametri yalnız təşkilat sahibləri və idarəçilər dəyişə bilər.",
-        "loadFailed": "Bu parametr yüklənə bilmədi."
+        "loadFailed": "Bu parametr yüklənə bilmədi.",
+        "personalDescriptionEnabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) Kilo-nun öz provayderlərində davam edir və Kilo kreditlərinizdən tutulur.",
+        "personalDescriptionDisabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) əvəzində xəta ilə uğursuz olur. Kilo kreditləriniz onlar üçün heç vaxt istifadə olunmur."
       }
     },
     "dataExport": {
@@ -3757,7 +3759,8 @@
       "ownerAuthority": "Yalnız təşkilat sahibi sahibləri idarə edə bilər.",
       "ownRoleChange": "Öz rolunu dəyişə bilməzsən.",
       "inviteExpired": "Bu dəvətin müddəti bitib.",
-      "inviteAccepted": "Bu dəvət artıq qəbul edilib."
+      "inviteAccepted": "Bu dəvət artıq qəbul edilib.",
+      "childTeamsSummary": "Alt komandalar: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Vebdə təşkilat ayarları",
@@ -3872,6 +3875,14 @@
       "processingBlocked": "Emal bloklanıb",
       "processingNeedsReview": "Emalı yoxlamaq lazımdır",
       "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir."
+    },
+    "memberChildOrgs": {
+      "description": "Bu valideyn üzvü alt komandalara təyin edin.",
+      "emptyDescription": "Bu təşkilatın hələ alt komandası yoxdur.",
+      "emptyTitle": "Alt komanda yoxdur",
+      "permissionDenied": "Alt komandaları yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər.",
+      "roleInChildTeam": "alt komandada {{role}}",
+      "title": "Alt komandalar"
     }
   },
   "authErrors": {

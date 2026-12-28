@@ -458,7 +458,9 @@
         "descriptionDisabled": "Pieprasījumi, kurus nevar apkalpot organizācijas BYOK atslēgas, dalībnieku ChatGPT savienojumi vai Claude saite (ierobežots pieprasījumu ātrums, izsmelta kvota vai kļūme), tā vietā beidzas ar kļūdu. Organizācijas Kilo kredīti tiem nekad netiek izmantoti.",
         "scopeNote": "Pieprasījumi modeļiem, kuriem nav BYOK maršruta, vai kuru atslēgas un savienojumi ir atvienoti vai visi izslēgti, vienmēr izmanto Kilo kredītus. Automātiskie modeļi vienmēr pāriet uz Kilo kredītiem.",
         "readOnly": "Šo iestatījumu var mainīt tikai organizācijas īpašnieki un administratori.",
-        "loadFailed": "Šo iestatījumu neizdevās ielādēt."
+        "loadFailed": "Šo iestatījumu neizdevās ielādēt.",
+        "personalDescriptionEnabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), turpinās ar Kilo paša nodrošinātājiem un tiks iekasēti no taviem Kilo kredītiem.",
+        "personalDescriptionDisabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), tā vietā beigsies ar kļūdu. Tiem nekad netiek izmantoti tavi Kilo kredīti."
       }
     },
     "dataExport": {
@@ -3825,7 +3827,8 @@
       "ownerAuthority": "Tikai organizācijas īpašnieks var pārvaldīt īpašniekus.",
       "ownRoleChange": "Jūs nevarat mainīt savu lomu.",
       "inviteExpired": "Šis uzaicinājums ir zaudējis derīgumu.",
-      "inviteAccepted": "Šis uzaicinājums jau ir apstiprināts."
+      "inviteAccepted": "Šis uzaicinājums jau ir apstiprināts.",
+      "childTeamsSummary": "Apakškomandas: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organizācijas iestatījumi tīmeklī",
@@ -3942,6 +3945,14 @@
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
       "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+    },
+    "memberChildOrgs": {
+      "description": "Piešķiriet šo vecākorganizācijas dalībnieku apakškomandām.",
+      "emptyDescription": "Šai organizācijai vēl nav apakškomandu.",
+      "emptyTitle": "Nav apakškomandu",
+      "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
+      "roleInChildTeam": "{{role}} apakškomandā",
+      "title": "Apakškomandas"
     }
   },
   "authErrors": {

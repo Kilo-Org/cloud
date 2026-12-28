@@ -459,7 +459,9 @@
         "descriptionDisabled": "Požadavky, které klíče BYOK organizace, připojení ChatGPT členů nebo propojení Claude nedokážou obsloužit (kvůli limitu rychlosti, vyčerpané kvótě nebo chybě), místo toho skončí chybou. Kredity Kilo organizace se pro ně nikdy nepoužijí.",
         "scopeNote": "Požadavky na modely bez trasy BYOK nebo s odpojenými či zcela vypnutými klíči a připojeními vždy používají kredity Kilo. Automatické modely vždy přejdou na kredity Kilo.",
         "readOnly": "Toto nastavení mohou změnit pouze vlastníci a správci organizace.",
-        "loadFailed": "Toto nastavení se nepodařilo načíst."
+        "loadFailed": "Toto nastavení se nepodařilo načíst.",
+        "personalDescriptionEnabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), pokračují u vlastních poskytovatelů Kilo a jsou účtovány na vaše kredity Kilo.",
+        "personalDescriptionDisabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), místo toho selžou s chybou. Vaše kredity Kilo se na ně nikdy nepoužijí."
       }
     },
     "dataExport": {
@@ -3893,7 +3895,8 @@
       "ownerAuthority": "Pouze vlastník organizace může spravovat vlastníky.",
       "ownRoleChange": "Nemůžete změnit svou vlastní roli.",
       "inviteExpired": "Tato pozvánka vypršela.",
-      "inviteAccepted": "Tato pozvánka již byla přijata."
+      "inviteAccepted": "Tato pozvánka již byla přijata.",
+      "childTeamsSummary": "Podřízené týmy: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Nastavení organizace na webu",
@@ -4012,6 +4015,14 @@
       "retryHint": "Znovu načte stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} placená místa",
       "paidSeat_many": "{{displayCount}} placeného místa"
+    },
+    "memberChildOrgs": {
+      "description": "Tohoto člena nadřazené organizace přiřaďte podřízeným týmům.",
+      "emptyDescription": "Tato organizace zatím nemá žádné podřízené týmy.",
+      "emptyTitle": "Žádné podřízené týmy",
+      "permissionDenied": "Podřízené týmy může spravovat jen vlastník organizace, správce nebo správce fakturace.",
+      "roleInChildTeam": "{{role}} v podřízeném týmu",
+      "title": "Podřízené týmy"
     }
   },
   "authErrors": {

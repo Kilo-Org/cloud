@@ -1,8 +1,9 @@
 'use client';
 
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, Plug, RefreshCw } from 'lucide-react';
+import { AlertCircle, Plug, RefreshCw, Search, X } from 'lucide-react';
 import {
   PlatformCard,
   type GitHubIdentityStatus,
@@ -10,16 +11,48 @@ import {
 import {
   buildPlatforms,
   getPlatformDefinitionCountForOwner,
+  type Platform,
 } from '@/lib/integrations/platform-definitions';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
+import { cn } from '@/lib/utils';
 
 type IntegrationsHubProps = {
   organizationId?: string;
 };
+
+type StatusFilter = 'all' | 'connected' | 'available';
+
+const STATUS_FILTER_OPTIONS: readonly { value: StatusFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'connected', label: 'Connected' },
+  { value: 'available', label: 'Available' },
+];
+
+function filterPlatforms(
+  platforms: Platform[],
+  searchQuery: string,
+  statusFilter: StatusFilter
+): Platform[] {
+  const query = searchQuery.trim().toLowerCase();
+
+  return platforms.filter(platform => {
+    if (query && !platform.name.toLowerCase().includes(query)) {
+      return false;
+    }
+    if (statusFilter === 'connected') {
+      return platform.status === 'installed';
+    }
+    if (statusFilter === 'available') {
+      return platform.enabled && platform.status === 'not_installed';
+    }
+    return true;
+  });
+}
 
 function getErrorContent(code: string | undefined, organizationId?: string) {
   if (code === 'UNAUTHORIZED') {
@@ -128,7 +161,7 @@ function IntegrationsErrorState({
         <div>
           <Button
             type="button"
-            className="min-h-control-touch w-full sm:min-h-9 sm:w-auto"
+            className="relative min-h-control-touch w-full sm:min-h-9 sm:w-auto sm:after:absolute sm:after:inset-x-0 sm:after:-inset-y-1 sm:after:content-['']"
             onClick={onRetry}
             disabled={isRetrying}
             aria-busy={isRetrying || undefined}
@@ -148,6 +181,9 @@ function IntegrationsErrorState({
 export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
   const router = useRouter();
   const trpc = useTRPC();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const input = organizationId ? { organizationId } : undefined;
 
   const installationStatusesQuery = useQuery(
@@ -158,8 +194,7 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
     enabled: !organizationId,
   });
 
-  const isLoading =
-    installationStatusesQuery.isLoading || (!organizationId && githubAuthorizationQuery.isLoading);
+  const isLoading = installationStatusesQuery.isLoading;
 
   if (isLoading) {
     const skeletonCount = getPlatformDefinitionCountForOwner(organizationId);
@@ -243,6 +278,19 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
     }
   };
 
+  const filteredPlatforms = filterPlatforms(platforms, searchQuery, statusFilter);
+
+  const clearSearch = () => {
+    setSearchQuery('');
+    searchInputRef.current?.focus();
+  };
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    searchInputRef.current?.focus();
+  };
+
   const githubIdentityStatus: GitHubIdentityStatus | undefined = organizationId
     ? undefined
     : githubAuthorizationQuery.data?.connected
@@ -252,15 +300,116 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
         : undefined;
 
   return (
-    <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-      {platforms.map(platform => (
-        <PlatformCard
-          key={platform.id}
-          platform={platform}
-          githubIdentityStatus={platform.id === 'github' ? githubIdentityStatus : undefined}
-          onNavigate={handleNavigate}
-        />
-      ))}
+    <div className="flex flex-col gap-6">
+      <section
+        aria-label="Filter integrations"
+        className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between"
+      >
+        <div className="flex min-w-0 flex-col gap-1.5 md:w-72">
+          <label htmlFor="integrations-search" className="type-label text-muted-foreground">
+            Search providers
+          </label>
+          <div className="relative">
+            <Search
+              className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
+              aria-hidden="true"
+            />
+            <Input
+              ref={searchInputRef}
+              id="integrations-search"
+              type="search"
+              value={searchQuery}
+              onChange={event => setSearchQuery(event.target.value)}
+              placeholder="Search by provider name"
+              autoComplete="off"
+              className="min-h-control-touch pr-12 pl-9 [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={clearSearch}
+                className="text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:ring-ring/50 absolute top-1/2 right-0.5 inline-flex size-control-touch -translate-y-1/2 items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:outline-none sm:size-control-default sm:before:absolute sm:before:-inset-1 sm:before:content-['']"
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5 md:pt-2">
+          <span id="integrations-status-label" className="type-label text-muted-foreground">
+            Status
+          </span>
+          <div
+            role="group"
+            aria-labelledby="integrations-status-label"
+            className="bg-surface-overlay grid min-h-control-touch w-full grid-cols-3 gap-0.5 rounded-lg border border-border p-0.5 sm:min-h-9 sm:p-1 md:inline-flex md:w-auto"
+          >
+            {STATUS_FILTER_OPTIONS.map(option => {
+              const selected = statusFilter === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setStatusFilter(option.value)}
+                  className={cn(
+                    "type-label relative flex min-h-control-touch min-w-0 cursor-pointer items-center justify-center rounded-md px-3 whitespace-nowrap transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:h-full sm:min-h-0 sm:after:absolute sm:after:inset-x-0 sm:after:-inset-y-2 sm:after:content-[''] md:px-4",
+                    selected
+                      ? 'bg-surface-selected text-foreground'
+                      : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground'
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {filteredPlatforms.length} of {platforms.length} integrations shown
+      </p>
+
+      {filteredPlatforms.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col items-center gap-3 p-8 text-center">
+            <div
+              className="bg-surface-inset text-muted-foreground flex size-10 items-center justify-center rounded-lg border border-border"
+              aria-hidden="true"
+            >
+              <Search className="size-5" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <h2 className="type-heading text-foreground">No matching integrations</h2>
+              <p className="type-body text-muted-foreground max-w-md">
+                No providers match your search and status filters. Try another provider name or
+                reset the filters to see all available integrations.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              className="relative min-h-control-touch sm:min-h-9 sm:after:absolute sm:after:inset-x-0 sm:after:-inset-y-1 sm:after:content-['']"
+              onClick={clearFilters}
+            >
+              Clear search and filters
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+          {filteredPlatforms.map(platform => (
+            <PlatformCard
+              key={platform.id}
+              platform={platform}
+              githubIdentityStatus={platform.id === 'github' ? githubIdentityStatus : undefined}
+              onNavigate={handleNavigate}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

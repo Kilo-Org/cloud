@@ -28,8 +28,16 @@ jest.mock('@/components/SetPageTitle', () => ({
   SetPageTitle: () => null,
 }));
 
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: jest.fn(async () => undefined),
+jest.mock('@/components/integrations/PrefetchedIntegrations', () => ({
+  PrefetchedIntegrations: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children),
+}));
+
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: jest.fn(async () => ({
+    auth: { user: { id: 'user-1' } },
+    user: { id: 'user-1' },
+  })),
 }));
 
 function renderPage(): string {

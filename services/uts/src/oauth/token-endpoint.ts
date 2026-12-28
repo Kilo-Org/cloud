@@ -20,6 +20,7 @@ import { type ClientAttesters, verifyClientAttestation } from '../attest/client-
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
+import type { RefreshInvalidScopeReason } from '../grants/refresh-queries';
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
 import type { IdTokenSigningAlg } from '../keys/ed25519';
 import { jsonResponse } from '../responses';
@@ -300,11 +301,17 @@ const WARN_WITHOUT_AUDIT: Readonly<Partial<Record<GrantErrorOutcome, true>>> = {
  * client id is a registered public id; a third-party one is a URL a caller supplied unverified,
  * so it stays out of the line.
  */
-function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantErrorOutcome): void {
+function logGrantRefusal(
+  grantType: string,
+  client: MintClient,
+  outcome: GrantErrorOutcome,
+  detail?: RefreshInvalidScopeReason
+): void {
   const line = JSON.stringify({
     event: 'uts.token.refused',
     error: refusalError(outcome),
     reason: outcome,
+    ...(detail !== undefined ? { detail } : {}),
     grantType,
     clientKind: client.kind,
     ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
@@ -336,9 +343,10 @@ export function refuseStoredGrant(
   grantType: string,
   client: MintClient,
   outcome: GrantErrorOutcome,
-  auditedByStatement = false
+  auditedByStatement = false,
+  detail?: RefreshInvalidScopeReason
 ): Response {
-  logGrantRefusal(grantType, client, outcome);
+  logGrantRefusal(grantType, client, outcome, detail);
   if (
     auditedByStatement ||
     AUDITED_BY_STATEMENT[outcome] === true ||
@@ -1150,6 +1158,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
     const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
     if (proof instanceof Response) return proof;
+    let invalidScopeDetail: RefreshInvalidScopeReason | undefined;
     const result = await deps.grants(async grants =>
       grants.refreshFirstParty({
         environment: deps.config.environment,
@@ -1159,12 +1168,22 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
         proof,
         ...(requestedOrgId !== null ? { requestedOrgId } : {}),
         ...selection,
+        onInvalidScope: reason => {
+          invalidScopeDetail = reason;
+        },
       })
     );
     if (result.outcome !== 'issued')
       return result.outcome === 'temporarily_unavailable'
         ? temporarilyUnavailable()
-        : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
+        : refuseStoredGrant(
+            deps,
+            'refresh_token',
+            client,
+            result.outcome,
+            false,
+            result.outcome === 'invalid_scope' ? invalidScopeDetail : undefined
+          );
     // Home-widget child grants (`parent_grant_id IS NOT NULL`) use the Bearer-only
     // `HomeWidgetGrantResponseSchema` on initial exchange; exempt only those child grants so
     // regular first-party grants narrowed to `kilo-api:home-widget.use` stay DPoP-bound.

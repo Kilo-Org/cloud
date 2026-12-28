@@ -104,6 +104,7 @@ export function CustomerSourceSurvey() {
             <Button
               onClick={() => submitSource.mutate({ source: source.trim() })}
               disabled={submitSource.isPending || skipSource.isPending || !source.trim()}
+              className="disabled:bg-surface-overlay disabled:text-muted-foreground disabled:opacity-100"
             >
               Save answer
             </Button>

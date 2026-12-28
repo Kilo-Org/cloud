@@ -101,7 +101,9 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
     const scopedUserId =
       utsPath === 'environment-build'
         ? PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
-          ? ctx.utsEnvironmentBuildReadUserId
+          ? path === 'getEnvironmentBuildStatus'
+            ? (ctx.utsEnvironmentBuildReadUserId ?? ctx.utsSessionReaderUserId)
+            : ctx.utsEnvironmentBuildReadUserId
           : undefined
         : utsPath !== undefined && path === utsPath
           ? ctx[utsCustomerIdentities[utsPath]]

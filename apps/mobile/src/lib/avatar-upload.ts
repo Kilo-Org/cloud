@@ -3,13 +3,17 @@ import { fetch } from 'expo/fetch';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
+import { renderBoundedImage } from '@/lib/agent-attachments/bounded-image';
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
-import { kiloApiAccessToken, kiloApiOrigin } from '@/lib/auth/uts-api';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { WEB_BASE_URL } from '@/lib/config';
+import { registerTempFile } from '@/lib/temp-file-registry';
 
 const AVATAR_TARGET_SIZE = 256;
 const MIN_AVATAR_DIMENSION = 16;
 const MAX_AVATAR_BYTES = 128 * 1024;
 const MAX_AVATAR_BASE64_LENGTH = 200_000;
+const PROFILE_REQUEST_TIMEOUT_MS = 15_000;
 
 const profileResponseSchema = z.object({
   user: z
@@ -43,7 +47,7 @@ export type ProfileSummary = {
   readonly email: string;
 };
 
-type AvatarImageFailure = 'tooSmall' | 'tooLarge' | 'unreadable';
+type AvatarImageFailure = 'tooSmall' | 'tooLarge' | 'unreadable' | 'processFailed';
 
 export class AvatarImageError extends Error {
   readonly reason: AvatarImageFailure;
@@ -81,14 +85,19 @@ function withinAvatarBudget(base64: string): boolean {
   );
 }
 
+type AvatarEncoding =
+  | { readonly kind: 'encoded'; readonly base64: string }
+  | { readonly kind: 'tooLarge' }
+  | { readonly kind: 'failed' };
+
 async function encodeWithinBudget(
   image: ImageManipulator.ImageRef,
   attempts: readonly AvatarSaveAttempt[],
   index: number
-): Promise<string | null> {
+): Promise<AvatarEncoding> {
   const attempt = attempts[index];
   if (attempt === undefined) {
-    return null;
+    return { kind: 'failed' };
   }
   let base64: string | null = null;
   try {
@@ -97,27 +106,35 @@ async function encodeWithinBudget(
       base64: true,
       ...(attempt.compress === undefined ? {} : { compress: attempt.compress }),
     });
+    if (saved.uri !== '') {
+      registerTempFile(saved.uri);
+    }
     base64 = rawBase64(saved.base64);
   } catch {
     base64 = null;
   }
-  if (base64 !== null && withinAvatarBudget(base64)) {
-    return base64;
+  if (base64 !== null) {
+    if (withinAvatarBudget(base64)) {
+      return { kind: 'encoded', base64 };
+    }
+    const next = await encodeWithinBudget(image, attempts, index + 1);
+    return next.kind === 'failed' ? { kind: 'tooLarge' } : next;
   }
   return encodeWithinBudget(image, attempts, index + 1);
 }
 
 /**
  * Center-crops a picked image to a 256x256 square and returns raw base64
- * without a data URI prefix. The image must be at least 16x16 pixels and the
- * encoded bytes must fit the 128 KiB / 200,000-character backend budget.
+ * without a data URI prefix. The image is decoded with its longest edge
+ * bounded to the avatar size, must be at least 16x16 pixels and the encoded
+ * bytes must fit the 128 KiB / 200,000-character backend budget.
  */
 export async function cropAndEncodeAvatar(uri: string): Promise<string> {
   let source: ImageManipulator.ImageRef | undefined = undefined;
   let cropped: ImageManipulator.ImageRef | undefined = undefined;
   try {
     try {
-      source = await ImageManipulator.ImageManipulator.manipulate(uri).renderAsync();
+      source = await renderBoundedImage(uri, AVATAR_TARGET_SIZE);
     } catch {
       throw new AvatarImageError('unreadable');
     }
@@ -134,13 +151,21 @@ export async function cropAndEncodeAvatar(uri: string): Promise<string> {
         .renderAsync();
     } catch {
       throw new AvatarImageError('unreadable');
+    } finally {
+      // The cropped render owns its pixels; release the source now instead of
+      // holding it through every encoding attempt.
+      source.release();
+      source = undefined;
     }
 
-    const base64 = await encodeWithinBudget(cropped, AVATAR_SAVE_ATTEMPTS, 0);
-    if (base64 !== null) {
-      return base64;
+    const encoding = await encodeWithinBudget(cropped, AVATAR_SAVE_ATTEMPTS, 0);
+    if (encoding.kind === 'encoded') {
+      return encoding.base64;
     }
-    throw new AvatarImageError('tooLarge');
+    if (encoding.kind === 'tooLarge') {
+      throw new AvatarImageError('tooLarge');
+    }
+    throw new AvatarImageError('processFailed');
   } finally {
     cropped?.release();
     source?.release();
@@ -149,25 +174,40 @@ export async function cropAndEncodeAvatar(uri: string): Promise<string> {
 
 /**
  * Reads the account's current profile summary, including its avatar URL, with
- * the profile-read UTS scope.
+ * the profile-read UTS scope. The request carries the caller's abort signal and
+ * a deadline of its own, so a stalled read cannot leave the screen waiting.
  */
-export async function fetchProfileSummary(): Promise<ProfileSummary> {
+export async function fetchProfileSummary(signal?: AbortSignal): Promise<ProfileSummary> {
   const token = await kiloApiAccessToken(KILO_API_UTS_SCOPES.profileRead);
-  const origin = kiloApiOrigin();
-  const response = await fetch(`${origin}/api/profile`, {
-    credentials: 'omit',
-    redirect: 'error',
-    headers: { Accept: 'application/json', ...buildAuthHeaders(token) },
-  });
-  if (!response.ok) {
-    throw new Error(`profile request failed: ${response.status}`);
-  }
-  const parsed = profileResponseSchema.safeParse(await response.json());
-  const user = parsed.success ? parsed.data.user : undefined;
-  const image = user?.image?.trim();
-  return {
-    avatarUrl: image === undefined || image === '' ? null : image,
-    name: user?.name ?? '',
-    email: user?.email ?? '',
+  const controller = new AbortController();
+  const abort = () => {
+    controller.abort();
   };
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) {
+    controller.abort();
+  }
+  const deadline = setTimeout(abort, PROFILE_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${WEB_BASE_URL}/api/profile`, {
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Accept: 'application/json', ...buildAuthHeaders(token) },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`profile request failed: ${response.status}`);
+    }
+    const parsed = profileResponseSchema.safeParse(await response.json());
+    const user = parsed.success ? parsed.data.user : undefined;
+    const image = user?.image?.trim();
+    return {
+      avatarUrl: image === undefined || image === '' ? null : image,
+      name: user?.name ?? '',
+      email: user?.email ?? '',
+    };
+  } finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', abort);
+  }
 }

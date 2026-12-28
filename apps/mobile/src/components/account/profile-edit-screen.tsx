@@ -12,6 +12,7 @@ import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/ui/dialog';
 import { FormField } from '@/components/ui/form-field';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { Image } from '@/components/ui/image';
@@ -29,6 +30,7 @@ import {
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { registerTempFile } from '@/lib/temp-file-registry';
 import { useTRPC } from '@/lib/trpc';
 
 type ProfileUrlError = (value: string) => string | null;
@@ -109,6 +111,7 @@ function ProfileLinkForm({
   const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { confirm, dialog } = useConfirmDialog();
   const linkedinRef = useRef(linkedinUrl ?? '');
   const githubRef = useRef(githubUrl ?? '');
   // A save that is already in flight must not be sent again by a press that
@@ -116,6 +119,7 @@ function ProfileLinkForm({
   const submitLockedRef = useRef(false);
   const avatarBusyRef = useRef(false);
   const isMountedRef = useRef(true);
+  const prevAvatarUrlRef = useRef<string | null>(avatarUrl);
   const [linkedinError, setLinkedinError] = useState<string | null>(null);
   const [githubError, setGithubError] = useState<string | null>(null);
   const [avatarUrlState, setAvatarUrlState] = useState<string | null>(avatarUrl);
@@ -130,6 +134,20 @@ function ProfileLinkForm({
       isMountedRef.current = false;
     };
   }, []);
+
+  // A background profile refetch can deliver a newer avatar while this form is
+  // open. Apply it unless an avatar action owns the preview, like the web
+  // EditProfileDialog.
+  useEffect(() => {
+    if (avatarUrl === prevAvatarUrlRef.current) {
+      return;
+    }
+    prevAvatarUrlRef.current = avatarUrl;
+    if (avatarBusyRef.current) {
+      return;
+    }
+    setAvatarUrlState(avatarUrl);
+  }, [avatarUrl]);
 
   const update = useMutation(
     trpc.user.updateProfile.mutationOptions({
@@ -155,8 +173,9 @@ function ProfileLinkForm({
     })
   );
 
-  const invalidateProfile = () => {
-    void queryClient.invalidateQueries({ queryKey: trpc.user.getProfileLinks.queryKey() });
+  // Avatar changes do not touch the saved links. Refetching that query here
+  // would let a background failure replace the whole form and discard edits.
+  const invalidateAvatar = () => {
     void queryClient.invalidateQueries({ queryKey: PROFILE_AVATAR_QUERY_KEY });
   };
 
@@ -166,7 +185,7 @@ function ProfileLinkForm({
         avatarBusyRef.current = false;
         setAvatarUrlState(data.image_url);
         setAvatarError(null);
-        invalidateProfile();
+        invalidateAvatar();
       },
       onError: error => {
         avatarBusyRef.current = false;
@@ -182,7 +201,7 @@ function ProfileLinkForm({
         avatarBusyRef.current = false;
         setAvatarUrlState(null);
         setAvatarError(null);
-        invalidateProfile();
+        invalidateAvatar();
       },
       onError: error => {
         avatarBusyRef.current = false;
@@ -206,6 +225,9 @@ function ProfileLinkForm({
       if (error.reason === 'tooLarge') {
         return t('profile.editProfile.avatarTooLarge');
       }
+      if (error.reason === 'processFailed') {
+        return t('profile.editProfile.avatarProcessFailed');
+      }
       return t('profile.editProfile.avatarUnreadable');
     }
     return t('profile.editProfile.avatarProcessFailed');
@@ -223,7 +245,11 @@ function ProfileLinkForm({
         ImagePicker.launchImageLibraryAsync(IMAGE_PICKER_OPTIONS)
       );
       const asset = assets[0];
-      if (asset === undefined || !isMounted()) {
+      if (asset === undefined) {
+        return;
+      }
+      registerTempFile(asset.uri);
+      if (!isMounted()) {
         return;
       }
       setEncodingAvatar(true);
@@ -251,9 +277,19 @@ function ProfileLinkForm({
     if (avatarBusyRef.current || uploadAvatar.isPending || removeAvatar.isPending) {
       return;
     }
-    avatarBusyRef.current = true;
-    setAvatarError(null);
-    removeAvatar.mutate();
+    confirm({
+      title: t('common.deleteTitle', { label: t('profile.editProfile.photoLabel') }),
+      message: t('agents.sessionRow.deleteMessage'),
+      confirmLabel: t('common.remove'),
+      onConfirm: () => {
+        if (avatarBusyRef.current) {
+          return;
+        }
+        avatarBusyRef.current = true;
+        setAvatarError(null);
+        removeAvatar.mutate();
+      },
+    });
   };
 
   const onSubmit = () => {
@@ -387,6 +423,7 @@ function ProfileLinkForm({
       >
         <Text>{t('common.save')}</Text>
       </Button>
+      {dialog}
     </>
   );
 }
@@ -424,8 +461,17 @@ export function ProfileEditScreen() {
   const links = useQuery(trpc.user.getProfileLinks.queryOptions());
   const profile = useQuery({
     queryKey: PROFILE_AVATAR_QUERY_KEY,
-    queryFn: fetchProfileSummary,
+    queryFn: ({ signal }) => fetchProfileSummary(signal),
   });
+
+  const retryLoad = () => {
+    if (links.isError) {
+      void links.refetch();
+    }
+    if (profile.isError) {
+      void profile.refetch();
+    }
+  };
 
   let body: ReactNode = null;
   if (links.isPending || profile.isPending) {
@@ -449,16 +495,16 @@ export function ProfileEditScreen() {
         <Skeleton className="h-11 rounded-md" />
       </>
     );
-  } else if (links.isError) {
-    body = <QueryError onRetry={() => void links.refetch()} isRetrying={links.isFetching} />;
+  } else if (links.isError || profile.isError) {
+    body = <QueryError onRetry={retryLoad} isRetrying={links.isFetching || profile.isFetching} />;
   } else {
     body = (
       <ProfileLinkForm
         linkedinUrl={links.data.linkedinUrl}
         githubUrl={links.data.githubUrl}
-        avatarUrl={profile.data?.avatarUrl ?? null}
-        displayName={profile.data?.name ?? ''}
-        email={profile.data?.email ?? ''}
+        avatarUrl={profile.data.avatarUrl}
+        displayName={profile.data.name}
+        email={profile.data.email}
         onDone={popOnce}
       />
     );

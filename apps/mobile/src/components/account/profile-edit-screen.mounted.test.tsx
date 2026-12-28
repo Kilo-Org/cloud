@@ -3,6 +3,7 @@ import { createElement, type ElementType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import '@/i18n';
+import { AvatarImageError } from '@/lib/avatar-upload';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
@@ -37,6 +38,8 @@ type ScreenState = {
   headerBack: (() => void) | undefined;
   toastError: Mock;
   toastSuccess: Mock;
+  confirm: Mock;
+  registerTempFile: Mock;
 };
 
 const state = vi.hoisted((): ScreenState => ({
@@ -56,6 +59,8 @@ const state = vi.hoisted((): ScreenState => ({
   headerBack: undefined,
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
+  confirm: vi.fn(),
+  registerTempFile: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -91,7 +96,7 @@ vi.mock('expo-image-picker', () => ({
   launchImageLibraryAsync: (...args: unknown[]) => state.picker(...args),
 }));
 vi.mock('@/lib/avatar-upload', () => {
-  class AvatarImageError extends Error {
+  class MockAvatarImageError extends Error {
     readonly reason: string;
 
     constructor(reason: string) {
@@ -100,7 +105,7 @@ vi.mock('@/lib/avatar-upload', () => {
     }
   }
   return {
-    AvatarImageError,
+    AvatarImageError: MockAvatarImageError,
     PROFILE_AVATAR_QUERY_KEY: ['profile', 'avatar'],
     fetchProfileSummary: () => Promise.resolve(state.avatar),
     cropAndEncodeAvatar: (uri: string) => state.crop(uri),
@@ -176,6 +181,10 @@ vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'Accessi
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+vi.mock('@/components/ui/dialog', () => ({
+  useConfirmDialog: () => ({ confirm: state.confirm, dialog: null }),
+}));
+vi.mock('@/lib/temp-file-registry', () => ({ registerTempFile: state.registerTempFile }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/form-field-label', () => ({ FormFieldLabel: 'FormFieldLabel' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
@@ -295,6 +304,8 @@ beforeEach(() => {
   state.back.mockClear();
   state.toastError.mockClear();
   state.toastSuccess.mockClear();
+  state.confirm.mockReset();
+  state.registerTempFile.mockReset();
 });
 
 afterEach(() => {
@@ -335,6 +346,7 @@ describe('ProfileEditScreen', () => {
     await waitFor(() => state.mutate.mock.calls.length > 0);
 
     expect(state.picker).toHaveBeenCalledWith({ mediaTypes: ['images'], quality: 1 });
+    expect(state.registerTempFile).toHaveBeenCalledWith('file:///picked.jpg');
     expect(state.crop).toHaveBeenCalledWith('file:///picked.jpg');
     expect(state.mutate).toHaveBeenCalledWith({ data_base64: 'BASE64DATA' });
 
@@ -342,7 +354,7 @@ describe('ProfileEditScreen', () => {
       mutation('uploadAvatar').onSuccess?.({ image_url: 'https://cdn.example.test/new.png' });
     });
 
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledTimes(1);
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['profile', 'avatar'] });
     const images = root.findAll(node => Object.is(node.type, 'Image'));
     expect(images).toHaveLength(1);
@@ -350,7 +362,7 @@ describe('ProfileEditScreen', () => {
     expect(buttonsWithText(root, 'Remove')).toHaveLength(1);
   });
 
-  it('removes the avatar and hides Remove on success', async () => {
+  it('confirms before removing the avatar and hides Remove on success', async () => {
     state.avatar = {
       avatarUrl: 'https://cdn.example.test/old.png',
       name: 'Ada Lovelace',
@@ -361,13 +373,24 @@ describe('ProfileEditScreen', () => {
     expect(buttonsWithText(root, 'Remove')).toHaveLength(1);
     pressButton(root, 'Remove');
 
+    expect(state.mutate).not.toHaveBeenCalled();
+    const ask = state.confirm.mock.calls.at(-1)?.[0] as
+      | { title: string; message: string; confirmLabel: string; onConfirm: () => void }
+      | undefined;
+    expect(ask?.title).toBe('Delete Profile photo?');
+    expect(ask?.message).toBe('This cannot be undone.');
+    expect(ask?.confirmLabel).toBe('Remove');
+    act(() => {
+      ask?.onConfirm();
+    });
+
     expect(state.mutate.mock.calls).toEqual([[]]);
 
     act(() => {
       mutation('removeAvatar').onSuccess?.();
     });
 
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledTimes(1);
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['profile', 'avatar'] });
     expect(root.findAll(node => Object.is(node.type, 'Image'))).toHaveLength(0);
     expect(buttonsWithText(root, 'Remove')).toHaveLength(0);
@@ -400,12 +423,31 @@ describe('ProfileEditScreen', () => {
     const root = await mount();
 
     pressButton(root, 'Remove');
+    const ask = state.confirm.mock.calls.at(-1)?.[0] as { onConfirm: () => void } | undefined;
+    act(() => {
+      ask?.onConfirm();
+    });
     act(() => {
       mutation('removeAvatar').onError?.(new Error('Could not remove photo.'));
     });
 
     expect(state.toastError).toHaveBeenCalledWith('Could not remove photo.');
     expect(statusMessages(root)).toContain('Could not remove photo.');
+  });
+
+  it('reports a photo that could not be encoded as a processing failure', async () => {
+    state.picker.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///picked.jpg', width: 800, height: 600 }],
+    });
+    state.crop.mockRejectedValueOnce(new AvatarImageError('processFailed'));
+    const root = await mount();
+
+    pressButton(root, 'Upload photo');
+    await waitFor(() => statusMessages(root).length > 0);
+
+    expect(statusMessages(root)).toContain('Could not process the selected image.');
+    expect(state.mutate).not.toHaveBeenCalled();
   });
 
   it.each(['uploadAvatar', 'removeAvatar'] as const)(
@@ -593,6 +635,38 @@ describe('ProfileEditScreen', () => {
     const root = await mount();
 
     expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(1);
+  });
+
+  it('offers a retry when the profile read fails', async () => {
+    state.avatarError = true;
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(1);
+  });
+
+  it('applies a refreshed avatar from the profile read while idle', async () => {
+    state.avatar = {
+      avatarUrl: 'https://cdn.example.test/old.png',
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+    };
+    const root = await mount();
+    expect(
+      root.findAll(node => Object.is(node.type, 'Image')).map(node => node.props.source)
+    ).toEqual([{ uri: 'https://cdn.example.test/old.png' }]);
+
+    state.avatar = {
+      avatarUrl: 'https://cdn.example.test/new.png',
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+    };
+    act(() => {
+      renderer?.update(createElement(ProfileEditScreen));
+    });
+    const next = renderer?.root ?? root;
+    expect(
+      next.findAll(node => Object.is(node.type, 'Image')).map(node => node.props.source)
+    ).toEqual([{ uri: 'https://cdn.example.test/new.png' }]);
   });
 
   it('keeps the fields live and takes one save while a save is pending', async () => {

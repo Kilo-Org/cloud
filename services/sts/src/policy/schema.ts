@@ -2005,6 +2005,18 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
 const CLOUDFLARE_CUSTOM_DOMAIN_ZONE = 'kiloapps.io';
+/**
+ * Shared-zone Custom Domains carry zone-wide Workers Routes Write, so each UTS workload caps its
+ * TTL to the budget its deploy workflow enforces, whatever route patterns the grant declares for
+ * audit. `deploy-uts.yml` bounds every post-mint step to a 9-minute total, so 15 minutes leaves
+ * room for token creation and verification. `deploy-uts-feed.yml` bounds the whole deploy job to
+ * 25 minutes, so a 25-minute TTL cannot expire before that timeout ends the job: the token is
+ * minted after the job starts.
+ */
+const CUSTOM_DOMAIN_TTL_CAPS: Readonly<Record<string, number>> = {
+  'ci-deploy-uts': 900,
+  'ci-deploy-uts-feed': 1500,
+};
 const CLOUDFLARE_STS_ZONE = 'kilo-sts.dev';
 /** Only a pinned read-only infrastructure plan can name this zone. No deploy uses it. */
 const CLOUDFLARE_PLAN_ONLY_ZONE = 'pinchbench.com';
@@ -2340,10 +2352,23 @@ function cloudflareDeployProblems(
       );
     }
   }
+  const customDomainMaxTtl = Object.hasOwn(CUSTOM_DOMAIN_TTL_CAPS, policy.workload)
+    ? CUSTOM_DOMAIN_TTL_CAPS[policy.workload]
+    : undefined;
+  const customDomainWorkload = customDomainMaxTtl !== undefined;
+  if (
+    customDomainMaxTtl !== undefined &&
+    entry.permissionGroups.some(group => group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID) &&
+    entry.ttlSeconds > customDomainMaxTtl
+  ) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} ttlSeconds is above ${customDomainMaxTtl}`
+    );
+  }
   for (const group of entry.permissionGroups) {
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
-      entry.intendedRoutes.length === 0 &&
+      (entry.intendedRoutes.length === 0 || customDomainWorkload) &&
       !matchesCustomDomainZones(policy, entry.zones, pins)
     ) {
       problems.push(

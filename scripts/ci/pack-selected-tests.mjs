@@ -19,7 +19,7 @@ export const TARGET_LANE_SECONDS = 70;
 export const MIN_PACKED_ROWS = 10;
 export const UNKNOWN_WEIGHT_SECONDS = 45;
 export const PACKED_TIMEOUT_MINUTES = 30;
-export const MEMBER_TIMEOUT_MINUTES = 15;
+export const MEMBER_TIMEOUT_MINUTES = 8;
 
 export const SPECIAL_SUITES = {
   'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 2)],

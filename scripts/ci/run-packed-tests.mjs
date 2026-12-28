@@ -30,10 +30,22 @@ import {
   VENDOR_CONCURRENCY,
   commandFor,
   logicalId,
+  weightFor,
 } from './pack-selected-tests.mjs';
 
 export { PACKED_CONCURRENCY, VENDOR_CONCURRENCY };
-export const MEMBER_TIMEOUT_MS = 15 * 60 * 1000;
+export const MEMBER_TIMEOUT_MS = 8 * 60 * 1000;
+// The bin must finish (records, save flags, summary) before the 30-minute
+// job timeout, so the executor stops at 24 minutes whatever is left.
+export const BIN_DEADLINE_MS = 24 * 60 * 1000;
+
+// Per-member timeout from the member's measured weight: four times the
+// expected seconds, at least 3 minutes, at most 8. The heaviest packed
+// member weighs about 70s, so a full lane of worst-case timeouts still
+// drains inside the bin deadline.
+export function memberTimeoutMs(member) {
+  return Math.min(MEMBER_TIMEOUT_MS, Math.max(3 * 60 * 1000, 4 * weightFor(member) * 1000));
+}
 const MAX_MEMBERS = 9;
 
 export function parsePackedRow(json) {
@@ -198,7 +210,8 @@ export async function runPacked({
   env = process.env,
   cwd = process.cwd(),
   concurrency = env.PACKED_VENDOR_FALLBACK === '1' ? VENDOR_CONCURRENCY : PACKED_CONCURRENCY,
-  timeoutMs = MEMBER_TIMEOUT_MS,
+  timeoutMs = null,
+  binDeadlineMs = BIN_DEADLINE_MS,
   graceMs = 5000,
   closeGraceMs = 3000,
   commandResolver = m => commandFor(m),
@@ -211,6 +224,8 @@ export async function runPacked({
   parsePackedRow(row);
   const results = new Map();
   const children = new Set();
+  const binStarted = Date.now();
+  let binDeadlineHit = false;
   let cancelledSignal = null;
   const killGroup = (child, signal) => {
     try {
@@ -238,6 +253,11 @@ export async function runPacked({
   const onTerm = () => handleSignal('SIGTERM');
   process.on('SIGINT', onInt);
   process.on('SIGTERM', onTerm);
+  const deadlineTimer = setTimeout(() => {
+    binDeadlineHit = true;
+    for (const child of children) killGroup(child, 'SIGKILL');
+  }, binDeadlineMs);
+  deadlineTimer.unref?.();
 
   const treeFor = createExecutionTreeResolver();
   const recordsEnabled = executionRecordsEnabled(env);
@@ -282,6 +302,11 @@ export async function runPacked({
       const id = logicalId(member);
       if (cancelledSignal) {
         const r = { id, status: 'cancelled', signal: cancelledSignal, durationMs: 0 };
+        results.set(id, r);
+        return resolve(r);
+      }
+      if (binDeadlineHit || Date.now() - binStarted >= binDeadlineMs) {
+        const r = { id, status: 'failed', reason: 'bin-deadline', exitCode: 1, durationMs: 0 };
         results.set(id, r);
         return resolve(r);
       }
@@ -336,7 +361,7 @@ export async function runPacked({
         killGroup(child, 'SIGTERM');
         killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), graceMs);
         killTimer.unref?.();
-      }, timeoutMs);
+      }, timeoutMs ?? memberTimeoutMs(member));
       const prefix = data => {
         chunks.push(data);
         capturedBytes += data.length;
@@ -360,6 +385,16 @@ export async function runPacked({
             id,
             status: 'cancelled',
             signal: cancelledSignal,
+            durationMs: Date.now() - started,
+            output,
+          };
+        else if (binDeadlineHit)
+          r = {
+            id,
+            status: 'failed',
+            reason: 'bin-deadline',
+            exitCode: code || 1,
+            signal,
             durationMs: Date.now() - started,
             output,
           };
@@ -434,6 +469,7 @@ export async function runPacked({
     process.off('SIGINT', onInt);
     process.off('SIGTERM', onTerm);
     clearTimeout(signalKillTimer);
+    clearTimeout(deadlineTimer);
     for (const child of children) killGroup(child, 'SIGKILL');
   }
 
@@ -457,7 +493,7 @@ export async function runPacked({
     );
     if (!['passed', 'cached'].includes(r.status))
       stderr.write(
-        `::error::packed member ${r.id} ${r.status} exit=${r.exitCode ?? ''} signal=${r.signal ?? ''}\n`
+        `::error::packed member ${r.id} ${r.status} exit=${r.exitCode ?? ''} signal=${r.signal ?? ''}${r.reason ? ` reason=${r.reason}` : ''}\n`
       );
   }
   if (summaryPath) {

@@ -1338,7 +1338,8 @@ test('manual Worker deploys re-verify admission after selection before any OIDC 
 });
 
 test('nested checkout replay retries only evidence errors and restores a clean runtime source', async () => {
-  const { verifyRuntimeSourceCheckout } = await import('../services/cloud-agent-next/scripts/runtime-source.ts');
+  const { verifyRuntimeSourceCheckout } =
+    await import('../services/cloud-agent-next/scripts/runtime-source.ts');
   const action = load(
     readFileSync(
       new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url),
@@ -1359,12 +1360,23 @@ test('nested checkout replay retries only evidence errors and restores a clean r
   const sha = 'a'.repeat(40);
   const baseline = 'b'.repeat(40);
   const init = directory => {
-    const git = (...args) => execFileSync('git', args, {
-      cwd: directory, encoding: 'utf8',
-      env: { ...process.env, GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null' },
-    }).trim();
+    const git = (...args) =>
+      execFileSync('git', args, {
+        cwd: directory,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null' },
+      }).trim();
     git('init', '-q');
-    git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'reader', '--allow-empty');
+    git(
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-qm',
+      'reader',
+      '--allow-empty'
+    );
     return git('rev-parse', 'HEAD');
   };
   try {
@@ -1377,15 +1389,24 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       assert.equal(checkout.with['persist-credentials'], false);
       assert.equal(admission.uses, `./${checkout.with.path}/.github/actions/require-deploy-gate`);
       assert.equal(admission.with.mode, '${{ vars.CI_DEPLOY_GATE }}');
-      const target = job === workers.jobs['admit-manual']
-        ? '${{ steps.select.outputs.source_sha }}' : '${{ needs.check-changes.outputs.target_sha }}';
+      const target =
+        job === workers.jobs['admit-manual']
+          ? '${{ steps.select.outputs.source_sha }}'
+          : '${{ needs.check-changes.outputs.target_sha }}';
       assert.equal(admission.with.sha, target);
     }
-    const execute = (verdicts, overrides = {}, mode = 'enforce', path = action.inputs['checkout-path']?.default) => {
+    const execute = (
+      verdicts,
+      overrides = {},
+      mode = 'enforce',
+      path = action.inputs['checkout-path']?.default
+    ) => {
       mkdirSync(actionPath, { recursive: true });
       mkdirSync(join(root, 'scripts/ci'), { recursive: true });
       const head = init(root);
-      writeFileSync(join(root, 'scripts/ci/deploy-candidate.mjs'), `
+      writeFileSync(
+        join(root, 'scripts/ci/deploy-candidate.mjs'),
+        `
         import { appendFileSync, readFileSync } from 'node:fs';
         const index = readFileSync(process.env.RECEIPT, 'utf8').trim().split('\\n').filter(Boolean).length;
         appendFileSync(process.env.RECEIPT, JSON.stringify({
@@ -1393,40 +1414,73 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         }) + '\\n');
         process.stderr.write('reason-' + (index + 1) + '\\n');
         process.exitCode = Number(process.env.VERDICTS[index] ?? '9');
-      `);
+      `
+      );
       assert.throws(() => verifyRuntimeSourceCheckout(source, cwd), /dirty/);
       writeFileSync(receipt, '');
-      const inputs = { sha, mode, baseline: verdicts === '0' ? baseline : action.inputs.baseline.default, 'checkout-path': path };
+      const inputs = {
+        sha,
+        mode,
+        baseline: verdicts === '0' ? baseline : action.inputs.baseline.default,
+        'checkout-path': path,
+      };
       const context = { inputs, github: { token: 'fixture' } };
-      const env = Object.fromEntries(Object.entries(step.env).map(([name, expression]) =>
-        [name, evaluateExpression(expression.slice(3, -2), context)]));
+      const env = Object.fromEntries(
+        Object.entries(step.env).map(([name, expression]) => [
+          name,
+          evaluateExpression(expression.slice(3, -2), context),
+        ])
+      );
       const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `sleep() { :; }\n${step.run}`], {
-        cwd, encoding: 'utf8',
+        cwd,
+        encoding: 'utf8',
         env: {
-          ...process.env, ...env, GITHUB_REPOSITORY: 'Kilo-Org/cloud', GITHUB_REF: 'refs/heads/main',
-          GITHUB_SHA: head, GITHUB_WORKSPACE: cwd, GITHUB_ACTION_PATH: actionPath, RECEIPT: receipt,
-          VERDICTS: verdicts, ...overrides,
+          ...process.env,
+          ...env,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_SHA: head,
+          GITHUB_WORKSPACE: cwd,
+          GITHUB_ACTION_PATH: actionPath,
+          RECEIPT: receipt,
+          VERDICTS: verdicts,
+          ...overrides,
         },
       });
-      const calls = readFileSync(receipt, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+      const calls = readFileSync(receipt, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line));
       return { result, calls };
     };
     for (const [verdicts, expected, mode] of [
-      ['0', 0, 'enforce'], ['1', 1, 'hold'], ['1', 1, 'enforce'], ['20', 0, 'enforce'],
-      ['222', 2, 'enforce'], ['21', 1, 'enforce'], ['9', 9, 'enforce'],
+      ['0', 0, 'enforce'],
+      ['1', 1, 'hold'],
+      ['1', 1, 'enforce'],
+      ['20', 0, 'enforce'],
+      ['222', 2, 'enforce'],
+      ['21', 1, 'enforce'],
+      ['9', 9, 'enforce'],
     ]) {
       const { result, calls } = execute(verdicts, {}, mode);
       assert.equal(result.status, expected, result.stderr);
       assert.equal(calls.length, verdicts.length);
       assert.match(result.stderr, new RegExp(`reason-${verdicts.length}`));
-      for (const call of calls) assert.deepEqual(call, {
-        mode, token: 'fixture', args: ['require', '--sha', sha, ...(verdicts === '0' ? ['--baseline', baseline] : [])],
-      });
+      for (const call of calls)
+        assert.deepEqual(call, {
+          mode,
+          token: 'fixture',
+          args: ['require', '--sha', sha, ...(verdicts === '0' ? ['--baseline', baseline] : [])],
+        });
       assert.equal(existsSync(root), false);
       verifyRuntimeSourceCheckout(source, cwd);
     }
-    for (const wrong of [{ GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REPOSITORY: 'fork/cloud' },
-      { GITHUB_SHA: sha }, { INPUT_SHA: 'not-a-commit' }]) {
+    for (const wrong of [
+      { GITHUB_REF: 'refs/heads/feature' },
+      { GITHUB_REPOSITORY: 'fork/cloud' },
+      { GITHUB_SHA: sha },
+      { INPUT_SHA: 'not-a-commit' },
+    ]) {
       const { result, calls } = execute('0', wrong);
       assert.equal(result.status, 1);
       assert.deepEqual(calls, []);

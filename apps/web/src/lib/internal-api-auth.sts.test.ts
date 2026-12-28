@@ -425,6 +425,24 @@ describe('code review callbacks', () => {
     expect(refused.legacyCalls).toBe(0);
   });
 
+  it('refuses a legacy queued callback before opening its body even with the old dual setting', async () => {
+    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+    const reviewId = '124d36d8-c080-4d60-bd6e-59be30b83748';
+    const attemptId = '430a0336-9aae-4631-9db1-5ff952cdbc00';
+    const token = await deriveCallbackToken({
+      secret: 'review-callback-fixture',
+      scope: 'code-review-status-callback',
+      resourceParts: [reviewId, attemptId],
+    });
+    const req = new NextRequest(
+      `${ORIGIN}/api/internal/code-review-status/${reviewId}?attemptId=${attemptId}`,
+      { method: 'POST', headers: { 'X-Callback-Token': token }, body: '{}' }
+    );
+    const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
+    expect(response.status).toBe(401);
+    expect(req.bodyUsed).toBe(false);
+  });
+
   it('admits a scoped callback body only for its persisted review attempt', async () => {
     const headers = await bearer({
       workload: 'kilo-code-review-worker',

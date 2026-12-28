@@ -1397,6 +1397,163 @@ describe('reaper', () => {
     expect(audited).toEqual(['gone']);
   });
 
+  it('batches sweep page lookups and preserves retry state across retry deletions', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const known = issued((await mint()).result);
+    const past = cloudflareIso(Date.now() - 60_000);
+    const pendingId = '6'.repeat(32);
+    const orphanA = '7'.repeat(32);
+    const orphanB = '8'.repeat(32);
+    // The minted row's token is a known deploy_token; an expired list entry makes it a candidate.
+    cloudflare.tokens.set(known.tokenId, {
+      name: 'sts-development-ci-deploy-bouncer-known-9',
+      expiresOn: past,
+    });
+    cloudflare.tokens.set(pendingId, {
+      name: 'sts-development-ci-deploy-bouncer-pending-9',
+      expiresOn: past,
+    });
+    cloudflare.tokens.set(orphanA, {
+      name: 'sts-development-ci-deploy-bouncer-orphan-a-9',
+      expiresOn: past,
+    });
+    cloudflare.tokens.set(orphanB, {
+      name: 'sts-development-ci-deploy-bouncer-orphan-b-9',
+      expiresOn: past,
+    });
+    const retryAt = Date.now() + 3600_000;
+    await sqlInObject(
+      `INSERT INTO deploy_token_sweep_retry (token_id, token_name, expires_at, retry_at, attempts, failure_audited) VALUES ('${pendingId}', 'sts-development-ci-deploy-bouncer-pending-9', ${Date.now() - 60_000}, ${retryAt}, 1, 1)`
+    );
+
+    // The list response repeats one orphan id; the sweep deduplicates it within the page.
+    const listFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await listFetch(input, init);
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (
+        (init?.method ?? 'GET') === 'GET' &&
+        url.pathname === `/client/v4/accounts/${ACCOUNT_ID}/tokens`
+      ) {
+        const body = (await response.json()) as { result: { id: string }[] };
+        const duplicate = body.result.find(token => token.id === orphanA);
+        if (duplicate !== undefined) body.result.push({ ...duplicate });
+        return Response.json(body);
+      }
+      return response;
+    });
+
+    const candidateIds = new Set([known.tokenId, pendingId, orphanA, orphanB]);
+    const captureAlarm = async () => {
+      const captured: { sql: string; params: unknown[] }[] = [];
+      await runInDurableObject(getDeployTokenStub(env, config), async (instance, state) => {
+        type SqlExec = DurableObjectState['storage']['sql']['exec'];
+        const exec = state.storage.sql.exec.bind(state.storage.sql);
+        state.storage.sql.exec = ((query: string, ...params: unknown[]) => {
+          captured.push({ sql: query, params });
+          return exec(query, ...params);
+        }) as SqlExec;
+        try {
+          await instance.alarm();
+        } finally {
+          state.storage.sql.exec = exec;
+        }
+      });
+      const selects = captured.filter(({ sql }) => /^\s*select\b/i.test(sql));
+      const pointLookups = selects.filter(
+        ({ sql, params }) =>
+          (sql.includes('deploy_token') || sql.includes('deploy_token_sweep_retry')) &&
+          /token_id"?\s*=\s*\?/i.test(sql) &&
+          params.some(param => candidateIds.has(String(param)))
+      );
+      return { selects, pointLookups };
+    };
+
+    await sqlInObject('UPDATE deploy_token_sweep SET next_sweep_at = 0');
+    advanceClock(0);
+    const sweep = await captureAlarm();
+
+    expect(sweep.pointLookups).toEqual([]);
+    const selectList = (sql: string) =>
+      sql
+        .replace(/^\s*select\s+/i, '')
+        .split(/\s+from\s+/i)[0]
+        .replace(/["`]/g, '')
+        .trim();
+    // The page that deleted orphans is re-read by design; each page issues one batched existence
+    // query and, only for absent rows, one batched retry query.
+    const deployIn = sweep.selects.filter(
+      ({ sql }) => sql.includes('"deploy_token"') && /token_id"?\s+in\s*\(/i.test(sql)
+    );
+    expect(deployIn).toHaveLength(2);
+    expect(deployIn.every(query => selectList(query.sql) === 'token_id')).toBe(true);
+    expect(deployIn.map(query => query.params)).toEqual([
+      [known.tokenId, pendingId, orphanA, orphanB],
+      [known.tokenId, pendingId],
+    ]);
+    const retryIn = sweep.selects.filter(
+      ({ sql }) => sql.includes('"deploy_token_sweep_retry"') && /token_id"?\s+in\s*\(/i.test(sql)
+    );
+    expect(retryIn).toHaveLength(2);
+    expect(retryIn.every(query => selectList(query.sql) === 'token_id')).toBe(true);
+    expect(retryIn.map(query => query.params)).toEqual([
+      [pendingId, orphanA, orphanB],
+      [pendingId],
+    ]);
+    expect(cloudflare.deletes().map(call => call.path.split('/').pop())).toEqual([
+      orphanA,
+      orphanB,
+    ]);
+    expect(cloudflare.tokens.has(known.tokenId)).toBe(true);
+    expect(cloudflare.tokens.has(pendingId)).toBe(true);
+    expect(await sweepRetries()).toEqual([
+      expect.objectContaining({ token_id: pendingId, attempts: 1, failure_audited: 1 }),
+    ]);
+
+    // A due retry deletion passes its fetched retry row into the deletion: a 5xx counts one more
+    // attempt, keeps failure_audited, and writes no second failure event; a later success audits
+    // the deleted outcome and clears the row.
+    const stuck = '9'.repeat(32);
+    cloudflare.tokens.set(stuck, {
+      name: 'sts-development-ci-deploy-bouncer-stuck-9',
+      expiresOn: past,
+    });
+    await sqlInObject(
+      `INSERT INTO deploy_token_sweep_retry (token_id, token_name, expires_at, retry_at, attempts, failure_audited) VALUES ('${stuck}', 'sts-development-ci-deploy-bouncer-stuck-9', ${Date.now() - 60_000}, 0, 2, 1)`
+    );
+    candidateIds.add(stuck);
+    cloudflare.deleteStatusFor.set(stuck, 503);
+    const failed = await captureAlarm();
+    expect(failed.pointLookups).toEqual([]);
+    expect(await sweepRetries()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ token_id: pendingId, attempts: 1, failure_audited: 1 }),
+        expect.objectContaining({ token_id: stuck, attempts: 3, failure_audited: 1 }),
+      ])
+    );
+    expect(
+      (await deployTokenEvents('reaped')).filter(event => event.data.attributes.tokenId === stuck)
+    ).toEqual([]);
+
+    cloudflare.deleteStatusFor.delete(stuck);
+    await sqlInObject(
+      `UPDATE deploy_token_sweep_retry SET retry_at = 0 WHERE token_id = '${stuck}'`
+    );
+    const deleted = await captureAlarm();
+    expect(deleted.pointLookups).toEqual([]);
+    expect(await sweepRetries()).toEqual([
+      expect.objectContaining({ token_id: pendingId, attempts: 1, failure_audited: 1 }),
+    ]);
+    expect(
+      (await deployTokenEvents('reaped'))
+        .filter(event => event.data.attributes.tokenId === stuck)
+        .map(event => event.data.attributes.result)
+    ).toEqual(['deleted']);
+  });
+
   it('stops the sweep after a 429 or a 401 on an orphan, as before, and adds no wait of the token’s own', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});

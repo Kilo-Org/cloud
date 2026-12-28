@@ -37,7 +37,7 @@ const LIST_PRIVACY_SCOPE = {
   models:
     '✓ or a badge means every enabled provider that serves the model with Kilo credits reports the protection. A dash or no badge means it is not guaranteed. This does not cover providers allowed only by a group policy, or requests with your own API key, where your agreement with the provider applies.',
   providers:
-    '✓ or a badge means the protection is reported for all of the provider’s enabled models. A dash or no badge means it is not guaranteed. This can change when more models are enabled.',
+    '✓ or a badge means the protection is reported for every model of the provider that is enabled or will be enabled automatically. A dash or no badge means it is not guaranteed. This can change when more models are enabled.',
   'group-providers':
     '✓ or a badge means the protection is reported for every model the provider offers. A dash or no badge means it is not guaranteed.',
 };

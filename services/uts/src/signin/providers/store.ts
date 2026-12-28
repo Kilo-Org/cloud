@@ -1,9 +1,18 @@
 import { Buffer } from 'node:buffer';
-import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
+import type {
+  UTS_SIGN_IN_PROVIDERS,
+  UtsEnvironment,
+  UtsOAuthProvider,
+} from '@kilocode/uts-contracts';
 import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
 import { lockReplacedSession } from '../../bff/session-end';
 import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
+import type {
+  EMAIL_SIGN_IN_METHODS,
+  EMAIL_SIGN_IN_PURPOSES,
+  SIGN_UP_METHODS,
+} from '../../db/schema';
 import {
   createIdentityStoreSession,
   type IdentityStore,
@@ -309,7 +318,7 @@ export type ResolvedEmailSignIn = Pick<
   'environment' | 'sessionTokenHash' | 'replacedSessionTokenHash' | 'network'
 > & {
   proof: RedeemedEmail;
-  method: 'email_code' | 'email_link';
+  method: (typeof EMAIL_SIGN_IN_METHODS)[number];
   /** When the address was proved, for a proof an earlier request redeemed; omitted for this one. */
   provenAuthTime?: Date;
   /** The account a recovery proof or Web resolution expects; omitted to settle the local owner. */
@@ -325,7 +334,7 @@ export type ResolvedEmailSignIn = Pick<
 export type VerifyCodeInput = ReplacedSession & {
   environment: UtsEnvironment;
   emailHash: Uint8Array;
-  purpose?: 'sign_in' | 'mailbox_recovery';
+  purpose?: (typeof EMAIL_SIGN_IN_PURPOSES)[number];
   /** The send-limit hash of the address (`StartEmailInput.sendLimitHash`). */
   sendLimitHash: Uint8Array;
   codeHash: Uint8Array;
@@ -399,10 +408,10 @@ export type EmailLinkRead = {
 } | null;
 
 /** The session method a new account's first sign-in records. */
-export type SignUpMethod = 'oauth' | 'email_code' | 'email_link';
+export type SignUpMethod = (typeof SIGN_UP_METHODS)[number];
 
 /** The provider a pending sign-up came from: a provider, WorkOS, or the proven mailbox. */
-export type SignUpProvider = FlowProvider | 'email';
+export type SignUpProvider = (typeof UTS_SIGN_IN_PROVIDERS)[number];
 
 /** A proven identity waiting for one click on the create card (src/signin/signup/store.ts). */
 export type BeginSignUpInput = {

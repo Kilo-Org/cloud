@@ -23,6 +23,7 @@ import {
   credentialRemovalFences,
   deviceSessions,
   emailCodes,
+  EMAIL_CODE_OPEN_STATUSES,
   EMAIL_SIGN_IN_PURPOSES,
   gatePasses,
   orgBotKeys,
@@ -43,7 +44,11 @@ import { credentialFeedExpiry, grantFeedExpiry, type FeedEntry } from '../revoca
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
-import { writeSubjectRevocationCutoff } from './revocation-cutoff';
+import {
+  DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES,
+  SUBJECT_REVOCATION_RETENTION_MINUTES,
+  writeSubjectRevocationCutoff,
+} from './revocation-cutoff';
 import {
   revokeServiceAccountBotKeys,
   revokeServiceAccountCredentials,
@@ -484,7 +489,7 @@ export async function consumeSignInEmailCodesForAddresses(tx: UtsDb, addresses: 
     .where(
       and(
         inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
-        inArray(c.status, ['pending', 'exhausted']),
+        inArray(c.status, EMAIL_CODE_OPEN_STATUSES),
         inArray(c.email, [...addresses])
       )
     );
@@ -519,7 +524,7 @@ async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
     .where(
       and(
         inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
-        inArray(c.status, ['pending', 'exhausted']),
+        inArray(c.status, EMAIL_CODE_OPEN_STATUSES),
         sql`${c.email} IN (
           SELECT ${m.verifiedEmail} FROM ${m}
           WHERE ${m.accountId} = ${subject} AND ${m.provider} = 'email'
@@ -742,7 +747,7 @@ export async function revokeForMirrorNarrowing(
     tx,
     input.subject,
     operation.reason,
-    70,
+    SUBJECT_REVOCATION_RETENTION_MINUTES,
     { environment: input.environment },
     'conservative'
   );
@@ -883,7 +888,7 @@ async function applyUnheld(
         // 70-minute blocked_account row, because guard_revocation_progress forbids publishing
         // unblocked_account without an active uts.accounts row; subject cutoff immediately revokes
         // all existing tokens while allowing post-unblock tokens with newer iat to verify cleanly.
-        await writeSubjectRevocationCutoff(tx, subject, 70);
+        await writeSubjectRevocationCutoff(tx, subject, SUBJECT_REVOCATION_RETENTION_MINUTES);
         await audit(tx, input, 'subject.tombstoned', 3001, 99, {
           operation: dbOperation,
           ...(creds === null
@@ -964,7 +969,9 @@ async function applyUnheld(
             : deleting
               ? 'account_deleted'
               : 'account_recovery';
-        const keep = deleting ? 1440 : 70;
+        const keep = deleting
+          ? DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES
+          : SUBJECT_REVOCATION_RETENTION_MINUTES;
         counts = await revokeEverything(
           tx,
           subject,
@@ -1009,7 +1016,7 @@ async function applyUnheld(
       classUid = 3002;
       activityId = 2;
       if (reason === SSF_SIGNAL.reason) {
-        await writeSubjectRevocationCutoff(tx, subject, 70);
+        await writeSubjectRevocationCutoff(tx, subject, SUBJECT_REVOCATION_RETENTION_MINUTES);
         const ended = await endDeviceGrantsOf(tx, subject, 'session_ended', feedMode, 'all');
         const thirdPartyFamilies = (
           await revokeThirdPartyFamilies(

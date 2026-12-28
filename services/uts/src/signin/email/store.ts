@@ -3,7 +3,13 @@ import { type SQL, and, desc, eq, gt, inArray, isNotNull, sql } from 'drizzle-or
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
-import { EMAIL_SIGN_IN_PURPOSES, emailCodeLimits, emailCodes } from '../../db/schema';
+import {
+  EMAIL_CODE_OPEN_STATUSES,
+  EMAIL_SIGN_IN_PURPOSES,
+  emailCodeLimits,
+  emailCodes,
+} from '../../db/schema';
+import type { EMAIL_SIGN_IN_METHODS } from '../../db/schema';
 import {
   type SsoDecision,
   bytes,
@@ -486,7 +492,7 @@ function emailLinkFilter(hash: Uint8Array, includeRecovery: boolean) {
     includeRecovery
       ? inArray(emailCodes.purpose, EMAIL_SIGN_IN_PURPOSES)
       : eq(emailCodes.purpose, 'sign_in'),
-    inArray(emailCodes.status, ['pending', 'exhausted']),
+    inArray(emailCodes.status, EMAIL_CODE_OPEN_STATUSES),
     gt(emailCodes.expiresAt, now)
   );
 }
@@ -552,7 +558,7 @@ export async function finishEmailSignIn(
     | 'recoveryObservedAt'
   >,
   proof: { email: string; returnTo: string },
-  method: 'email_code' | 'email_link',
+  method: (typeof EMAIL_SIGN_IN_METHODS)[number],
   expectedAccount: string | undefined,
   sso: SsoDecision
 ) {

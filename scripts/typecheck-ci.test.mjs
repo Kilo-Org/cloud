@@ -5501,6 +5501,11 @@ const wiringInstall =
   'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
+  assert.equal(
+    ciJobs['ci-wiring']['runs-on'],
+    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}",
+    'ci-wiring stays on the vendor runner until its memory use is measured'
+  );
   const steps = ciJobs['ci-wiring'].steps;
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
@@ -5796,6 +5801,104 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
     '${{ steps.base.outputs.base_sha }}',
     'the extension workspace matrix reads the resolved base SHA on merge groups'
   );
+});
+
+test('merge-gating jobs with no Docker, service or sudo need do not use a plain vendor runner', () => {
+  // A job in the required `test` fan-in that runs only on a plain vendor
+  // label makes the merge queue wait on the vendor's pickup queue. Jobs
+  // that cannot run in an own-pool container (no Docker, no sudo, no
+  // service containers, no toolchain the vendor image alone ships) stay
+  // on the vendor and are named here with the reason; every other fan-in
+  // job must select an own pool for trusted events. `uts-postgres` is not
+  // plain: its non-migration-gate rows already select the warm pool.
+  // `vercel-firewall-rules` has no runs-on: it calls a reusable workflow
+  // pinned to `@main`.
+  const vendorOnly = {
+    'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
+    'ci-wiring':
+      'its suites exceeded the fast lane memory limit on the merge pool; to be moved after a memory measurement',
+    'mobile-diagram-host':
+      'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
+    'mobile-ssh-rust':
+      'needs the Rust toolchain (rustup), which the organisation runner image does not ship',
+    'mobile-ssh-rust-integration': 'builds and runs Docker SSH fixture containers',
+    'sts-db-lease-postgres': 'uses GitHub service containers for Postgres 15 and 17',
+    'vercel-firewall-rules':
+      'reusable workflow pinned to @main so a PR branch cannot modify the OIDC-holding verifier',
+  };
+  // A memory exception names a job whose own steps carry no vendor-capability
+  // signal: its suites do not fit the small own-pool lane. It stays strict:
+  // the job must be named here and its reason must name memory.
+  const memoryVendorOnly = new Set(['ci-wiring']);
+  const plainVendor = [];
+  for (const id of ciJobs.test.needs) {
+    const job = ciJobs[id];
+    assert.ok(job, `test needs ${id}`);
+    if (job.uses) {
+      assert.ok(vendorOnly[id], `${id} is a reusable-workflow job named in the allow-list`);
+      continue;
+    }
+    const runsOn = String(job['runs-on'] ?? '');
+    const stepText = (job.steps ?? [])
+      .map(step => {
+        const run = String(step.run ?? '');
+        // A step that only invokes a repository script carries its Docker
+        // need in that script, so read the script it names.
+        const script = run.match(/(?:^|\s)(?:bash|sh)\s+([\w./-]+\.sh)\b/)?.[1];
+        if (!script) return run;
+        const url = new URL(`../${script}`, import.meta.url);
+        return existsSync(url) ? `${run}\n${readFileSync(url, 'utf8')}` : run;
+      })
+      .join('\n');
+    const needsVendorCapability =
+      job.services !== undefined || /\bdocker\b|\bsudo\b|install-deps|\brustup\b/.test(stepText);
+    if (/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(runsOn)) {
+      assert.ok(!vendorOnly[id], `${id} selects an own pool and leaves the allow-list`);
+      continue;
+    }
+    plainVendor.push(id);
+    assert.ok(
+      typeof vendorOnly[id] === 'string' && vendorOnly[id].length > 0,
+      `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
+    );
+    assert.ok(
+      needsVendorCapability || (memoryVendorOnly.has(id) && /memory/.test(vendorOnly[id])),
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain, and it carries no memory exception`
+    );
+  }
+  assert.deepEqual(
+    plainVendor.sort(),
+    Object.keys(vendorOnly)
+      .filter(id => !ciJobs[id].uses)
+      .sort(),
+    'the vendor-only allow-list names exactly the plain-vendor fan-in jobs'
+  );
+});
+
+test('a run step before checkout does not inherit a working directory inside the repository', () => {
+  // A job-level `defaults.run.working-directory` inside the repository does
+  // not exist in the empty workspace a job starts with, so a `run` step
+  // that executes before a checkout populates the workspace (the warm
+  // checkout step itself included) fails to start at all. A checkout
+  // action step is not a `run` step and never had this failure, which is
+  // why the class appears only when a job gains the warm `run` checkout.
+  for (const [id, job] of Object.entries(ciJobs)) {
+    if (!/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(String(job['runs-on'] ?? ''))) continue;
+    const jobDefault = job.defaults?.run?.['working-directory'];
+    if (jobDefault === undefined || jobDefault === '${{ github.workspace }}') continue;
+    const steps = job.steps ?? [];
+    const populates = step =>
+      step.name === 'Fast warm checkout' || /checkout@/.test(String(step.uses ?? ''));
+    steps.forEach((step, index) => {
+      if (!step.run || steps.slice(0, index).some(populates)) return;
+      assert.equal(
+        step['working-directory'],
+        '${{ github.workspace }}',
+        `${id} step ${index} (${step.name ?? 'unnamed'}) runs before checkout and must not ` +
+          `inherit the job default working directory ${jobDefault}`
+      );
+    });
+  }
 });
 
 test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {

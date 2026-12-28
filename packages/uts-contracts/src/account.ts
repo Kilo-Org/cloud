@@ -9,6 +9,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { ServiceAccountUserIdSchema, StoredServiceAccountUserIdSchema } from './bot-identities';
+import { UTS_GITLAB_ISSUER, UTS_GOOGLE_ISSUER } from './signin-methods';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
@@ -272,3 +273,40 @@ export type UtsBotKeyLookupResult = BotKeyLookupResult;
 
 /** A verifier's bot-key lookup, validated by the caller with `UtsBotKeyLookupResultSchema`. */
 export type BotKeyLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
+
+/** Multi-tenant OIDC issuers pinned beyond the per-organization subject pattern. */
+export const UTS_GITHUB_ACTIONS_ISSUER = 'https://token.actions.githubusercontent.com';
+export const UTS_TERRAFORM_CLOUD_ISSUER = 'https://app.terraform.io';
+
+/** The pinning claims a multi-tenant issuer requires on every trust policy. */
+export interface UtsMultiTenantOidcPinning {
+  readonly issuer: string;
+  /** Claims that must be present and contain only digits. */
+  readonly requiredNumericClaims?: readonly string[];
+  /** Claims that must be present and non-empty. */
+  readonly requiredNonEmptyClaims?: readonly string[];
+}
+
+/**
+ * The canonical multi-tenant OIDC issuer contracts, shared by UTS policy validation and the web
+ * trust-policy presets.
+ */
+export const UTS_MULTI_TENANT_OIDC_PINNING: Readonly<
+  Record<'github' | 'gitlab' | 'google' | 'terraform', UtsMultiTenantOidcPinning>
+> = {
+  github: {
+    issuer: UTS_GITHUB_ACTIONS_ISSUER,
+    requiredNumericClaims: ['repository_id', 'repository_owner_id'],
+  },
+  gitlab: {
+    issuer: UTS_GITLAB_ISSUER,
+    requiredNumericClaims: ['project_id', 'namespace_id'],
+  },
+  google: {
+    issuer: UTS_GOOGLE_ISSUER,
+  },
+  terraform: {
+    issuer: UTS_TERRAFORM_CLOUD_ISSUER,
+    requiredNonEmptyClaims: ['terraform_organization_id'],
+  },
+};

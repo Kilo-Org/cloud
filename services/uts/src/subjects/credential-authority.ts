@@ -13,6 +13,7 @@ import {
 } from '../sso-authority/ports';
 import { lockSsoDomain } from './authority-locks';
 import { rejectAuthorityEffect } from './held-effects';
+import { SUBJECT_REVOCATION_RETENTION_MINUTES } from './revocation-cutoff';
 import { blockInFeed, revokeEverything } from './revoke-store';
 
 export const mailboxDomain = (email: string) => email.slice(email.indexOf('@') + 1);
@@ -377,7 +378,7 @@ export async function containCredentialRecovery(
     tx,
     subject,
     reason,
-    70,
+    SUBJECT_REVOCATION_RETENTION_MINUTES,
     { environment, auditPats: true, consumeEmailCodes: false },
     feedMode
   );
@@ -390,5 +391,5 @@ export async function containCredentialRecovery(
       updatedAt: sql`now()`,
     })
     .where(eq(accounts.id, subject));
-  await blockInFeed(tx, subject, 70);
+  await blockInFeed(tx, subject, SUBJECT_REVOCATION_RETENTION_MINUTES);
 }

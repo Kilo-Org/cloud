@@ -2,6 +2,7 @@ import {
   ACCESS_TOKEN_ALGORITHMS,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
   FeedHeadPayloadShape,
   RevocationListWireShape,
@@ -33,6 +34,7 @@ export type { RevocationFeedHeadAnswer, RevocationFeedSource };
 export {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
   orgMembershipRevocationKey,
@@ -42,8 +44,6 @@ export {
 export const FEED_REFRESH_AFTER_MS = 10_000;
 /** A request waits for a refresh once the held signed head is at least this old. */
 export const FEED_WAIT_AFTER_MS = 30_000;
-/** A fetched head older than this counts as a failed fetch. */
-export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
 /**
  * Head-age limit for every credential, short-lived or long-lived (PAT, 1-hour CI token, 1-hour
  * sandbox fallback): design invariant I1 is that a revoked credential stops working within the

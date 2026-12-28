@@ -685,9 +685,12 @@ const EXCEPTIONS = {
   },
   'services/uts/src/oauth/dpop.ts': {
     reason:
-      'UTS, the issuer (design section 5): checks a client DPoP proof (RFC 9449) against the key the proof embeds; it mints the tokens phase 4 verifiers accept',
-    signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['jwtVerify(value, EmbeddedJWK', 'typ: DPOP_TYPE'],
+      'UTS, the issuer (design section 5): delegates client DPoP proof (RFC 9449) verification to @kilocode/verify and adds its stateless server-nonce check; it mints the tokens phase 4 verifiers accept',
+    signals: { 'verify-library': 2 },
+    pins: [
+      "import { type DpopFailureReason, verifyDpopProof as verifySharedDpopProof } from '@kilocode/verify';",
+      "export { DPOP_REPLAY_LIFETIME_SECONDS } from '@kilocode/verify';",
+    ],
   },
   'services/uts/src/attest/client-attestation.ts': {
     reason:

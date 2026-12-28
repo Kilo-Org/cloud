@@ -13,6 +13,7 @@ export {
   BotKeyLookupResultSchema,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
   FeedHeadPayloadShape,

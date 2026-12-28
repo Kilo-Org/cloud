@@ -1,4 +1,7 @@
-import { UTS_SUBJECT_OPERATIONS } from '@kilocode/uts-contracts';
+import {
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_SUBJECT_OPERATIONS,
+} from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +15,10 @@ import type * as RevocationStoreModule from '../../src/revocation/store';
 import type * as AuthorityLocksModule from '../../src/subjects/authority-locks';
 import type * as HeldEffectsModule from '../../src/subjects/held-effects';
 import type * as OperationReceiptsModule from '../../src/subjects/operation-receipts';
+import {
+  DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES,
+  SUBJECT_REVOCATION_RETENTION_MINUTES,
+} from '../../src/subjects/revocation-cutoff';
 import {
   SSF_SIGNAL,
   applySubjectOperation,
@@ -620,6 +627,40 @@ function isExplicitFeedBatch(query: RecordedQuery): boolean {
   );
 }
 
+describe('subject revocation retention contract', () => {
+  it('derives the standard window from the bot-token max lifetime with a 10-minute margin', () => {
+    expect(SUBJECT_REVOCATION_RETENTION_MINUTES).toBe(
+      Math.ceil(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS / 60) + 10
+    );
+    expect(Number.isInteger(SUBJECT_REVOCATION_RETENTION_MINUTES)).toBe(true);
+  });
+
+  it('retains deleted account revocations for one day', () => {
+    expect(DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES).toBe(24 * 60);
+  });
+
+  it('binds the shared retention windows into the compiled subject SQL', async () => {
+    const { tx, queries } = revokeEverythingTx();
+
+    await revokeEverything(
+      tx,
+      'account-1',
+      'account_deleted',
+      DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES,
+      { environment: 'development', auditPats: true },
+      'credential'
+    );
+
+    const subjectIndex = queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /clock_timestamp\(\)/i.test(query.text)
+    );
+    expect(queries[subjectIndex]?.params).toContain(DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES);
+  });
+});
+
 describe('revokeEverything', () => {
   it('defers every revocation-feed write until non-feed mutations, eligibility reads and audits complete', async () => {
     const { tx, queries } = revokeEverythingTx();
@@ -628,7 +669,7 @@ describe('revokeEverything', () => {
       tx,
       'account-1',
       'member_removed',
-      70,
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
       { environment: 'development', auditPats: true },
       'credential'
     );
@@ -693,7 +734,7 @@ describe('revokeEverything', () => {
     expect(browserIndex).toBeLessThan(sandboxIndex);
     expect(sandboxIndex).toBeLessThan(subjectIndex);
     expect(subjectIndex).toBeLessThan(accountsIndex);
-    expect(queries[subjectIndex]?.params).toContain(70);
+    expect(queries[subjectIndex]?.params).toContain(SUBJECT_REVOCATION_RETENTION_MINUTES);
   });
 
   it('writes deferred grant, third_party_family and pat entries in one batched insert', async () => {
@@ -703,7 +744,7 @@ describe('revokeEverything', () => {
       tx,
       'account-1',
       'member_removed',
-      70,
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
       { environment: 'development', auditPats: true },
       'credential'
     );
@@ -738,7 +779,7 @@ describe('revokeEverything', () => {
       tx,
       'account-1',
       'account_blocked',
-      70,
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
       { environment: 'development', auditPats: true },
       'credential'
     );
@@ -804,7 +845,7 @@ describe('revokeEverything', () => {
       credential.tx,
       'account-1',
       'member_removed',
-      70,
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
       { environment: 'development', auditPats: true },
       'credential'
     );
@@ -814,7 +855,7 @@ describe('revokeEverything', () => {
       conservative.tx,
       'account-1',
       'member_removed',
-      70,
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
       { environment: 'development', auditPats: true },
       'conservative'
     );
@@ -1085,7 +1126,7 @@ describe('SSF subject operations', () => {
         /clock_timestamp\(\)/i.test(query.sql)
     );
     expect(cutoff).toBeGreaterThan(-1);
-    expect(queries[cutoff]?.params).toContain(70);
+    expect(queries[cutoff]?.params).toContain(SUBJECT_REVOCATION_RETENTION_MINUTES);
     expect(queries.some(query => query.kind === 'update' && query.table === 'accounts')).toBe(true);
 
     const deviceCodes = queries.find(

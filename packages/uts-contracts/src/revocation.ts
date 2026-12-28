@@ -25,6 +25,7 @@ import { readCapped } from './read-capped';
 export {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
   FeedListHashSchema,
@@ -126,6 +127,21 @@ export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
  * seconds old) keeps 10 seconds of margin.
  */
 export const UTS_FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
+
+/** A feed object gets this long to answer a list read before the next one is read. */
+export const UTS_FEED_OBJECT_TIMEOUT_MS = 1_000;
+
+/** A feed object gets this long to answer a head read. */
+export const UTS_FEED_HEAD_TIMEOUT_MS = 1_400;
+
+/** Headroom kept below the feed Worker's object timeouts for call admission and minting. */
+export const UTS_FEED_CALL_DEADLINE_HEADROOM_MS = 50;
+
+/** How long a cold head read waits for the startup backfill before refusing. */
+export const UTS_FEED_HEAD_BACKFILL_WAIT_MS = 600;
+
+/** Deadline margin separating an outer feed call from its object call and startup wait. */
+export const UTS_FEED_CALL_DEADLINE_MARGIN_MS = 100;
 
 /**
  * The two ages of a UTS key set in whole seconds, measured at the feed Worker when it answers:

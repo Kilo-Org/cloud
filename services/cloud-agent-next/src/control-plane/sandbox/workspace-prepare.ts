@@ -10,7 +10,7 @@ import {
 } from './workspace-snapshot.js';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { type ProviderAdapter, ProviderCreationError } from '../../sandbox-control/provider.js';
-import { hasLegacyRsaNetworkSecrets } from '../../kms-envelope.js';
+import { hasLegacyRsaNetworkSecrets, requiresCloudAgentKms } from '../../kms-envelope.js';
 import {
   deleteWorkspaceNetworkSecretGrants,
   replaceWorkspaceNetworkSecretGrants,
@@ -500,7 +500,7 @@ export async function startWorkspacePrepare(
     credentials: supplied,
     sessionId: spec.sessionId,
     now: Date.now(),
-    kmsBound: Boolean(platform.env().KMS_GCP),
+    kmsBound: requiresCloudAgentKms(platform.env()),
   });
   if (credentialRefused !== null) return answerRefusal(platform, workspace, credentialRefused);
   // A repository the sandbox can never be issued a credential for fails before compute starts.

@@ -28,6 +28,7 @@
     "script:run": "pnpm -s script src/scripts/index",
     "db:empty-database": "pnpm -s script src/db/empty-database.ts",
     "kfactory:migrate": "tsx src/scripts/lib/kfactory-migrate.ts",
+    "kfactory:m0-smoke": "tsx src/scripts/kfactory-m0-smoke.ts",
     "knip": "knip",
     "test:e2e": "playwright test",
     "test:setup-smoke": "playwright test --config=playwright.setup-smoke.config.ts",

@@ -521,3 +521,161 @@ write is performed by the implementation PR itself.
    non-disclosing 404/503 states, ordinary Cloud pages remain usable, and a deleted organization's
    `purge_kfactory_organization` outbox row drains. Never roll back by deleting historical rows,
    `factory.access_grants`, or ready content.
+
+## M0 Production proof
+
+The M0 Production proof is a repeatable deployed smoke harness plus actual local AI sessions. It
+proves with disposable data that local AI changes survive in the dedicated private stores and are
+independently visible in the read-only viewer on `kilocode-app` Production. Dispatch stays off for
+the whole proof.
+
+### Prerequisites and disposable setup
+
+- Production is wired as described in [Dedicated storage](#dedicated-storage): dedicated Neon
+  `factory` database with the migration ledger applied (16 migrations, `0000`–`0015`), limited pooled
+  runtime grants for Web via STS, and the dedicated private Vercel Blob store with managed OIDC.
+  Non-Production and gateway access stay denied and missing configuration never falls back.
+- The operator confirms `kilocode-app` Production is the only target and records the promoted
+  deployment commit and migration ledger count in `KFACTORY_M0_DEPLOYMENT_SHA` and
+  `KFACTORY_M0_SCHEMA_MIGRATIONS`.
+- Prepare disposable identities and workspaces, approved by the operator:
+  - organization X and organization Y with distinct disposable data seeded in Y;
+  - user A: granted non-admin member of both X and Y, with a dedicated Personal profile;
+  - user B: granted teammate and member of X only, with a separate Personal profile;
+  - an ungranted member of X (no KFactory grant);
+  - a Superadmin for audited grant and revocation through Superadmin user management;
+  - a dedicated Personal Cloud profile that is not bound to any configuration for the "connect"
+    binding path (`KFACTORY_M0_CONNECT_PROFILE_ID`).
+- Create a device-session bearer token for A, B and the ungranted member through the supported
+  device authorization flow. Store tokens only in local secret storage or environment variables
+  (`*_FILE` variants are read from disk and never logged). Never commit tokens, browser storage
+  state files or exported cookies.
+- Export signed-in browser storage states for A, B, the ungranted member and, if used, the
+  Superadmin. A storage state file is only a local path input for Playwright; it must live outside
+  the repository.
+- Keep workers, Cloud Agent sessions, repository authorization, GitHub fixtures and delivery smoke
+  out of this proof. All seeded content is disposable synthetic text.
+
+### Harness layout
+
+- API, verification and local-AI phases: `apps/web/src/lib/kfactory/m0-smoke/` and CLI
+  `apps/web/src/scripts/kfactory-m0-smoke.ts`.
+- Browser phase: `apps/web/tests/kfactory-m0-smoke/m0-smoke.spec.ts` with
+  `playwright.kfactory-m0-smoke.config.ts`. The local deterministic counterpart runs the same
+  browser checks against the viewer fixture with
+  `playwright.kfactory-m0-smoke-local.config.ts`.
+- Private run state and comparison content stay in gitignored
+  `test-results/kfactory-m0-smoke/` (`state.json`, `local-ai/`, `browser/`). Shareable evidence is
+  `evidence.json` and `evidence.md`; those never contain content, tokens, cookies, headers, Blob
+  keys or URLs with credentials.
+
+### Environment variables
+
+| Variable | Purpose |
+|:---|:---|
+| `KFACTORY_M0_BASE_URL` | Target base URL, default `https://app.kilo.ai`. |
+| `KFACTORY_M0_ORG_X_ID`, `KFACTORY_M0_ORG_Y_ID` | Canonical organization UUIDs for X and Y. |
+| `KFACTORY_M0_TOKEN_{A,B,UNGRANTED}` | Device-session bearer tokens (or `*_FILE` paths). |
+| `KFACTORY_M0_TOKEN_A_FRESH` | Fresh A device-session token obtained after grant revocation (or `_FILE`). |
+| `KFACTORY_M0_CONNECT_PROFILE_ID` | Existing dedicated Personal profile UUID for the connect binding path. |
+| `KFACTORY_M0_DEPLOYMENT_SHA`, `KFACTORY_M0_SCHEMA_MIGRATIONS` | Operator-confirmed deployment commit and migration ledger count. |
+| `KFACTORY_M0_STORAGE_{A,B,UNGRANTED,SUPERADMIN}_FILE` | Local Playwright storage state paths for the browser phase. |
+| `KFACTORY_M0_REPORT_DIR` | Base state/evidence directory, default `test-results/kfactory-m0-smoke`. |
+| `KFACTORY_M0_LOCAL_AI_MODEL` | Optional model argument (`provider/model`) for local AI sessions. |
+| `KFACTORY_M0_LOCAL_AI_COMMAND` | Local AI CLI, default `kilo`. |
+
+### Proof sequence
+
+1. Run the API matrix and record versions:
+   ```bash
+   pnpm --filter web kfactory:m0-smoke -- api
+   ```
+   This creates the disposable configurations, profiles, quick/structured/simulation tasks,
+   documents, publications, consumer pins, assertions, handoffs, messages, context links and
+   journal entries for A/B in Personal, org X and org Y sentinels. Every organization call sends
+   an explicit canonical `X-KiloCode-OrganizationId`; Personal calls omit it. The matrix covers
+   byte-for-byte revision history and downloads, profile create/connect/publish/update and replay
+   without duplicates, non-mutating previews, stale/conflict/idempotency-key isolation across
+   actors and scopes, concurrent races, cross-workspace and ungranted denials, simulated
+   deployment assertions and withdrawal, contract drift and revalidation, the join, and final
+   handoffs. It also records the operator follow-ups for membership removal and grant revocation.
+2. Run the independent fresh-session readback:
+   ```bash
+   pnpm --filter web kfactory:m0-smoke -- verify
+   ```
+   A fresh process reloads the manifest and re-reads every configuration, task, revision,
+   document, handoff, message, transition and journal page, comparing content byte-for-byte and
+   checking list isolation.
+3. Run the actual local AI sessions in an isolated workspace that contains only the published
+   `kfactory-planning@2` skill copy:
+   ```bash
+   pnpm --filter web kfactory:m0-smoke -- local-ai prepare
+   pnpm --filter web kfactory:m0-smoke -- local-ai run
+   pnpm --filter web kfactory:m0-smoke -- local-ai verify
+   ```
+   The harness spawns real `kilo run --pure --auto --dir <workspace>` sessions with only the
+   minimal non-secret process settings, `KFACTORY_BASE_URL` and `KFACTORY_TOKEN` environment
+   variables (no organization header or other operator environment inheritance). The
+   prompts instruct the AI to clarify a typo without writing, create and edit a no-PRD one-unit
+   task, create a structured task with milestones, PRD/contract/JSON documents, revisions,
+   retirement, plan/checklist edits, a newer profile revision with explicit preview and repin,
+   contract publication and handoff revisions, then have fresh sessions ask a pinned question,
+   reply, post a task-wide update, create a context link and re-read the older handoff. Session
+   logs stay in the gitignored run directory. `local-ai verify` re-checks the persisted records
+   without running sessions.
+4. Operator membership check. Remove B from organization X in Cloud membership management, then:
+   ```bash
+   pnpm --filter web kfactory:m0-smoke -- verify --operator-step membership-removed-b
+   ```
+   The check fails if B still reaches X; it verifies empty 404 denials for B X reads/downloads
+   while B Personal and A X/A Personal still match the manifest. Re-add B to X after recording the
+   result; restoration must return access with data intact.
+5. Operator grant revocation check. Revoke A's independent KFactory grant through Superadmin user
+   management with step-up, and confirm the Cloud audit record and note in the operator evidence.
+   Keep A's old device-session token and obtain a fresh device-session token for A, then:
+   ```bash
+   KFACTORY_M0_TOKEN_A_FRESH='<fresh token>' \
+     pnpm --filter web kfactory:m0-smoke -- verify --operator-step revoked-a
+   ```
+   The check verifies old-session denials on Personal/X/Y lists, reads, journals, messages,
+   downloads and writes, fresh-session denial, and that B X remains intact. A missing fresh token
+   is recorded as blocked, not passed. Restore A's grant during cleanup.
+6. Browser viewer checks against the deployed viewer using the same manifest and actor storage
+   states:
+   ```bash
+   pnpm --filter web exec playwright test --config=playwright.kfactory-m0-smoke.config.ts
+   ```
+   Checks run for A, B and the ungranted member: ordinary Cloud pages, KFactory sidebar placement
+   immediately after Cloud Agent with no popup item, manifest prompts and historical revisions,
+   milestones/units/checklists and waiting reasons, journal, documents with old revisions,
+   handoffs with old revisions, messages, hard reloads, zero mutation controls and zero
+   non-GET/API write requests, cross-workspace deep links, denied organization routes and
+   content non-disclosure. Browser case results are written to `browser-cases.json` in the report
+   directory.
+7. Rebuild sanitized evidence after the browser phase:
+   ```bash
+   pnpm --filter web kfactory:m0-smoke -- report
+   ```
+   `evidence.md` and `evidence.json` list every case with expected/actual summaries, outcomes,
+   retries, deployment/schema/skill versions, operator actions, follow-up verification commands
+   and the disposable cleanup inventory.
+
+### Evidence, cleanup and rollback
+
+- Record non-secret deployment and schema versions, commands, operator actions, sanitized
+  case-level outcomes, retries, failures and cleanup on the proof issue. Never paste document,
+  prompt, handoff, message or journal text, tokens, cookies, signed URLs or credential-bearing
+  URLs. A skipped, blocked or failed required case is not a pass.
+- Cleanup order: restore prior grants and memberships first (re-add B to X, restore A's grant);
+  then remove only the disposable test profiles, workspace rows and unreferenced Blob objects
+  using the erasure and cleanup paths in [Failure, rollback and cleanup](#failure-rollback-and-cleanup)
+  and [Retention, legacy data and account cleanup](#retention-legacy-data-and-account-cleanup).
+  Do not delete historical rows, retained pins, `factory.access_grants`, or ready content outside
+  the documented erasure flow. Keep dispatch off.
+- Review proof with the owner before scheduling any execution work. If verification fails, stop
+  writing disposable data, revoke the disposable grants, record the failing case IDs and sanitized
+  evidence, and use the rollback steps in [Operator handoff checklist](#operator-handoff-checklist)
+  without dropping KFactory tables or restoring the old admin check constraint.
+- A local Docker run with limited memory cannot fit the full Next.js container; use the
+  documented host-side viewer fixture (`playwright.kfactory-m0-smoke-local.config.ts`) only when
+  that limit is hit, and report the limitation explicitly instead of claiming a container pass.

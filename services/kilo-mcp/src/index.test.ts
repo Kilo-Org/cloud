@@ -3871,7 +3871,7 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
     expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth)).toBeNull();
   });
 
-  it('forwards valid SEP-414 traceparent/tracestate from params._meta upstream and ignores invalid ones', async () => {
+  it('forwards valid SEP-414 traceparent/tracestate from params._meta upstream and starts a fresh context for invalid ones', async () => {
     const fetchImpl = vi.fn(
       async () =>
         new Response(JSON.stringify({ result: { data: [] } }), {
@@ -3906,13 +3906,196 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
         params: {
           name: 'call',
           arguments: { path: 'organizations.list' },
-          _meta: { traceparent: 'invalid-header' },
+          _meta: {
+            traceparent: 'invalid-header',
+            tracestate: 'caller=1',
+            baggage: 'tenant=fixture',
+          },
         },
       },
       fetchImpl
     );
     const [, init2] = fetchImpl.mock.calls[1] as unknown as [string, RequestInit];
-    expect((init2.headers as Record<string, string>)['traceparent']).toBeUndefined();
+    const headers2 = init2.headers as Record<string, string>;
+    const freshTraceparent = headers2['traceparent'] ?? '';
+    expect(freshTraceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    const [, freshTraceId, freshSpanId] = freshTraceparent.split('-');
+    expect(freshTraceId).not.toBe('00000000000000000000000000000000');
+    expect(freshSpanId).not.toBe('0000000000000000');
+    expect(headers2['tracestate']).toBeUndefined();
+    expect(headers2['baggage']).toBeUndefined();
+  });
+
+  it('logs one correlated fresh root trace context per untraced tool and non-tool operation', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const fetchImpl = vi.fn(async () => Response.json({ result: { data: [] } }));
+      const handler = makeHandler(fetchImpl);
+      const toolSuccess = await rpc(handler, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'call',
+          arguments: { path: 'organizations.list' },
+        },
+      });
+      expect(toolSuccess.status).toBe(200);
+
+      const toolFailure = await rpc(handler, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'unknown-tool-probe',
+          arguments: { query: 'private-argument-marker', url: 'https://upstream.invalid/path' },
+        },
+      });
+      expect(toolFailure.status).toBe(200);
+
+      const methodSuccess = await rpc(handler, {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/list',
+        params: {},
+      });
+      expect(methodSuccess.status).toBe(200);
+
+      const methodFailure = await rpc(handler, {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'unknown/method?query=private-method-marker',
+        params: {},
+      });
+      expect(methodFailure.status).toBe(200);
+
+      const logs = info.mock.calls.map(
+        call => JSON.parse(String(call[0])) as Record<string, unknown>
+      );
+      expect(logs).toHaveLength(4);
+      for (const log of logs) {
+        expect(log['event']).toBe('mcp.server.operation');
+        expect(log['traceId']).toMatch(/^[0-9a-f]{32}$/);
+        expect(log['traceId']).not.toBe('0'.repeat(32));
+        expect(log['spanId']).toMatch(/^[0-9a-f]{16}$/);
+        expect(log['spanId']).not.toBe('0'.repeat(16));
+        expect(log['traceFlags']).toBe('01');
+        expect(log['mcp.protocol.version']).toBe('2025-03-26');
+      }
+
+      const [toolSuccessLog, toolFailureLog, methodSuccessLog, methodFailureLog] = logs;
+      expect(toolSuccessLog).toMatchObject({
+        'mcp.method.name': 'tools/call',
+        'gen_ai.tool.name': 'call',
+        success: true,
+      });
+      expect(toolFailureLog).toMatchObject({
+        'mcp.method.name': 'tools/call',
+        'gen_ai.tool.name': 'unknown',
+        success: false,
+        'error.type': 'unknown_tool',
+        'error.code': -32602,
+      });
+      expect(methodSuccessLog).toMatchObject({
+        'mcp.method.name': 'tools/list',
+        success: true,
+      });
+      expect(methodFailureLog).toMatchObject({
+        'mcp.method.name': 'unknown',
+        success: false,
+        'error.type': 'method_not_found',
+        'error.code': -32601,
+      });
+      expect(methodFailureLog?.['gen_ai.tool.name']).toBeUndefined();
+
+      const [, toolInit] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+      const upstreamHeaders = toolInit.headers as Record<string, string>;
+      expect(upstreamHeaders['traceparent']).toBe(
+        `00-${String(toolSuccessLog?.['traceId'])}-${String(toolSuccessLog?.['spanId'])}-01`
+      );
+      expect(upstreamHeaders['tracestate']).toBeUndefined();
+      expect(upstreamHeaders['baggage']).toBeUndefined();
+
+      const serialized = JSON.stringify(logs);
+      expect(serialized).not.toContain('private-argument-marker');
+      expect(serialized).not.toContain('unknown-tool-probe');
+      expect(serialized).not.toContain('private-method-marker');
+      expect(serialized).not.toContain('upstream.invalid');
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('isolates fresh root contexts from absent or invalid inbound tracestate and baggage', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const fetchImpl = vi.fn(async () => Response.json({ result: { data: [] } }));
+      const handler = makeHandler(fetchImpl);
+      const absent = await rpc(
+        handler,
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'call', arguments: { path: 'organizations.list' } },
+        },
+        AUTH,
+        { tracestate: 'caller=1', baggage: 'tenant=fixture' }
+      );
+      expect(absent.status).toBe(200);
+
+      const invalid = await rpc(
+        handler,
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'call',
+            arguments: { path: 'organizations.list' },
+            _meta: {
+              traceparent: 'invalid-header',
+              tracestate: 'caller=2',
+              baggage: 'tenant=fixture',
+            },
+          },
+        },
+        AUTH,
+        { traceparent: 'also-invalid', tracestate: 'caller=3', baggage: 'tenant=header' }
+      );
+      expect(invalid.status).toBe(200);
+
+      const notification = await rpc(handler, {
+        jsonrpc: '2.0',
+        method: 'notifications/initialized',
+      });
+      expect(notification.status).toBe(202);
+
+      const rejectedVersion = await rpc(
+        handler,
+        { jsonrpc: '2.0', id: 3, method: 'ping', params: {} },
+        AUTH,
+        { 'MCP-Protocol-Version': '1999-01-01' }
+      );
+      expect(rejectedVersion.status).toBe(400);
+      expect(info).toHaveBeenCalledTimes(2);
+
+      const logs = info.mock.calls.map(
+        call => JSON.parse(String(call[0])) as Record<string, unknown>
+      );
+      for (const [index, log] of logs.entries()) {
+        const [, init] = fetchImpl.mock.calls[index] as unknown as [string, RequestInit];
+        const headers = init.headers as Record<string, string>;
+        expect(headers['traceparent']).toBe(
+          `00-${String(log['traceId'])}-${String(log['spanId'])}-01`
+        );
+        expect(headers['tracestate']).toBeUndefined();
+        expect(headers['baggage']).toBeUndefined();
+        expect(log['traceFlags']).toBe('01');
+      }
+    } finally {
+      info.mockRestore();
+    }
   });
 });
 

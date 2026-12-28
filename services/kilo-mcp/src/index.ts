@@ -50,7 +50,12 @@ import {
   requestProtectedCall,
 } from './call';
 import { resourceMetadataUrlOf } from './uts/reader';
-import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
+import {
+  createRootTraceContext,
+  extractTraceContext,
+  logTracedMcpOperation,
+  type TraceContext,
+} from './trace';
 import { discoveryRoute } from './discovery';
 import {
   getSkill,
@@ -1480,7 +1485,7 @@ async function handleRpcMessage(
   const method = message.method;
   const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
-  const trace = extractTraceContext(message.params, request);
+  const inboundTrace = extractTraceContext(message.params, request);
   const effectiveProtocolVersion = isModern
     ? MODERN_PROTOCOL_VERSION
     : (headerProtocolVersion ?? OLDEST_LEGACY_PROTOCOL_VERSION);
@@ -1499,6 +1504,7 @@ async function handleRpcMessage(
     );
   }
 
+  const trace = inboundTrace ?? createRootTraceContext();
   const feedbackAvailable = canUseSendFeedback(auth, deps.catalog);
   const feedbackSuffix = feedbackAvailable ? ` ${FEEDBACK_TOOL_POINTER}` : '';
   const rpcStartedAt = performance.now();

@@ -80,6 +80,38 @@ export function extractTraceContext(params: unknown, request?: Request): TraceCo
   };
 }
 
+const ROOT_TRACE_ID_BYTES = 16;
+const ROOT_SPAN_ID_BYTES = 8;
+const ROOT_TRACE_FLAGS = '01';
+
+function randomNonZeroHex(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  do {
+    crypto.getRandomValues(bytes);
+  } while (bytes.every(byte => byte === 0));
+  let hex = '';
+  for (const byte of bytes) {
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+/**
+ * Create a fresh W3C-valid root trace context when an operation has no valid
+ * inbound trace context. Never carries tracestate or baggage from an absent or
+ * invalid inbound traceparent.
+ */
+export function createRootTraceContext(): TraceContext {
+  const traceId = randomNonZeroHex(ROOT_TRACE_ID_BYTES);
+  const spanId = randomNonZeroHex(ROOT_SPAN_ID_BYTES);
+  return {
+    traceparent: `00-${traceId}-${spanId}-${ROOT_TRACE_FLAGS}`,
+    traceId,
+    spanId,
+    traceFlags: ROOT_TRACE_FLAGS,
+  };
+}
+
 /** Build upstream HTTP headers for a validated W3C trace context. */
 export function traceHeaders(trace: TraceContext | undefined): Record<string, string> {
   if (!trace) return {};

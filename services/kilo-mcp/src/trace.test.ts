@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMcpHandler } from './index';
-import { extractTraceContext, logTracedMcpOperation, traceHeaders } from './trace';
+import {
+  createRootTraceContext,
+  extractTraceContext,
+  logTracedMcpOperation,
+  traceHeaders,
+} from './trace';
 import type { ForwardedAuth } from './types';
 
 describe('SEP-414 W3C trace context extraction', () => {
@@ -95,6 +100,25 @@ describe('SEP-414 W3C trace context extraction', () => {
     }
     expect(extractTraceContext(undefined)).toBeUndefined();
     expect(traceHeaders(undefined)).toEqual({});
+  });
+
+  it('creates fresh W3C-valid root contexts without tracestate or baggage', () => {
+    const first = createRootTraceContext();
+    const second = createRootTraceContext();
+    for (const trace of [first, second]) {
+      expect(trace.traceparent).toBe(`00-${trace.traceId}-${trace.spanId}-01`);
+      expect(trace.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(trace.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(trace.traceId).not.toBe('0'.repeat(32));
+      expect(trace.spanId).not.toBe('0'.repeat(16));
+      expect(trace.traceFlags).toBe('01');
+      expect(trace.tracestate).toBeUndefined();
+      expect(trace.baggage).toBeUndefined();
+      expect(traceHeaders(trace)).toEqual({ traceparent: trace.traceparent });
+    }
+    expect(first.traceparent).not.toBe(second.traceparent);
+    expect(first.traceId).not.toBe(second.traceId);
+    expect(first.spanId).not.toBe(second.spanId);
   });
 
   it('logs OpenTelemetry MCP semantic convention fields without leaking secrets', () => {

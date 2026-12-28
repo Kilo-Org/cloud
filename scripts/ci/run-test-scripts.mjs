@@ -108,7 +108,7 @@ export function expectedScriptCommands(shardValue, suites = SUITES) {
 }
 
 // Each suite is its own Node or tsx process tree. A host that shows more CPUs
-// must not start more suites at once than the job's memory limit was sized for.
+// must not start more suites at once than the job's process limit allows.
 export const MAX_SCRIPT_CONCURRENCY = 16;
 
 export function scriptConcurrency(selectedCount, parallelism = availableParallelism()) {

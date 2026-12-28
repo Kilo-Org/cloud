@@ -42,7 +42,7 @@ function hasNoControlCharacters(value: string): boolean {
 }
 
 /** A WorkOS identifier. Opaque to us; only non-emptiness and control-byte safety are ours to check. */
-const workOSId = z
+export const WorkOSIdSchema = z
   .string()
   .min(1)
   .max(255)
@@ -71,7 +71,7 @@ const personNameSchema = z
 
 export const DirectoryOrganizationUpsertSchema = z.strictObject({
   /** `data.organization_id` — matched against `organizations.external_org_id`. */
-  workOSOrganizationId: workOSId,
+  workOSOrganizationId: WorkOSIdSchema,
   /** `data.name` — used only when creating. */
   name: directoryNameSchema,
   /**
@@ -102,9 +102,9 @@ export type DirectoryOrganizationUpsert = z.infer<typeof DirectoryOrganizationUp
 
 export const DirectorySubOrganizationUpsertSchema = z.strictObject({
   /** `data.directory_id` — resolves the parent organization. */
-  directoryId: workOSId,
+  directoryId: WorkOSIdSchema,
   /** `data.idp_id` — survives a disconnect/reconnect that mints a new group id. */
-  directoryIdpId: workOSId,
+  directoryIdpId: WorkOSIdSchema,
   /** `data.name`. Applied on update as well as create: groups get renamed. */
   name: directoryNameSchema,
 });
@@ -117,7 +117,7 @@ export const DirectoryUserUpsertSchema = z.strictObject({
    * domain decides whether this address may be bound at all, new account or
    * pre-existing one. Required: without it the domain gate cannot run.
    */
-  directoryId: workOSId,
+  directoryId: WorkOSIdSchema,
   /** `data.email`. Required: a user row cannot exist without one. */
   email: z.string().email().max(320),
   firstName: personNameSchema,
@@ -132,9 +132,9 @@ export type DirectoryUserUpsert = z.infer<typeof DirectoryUserUpsertSchema>;
 
 export const DirectoryMembershipSchema = z.strictObject({
   /** Identifies the sub-organization; its parent is resolved from the row. */
-  directoryGroupId: workOSId,
+  directoryGroupId: WorkOSIdSchema,
   /** `kilocode_users.external_id` of an already-provisioned directory user. */
-  externalId: workOSId,
+  externalId: WorkOSIdSchema,
 });
 
 export type DirectoryMembership = z.infer<typeof DirectoryMembershipSchema>;
@@ -151,7 +151,7 @@ export type DirectoryMembership = z.infer<typeof DirectoryMembershipSchema>;
  */
 export const DirectoryUserRevokeAllSchema = z.strictObject({
   /** `data.directoryId` — scopes the revocation to the directory that emitted the event. */
-  directoryId: workOSId,
+  directoryId: WorkOSIdSchema,
 });
 
 export type DirectoryUserRevokeAll = z.infer<typeof DirectoryUserRevokeAllSchema>;

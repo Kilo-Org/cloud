@@ -254,6 +254,10 @@ describe('getRevenueKpiData service fee reporting', () => {
       free_total_dollars: 1,
     });
     const sqlText = collectSqlStrings(executeSpy.mock.calls[0]?.[0]).join(' ');
+    expect(sqlText).toMatch(
+      /SELECT created_at,\s*kilo_user_id,\s*amount_microdollars,\s*is_free,\s*paid_credit_policy,/
+    );
+    expect(sqlText).not.toMatch(/SELECT\s+\*/);
     expect(sqlText).toMatch(/FROM public\.credit_transactions\s+WHERE created_at >=/);
     expect(sqlText).toContain('EXISTS (');
   });

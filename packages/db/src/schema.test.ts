@@ -1470,6 +1470,111 @@ it('migration 0610 adds a retry-safe concurrent covering index for manifest aggr
   }
 });
 
+const REVENUE_KPI_CREDIT_PARTIAL_INDEX = 'IDX_credit_transactions_user_free_created_category';
+const REVENUE_KPI_CREDIT_PARTIAL_PREDICATE = `"credit_transactions"."is_free" = true`;
+const REVENUE_KPI_SERVICE_FEE_SETTLED_INDEX = 'IDX_stripe_service_fee_assessments_settled_at';
+const REVENUE_KPI_SERVICE_FEE_SETTLED_PREDICATE = `"stripe_service_fee_assessments"."settled_at" IS NOT NULL`;
+
+it('migration 0611 adds retry-safe concurrent partial indexes for revenue KPI queries', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0611_revenue_kpi_partial_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${REVENUE_KPI_CREDIT_PARTIAL_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${REVENUE_KPI_CREDIT_PARTIAL_INDEX}" ON "credit_transactions" USING btree ("kilo_user_id","created_at","credit_category") WHERE ${REVENUE_KPI_CREDIT_PARTIAL_PREDICATE};`,
+    `DROP INDEX CONCURRENTLY IF EXISTS "${REVENUE_KPI_SERVICE_FEE_SETTLED_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${REVENUE_KPI_SERVICE_FEE_SETTLED_INDEX}" ON "stripe_service_fee_assessments" USING btree ("settled_at") WHERE ${REVENUE_KPI_SERVICE_FEE_SETTLED_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const creditIndexes = creditTransactionIndexDefinitions(schema.credit_transactions);
+  expect(creditIndexes.get(REVENUE_KPI_CREDIT_PARTIAL_INDEX)).toEqual({
+    columns: ['kilo_user_id', 'created_at', 'credit_category'],
+    unique: false,
+    concurrently: true,
+    where: { sql: REVENUE_KPI_CREDIT_PARTIAL_PREDICATE, params: [] },
+  });
+  expect(creditIndexes.get('IDX_credit_transactions_category_free_created')).toEqual({
+    columns: ['credit_category', 'created_at'],
+    unique: false,
+    concurrently: true,
+    where: { sql: REVENUE_KPI_CREDIT_PARTIAL_PREDICATE, params: [] },
+  });
+
+  const dialect = new PgDialect();
+  const assessmentIndexes = new Map(
+    getTableConfig(schema.stripe_service_fee_assessments).indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+        where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+      },
+    ])
+  );
+  expect(assessmentIndexes.get(REVENUE_KPI_SERVICE_FEE_SETTLED_INDEX)).toEqual({
+    columns: ['settled_at'],
+    unique: false,
+    concurrently: true,
+    where: REVENUE_KPI_SERVICE_FEE_SETTLED_PREDICATE,
+  });
+  expect(assessmentIndexes.has('IDX_stripe_service_fee_assessments_rollback_candidates')).toBe(
+    true
+  );
+  expect(assessmentIndexes.has('IDX_stripe_service_fee_assessments_unsettled_charged')).toBe(true);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0611_revenue_kpi_partial_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(611);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0610_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0611_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.credit_transactions']?.indexes[REVENUE_KPI_CREDIT_PARTIAL_INDEX]
+  ).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: REVENUE_KPI_CREDIT_PARTIAL_PREDICATE,
+  });
+  expect(
+    currentSnapshot.tables['public.stripe_service_fee_assessments']?.indexes[
+      REVENUE_KPI_SERVICE_FEE_SETTLED_INDEX
+    ]
+  ).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: REVENUE_KPI_SERVICE_FEE_SETTLED_PREDICATE,
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

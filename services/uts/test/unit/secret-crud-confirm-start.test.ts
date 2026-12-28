@@ -52,6 +52,7 @@ const SSO_AUTHORITY = {
 
 type FakeState = {
   queries: string[];
+  queryValues: unknown[][];
   live: {
     id: string;
     accountId: string;
@@ -72,6 +73,7 @@ type FakeState = {
 function state(overrides: Partial<FakeState['live']> = {}, passkeys: unknown[][] = []): FakeState {
   return {
     queries: [],
+    queryValues: [],
     live: {
       id: SESSION_ID,
       accountId: ACCOUNT_ID,
@@ -113,10 +115,17 @@ function isLiveSessionRead(text: string): boolean {
 function mockPg(current: FakeState): void {
   vi.spyOn(pg.Client.prototype, 'query').mockImplementation(async function (
     this: pg.Client,
-    arg: unknown
+    arg: unknown,
+    params?: unknown
   ) {
     const text = (typeof arg === 'string' ? arg : ((arg as { text?: string }).text ?? '')).trim();
+    const values = Array.isArray(params)
+      ? params
+      : typeof arg === 'string'
+        ? []
+        : ((arg as { values?: unknown[] }).values ?? []);
     current.queries.push(text);
+    current.queryValues.push(values);
     if (text === 'COMMIT') {
       return { command: 'COMMIT', rowCount: 0, rows: [], fields: [] };
     }
@@ -159,7 +168,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function depsFor(_current: FakeState): {
+function depsFor(
+  _current: FakeState,
+  canonical: Exclude<SecretCrudChallengeLookupResult, null> = CANONICAL
+): {
   deps: SignInDeps;
   ssoCalls: () => number;
 } {
@@ -194,7 +206,7 @@ function depsFor(_current: FakeState): {
       config,
       signIn: work => work(store),
       methods,
-      secretCrudChallenge: async () => CANONICAL,
+      secretCrudChallenge: async () => canonical,
     },
     ssoCalls: () => ssoCalls,
   };
@@ -234,6 +246,22 @@ describe('secret-CRUD confirmation start store work', () => {
         text.startsWith('insert into "uts"."secret_crud_confirmations"')
       )
     ).toHaveLength(1);
+  });
+
+  it('persists secret_crud_reject when the canonical decision is reject', async () => {
+    const current = state({}, [passkeyRow(false)]);
+    mockPg(current);
+    const { deps } = depsFor(current, { ...CANONICAL, decision: 'reject' });
+    const response = await handleSecretCrudConfirmStart(startRequest(), deps);
+    expect(response.status).toBe(200);
+
+    const index = current.queries.findIndex(text =>
+      text.startsWith('insert into "uts"."secret_crud_confirmations"')
+    );
+    expect(index).toBeGreaterThanOrEqual(0);
+    const values = current.queryValues[index] ?? [];
+    expect(values).toContain('secret_crud_reject');
+    expect(values).not.toContain('secret_crud_approve');
   });
 
   it('refuses a handle-less session before touching it, reading passkeys, superseding challenges, or inserting a confirmation', async () => {

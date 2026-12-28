@@ -57,21 +57,23 @@ describe('stsSsoAuthority domain-set cache', () => {
   });
 
   it('skips /sso/resolve for non-SSO domains once the domain set is cached, and resolves SSO domains live', async () => {
-    const postSpy = vi.spyOn(webInternal, 'postWeb').mockImplementation(async (_b, _c, _ctx, call) => {
-      if (call.path === UTS_SSO_DOMAINS_PATH) {
-        return {
-          status: 'sent',
-          response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
-        };
-      }
-      if (call.path === UTS_SSO_RESOLVE_PATH) {
-        return {
-          status: 'sent',
-          response: Response.json(okResolve('corp.example')),
-        };
-      }
-      throw new Error(`unexpected path: ${call.path}`);
-    });
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return {
+            status: 'sent',
+            response: Response.json(okResolve('corp.example')),
+          };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
 
     const sso = stsSsoAuthority(binding, config, context, brokerProof);
 
@@ -91,21 +93,23 @@ describe('stsSsoAuthority domain-set cache', () => {
 
   it('serves stale-while-revalidate for non-SSO domains during a brief Web outage, and fails closed past stale window', async () => {
     let domainsStatus = 200;
-    const postSpy = vi.spyOn(webInternal, 'postWeb').mockImplementation(async (_b, _c, _ctx, call) => {
-      if (call.path === UTS_SSO_DOMAINS_PATH) {
-        if (domainsStatus !== 200) {
-          return { status: 'sent', response: new Response('down', { status: domainsStatus }) };
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          if (domainsStatus !== 200) {
+            return { status: 'sent', response: new Response('down', { status: domainsStatus }) };
+          }
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
         }
-        return {
-          status: 'sent',
-          response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
-        };
-      }
-      if (call.path === UTS_SSO_RESOLVE_PATH) {
-        return { status: 'sent', response: new Response('down', { status: 503 }) };
-      }
-      throw new Error(`unexpected path: ${call.path}`);
-    });
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
 
     const sso = stsSsoAuthority(binding, config, context, brokerProof);
     expect(await sso({ kind: 'domain', domain: 'gmail.com' })).toEqual({ outcome: 'not_found' });

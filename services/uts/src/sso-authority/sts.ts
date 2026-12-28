@@ -227,9 +227,7 @@ async function lookupCachedSsoDomainSet(
     const age = now - domainSetCache.fetchedAt;
     if (age < SSO_DOMAIN_SET_FRESH_MS) return domainSetCache.domains;
     if (age < SSO_DOMAIN_SET_STALE_MS) {
-      context.waitUntil(
-        fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null)
-      );
+      context.waitUntil(fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null));
       return domainSetCache.domains;
     }
   }

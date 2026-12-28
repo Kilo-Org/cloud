@@ -1,14 +1,18 @@
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   UTS_ATTESTATION_TYPES,
+  UTS_KEYLESS_ATTESTATION_TYPES,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_DELIVERY_STATES,
   UTS_NOTICE_KINDS,
   UTS_SIGN_IN_PROVIDERS,
   UTS_TICKET_PURPOSES,
+  isKeylessAttestationType,
 } from '@kilocode/uts-contracts';
 import {
   attestationType,
+  codeAttestations,
   noticeAttemptOutcome,
   noticeDelivery,
   noticeKind,
@@ -74,6 +78,22 @@ describe('database enums derive from shared contracts', () => {
   it('keeps the attestation type enum and contract list in the persisted order', () => {
     expect(UTS_ATTESTATION_TYPES).toEqual(PERSISTED_ATTESTATION_TYPES);
     expect(attestationType.enumValues).toEqual(PERSISTED_ATTESTATION_TYPES);
+  });
+
+  it('derives keyless attestation types and the persisted key-shape check from the contract', () => {
+    expect(UTS_KEYLESS_ATTESTATION_TYPES).toEqual(['play_integrity', 'e2e_ed25519']);
+    for (const type of UTS_ATTESTATION_TYPES) {
+      expect(isKeylessAttestationType(type)).toBe(
+        type === 'play_integrity' || type === 'e2e_ed25519'
+      );
+    }
+    const check = getTableConfig(codeAttestations).checks.find(
+      entry => entry.name === 'code_attestations_key_shape'
+    );
+    if (!check) throw new Error('missing check code_attestations_key_shape');
+    expect(new PgDialect().sqlToQuery(check.value).sql).toBe(
+      "\nCASE\n    WHEN (attestation_type IS NULL) THEN (key_id IS NULL)\n    ELSE ((attestation_type = ANY (ARRAY['play_integrity'::uts.attestation_type, 'e2e_ed25519'::uts.attestation_type])) = (key_id IS NULL))\nEND"
+    );
   });
 
   it('keeps the notice kind, attempt outcome, and delivery enums in the persisted order', () => {

@@ -5,8 +5,10 @@ import {
   UtsAttestationTypeSchema,
   type UtsAttestationType,
   type UtsEnvironment,
+  type UtsKeylessAttestationType,
   attestationChallengeInput,
   emailStartAttestationChallengeInput,
+  isKeylessAttestationType,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsConfig } from '../env';
@@ -164,6 +166,12 @@ type Proof =
   | { type: 'app_attest_assertion'; keyId: Uint8Array; payload: Uint8Array }
   | { type: 'play_integrity'; token: string }
   | { type: 'e2e_ed25519'; signature: Uint8Array };
+
+function isKeylessProof(
+  proof: Proof
+): proof is Extract<Proof, { type: UtsKeylessAttestationType }> {
+  return isKeylessAttestationType(proof.type);
+}
 
 const ED25519_SIGNATURE_BYTES = 64;
 const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -481,8 +489,7 @@ async function runGate(
         ? null
         : {
             type: proof.type,
-            keyId:
-              proof.type === 'play_integrity' || proof.type === 'e2e_ed25519' ? null : proof.keyId,
+            keyId: isKeylessProof(proof) ? null : proof.keyId,
           },
   };
   const settleInput = (result: SettleInput['result']): SettleInput => ({

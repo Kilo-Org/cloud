@@ -1,6 +1,10 @@
 import { EMAIL_VERIFICATION_CODE_PATTERN } from '@kilocode/app-shared/auth';
 import { z } from 'zod';
-import { UTS_MAX_ATTESTATION_CHARS, UtsEmailStartAttestationTypeSchema } from './attestation';
+import {
+  UTS_MAX_ATTESTATION_CHARS,
+  UtsEmailStartAttestationTypeSchema,
+  isKeylessAttestationType,
+} from './attestation';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES } from './oauth';
 import {
@@ -108,7 +112,8 @@ export const UtsNativeEmailStartAttestationSchema = z
     key_id: z.string().min(1).max(256).optional(),
   })
   .refine(
-    attestation => (attestation.type === 'play_integrity') === (attestation.key_id === undefined),
+    attestation =>
+      isKeylessAttestationType(attestation.type) === (attestation.key_id === undefined),
     'a Play Integrity attestation names no key id, and an App Attest attestation names one'
   );
 export type UtsNativeEmailStartAttestation = z.infer<typeof UtsNativeEmailStartAttestationSchema>;

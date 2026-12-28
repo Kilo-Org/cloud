@@ -6,12 +6,39 @@ import {
   isCodingPlanTerminal,
 } from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import { type Href } from 'expo-router';
 
+import { encodeRouteSegment } from '@/lib/route-params';
 import { parseTimestamp } from '@/lib/utils';
 
 /** One owned Coding Plan subscription as returned by `codingPlans.listSubscriptions`. */
 export type CodingPlanSubscription =
   inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
+
+/** One owned Coding Plan subscription as returned by `codingPlans.getSubscriptionDetail`. */
+export type CodingPlanSubscriptionDetail =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getSubscriptionDetail'];
+
+/** Provider-reported quota for one Coding Plan, as returned by `codingPlans.getUsage`. */
+export type CodingPlanUsage = inferRouterOutputs<MobileRouter>['codingPlans']['getUsage'];
+
+/** One provider-reported quota window inside a Coding Plan usage response. */
+export type CodingPlanQuotaWindow = CodingPlanUsage['subscription']['windows'][number];
+
+/** One page of a Coding Plan's credit billing history. */
+export type CodingPlanBillingHistory =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getBillingHistory'];
+
+/** One credit entry inside a Coding Plan billing history page. */
+export type CodingPlanBillingEntry = Extract<
+  CodingPlanBillingHistory['entries'][number],
+  { kind: 'credits' }
+>;
+
+/** The Coding Plan detail route for one subscription id. */
+export function codingPlanDetailHref(subscriptionId: string): Href {
+  return `/(app)/(tabs)/(3_profile)/coding-plans/${encodeRouteSegment(subscriptionId)}` as Href;
+}
 
 export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
 
@@ -153,4 +180,95 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+const LOW_REMAINING_PERCENT_THRESHOLD = 10;
+
+/** Whether a quota window's remaining percentage needs the low-quota treatment. */
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= LOW_REMAINING_PERCENT_THRESHOLD;
+}
+
+/** The depleted share of a quota window, clamped to the 0–100 range. */
+export function getCodingPlanQuotaDepletion(remainingPercent: number): number {
+  return Math.min(100, Math.max(0, 100 - remainingPercent));
+}
+
+const QUOTA_WINDOW_KEYS = {
+  hour: 'codingPlans.quotaWindowHour',
+  day: 'codingPlans.quotaWindowDay',
+  week: 'codingPlans.quotaWindowWeek',
+  month: 'codingPlans.quotaWindowMonth',
+} as const satisfies Record<CodingPlanQuotaWindow['period']['unit'], string>;
+
+/** The localized label key for one quota window's rolling period. */
+export function codingPlanQuotaWindowKey(unit: CodingPlanQuotaWindow['period']['unit']): string {
+  return QUOTA_WINDOW_KEYS[unit];
+}
+
+/** The detail screen's one content state: loading, first-load error, or detail (possibly stale). */
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | {
+      readonly kind: 'ready';
+      readonly detail: CodingPlanSubscriptionDetail;
+      readonly stale: boolean;
+    };
+
+/** Derive the detail screen's visible state from its read. */
+export function deriveCodingPlanDetailState({
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanSubscriptionDetail | undefined;
+}>): CodingPlanDetailState {
+  if (data !== undefined) {
+    return { kind: 'ready', detail: data, stale: isError };
+  }
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  return { kind: 'error' };
+}
+
+/** The quota section's visible state: loading, unavailable, or provider-reported windows. */
+export type CodingPlanUsageState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'ready'; readonly usage: CodingPlanUsage };
+
+/** Derive the quota section's state from its read, keeping settled data on a failed refetch. */
+export function deriveCodingPlanUsageState({
+  isPending,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  data: CodingPlanUsage | undefined;
+}>): CodingPlanUsageState {
+  if (data !== undefined) {
+    return { kind: 'ready', usage: data };
+  }
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  return { kind: 'unavailable' };
+}
+
+/** Merge cursor pages into one deduplicated newest-first ledger and its next-page flag. */
+export function mergeCodingPlanBillingHistoryPages(pages: readonly CodingPlanBillingHistory[]) {
+  const seen = new Set<string>();
+  const entries: CodingPlanBillingEntry[] = [];
+  for (const page of pages) {
+    for (const entry of page.entries) {
+      if (entry.kind === 'credits' && !seen.has(entry.id)) {
+        seen.add(entry.id);
+        entries.push(entry);
+      }
+    }
+  }
+  return { entries, hasMore: pages.at(-1)?.hasMore === true };
 }

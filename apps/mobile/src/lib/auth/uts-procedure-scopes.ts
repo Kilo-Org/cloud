@@ -102,6 +102,9 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.updateSkill': KILO_API_UTS_SCOPES.agentProfilesWrite,
   // kilo-api:billing.read
   'codingPlans.listSubscriptions': KILO_API_UTS_SCOPES.billingRead,
+  'codingPlans.getSubscriptionDetail': KILO_API_UTS_SCOPES.billingRead,
+  'codingPlans.getUsage': KILO_API_UTS_SCOPES.billingRead,
+  'codingPlans.getBillingHistory': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.charges': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.rates': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.sessionCharges': KILO_API_UTS_SCOPES.billingRead,

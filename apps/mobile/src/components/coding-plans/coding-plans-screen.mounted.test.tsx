@@ -10,6 +10,7 @@ import { CodingPlansListView } from './coding-plans-screen';
 import { formatTimestamp, subscription, texts } from './coding-plans-screen.test-helpers';
 
 vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
 vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));

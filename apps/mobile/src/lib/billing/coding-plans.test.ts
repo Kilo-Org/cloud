@@ -8,6 +8,7 @@ import {
   deriveCodingPlansListState,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
+  isCodingPlanQuotaLow,
   partitionCodingPlanSubscriptions,
 } from './coding-plans';
 
@@ -326,4 +327,8 @@ describe('deriveCodingPlansListState', () => {
     expect(codingPlanAttentionNoteKey('active')).toBeNull();
     expect(codingPlanAttentionNoteKey('canceled')).toBeNull();
   });
+});
+
+it('treats ten percent remaining quota as low', () => {
+  expect(isCodingPlanQuotaLow(10)).toBe(true);
 });

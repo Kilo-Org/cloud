@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -21,6 +22,7 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
   codingPlanAttentionNoteKey,
   codingPlanBillingDateLabelKey,
+  codingPlanDetailHref,
   type CodingPlanDisplayStatus,
   type CodingPlansListState,
   codingPlanStatusLabelKey,
@@ -55,7 +57,21 @@ const STATUS_BADGE_TEXT_CLASS = {
   canceled: 'text-muted-foreground',
 } satisfies Record<CodingPlanDisplayStatus, string>;
 
-function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubscription }>) {
+function rowPressHandler(
+  onSelect: ((subscriptionId: string) => void) | undefined,
+  id: string
+): (() => void) | undefined {
+  return onSelect === undefined
+    ? undefined
+    : () => {
+        onSelect(id);
+      };
+}
+
+function CodingPlanRow({
+  subscription,
+  onSelect,
+}: Readonly<{ subscription: CodingPlanSubscription; onSelect?: (id: string) => void }>) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const status = getCodingPlanDisplayStatus(subscription);
@@ -75,9 +91,11 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
   const attentionKey = codingPlanAttentionNoteKey(status);
   const attentionNote = attentionKey === null ? null : t(attentionKey, { date: formattedDate });
   const title = `${subscription.providerName} ${subscription.planName}`;
+  const onPress = rowPressHandler(onSelect, subscription.id);
+  const trailing = onPress === undefined ? undefined : { kind: 'chevron' as const };
 
   return (
-    <RowFrame icon={Code}>
+    <RowFrame icon={Code} onPress={onPress} trailing={trailing}>
       <View className="gap-1">
         <Text
           numberOfLines={2}
@@ -118,6 +136,7 @@ type CodingPlansListViewProps = Readonly<{
   onRetry: () => void;
   refreshing: boolean;
   onRefresh: () => void;
+  onOpen?: (subscriptionId: string) => void;
 }>;
 
 /**
@@ -136,6 +155,7 @@ export function CodingPlansListView({
   onRetry,
   refreshing,
   onRefresh,
+  onOpen,
 }: CodingPlansListViewProps) {
   const { t } = useTranslation();
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
@@ -227,7 +247,11 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionLive')}>
               <RowGroup leadingTile>
                 {state.live.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onSelect={onOpen}
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -236,7 +260,11 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionEnded')}>
               <RowGroup leadingTile>
                 {state.ended.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onSelect={onOpen}
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -261,6 +289,7 @@ export function CodingPlansListView({
 /** The personal Coding Plans subscription list, read through `codingPlans.listSubscriptions`. */
 export function CodingPlansScreen() {
   const { t } = useTranslation();
+  const router = useRouter();
   const trpc = useTRPC();
   const query = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
   const committedConnectivity = useCommittedConnectivityStatus();
@@ -289,6 +318,9 @@ export function CodingPlansScreen() {
       }}
       refreshing={refreshing}
       onRefresh={onRefresh}
+      onOpen={subscriptionId => {
+        router.push(codingPlanDetailHref(subscriptionId));
+      }}
     />
   );
 }

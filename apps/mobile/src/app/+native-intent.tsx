@@ -336,6 +336,10 @@ export function redirectSystemPath({
       }
       return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`).
+    const detail = /dev\/coding-plan-detail-fixture\/([^/?#]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (detail) return `/(auth)/coding-plan-detail-fixture?state=${detail[1]}`;
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
     const codingPlansFixture =
@@ -344,10 +348,9 @@ export function redirectSystemPath({
       );
     if (codingPlansFixture) {
       const state = codingPlansFixture[1];
+      // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+      if (state !== undefined) return `/(auth)/coding-plans-fixture?state=${state}`;
       const query = codingPlansFixture[2];
-      if (state !== undefined) {
-        return `/(auth)/coding-plans-fixture?state=${state}`;
-      }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):

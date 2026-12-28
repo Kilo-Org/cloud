@@ -14,8 +14,10 @@ const state = vi.hoisted(() => ({
   connectivity: 'online' as 'online' | 'offline' | 'unknown',
   list: vi.fn<() => Promise<unknown>>(),
   foregroundRefresh: vi.fn(),
+  push: vi.fn<(href: unknown) => void>(),
 }));
 
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
@@ -45,8 +47,13 @@ vi.mock('@/components/ui/section', () => ({
     ),
 }));
 vi.mock('@/components/ui/row-frame', () => ({
-  RowFrame: (props: { children?: ReactNode; footer?: ReactNode }) =>
-    createElement('RowFrame', null, props.children ?? null, props.footer ?? null),
+  RowFrame: (props: { children?: ReactNode; footer?: ReactNode; onPress?: () => void }) =>
+    createElement(
+      'RowFrame',
+      { onPress: props.onPress },
+      props.children ?? null,
+      props.footer ?? null
+    ),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -88,6 +95,7 @@ afterEach(() => {
   state.connectivity = 'online';
   state.list.mockReset();
   state.foregroundRefresh.mockReset();
+  state.push.mockReset();
 });
 
 describe('CodingPlansScreen mounted query wiring', () => {
@@ -287,5 +295,16 @@ describe('CodingPlansScreen mounted query wiring', () => {
     expect(state.list).toHaveBeenCalledTimes(3);
     expect(view.renderer.root.findAllByType('Button')).toHaveLength(0);
     expect(texts(view.renderer)).toContain('MiniMax Token Plan Max');
+  });
+
+  it('pushes the subscription detail route when a row is pressed', async () => {
+    state.list.mockResolvedValueOnce([subscription({ id: 'sub-open' })]);
+    const view = await mountScreen();
+    await waitFor(() => view.renderer.root.findAllByType('RowFrame').length === 1);
+
+    act(() => {
+      (view.renderer.root.findByType('RowFrame').props.onPress as () => void)();
+    });
+    expect(state.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/coding-plans/sub-open');
   });
 });

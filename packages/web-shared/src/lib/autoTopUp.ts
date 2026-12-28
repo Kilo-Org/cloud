@@ -55,6 +55,10 @@ import {
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
+import {
+  findAcceptedDisputeDisabledReason,
+  type AutoTopUpDisputeOwner,
+} from '@kilocode/web-shared/lib/autoTopUpDispute';
 
 function createAutoTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
   const stores = createServiceFeeStores();
@@ -148,6 +152,12 @@ function maxAutoTopUpThresholdUsd(entity: AutoTopUpEntity): number {
 
 function orgThresholdDollars(thresholdCents: number | null | undefined): number {
   return parseOrgAutoTopUpThresholdCents(thresholdCents) / 100;
+}
+
+function disputeOwnerForEntity(entity: AutoTopUpEntity): AutoTopUpDisputeOwner {
+  return entity.type === 'user'
+    ? { type: 'user', kiloUserId: entity.user.id }
+    : { type: 'organization', organizationId: entity.organization.id };
 }
 
 async function readOrganizationAutoTopUpThresholdCents(
@@ -338,10 +348,15 @@ async function performAutoTopUpForEntity(
   // `invoice.paid` webhook posts the credits.
   let holdAttemptLock = false;
   try {
-    // An accepted dispute locks auto-top-up even if the account was re-enabled concurrently.
-    if (isAutoTopUpDisputeDisabled(config.disabled_reason)) {
-      await disableAutoTopUpAccountForEntity(entity);
-      return failureResult(config.disabled_reason);
+    // An accepted dispute locks auto-top-up even if the account was re-enabled concurrently or
+    // enforcement has not yet written the dispute reason to the config row.
+    const initialDisputeReason = await resolveAutoTopUpDisputeReason(
+      entity,
+      config.disabled_reason
+    );
+    if (initialDisputeReason) {
+      await lockAutoTopUpForDispute(entity, initialDisputeReason);
+      return failureResult(initialDisputeReason);
     }
 
     // Re-check under the lock: another request may have funded the account.
@@ -641,14 +656,38 @@ async function readAutoTopUpChargeGuardState(entity: AutoTopUpEntity): Promise<{
 }
 
 /**
+ * Returns the config's dispute reason when present, otherwise the durable dispute case reason
+ * for the entity so an acceptance-in-progress window is still blocked.
+ */
+async function resolveAutoTopUpDisputeReason(
+  entity: AutoTopUpEntity,
+  configDisabledReason: string | null
+): Promise<string | null> {
+  if (isAutoTopUpDisputeDisabled(configDisabledReason)) {
+    return configDisabledReason;
+  }
+  return await findAcceptedDisputeDisabledReason(disputeOwnerForEntity(entity));
+}
+
+async function lockAutoTopUpForDispute(entity: AutoTopUpEntity, reason: string): Promise<void> {
+  const { ownerColumn, ownerId } = entityIdentity(entity);
+  await db
+    .update(auto_top_up_configs)
+    .set({ disabled_reason: reason })
+    .where(preserveDisputeLockFilter(ownerColumn, ownerId));
+  await disableAutoTopUpAccountForEntity(entity);
+}
+
+/**
  * Re-reads the owner/config state after an await and returns a failure reason when the charge must
  * not continue. An accepted dispute always disables the account and returns the dispute reason.
  */
 async function recheckAutoTopUpBeforeCharge(entity: AutoTopUpEntity): Promise<string | null> {
   const state = await readAutoTopUpChargeGuardState(entity);
-  if (isAutoTopUpDisputeDisabled(state.disabledReason)) {
-    await disableAutoTopUpAccountForEntity(entity);
-    return state.disabledReason;
+  const disputeReason = await resolveAutoTopUpDisputeReason(entity, state.disabledReason);
+  if (disputeReason) {
+    await lockAutoTopUpForDispute(entity, disputeReason);
+    return disputeReason;
   }
   if (!state.autoTopUpEnabled) {
     return 'auto_top_up_disabled';
@@ -699,6 +738,18 @@ function resolveFailureReason(reason: string): { message: string; isUnmappedCode
     : { message: failureReasonMessages.unknown_error, isUnmappedCode: true };
 }
 
+function preserveDisputeLockFilter(
+  ownerColumn:
+    | typeof auto_top_up_configs.owned_by_user_id
+    | typeof auto_top_up_configs.owned_by_organization_id,
+  ownerId: string
+) {
+  return and(
+    eq(ownerColumn, ownerId),
+    sql`(${auto_top_up_configs.disabled_reason} IS NULL OR (${auto_top_up_configs.disabled_reason} <> ${AUTO_TOP_UP_DISPUTE_REASON} AND ${auto_top_up_configs.disabled_reason} NOT LIKE ${`${AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX}%`}))`
+  );
+}
+
 async function disableAutoTopUpAccountForEntity(entity: AutoTopUpEntity): Promise<void> {
   if (entity.type === 'user') {
     await db
@@ -729,12 +780,7 @@ async function disableAutoTopUpForEntity(entity: AutoTopUpEntity, reason: string
   await db
     .update(auto_top_up_configs)
     .set({ disabled_reason: reason })
-    .where(
-      and(
-        eq(ownerColumn, ownerId),
-        sql`(${auto_top_up_configs.disabled_reason} IS NULL OR (${auto_top_up_configs.disabled_reason} <> ${AUTO_TOP_UP_DISPUTE_REASON} AND ${auto_top_up_configs.disabled_reason} NOT LIKE ${`${AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX}%`}))`
-      )
-    );
+    .where(preserveDisputeLockFilter(ownerColumn, ownerId));
 
   await disableAutoTopUpAccountForEntity(entity);
 

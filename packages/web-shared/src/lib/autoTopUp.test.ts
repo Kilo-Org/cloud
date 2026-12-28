@@ -4,7 +4,12 @@ import {
   bouncer_credit_event_outbox,
   kilocode_users,
   organizations,
+  stripe_dispute_cases,
 } from '@kilocode/db/schema';
+import {
+  StripeDisputeCaseStatus,
+  StripeDisputeOwnerClassification,
+} from '@kilocode/db/schema-types';
 import type { User, Organization } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1583,6 +1588,195 @@ describe('auto-top-up charge enforcement', () => {
       where: eq(kilocode_users.id, user.id),
     });
     expect(updatedUser?.auto_top_up_enabled).toBe(false);
+  });
+
+  test.each([
+    ['user', StripeDisputeCaseStatus.Processing],
+    ['organization', StripeDisputeCaseStatus.Processing],
+    ['organization', StripeDisputeCaseStatus.Accepted],
+    ['organization', StripeDisputeCaseStatus.EnforcementFailed],
+  ] as const)(
+    'refuses a %s charge when a dispute case has status %s and the config row has no reason',
+    async (entityType, status) => {
+      const owner = await insertTestUser({
+        auto_top_up_enabled: true,
+        stripe_customer_id: `cus_case_${crypto.randomUUID()}`,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      });
+      const org =
+        entityType === 'organization'
+          ? await createOrganization('Dispute case lock org', owner.id)
+          : undefined;
+
+      if (org) {
+        await db
+          .update(organizations)
+          .set({
+            auto_top_up_enabled: true,
+            stripe_customer_id: `cus_case_org_${crypto.randomUUID()}`,
+            total_microdollars_acquired: 0,
+            microdollars_used: toMicrodollars(10),
+          })
+          .where(eq(organizations.id, org.id));
+      }
+
+      await db.insert(auto_top_up_configs).values({
+        owned_by_user_id: org ? null : owner.id,
+        owned_by_organization_id: org?.id ?? null,
+        created_by_user_id: owner.id,
+        stripe_payment_method_id: `pm_case_${crypto.randomUUID()}`,
+        amount_cents: 2000,
+      });
+      const disputeId = `dp_case_${crypto.randomUUID()}`;
+      await db.insert(stripe_dispute_cases).values({
+        stripe_dispute_id: disputeId,
+        stripe_event_id: `evt_case_${crypto.randomUUID()}`,
+        owner_classification: org
+          ? StripeDisputeOwnerClassification.Organization
+          : StripeDisputeOwnerClassification.Personal,
+        organization_id: org?.id ?? null,
+        kilo_user_id: org ? null : owner.id,
+        status,
+      });
+
+      if (org) {
+        await maybePerformOrganizationAutoTopUp({
+          id: org.id,
+          auto_top_up_enabled: true,
+          total_microdollars_acquired: 0,
+          microdollars_used: toMicrodollars(10),
+        });
+      } else {
+        await maybePerformAutoTopUp(toUserForBalance(owner));
+      }
+
+      expect(client.invoices.create).not.toHaveBeenCalled();
+      expect(client.invoiceItems.create).not.toHaveBeenCalled();
+      expect(client.invoices.pay).not.toHaveBeenCalled();
+      expect(await db.select().from(bouncer_credit_event_outbox)).toHaveLength(0);
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: org
+          ? eq(auto_top_up_configs.owned_by_organization_id, org.id)
+          : eq(auto_top_up_configs.owned_by_user_id, owner.id),
+      });
+      expect(config?.disabled_reason).toBe(`stripe_dispute_accepted:${disputeId}`);
+      expect(config?.attempt_started_at).toBeNull();
+      const account = org
+        ? await db.query.organizations.findFirst({ where: eq(organizations.id, org.id) })
+        : await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, owner.id) });
+      expect(account?.auto_top_up_enabled).toBe(false);
+      expect(sendAutoTopUpFailedEmail).not.toHaveBeenCalled();
+    }
+  );
+
+  test('does not create an organization invoice when a dispute case starts during the charge gate', async () => {
+    const owner = await insertTestUser();
+    const org = await createOrganization('Gate dispute case org', owner.id);
+    await db
+      .update(organizations)
+      .set({
+        auto_top_up_enabled: true,
+        stripe_customer_id: `cus_case_gate_${crypto.randomUUID()}`,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      })
+      .where(eq(organizations.id, org.id));
+    await db.insert(auto_top_up_configs).values({
+      owned_by_organization_id: org.id,
+      created_by_user_id: owner.id,
+      stripe_payment_method_id: `pm_case_gate_${crypto.randomUUID()}`,
+      amount_cents: 10000,
+    });
+    const disputeId = `dp_case_gate_${crypto.randomUUID()}`;
+    mockedDecideCheckoutCharge.mockImplementationOnce(async () => {
+      await db.insert(stripe_dispute_cases).values({
+        stripe_dispute_id: disputeId,
+        stripe_event_id: `evt_case_gate_${crypto.randomUUID()}`,
+        owner_classification: StripeDisputeOwnerClassification.Organization,
+        organization_id: org.id,
+        status: StripeDisputeCaseStatus.Processing,
+      });
+      return null;
+    });
+
+    await maybePerformOrganizationAutoTopUp({
+      id: org.id,
+      auto_top_up_enabled: true,
+      total_microdollars_acquired: 0,
+      microdollars_used: toMicrodollars(10),
+    });
+
+    expect(client.invoices.create).not.toHaveBeenCalled();
+    expect(client.invoiceItems.create).not.toHaveBeenCalled();
+    expect(client.invoices.pay).not.toHaveBeenCalled();
+    expect(await db.select().from(bouncer_credit_event_outbox)).toHaveLength(0);
+    const config = await db.query.auto_top_up_configs.findFirst({
+      where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+    });
+    expect(config?.disabled_reason).toBe(`stripe_dispute_accepted:${disputeId}`);
+    expect(config?.attempt_started_at).toBeNull();
+    const updatedOrg = await db.query.organizations.findFirst({
+      where: eq(organizations.id, org.id),
+    });
+    expect(updatedOrg?.auto_top_up_enabled).toBe(false);
+  });
+
+  test('does not pay an organization invoice when a dispute case starts during invoice preparation', async () => {
+    const owner = await insertTestUser();
+    const org = await createOrganization('Pay dispute case org', owner.id);
+    await db
+      .update(organizations)
+      .set({
+        auto_top_up_enabled: true,
+        stripe_customer_id: `cus_case_pay_${crypto.randomUUID()}`,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      })
+      .where(eq(organizations.id, org.id));
+    await db.insert(auto_top_up_configs).values({
+      owned_by_organization_id: org.id,
+      created_by_user_id: owner.id,
+      stripe_payment_method_id: `pm_case_pay_${crypto.randomUUID()}`,
+      amount_cents: 10000,
+    });
+    const invoiceId = `inv_case_pay_${crypto.randomUUID()}`;
+    const disputeId = `dp_case_pay_${crypto.randomUUID()}`;
+    (client.invoices.create as jest.Mock).mockImplementation(async () => {
+      await db.insert(stripe_dispute_cases).values({
+        stripe_dispute_id: disputeId,
+        stripe_event_id: `evt_case_pay_${crypto.randomUUID()}`,
+        owner_classification: StripeDisputeOwnerClassification.Organization,
+        organization_id: org.id,
+        status: StripeDisputeCaseStatus.Processing,
+      });
+      return { id: invoiceId, created: 1_700_000_000 };
+    });
+    (client.invoices.update as jest.Mock).mockResolvedValue({
+      id: invoiceId,
+      created: 1_700_000_000,
+    });
+    (client.invoiceItems.create as jest.Mock).mockResolvedValue({ id: `ii_${invoiceId}` });
+    (client.invoices.pay as jest.Mock).mockResolvedValue({ id: invoiceId, status: 'paid' });
+
+    await maybePerformOrganizationAutoTopUp({
+      id: org.id,
+      auto_top_up_enabled: true,
+      total_microdollars_acquired: 0,
+      microdollars_used: toMicrodollars(10),
+    });
+
+    expect(client.invoices.create).toHaveBeenCalledTimes(1);
+    expect(client.invoices.pay).not.toHaveBeenCalled();
+    const config = await db.query.auto_top_up_configs.findFirst({
+      where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+    });
+    expect(config?.disabled_reason).toBe(`stripe_dispute_accepted:${disputeId}`);
+    expect(config?.attempt_started_at).toBeNull();
+    const updatedOrg = await db.query.organizations.findFirst({
+      where: eq(organizations.id, org.id),
+    });
+    expect(updatedOrg?.auto_top_up_enabled).toBe(false);
   });
 
   test('shares the organization family root across the charge gate and charge event', async () => {

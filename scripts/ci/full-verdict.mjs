@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { isMainModule } from '../validate.mjs';
@@ -11,7 +11,13 @@ import {
   EXECUTION_RECORD_MARKER,
   EXECUTION_RECORD_TRAILER_SCHEMA,
 } from './execution-record.mjs';
-import { fullInventory, missingObligations } from './full-inventory.mjs';
+import {
+  EXTENSION_JOB_EXCLUSIONS,
+  fullInventory,
+  JOB_EXCLUSIONS,
+  missingObligations,
+  MOBILE_JOB_EXCLUSIONS,
+} from './full-inventory.mjs';
 
 export const FULL_VERDICT_SCHEMA = 'full-verdict-v1';
 export const MAX_SAMPLE = 20;
@@ -27,16 +33,6 @@ export const EXCLUDED_JOBS = {
   'uts-migrations':
     'production migrations run after the verdict and need it (nested jobs included)',
 };
-
-export const CONTROL_JOBS = new Set([
-  'changes',
-  'mobile-changes',
-  'typecheck',
-  'lint',
-  'test',
-  'mobile-test-result',
-  'e2e-chrome',
-]);
 
 const KNOWN_FAMILIES = new Set([
   'workspaces',
@@ -116,20 +112,15 @@ export function inventoryDigest(inventory) {
   return createHash('sha256').update(canonical).digest('hex');
 }
 
-function parseJobName(rawName, ciQualifier) {
-  let rest = rawName;
-  let strippedCi = false;
-  if (ciQualifier && rest.startsWith(`${ciQualifier} / `)) {
-    rest = rest.slice(ciQualifier.length + 3);
-    strippedCi = true;
-  }
-  if (rest === 'vercel-firewall-rules / verify') {
-    return { name: 'vercel-firewall-rules', qualifier: ciQualifier ?? '' };
-  }
-  if (strippedCi) return { name: rest, qualifier: ciQualifier };
-  const sep = rest.indexOf(' / ');
-  if (sep === -1) return { name: rest, qualifier: '' };
-  return { name: rest.slice(sep + 3), qualifier: rest.slice(0, sep) };
+const rawJobName = (qualifier, name) => (qualifier ? `${qualifier} / ${name}` : name);
+function controlJobNames({ ciQualifier, mobileQualifier, extensionQualifier }) {
+  return new Set([
+    ...Object.keys(JOB_EXCLUSIONS)
+      .filter(name => !Object.hasOwn(EXCLUDED_JOBS, name))
+      .map(name => rawJobName(ciQualifier, name)),
+    ...Object.keys(MOBILE_JOB_EXCLUSIONS).map(name => rawJobName(mobileQualifier, name)),
+    ...Object.keys(EXTENSION_JOB_EXCLUSIONS).map(name => rawJobName(extensionQualifier, name)),
+  ]);
 }
 function isMigrationJobName(rawName, ciQualifier) {
   const prefixes = ['', ...(ciQualifier ? [`${ciQualifier} / `] : [])];
@@ -138,7 +129,6 @@ function isMigrationJobName(rawName, ciQualifier) {
       rawName === `${prefix}uts-migrations` || rawName.startsWith(`${prefix}uts-migrations / `)
   );
 }
-const jobKey = (qualifier, name) => `${qualifier}\x00${name}`;
 
 const DEDICATED_STEPS = {
   'format-check': ['Format check'],
@@ -258,7 +248,7 @@ export function expectedJobs(
         ],
       });
     } else if (identity === 'vercel-firewall-rules') {
-      add('dedicated', identity, identity, { kind: 'job' });
+      add('dedicated', identity, 'vercel-firewall-rules / verify', { kind: 'job' });
     } else {
       add('dedicated', identity, identity, {
         kind: 'steps',
@@ -456,7 +446,8 @@ function recordProblems(records, candidate, expectation, job) {
 
 function duplicateFrameCommands(text) {
   const counts = new Map();
-  for (const line of String(text ?? '').split('\n')) {
+  for (const rawLine of String(text ?? '').split('\n')) {
+    const line = rawLine.replace(ANSI_RE, '');
     const markerIndex = line.indexOf(EXECUTION_RECORD_MARKER);
     if (markerIndex === -1) continue;
     let parsed = null;
@@ -621,9 +612,10 @@ function evaluateWithJob(expectation, job, { logs, candidate, scriptCommands }) 
       return { state: 'proven', reason: 'step-success' };
     }
     case 'alternatives': {
-      const successes = expectation.alternatives.filter(
-        name => stepState(job, name) === 'success'
-      ).length;
+      const states = expectation.alternatives.map(name => stepState(job, name));
+      if (states.includes('duplicate'))
+        return { state: 'unproven', reason: 'alternative-duplicate' };
+      const successes = states.filter(state => state === 'success').length;
       if (successes !== 1) return { state: 'unproven', reason: `alternative-count:${successes}` };
       return { state: 'proven', reason: 'alternative-step-success' };
     }
@@ -728,12 +720,14 @@ export function reconcileFullRun(rawObservation) {
     (inventory.families.dedicated ?? []).includes('vercel-firewall-rules')
       ? ['dedicated:vercel-firewall-rules (firewall-policy-variable-unset)']
       : [];
-  const expectedKeys = new Map();
-  for (const expectation of expectations) {
-    expectedKeys.set(jobKey(expectation.qualifier, expectation.jobName), expectation);
-  }
+  const expectedNames = new Set(expectations.map(e => rawJobName(e.qualifier, e.jobName)));
   const expectedBaseNames = new Set(expectations.map(e => e.jobName));
-  const candidatesByKey = new Map();
+  const controlNames = controlJobNames(obs);
+  const changesName = rawJobName(obs.ciQualifier, 'changes');
+  const firewallCaller = rawJobName(obs.ciQualifier, 'vercel-firewall-rules');
+  const firewallChild = `${firewallCaller} / verify`;
+  let skippedFirewallCallers = 0;
+  const candidatesByName = new Map();
   const changesJobs = [];
   const unexpected = [];
   const duplicates = [];
@@ -753,32 +747,21 @@ export function reconcileFullRun(rawObservation) {
       continue;
     }
     if (
-      obs.firewallConfigured === false &&
-      (job.name === 'vercel-firewall-rules' ||
-        job.name === 'vercel-firewall-rules / verify' ||
-        (obs.ciQualifier &&
-          (job.name === `${obs.ciQualifier} / vercel-firewall-rules / verify` ||
-            job.name === `${obs.ciQualifier} / vercel-firewall-rules`)))
+      job.name === firewallCaller &&
+      job.status === 'completed' &&
+      job.conclusion === 'skipped'
     ) {
-      const bareCaller =
-        job.name === 'vercel-firewall-rules' ||
-        (obs.ciQualifier && job.name === `${obs.ciQualifier} / vercel-firewall-rules`);
-      if (bareCaller && job.status === 'completed' && job.conclusion === 'skipped') {
-        continue;
-      }
+      skippedFirewallCallers += 1;
+      continue;
+    }
+    if (
+      obs.firewallConfigured === false &&
+      (job.name === firewallCaller || job.name === firewallChild)
+    ) {
       unexpected.push({ name: job.name, reason: 'firewall-ran-while-unconfigured' });
       continue;
     }
-    if (
-      (job.name === 'full-tests' || job.name === 'deploy-gate') &&
-      Object.hasOwn(EXCLUDED_JOBS, job.name)
-    ) {
-      continue;
-    }
-    if (
-      isMigrationJobName(job.name, obs.ciQualifier) &&
-      Object.hasOwn(EXCLUDED_JOBS, 'uts-migrations')
-    ) {
+    if (isMigrationJobName(job.name, obs.ciQualifier)) {
       if (job.status === 'in_progress') {
         globalProblems.push({
           name: job.name,
@@ -794,47 +777,34 @@ export function reconcileFullRun(rawObservation) {
       }
       continue;
     }
-    const { name, qualifier } = parseJobName(job.name, obs.ciQualifier);
-    if (
-      job.name === 'vercel-firewall-rules' &&
-      job.status === 'completed' &&
-      job.conclusion === 'success'
-    ) {
-      unexpected.push({ name: job.name, reason: 'firewall-caller-without-verify-child' });
-      continue;
-    }
-    const controlQualifier =
-      name === 'mobile-changes' || name === 'mobile-test-result'
-        ? (obs.mobileQualifier ?? '')
-        : name === 'e2e-chrome'
-          ? (obs.extensionQualifier ?? '')
-          : (obs.ciQualifier ?? '');
-    if (CONTROL_JOBS.has(name) && qualifier === controlQualifier) {
-      if (name === 'changes') changesJobs.push(job);
+    if (Object.hasOwn(EXCLUDED_JOBS, job.name)) continue;
+    if (controlNames.has(job.name)) {
+      if (job.name === changesName) changesJobs.push(job);
       classifyLooseJob(job, globalProblems);
       continue;
     }
-    const key = jobKey(qualifier, name);
-    if (!expectedKeys.has(key)) {
-      const reason = name.startsWith('test (kilo-extension ')
-        ? 'extension-workspace-row-owned-by-extension-workflow'
-        : expectedBaseNames.has(name)
-          ? 'qualifier-family-mismatch'
-          : 'no-inventory-identity';
+    if (!expectedNames.has(job.name)) {
+      const separator = job.name.indexOf(' / ');
+      const baseName = separator === -1 ? job.name : job.name.slice(separator + 3);
+      let reason = 'no-inventory-identity';
+      if (job.name === firewallCaller) reason = 'firewall-caller-without-verify-child';
+      else if (job.name.startsWith(rawJobName(obs.ciQualifier, 'test (kilo-extension ')))
+        reason = 'extension-workspace-row-owned-by-extension-workflow';
+      else if (expectedBaseNames.has(baseName)) reason = 'qualifier-family-mismatch';
       unexpected.push({ name: job.name, reason });
       classifyLooseJob(job, globalProblems);
       continue;
     }
-    const list = candidatesByKey.get(key) ?? [];
+    const list = candidatesByName.get(job.name) ?? [];
     if (list.length > 0) duplicates.push(job.name);
     list.push(job);
-    candidatesByKey.set(key, list);
+    candidatesByName.set(job.name, list);
   }
   const context = { logs: obs.logs, candidate, scriptCommands: obs.scriptCommands };
   const results = expectations.map(expectation => {
     const label = `${expectation.family}:${expectation.identity}`;
     const candidates =
-      candidatesByKey.get(jobKey(expectation.qualifier, expectation.jobName)) ?? [];
+      candidatesByName.get(rawJobName(expectation.qualifier, expectation.jobName)) ?? [];
     if (candidates.length === 0)
       return { label, ...expectation, state: 'missing', reason: 'job-absent' };
     let worst = null;
@@ -852,6 +822,10 @@ export function reconcileFullRun(rawObservation) {
   );
   if (extensionVerify && extensionWorkspace) ownership.push('duplicate-extension-owner');
   const inventoryProblems = inventoryProblemsOf(obs);
+  if (notConfigured.length > 0 && skippedFirewallCallers !== 1)
+    inventoryProblems.push(`firewall-skipped-caller-count:${skippedFirewallCallers}`);
+  if (candidatesByName.has(firewallChild) && skippedFirewallCallers > 0)
+    inventoryProblems.push('firewall-caller-skipped-beside-verify');
   if (obs.mode === 'enforce') {
     const selectionProven =
       changesJobs.length === 1 && stepState(changesJobs[0], FULL_SELECTION_STEP) === 'success';
@@ -1019,11 +993,10 @@ export function diagnosticCode(error) {
   return 'internal-error';
 }
 
-export function verdictExitCode(verdict, { replayExitZeroOnGreen = false } = {}) {
-  if (!verdict || verdict.verdict !== 'complete-green') return 1;
-  if (verdict.mode === 'enforce') return 0;
-  return replayExitZeroOnGreen ? 0 : 1;
+export function verdictExitCode(verdict) {
+  return verdict?.verdict === 'complete-green' && verdict.mode === 'enforce' ? 0 : 1;
 }
+const coded = (code, message) => Object.assign(new Error(message), { code });
 function escapeCell(value) {
   return String(value)
     .replace(/\r/g, ' ')
@@ -1188,11 +1161,13 @@ export async function fetchJobLog({
     const target = new URL(location);
     if (target.protocol !== 'https:') throw new Error('job log redirect must use https');
     if (
-      !/(^|\.)actions\.githubusercontent\.com$/.test(target.hostname) &&
-      !/(^|\.)blob\.core\.windows\.net$/.test(target.hostname)
+      !target.hostname.endsWith('.actions.githubusercontent.com') &&
+      !target.hostname.endsWith('.blob.core.windows.net')
     ) {
       throw new Error('job log redirect host not allowed');
     }
+    if (target.username !== '' || target.password !== '' || target.port !== '')
+      throw new Error('job log redirect credentials or port not allowed');
     response = await fetchImpl(target.href, {
       redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -1214,7 +1189,7 @@ export function recordBearingJobNames(inventory, qualifiers = {}) {
       .filter(
         e => e.kind === 'records' || e.kind === 'script-records' || e.kind === 'cloud-agent-part'
       )
-      .map(e => jobKey(e.qualifier, e.jobName))
+      .map(e => rawJobName(e.qualifier, e.jobName))
   );
 }
 
@@ -1232,18 +1207,13 @@ export async function collectObservation({
   ciQualifier = null,
   mobileQualifier = null,
   extensionQualifier = null,
-  missingObligations: givenMissingObligations,
   jobs: givenJobs,
   run: givenRun,
   logs: givenLogs,
 }) {
   const run = givenRun ?? (await fetchRunAttempt({ repo, runId, runAttempt, token, fetchImpl }));
-  if (mode === 'enforce' && !givenRun) {
-    if (run.event !== 'push' || run.head_branch !== 'main') {
-      throw new Error(
-        `run event ${run.event ?? 'unknown'} on ${run.head_branch ?? 'unknown'} is not a push to main`
-      );
-    }
+  if (mode === 'enforce' && (run.event !== 'push' || run.head_branch !== 'main')) {
+    throw coded('run-not-main-push', 'the run is not a push to main');
   }
   const jobs = givenJobs ?? (await fetchAttemptJobs({ repo, runId, runAttempt, token, fetchImpl }));
   const logs = givenLogs ?? {};
@@ -1254,22 +1224,18 @@ export async function collectObservation({
       extensionQualifier,
       firewallConfigured: firewallConfigured ?? true,
     });
-    const targets = jobs.filter(job => {
-      const { name, qualifier } = parseJobName(job.name, ciQualifier);
-      return (
-        bearing.has(jobKey(qualifier, name)) &&
-        job.status === 'completed' &&
-        job.conclusion !== 'skipped'
-      );
-    });
+    const targets = jobs.filter(
+      job =>
+        bearing.has(job.name) && job.status === 'completed' && job.conclusion !== 'skipped'
+    );
     const queue = [...targets];
     const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
       while (queue.length > 0) {
         const job = queue.shift();
         try {
           logs[String(job.id)] = await fetchJobLog({ repo, jobId: job.id, token, fetchImpl });
-        } catch (error) {
-          logs[String(job.id)] = { available: false, reason: error.message.slice(0, 120) };
+        } catch {
+          logs[String(job.id)] = { available: false, reason: 'log-download-failed' };
         }
       }
     });
@@ -1290,9 +1256,6 @@ export async function collectObservation({
     ciQualifier,
     mobileQualifier,
     extensionQualifier,
-    ...(givenMissingObligations !== undefined
-      ? { missingObligations: givenMissingObligations }
-      : {}),
     inventory,
     jobs,
     logs,
@@ -1357,28 +1320,62 @@ export function assertCheckoutMatches({
 }
 
 export const FULL_VERDICT_CLI_USAGE = `Usage: node scripts/ci/full-verdict.mjs --run-id <id> --attempt <n> --tree <sha> --mode enforce --firewall-configured <true|false> --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' [--ci-qualifier <name>] [--repo <owner/name>] [--summary-file <path>] [--verdict-file <path>]
-Offline replay: --mode replay --jobs-file <path> --run-file <path> --logs-dir <dir> [--script-commands-file <path>] [--trust-tree=true] [--replay-exit-zero-on-green]
+Offline replay: --mode replay --jobs-file <path> --run-file <path> --logs-dir <dir> [--script-commands-file <path>] [--trust-tree=true]
 Environment: GH_TOKEN or GITHUB_TOKEN for live reads; in live enforce mode the repository, run, attempt and SHA must equal GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA when set.
+Unknown flags are errors. --firewall-configured false requires exactly one skipped vercel-firewall-rules row.
 Prints one bounded full-verdict-v1 record and appends the job summary to GITHUB_STEP_SUMMARY.
-Exit status: 0 only for a live enforce complete-green (replay also needs --replay-exit-zero-on-green); any other verdict or any error exits 1 after printing the record.`;
+Exit status: 0 only for a live enforce complete-green; replay, any other verdict and any error exit 1 after printing the record. --help alone prints this text and exits 0 without a record.`;
 
-const BOOLEAN_FLAGS = new Set(['replay-exit-zero-on-green']);
+const REPLAY_FLAGS = ['jobs-file', 'run-file', 'logs-dir', 'script-commands-file', 'trust-tree'];
+const KNOWN_FLAGS = new Set([
+  'run-id',
+  'attempt',
+  'tree',
+  'mode',
+  'firewall-configured',
+  'ci-qualifier',
+  'mobile-qualifier',
+  'extension-qualifier',
+  'repo',
+  'summary-file',
+  'verdict-file',
+  ...REPLAY_FLAGS,
+]);
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (!arg.startsWith('--')) throw new Error(`unknown argument: ${arg}`);
     const eq = arg.indexOf('=');
     const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
-    if (BOOLEAN_FLAGS.has(key) && eq === -1) {
-      args[key] = 'true';
-      continue;
-    }
+    if (!arg.startsWith('--') || !KNOWN_FLAGS.has(key))
+      throw coded('invalid-arguments', 'unknown argument');
     const inline = eq === -1 ? undefined : arg.slice(eq + 1);
     args[key] = inline ?? argv[++i];
-    if (args[key] === undefined) throw new Error(`missing value for --${key}`);
+    if (args[key] === undefined) throw coded('invalid-arguments', `missing value for --${key}`);
   }
   return args;
+}
+
+function errorVerdict(error, mode) {
+  const code = diagnosticCode(error);
+  console.error(`full-verdict: diagnostic=${code}`);
+  const verdict = reconcileFullRun({});
+  verdict.mode = mode === 'replay' ? 'replay' : 'enforce';
+  verdict.reasons = [`error:${code}`];
+  return verdict;
+}
+
+function writeOutputs(verdict, args, env) {
+  try {
+    if (args['summary-file'])
+      writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
+    if (args['verdict-file'])
+      writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
+    if (env.GITHUB_STEP_SUMMARY)
+      appendFileSync(env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
+  } catch {
+    throw coded('output-unwritable', 'the summary or verdict file cannot be written');
+  }
 }
 
 export async function runFullVerdictCli({
@@ -1390,25 +1387,20 @@ export async function runFullVerdictCli({
     stdout.write(`${FULL_VERDICT_CLI_USAGE}\n`);
     return null;
   }
-  const args = parseArgs(argv);
+  let args = {};
   let verdict;
   try {
+    args = parseArgs(argv);
     verdict = await computeVerdict(args, env);
   } catch (error) {
-    verdict = reconcileFullRun({});
-    verdict.mode = ['enforce', 'replay'].includes(args.mode) ? args.mode : 'enforce';
-    verdict.reasons = [`error:${diagnosticCode(error)}`];
-    console.error(`full-verdict: diagnostic=${diagnosticCode(error)}`);
+    verdict = errorVerdict(error, args.mode);
+  }
+  try {
+    writeOutputs(verdict, args, env);
+  } catch (error) {
+    verdict = errorVerdict(error, args.mode);
   }
   stdout.write(`${formatVerdictRecord(verdict)}\n`);
-  if (args['summary-file']) {
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
-  }
-  if (args['verdict-file']) {
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
-  }
   return verdict;
 }
 
@@ -1432,37 +1424,15 @@ async function computeVerdict(args, env) {
     });
   }
   const firewallConfigured = firewallRaw === undefined ? undefined : firewallRaw === 'true';
-  const replayInputs = [
-    'jobs-file',
-    'run-file',
-    'logs-dir',
-    'script-commands-file',
-    'head-sha',
-  ].filter(key => args[key] !== undefined);
+  const replayInputs = REPLAY_FLAGS.filter(key => args[key] !== undefined);
   if (mode === 'enforce' && replayInputs.length > 0) {
     throw Object.assign(
       new Error(`replay inputs are not allowed in enforce mode: ${replayInputs.join(', ')}`),
       { code: 'mode-mismatch' }
     );
   }
-  if (mode === 'replay' && !args['jobs-file']) {
-    throw Object.assign(new Error('replay mode requires --jobs-file'), { code: 'mode-mismatch' });
-  }
-  if (!args['jobs-file'] && (args['trust-tree'] !== undefined || args['script-commands-file'])) {
-    throw Object.assign(
-      new Error('--trust-tree and --script-commands-file require --jobs-file with --mode replay'),
-      { code: 'mode-mismatch' }
-    );
-  }
-  if (args['trust-tree'] !== undefined && mode !== 'replay') {
-    throw Object.assign(new Error('--trust-tree requires --mode replay'), {
-      code: 'mode-mismatch',
-    });
-  }
-  if (args['replay-exit-zero-on-green'] !== undefined && mode !== 'replay') {
-    throw Object.assign(new Error('--replay-exit-zero-on-green requires --mode replay'), {
-      code: 'mode-mismatch',
-    });
+  if (mode === 'replay' && (!args['jobs-file'] || !args['run-file'])) {
+    throw coded('mode-mismatch', 'replay mode requires --jobs-file and --run-file');
   }
   if (mode === 'enforce') {
     const expectedEnv = [
@@ -1498,10 +1468,8 @@ async function computeVerdict(args, env) {
     const parsed = JSON.parse(readFileSync(args['jobs-file'], 'utf8'));
     jobs = Array.isArray(parsed) ? parsed : parsed.jobs;
     if (!Array.isArray(jobs)) throw new Error('--jobs-file does not contain a jobs array');
-    run = args['run-file']
-      ? JSON.parse(readFileSync(args['run-file'], 'utf8'))
-      : { head_sha: args['head-sha'] };
-    if (!run.head_sha) throw new Error('--run-file or --head-sha is required with --jobs-file');
+    run = JSON.parse(readFileSync(args['run-file'], 'utf8'));
+    if (!run.head_sha) throw coded('invalid-arguments', '--run-file has no head_sha');
     logs = {};
     if (args['logs-dir']) {
       for (const file of readdirSync(args['logs-dir'])) {
@@ -1513,19 +1481,11 @@ async function computeVerdict(args, env) {
       }
     }
   }
-  if (mode === 'enforce' && jobs) {
-    if (run.event !== undefined && run.event !== 'push')
-      throw new Error(`run event ${run.event} is not a push to main`);
-    if (run.head_branch !== undefined && run.head_branch !== null && run.head_branch !== 'main')
-      throw new Error(`run head branch ${run.head_branch} is not main`);
-  }
-  const headSha = jobs ? run.head_sha : null;
-  if (headSha) {
+  if (jobs) {
     assertCheckoutMatches({
-      headSha,
+      headSha: run.head_sha,
       tree: args.tree,
       trustTree: args['trust-tree'] === 'true',
-      strictHead: !jobs,
     });
   }
   const observation = await collectObservation({
@@ -1541,7 +1501,6 @@ async function computeVerdict(args, env) {
     ciQualifier: args['ci-qualifier'] ?? null,
     mobileQualifier: args['mobile-qualifier'] ?? null,
     extensionQualifier: args['extension-qualifier'] ?? null,
-    missingObligations: missingObligations(inventory),
     ...(jobs ? { jobs, run, logs } : {}),
   });
   if (!jobs) {
@@ -1560,25 +1519,6 @@ async function computeVerdict(args, env) {
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) {
-  try {
-    const verdict = await runFullVerdictCli();
-    if (verdict !== null) {
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        const { appendFileSync } = await import('node:fs');
-        appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
-      }
-      process.exitCode = verdictExitCode(verdict, {
-        replayExitZeroOnGreen: process.argv.includes('--replay-exit-zero-on-green'),
-      });
-    }
-  } catch (error) {
-    console.error(`full-verdict: diagnostic=${diagnosticCode(error)}`);
-    const fallback = reconcileFullRun({});
-    console.log(formatVerdictRecord(fallback));
-    if (process.env.GITHUB_STEP_SUMMARY) {
-      const { appendFileSync } = await import('node:fs');
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatVerdictSummary(fallback));
-    }
-    process.exit(1);
-  }
+  const verdict = await runFullVerdictCli();
+  if (verdict !== null) process.exitCode = verdictExitCode(verdict);
 }

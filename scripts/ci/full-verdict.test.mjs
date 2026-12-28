@@ -1528,6 +1528,11 @@ test('the firewall check proves only through its verify child job', () => {
   }
   const callerFailed = observe({ inventory, jobs: [job('vercel-firewall-rules', 'failure')] });
   assert.equal(callerFailed.verdict, 'red');
+  const contradiction = observe({
+    inventory,
+    jobs: [job('vercel-firewall-rules / verify'), job('vercel-firewall-rules', 'skipped')],
+  });
+  assert.equal(contradiction.verdict, 'incomplete');
 });
 
 test('only exact excluded names and nested migrations are excluded', () => {

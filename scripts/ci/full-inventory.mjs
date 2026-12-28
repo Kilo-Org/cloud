@@ -13,18 +13,17 @@ import { FULL_WEB_SHARDS, evaluateFilters, loadFilters } from './match-path-filt
 export const DEPLOY_GATE_VALUES = ['off', 'shadow', 'enforce', 'hold'];
 
 export function resolveDeployGateMode(value) {
-  const mode = (value ?? '').trim() === '' ? 'off' : value.trim();
-  if (!DEPLOY_GATE_VALUES.includes(mode)) {
-    throw new Error(
-      `CI_DEPLOY_GATE=${JSON.stringify(value ?? '')} is invalid; expected one of ${DEPLOY_GATE_VALUES.join(', ')}`
-    );
-  }
+  const mode = (value ?? '').trim();
+  if (mode === '' || mode.toLowerCase() === 'off') return 'off';
+  if (mode === 'shadow') return 'shadow';
   if (mode === 'enforce' || mode === 'hold') {
     throw new Error(
       `CI_DEPLOY_GATE=${mode} is recognized but not implemented yet; it grants no permission`
     );
   }
-  return mode;
+  throw new Error(
+    `CI_DEPLOY_GATE=${JSON.stringify(value ?? '')} is invalid; expected one of ${DEPLOY_GATE_VALUES.join(', ')}`
+  );
 }
 
 export const DB_SUITES = [
@@ -104,31 +103,97 @@ const parseJsonList = value => {
   }
 };
 
-function dedicatedChecks({ affected, filters, groups }) {
-  const checks = ['format-check', 'repo-guards'];
-  const on = name => filters[name] === 'true';
-  if (on('browser_acl')) checks.push('browser-acl');
-  if (on('vercel_firewall_rules')) checks.push('vercel-firewall-rules');
-  if (on('wiring')) checks.push('ci-wiring');
-  if (on('harness_sdk')) checks.push('harness-sdk');
-  if (on('mobile_diagram_host')) checks.push('mobile-diagram-host');
-  if (on('session_sync')) checks.push('session-sync-postgres');
-  if (on('mobile_ssh_rust')) checks.push('mobile-ssh-rust', 'mobile-ssh-rust-integration');
-  if (on('sts_db_lease')) checks.push('sts-db-lease-postgres');
-  if (on('cloud_agent_next')) checks.push('webhook-execution-callbacks');
-  if (on('ai_gateway_secure_proxy')) checks.push('build-ai-gateway-secure-proxy');
-  if (on('kilocode_backend')) checks.push('build', 'dependency-cycle-check');
-  if (affected.full === true) checks.push('build-ai-gateway', 'drizzle-check');
-  if (groups.typecheck_groups.includes('trpc') || groups.lint_groups.includes('trpc')) {
-    checks.push('trpc-checks');
+const onFilter = name => ({ filters }) => filters[name] === 'true';
+
+export const DEDICATED_RULES = [
+  { check: 'format-check', when: () => true },
+  { check: 'repo-guards', when: () => true },
+  { check: 'browser-acl', when: onFilter('browser_acl') },
+  { check: 'vercel-firewall-rules', when: onFilter('vercel_firewall_rules') },
+  { check: 'ci-wiring', when: onFilter('wiring') },
+  { check: 'harness-sdk', when: onFilter('harness_sdk') },
+  { check: 'mobile-diagram-host', when: onFilter('mobile_diagram_host') },
+  { check: 'session-sync-postgres', when: onFilter('session_sync') },
+  { check: 'mobile-ssh-rust', when: onFilter('mobile_ssh_rust') },
+  { check: 'mobile-ssh-rust-integration', when: onFilter('mobile_ssh_rust') },
+  { check: 'sts-db-lease-postgres', when: onFilter('sts_db_lease') },
+  { check: 'webhook-execution-callbacks', when: onFilter('cloud_agent_next') },
+  { check: 'build-ai-gateway-secure-proxy', when: onFilter('ai_gateway_secure_proxy') },
+  { check: 'build', when: onFilter('kilocode_backend') },
+  { check: 'dependency-cycle-check', when: onFilter('kilocode_backend') },
+  { check: 'build-ai-gateway', when: ({ affected }) => affected.full === true },
+  { check: 'drizzle-check', when: ({ affected }) => affected.full === true },
+  {
+    check: 'trpc-checks',
+    when: ({ groups }) =>
+      groups.typecheck_groups.includes('trpc') || groups.lint_groups.includes('trpc'),
+  },
+];
+
+function dedicatedChecks(selection) {
+  return DEDICATED_RULES.filter(rule => rule.when(selection))
+    .map(rule => rule.check)
+    .sort();
+}
+
+export const JOB_FAMILIES = {
+  'workspace-tests': 'workspaces',
+  'typecheck-groups': 'typecheck',
+  'lint-groups': 'lint',
+  'web-test': 'web',
+  'test-scripts': 'scripts',
+  'test-scripts-db': 'db',
+  'uts-postgres': 'uts',
+  'cloud-agent-next': 'cloud-agent',
+};
+
+export const JOB_EXCLUSIONS = {
+  changes: 'the selection job itself; it runs no checks of its own',
+  test: 'fan-in aggregate over the jobs the other families already name',
+  typecheck: 'fan-in aggregate over the typecheck family',
+  lint: 'fan-in aggregate over the lint family',
+  'uts-migrations':
+    'production migration that runs only on main pushes; later slices gate the migration receipt separately from test selection',
+};
+
+export function workflowCoverageProblems({
+  jobNames,
+  specialSuiteNames,
+  workspaceExcludes,
+  scriptShards,
+}) {
+  const problems = [];
+  const dedicated = new Set(DEDICATED_RULES.map(rule => rule.check));
+  const jobs = new Set(jobNames);
+  for (const job of jobNames) {
+    if (!JOB_FAMILIES[job] && !dedicated.has(job) && !JOB_EXCLUSIONS[job]) {
+      problems.push(`job ${job} maps to no inventory family, dedicated check, or exclusion`);
+    }
   }
-  return [...new Set(checks)].sort();
+  for (const job of [...Object.keys(JOB_FAMILIES), ...Object.keys(JOB_EXCLUSIONS), ...dedicated]) {
+    if (!jobs.has(job)) problems.push(`inventory maps job ${job} but the workflow has no such job`);
+  }
+  const compare = (label, expected, actual) => {
+    const expectedSet = new Set(expected);
+    const actualSet = new Set(actual);
+    for (const value of actual) {
+      if (!expectedSet.has(value)) problems.push(`${label} ${value} is missing from the inventory`);
+    }
+    for (const value of expected) {
+      if (!actualSet.has(value)) problems.push(`${label} ${value} is missing from the workflow`);
+    }
+  };
+  compare('special suite', Object.keys(SPECIAL_SUITES), specialSuiteNames);
+  compare('workspace exclude', WORKSPACE_EXCLUDES, workspaceExcludes);
+  compare('script shard', SCRIPT_SHARDS, scriptShards);
+  return problems;
 }
 
 export function inventoryFromSelection({
   base = '',
   baseValid = true,
   mainReused = false,
+  planSuppressedByReuse = mainReused,
   affected,
   groups,
   filters,
@@ -161,7 +226,7 @@ export function inventoryFromSelection({
     base,
     baseValid,
     mainReused,
-    planSuppressedByReuse: mainReused,
+    planSuppressedByReuse,
     cloudAgentLogical: cloudAgentParts.length,
     cloudAgentPhysical: rows.length,
     cloudAgentRows: rows,
@@ -184,6 +249,7 @@ export function fullInventory({
   base = '',
   baseValid = true,
   mainReused = false,
+  planSuppressedByReuse = mainReused,
   workspaceRows = defaultWorkspaceRows(),
 } = {}) {
   const affected = fullSelection({ base, baseValid });
@@ -198,6 +264,7 @@ export function fullInventory({
     base,
     baseValid,
     mainReused,
+    planSuppressedByReuse,
     affected,
     groups,
     filters,
@@ -243,34 +310,27 @@ export function missingObligations(inventory, { workspaceIdentities = null } = {
   } else if ((inventory.families.workspaces ?? []).length === 0) {
     missing.push('workspaces:<all>');
   }
-  for (const check of [
-    'browser-acl',
-    'build',
-    'build-ai-gateway',
-    'build-ai-gateway-secure-proxy',
-    'ci-wiring',
-    'dependency-cycle-check',
-    'drizzle-check',
-    'format-check',
-    'harness-sdk',
-    'mobile-diagram-host',
-    'mobile-ssh-rust',
-    'repo-guards',
-    'session-sync-postgres',
-    'sts-db-lease-postgres',
-    'trpc-checks',
-    'vercel-firewall-rules',
-    'webhook-execution-callbacks',
-  ]) {
-    if (!(inventory.families.dedicated ?? []).includes(check)) {
-      missing.push(`dedicated:${check}`);
-    }
-  }
+  requireAll(
+    'dedicated',
+    DEDICATED_RULES.map(rule => rule.check)
+  );
   return missing;
 }
 
 export function formatInventoryRecord(inventory, { mode, durationMs }) {
   return `full-inventory ${JSON.stringify({ mode, durationMs, ...inventory })}`;
+}
+
+const SHA_RE = /^[0-9a-f]{40}$/;
+
+function resolvedBaseValid(base) {
+  if (!SHA_RE.test(base)) return false;
+  try {
+    execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function runFullInventory({
@@ -281,10 +341,17 @@ export function runFullInventory({
   const mode = resolveDeployGateMode(env.CI_DEPLOY_GATE);
   if (mode === 'off') return null;
   const started = performance.now();
+  const base = env.BASE_SHA ?? '';
   const inventory = fullInventory({
-    base: env.BASE_SHA ?? '',
-    baseValid: env.BASE_VALID !== 'false',
-    mainReused: env.MAIN_REUSED === 'true' || env.SKIP_HEAVY === 'true',
+    base,
+    baseValid:
+      env.BASE_VALID === 'true'
+        ? true
+        : env.BASE_VALID === 'false'
+          ? false
+          : resolvedBaseValid(base),
+    mainReused: env.MAIN_REUSED === 'true',
+    planSuppressedByReuse: env.MAIN_REUSED === 'true' || env.SKIP_HEAVY === 'true',
     ...(workspaceRows ? { workspaceRows } : {}),
   });
   const missing = missingObligations(inventory);

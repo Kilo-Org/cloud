@@ -535,7 +535,7 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
       - name: Compute full inventory in shadow
-        if: ${{ vars.CI_DEPLOY_GATE != '' && vars.CI_DEPLOY_GATE != 'off' }}
+        if: ${{ vars.CI_DEPLOY_GATE != '' }}
         continue-on-error: true
         timeout-minutes: 1
         env:

@@ -12,6 +12,7 @@ import {
   verifyBrokerCallerProof,
 } from './broker-auth';
 import type { BROKER_PROOF_CONFIG_ERROR_CODES } from './broker-auth';
+import { MintRequestSchema } from './token';
 
 const KEY = 'broker-test-key-that-is-long-enough-0123456789';
 const PREVIOUS_KEY = 'broker-previous-key-that-is-long-enough-98765';
@@ -212,18 +213,17 @@ describe('broker caller proof', () => {
       verifyBrokerCallerProof(KEY, ...call, longKeyProof, NOW, [{ [longKey]: 1 }])
     ).resolves.toBe(true);
 
-    const entries = Array.from({ length: 8 }, (_, index) => ({
-      audience: `audience-${index}`.padEnd(256, 'a'),
-      scope: `scope-${index}`.padEnd(256, 's'),
-    }));
-    const maxedProof = await mintBrokerCallerProof(KEY, ...call, NOW, [
-      { dpopJkt: 'j'.repeat(256), entries },
-    ]);
-    const reordered = entries.map(entry => ({ scope: entry.scope, audience: entry.audience }));
+    const tokens = Array.from({ length: 8 }, (_, index) => {
+      const audience = `audience-${index}`.padEnd(254, 'a');
+      return { audience, scope: `${audience}:x` };
+    });
+    const dpopJkt = `${'j'.repeat(42)}I`;
+    const maxedRequest = { tokens, dpopJkt };
+    expect(MintRequestSchema.parse(maxedRequest)).toEqual(maxedRequest);
+    const maxedProof = await mintBrokerCallerProof(KEY, ...call, NOW, [maxedRequest]);
+    const reordered = tokens.map(token => ({ scope: token.scope, audience: token.audience }));
     await expect(
-      verifyBrokerCallerProof(KEY, ...call, maxedProof, NOW, [
-        { entries: reordered, dpopJkt: 'j'.repeat(256) },
-      ])
+      verifyBrokerCallerProof(KEY, ...call, maxedProof, NOW, [{ tokens: reordered, dpopJkt }])
     ).resolves.toBe(true);
   });
 

@@ -1688,6 +1688,11 @@
         "majority": "Dauguma",
         "majorityDescription": "Blokuoja sujungimą tik tada, kai dauguma specialistų praneša kritinę problemą."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Išspręsti ištaisytas peržiūros gijas",
+      "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
+      "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
     }
   },
   "securityAgent": {

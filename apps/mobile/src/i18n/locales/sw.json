@@ -1628,6 +1628,11 @@
         "majority": "Wengi",
         "majorityDescription": "Huzuia muunganisho tu wakati wataalamu wengi wanaripoti suala la hatari sana."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
+      "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
+      "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
     }
   },
   "securityAgent": {

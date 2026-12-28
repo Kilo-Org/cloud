@@ -36,8 +36,15 @@ import {
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
   MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET,
+  containsForbiddenSecretValue,
   internalReadProxyR2GrantSpecsJsonBytes,
 } from './internal-read-proxy-r2-buckets';
+import {
+  INTERNAL_READ_PROXY_JWT_PREFIX,
+  INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE,
+  INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS,
+  INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE,
+} from './internal-read-proxy-secret-patterns';
 
 function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
   return {
@@ -87,6 +94,72 @@ const AXIOM_REQUEST_ATTRS = {
 };
 
 describe('internal-read-proxy contracts', () => {
+  it('derives provider key and URL patterns from the shared credential sources', () => {
+    const jwtPrefix = ['ey', 'J'].join('');
+    expect(INTERNAL_READ_PROXY_JWT_PREFIX).toBe(jwtPrefix);
+    expect(INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE).toBe(
+      ['postgres', '(?:ql)?:', '\\/', '\\/'].join('')
+    );
+    expect(INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE).toBe(
+      ['https?:\\/\\/[0-9a-f]+', '@[^/\\s]+\\/\\d+'].join('')
+    );
+    expect(INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS).toEqual({
+      openai: {
+        prefix: ['sk', '-'].join(''),
+        source: ['sk', '-[A-Za-z0-9_-]{16,}'].join(''),
+      },
+      githubClassic: {
+        prefix: ['ghp', '_'].join(''),
+        source: ['ghp', '_[A-Za-z0-9]{20,}'].join(''),
+      },
+      githubFineGrained: {
+        prefix: ['github', '_pat_'].join(''),
+        source: ['github', '_pat_[A-Za-z0-9_]{20,}'].join(''),
+      },
+    });
+    for (const { prefix, source } of Object.values(INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS)) {
+      expect(source.startsWith(prefix)).toBe(true);
+    }
+    expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.source).toBe(
+      [
+        INTERNAL_READ_PROXY_TOKEN_PREFIX,
+        ['kilo', '_pat_'].join(''),
+        ['kilo', '_bot_'].join(''),
+        INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.join('|'),
+        INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE,
+        INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE,
+      ].join('|')
+    );
+    expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.flags).toBe('i');
+  });
+
+  it('preserves exact-value credential lookbehinds and JWT segment floors', () => {
+    const jwtPrefix = ['ey', 'J'].join('');
+    const jwt = (headerLength: number, payloadLength: number, lead = ''): string =>
+      `${lead}${jwtPrefix}${'a'.repeat(headerLength)}.${'b'.repeat(payloadLength)}.`;
+    for (const allowed of [
+      ['task', '-0123456789abcdef'].join(''),
+      ['ask', '-0123456789abcdef'].join(''),
+      ['x', 'ghp', '_', 'a'.repeat(20)].join(''),
+      ['x', 'github', '_pat_', 'a'.repeat(20)].join(''),
+      'surveyj.users.id',
+      jwt(4, 4, 'a'),
+      jwt(3, 4),
+      jwt(4, 3),
+    ]) {
+      expect(containsForbiddenSecretValue(allowed)).toBe(false);
+    }
+    for (const forbidden of [
+      ['1', 'sk', '-', 'a'.repeat(16)].join(''),
+      ['ghp', '_', 'a'.repeat(20)].join(''),
+      ['github', '_pat_', 'a'.repeat(20)].join(''),
+      jwt(4, 4, '_'),
+      jwt(4, 4),
+    ]) {
+      expect(containsForbiddenSecretValue(forbidden)).toBe(true);
+    }
+  });
+
   it('derives credential-prefix guards from the shared prefix list', () => {
     expect(INTERNAL_READ_PROXY_TOKEN_PREFIX).toBe('kilo_irp_');
     expect(INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES).toEqual([

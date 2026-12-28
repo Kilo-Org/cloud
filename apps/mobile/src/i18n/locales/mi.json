@@ -1628,6 +1628,11 @@
         "majority": "Nuinga",
         "majorityDescription": "Ka ārai i te whakakotahitanga ina pūrongohia e te nuinga o ngā mātanga he take tino kino anake."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Whakaotia ngā whenu arotake kua whakatikahia",
+      "githubSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Kei roto i tēnei he arotake ā-ringa ka whakaputa ki te PR. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika.",
+      "gitlabSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Mā ngā arotake aunoa anake ngā whenu e whakaoti; ka waiho e te arotake ā-ringa kia tuwhera. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika."
     }
   },
   "securityAgent": {

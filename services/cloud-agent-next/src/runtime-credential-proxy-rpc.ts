@@ -593,16 +593,17 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   ) {
     return reject('resolve', { metadata, fence });
   }
-  const token =
-    (tokenExpiry(backingToken) ?? 0) > now + 5 * 60_000
+  const tokenExpiryIsFresh = (tokenExpiry(backingToken) ?? 0) > now + 5 * 60_000;
+  const token = tokenExpiryIsFresh
+    ? backingToken
+    : mintsPerRequest
       ? backingToken
-      : mintsPerRequest
-        ? backingToken
-        : ((await readToken()) ?? '');
+      : ((await readToken()) ?? '');
   if (!token) return reject('resolve', { metadata, fence });
 
+  const needsTokenReread = !mintsPerRequest && !tokenExpiryIsFresh;
   const latestFence =
-    renewalStarted || mintsPerRequest || 'fence' in claims ? await input.fence() : fence;
+    renewalStarted || mintsPerRequest || needsTokenReread ? await input.fence() : fence;
   // A per-request mint is used only if the fence it was minted under still holds.
   if (mintsPerRequest && JSON.stringify(latestFence) !== JSON.stringify(fence)) {
     return reject('fence', { metadata, fence: latestFence });

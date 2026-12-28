@@ -224,6 +224,7 @@ async function utsPersistedFixture() {
     token,
     orgId,
     utsEnv,
+    currentFence,
     verifiedClaims: decoded as unknown as RuntimeHandleClaims,
     resolution: {
       issuer: 'uts' as const,
@@ -345,6 +346,176 @@ describe('UTS runtime custody', () => {
         })
       ).resolves.toBeNull();
       expect(fixture.request).not.toHaveBeenCalled();
+    } finally {
+      fixture.request.mockRestore();
+    }
+  });
+
+  it('resolves a UTS handle with one fence read on the non-renewing hot path', async () => {
+    const fixture = await utsPersistedFixture();
+    try {
+      const readFence = vi.fn(async () => fixture.currentFence);
+      const readToken = vi.fn(async () => fixture.token);
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...fixture.resolution,
+          verifiedClaims: fixture.verifiedClaims,
+          fence: readFence,
+          token: readToken,
+        })
+      ).resolves.toEqual({
+        token: fixture.token,
+        organizationId: fixture.orgId,
+        runtimeAuthorization: {
+          userId: 'user_1',
+          authorizationId,
+          resourceId: 'agent_1',
+        },
+      });
+      expect(readToken).toHaveBeenCalledOnce();
+      expect(readFence).toHaveBeenCalledOnce();
+      expect(readToken).toHaveBeenCalledBefore(readFence);
+    } finally {
+      fixture.request.mockRestore();
+    }
+  });
+
+  it.each([
+    ['connectionId', controlFence('connection_2', { connectionOrdinal: 1 })],
+    ['connectionOrdinal', controlFence('connection_1', { connectionOrdinal: 2 })],
+  ] as const)(
+    'refuses a UTS handle whose %s mismatches the live fence',
+    async (_field, liveFence) => {
+      const fixture = await utsPersistedFixture();
+      try {
+        const readFence = vi.fn(async () => liveFence);
+        await expect(
+          resolvePersistedRuntimeProxyCredential({
+            ...fixture.resolution,
+            verifiedClaims: fixture.verifiedClaims,
+            fence: readFence,
+          })
+        ).resolves.toBeNull();
+        expect(readFence).toHaveBeenCalledOnce();
+      } finally {
+        fixture.request.mockRestore();
+      }
+    }
+  );
+
+  it('refuses a UTS handle when authorization is revoked during token resolution', async () => {
+    const fixture = await utsPersistedFixture();
+    let currentAuthorization = authorization();
+    try {
+      const readFence = vi.fn(async () => fixture.currentFence);
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...fixture.resolution,
+          verifiedClaims: fixture.verifiedClaims,
+          authorization: async () => currentAuthorization,
+          fence: readFence,
+          token: async () => {
+            currentAuthorization = authorization('revoked');
+            return fixture.token;
+          },
+        })
+      ).resolves.toBeNull();
+      expect(readFence).toHaveBeenCalledOnce();
+    } finally {
+      fixture.request.mockRestore();
+    }
+  });
+
+  it.each([
+    ['connectionId', controlFence('connection_2', { connectionOrdinal: 1 })],
+    ['connectionOrdinal', controlFence('connection_1', { connectionOrdinal: 2 })],
+  ] as const)(
+    're-reads the fence and refuses a UTS handle when renewal changes %s',
+    async (_field, changedFence) => {
+      const fixture = await utsPersistedFixture();
+      try {
+        const nearExpiry = signedToken(Date.now() + 60_000);
+        const renewed = signedToken(Date.now() + 10 * 60_000);
+        let currentFence: Fence = fixture.currentFence;
+        let tokenCalls = 0;
+        const readFence = vi.fn(async () => currentFence);
+        const readToken = vi.fn(async (_secret: string, beforeRenew: () => Promise<boolean>) => {
+          tokenCalls += 1;
+          if (tokenCalls === 1) return nearExpiry;
+          expect(await beforeRenew()).toBe(true);
+          currentFence = changedFence;
+          return renewed;
+        });
+        await expect(
+          resolvePersistedRuntimeProxyCredential({
+            ...fixture.resolution,
+            verifiedClaims: fixture.verifiedClaims,
+            fence: readFence,
+            token: readToken,
+          })
+        ).resolves.toBeNull();
+        expect(readToken).toHaveBeenCalledTimes(2);
+        expect(readFence).toHaveBeenCalledTimes(2);
+      } finally {
+        fixture.request.mockRestore();
+      }
+    }
+  );
+
+  it('re-reads the fence and refuses when a near-expiry token reread changes connectionId', async () => {
+    const fixture = await utsPersistedFixture();
+    try {
+      const nearExpiry = signedToken(Date.now() + 60_000);
+      const renewed = signedToken(Date.now() + 10 * 60_000);
+      let currentFence: Fence = fixture.currentFence;
+      let tokenCalls = 0;
+      const readFence = vi.fn(async () => currentFence);
+      const readToken = vi.fn(async () => {
+        tokenCalls += 1;
+        if (tokenCalls === 1) return nearExpiry;
+        currentFence = controlFence('connection_2', { connectionOrdinal: 1 });
+        return renewed;
+      });
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...fixture.resolution,
+          verifiedClaims: fixture.verifiedClaims,
+          fence: readFence,
+          token: readToken,
+        })
+      ).resolves.toBeNull();
+      expect(readToken).toHaveBeenCalledTimes(2);
+      expect(readFence).toHaveBeenCalledTimes(2);
+    } finally {
+      fixture.request.mockRestore();
+    }
+  });
+
+  it('reads the fence before and after minting and refuses a changed fence', async () => {
+    const fixture = await utsPersistedFixture();
+    try {
+      const minted = signedToken(Date.now() + 10 * 60_000);
+      let currentFence: Fence = fixture.currentFence;
+      const readFence = vi.fn(async () => currentFence);
+      const readToken = vi.fn(async () => {
+        currentFence = controlFence('connection_2', { connectionOrdinal: 1 });
+        return minted;
+      });
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...fixture.resolution,
+          verifiedClaims: fixture.verifiedClaims,
+          mintsPerRequest: true,
+          fence: readFence,
+          token: readToken,
+        })
+      ).resolves.toBeNull();
+      expect(readToken).toHaveBeenCalledOnce();
+      expect(readFence).toHaveBeenCalledTimes(2);
+      const fenceOrder = readFence.mock.invocationCallOrder;
+      const tokenOrder = readToken.mock.invocationCallOrder[0]!;
+      expect(fenceOrder[0]!).toBeLessThan(tokenOrder);
+      expect(tokenOrder).toBeLessThan(fenceOrder[1]!);
     } finally {
       fixture.request.mockRestore();
     }

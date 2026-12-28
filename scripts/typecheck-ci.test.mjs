@@ -2582,21 +2582,25 @@ if [ "\${1:-}" = "install" ] && [ "\${2:-}" = "--production" ]; then
   mkdir -p node_modules/@sentry
 fi
 if [ -n "\${CLOUD_AGENT_IGNORE_TERM_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_IGNORE_TERM_PART" ]; then
-  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
-  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
   trap '' TERM
+  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
   exec sleep 30
 fi
 if [ -n "\${CLOUD_AGENT_SLEEP_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_SLEEP_PART" ]; then
-  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
-  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
   if [ "\${CLOUD_AGENT_SPAWN_GRANDCHILD:-false}" = "true" ]; then
     sleep 30 &
     printf '%s\\n' "$!" > "$CLOUD_AGENT_GRANDCHILD_PID"
+    printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+    printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
     wait
     exit 0
   fi
-  exec sleep 30
+  sleep 30 &
+  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
+  wait
+  exit 0
 fi
 exit 0
 `

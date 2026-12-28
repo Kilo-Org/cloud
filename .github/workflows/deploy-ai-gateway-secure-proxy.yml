@@ -85,6 +85,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       !cancelled() &&
+      (needs.verify-main.result == 'success' || (vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold')) &&
       vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != ''
     permissions:
       actions: read

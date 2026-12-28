@@ -1755,6 +1755,13 @@ test('every privileged workflow job admits its source or has a current exemption
           for (const pair of pairs) {
             assert.equal(pair.checkoutIndex + 1, pair.requireIndex, key);
             assert.equal(
+              pair.require.uses,
+              './.deploy-gate-trusted/.github/actions/require-deploy-gate',
+              key
+            );
+            assert.equal(pair.checkout.with.path, '.deploy-gate-trusted', key);
+            assert.equal(pair.require.if, pair.checkout.if, key);
+            assert.equal(
               pair.require.with['checkout-path'] ?? '.deploy-gate-trusted',
               pair.checkout.with.path,
               key
@@ -2058,6 +2065,17 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
   // Manual funnels: no credential job starts before the verify-main gate.
   assert.ok([redeploy.jobs['stage-app'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['sync-vercel-env'].needs].flat().includes('verify-main'));
+  const sync = secureProxy.jobs['sync-vercel-env'].if.replace('!cancelled()', 'true');
+  for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
+    assert.equal(
+      evaluateExpression(sync, {
+        github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
+        needs: { 'verify-main': { result: 'failure' } },
+        vars: { CI_DEPLOY_GATE: mode, ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
+      }),
+      ['', 'off', 'shadow'].includes(mode)
+    );
+  }
   assert.ok([secureProxy.jobs['stage-secure-proxy'].needs].flat().includes('verify-main'));
 });
 

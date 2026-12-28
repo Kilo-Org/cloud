@@ -168,6 +168,29 @@ describe('resolveRouterSnapshot', () => {
     expect(() => resolveRouterSnapshot(blankModel)).toThrow(/fails ClassifierWinnerSchema/);
   });
 
+  it('rejects virtual auto models and moving aliases in both snapshot versions and router tables', () => {
+    const invalidModelIds = ['kilo-auto/efficient', '~provider/model'];
+    const versions = ['baseline', 'candidate'] as const;
+    const tableKeys = [ROUTING_TABLE_KV_KEY, FRONTIER_ROUTING_TABLE_KV_KEY];
+
+    for (const version of versions) {
+      for (const tableKey of tableKeys) {
+        for (const model of invalidModelIds) {
+          const raw = snapshot({
+            [version]: {
+              [MODEL_CAPABILITIES_KV_KEY]: JSON.stringify({
+                ...capabilities,
+                [model]: { inputModalities: ['text'], contextLength: 1000 },
+              }),
+              [tableKey]: JSON.stringify(table('v1', [candidate(model)])),
+            },
+          });
+          expect(() => resolveRouterSnapshot(raw)).toThrow(/not an exact concrete model/);
+        }
+      }
+    }
+  });
+
   it('validates exact router keys, capability coverage, table schemas and concrete pairs', () => {
     expect(() =>
       resolveRouterSnapshot(snapshot({ baseline: { [FRONTIER_ROUTING_TABLE_KV_KEY]: null } }))

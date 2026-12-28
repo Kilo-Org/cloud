@@ -8,6 +8,7 @@ import {
 } from './model-capabilities';
 import { AUTO_ROUTERS, type AutoRouter } from './router';
 import { RoutingTableSchema, routingTableKvKey } from './routing-table';
+import { isConcreteModelId } from './virtual-auto-model';
 
 export type RouterSnapshotPair = [model: string, variant: string];
 
@@ -78,7 +79,7 @@ function candidatePair(
   variant: string | null | undefined,
   reasoningEffort: string | null | undefined
 ): RouterSnapshotPair {
-  if (model.includes(':') || !model.includes('/')) {
+  if (!isConcreteModelId(model) || model.includes(':') || !model.includes('/')) {
     fail('Routing table candidate is not an exact concrete model');
   }
   return [model, variantLabel(variant, reasoningEffort)];

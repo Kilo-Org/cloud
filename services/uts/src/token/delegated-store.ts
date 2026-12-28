@@ -7,7 +7,7 @@ import {
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_TOKEN_EXCHANGE_ACTOR,
 } from '@kilocode/uts-contracts';
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type UtsDb } from '../db/client';
@@ -15,7 +15,6 @@ import {
   accounts,
   deviceSessions,
   refreshGrants,
-  revocations,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
@@ -34,6 +33,7 @@ import {
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   authorityAnswerVersion,
   authorityForBoundRow,
@@ -65,25 +65,22 @@ function versionFencedSql(input: DelegatedExchangeInput, authority: OrgAuthority
 async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise<boolean> {
   const orgKey =
     input.orgId === null ? null : await orgMembershipRevocationKey(input.accountId, input.orgId);
-  const subjectMatch =
+  const issuedAt = sql`${input.subjectIssuedAt.toISOString()}::timestamptz`;
+  const orgRevoked =
     orgKey === null
-      ? eq(revocations.subjectId, input.accountId)
-      : inArray(revocations.subjectId, [input.accountId, orgKey]);
-  const [revoked] = await tx
-    .select({ id: revocations.id })
-    .from(revocations)
-    .where(
-      or(
-        and(
-          eq(revocations.kind, 'subject'),
-          subjectMatch,
-          sql`${revocations.revokedBefore} >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
-        ),
-        and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
+      ? sql`false`
+      : sql`EXISTS (SELECT 1 FROM uts.revocations AS r WHERE r.kind = 'subject' AND r.subject_id = ${orgKey} AND r.revoked_before >= ${issuedAt})`;
+  const { rows } = await tx.execute<{ revoked: boolean }>(sql`
+    SELECT (
+      NOT (${subjectRevocationFenceSql(sql`${input.accountId}`, issuedAt)})
+      OR ${orgRevoked}
+      OR EXISTS (
+        SELECT 1 FROM uts.revocations AS r
+        WHERE r.kind = 'kid' AND r.subject_id = ${input.subjectKid}
       )
-    )
-    .limit(1);
-  return revoked !== undefined;
+    ) AS revoked
+  `);
+  return rows[0]?.revoked === true;
 }
 
 async function firstParty(

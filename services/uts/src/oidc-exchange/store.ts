@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, sql, type SQL } from 'drizzle-orm';
 import {
   UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_GITLAB_ISSUER,
@@ -19,6 +19,7 @@ import { accounts, oidcTrustPolicies, revocations, subjectTombstones } from '../
 import { dpopReplayExpirySql, insertDpopProofSql } from '../grants/refresh-queries';
 import type { DpopProof } from '../oauth/dpop';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
 import { serviceAccountRevokingTombstone } from '../subjects/service-account';
 import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { type FeedEntry, StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
@@ -227,25 +228,24 @@ export async function exchangeWorkloadOidcDelegated(
         `);
         if (fenceRows[0]?.authority_fenced === true) orgAuthorityUnavailable();
         // Post-lock fresh statement so concurrent subject/kid revocations are always visible.
-        const [revoked] = await tx
-          .select({ id: revocations.id })
-          .from(revocations)
-          .where(
-            or(
-              and(
-                eq(revocations.kind, 'subject'),
-                eq(revocations.subjectId, input.botUserId),
-                sql`${revocations.revokedBefore} >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
-              ),
-              and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
+        const { rows: revocationRows } = await tx.execute<{ revoked: boolean }>(sql`
+          SELECT (
+            NOT (${subjectRevocationFenceSql(
+              sql`${input.botUserId}`,
+              sql`${input.subjectIssuedAt.toISOString()}::timestamptz`
+            )})
+            OR EXISTS (
+              SELECT 1 FROM uts.revocations AS r
+              WHERE r.kind = 'kid' AND r.subject_id = ${input.subjectKid}
             )
-          )
-          .limit(1);
+          ) AS revoked
+        `);
+        const revoked = revocationRows[0]?.revoked === true;
         const pinnedScopes = parsePolicyPinnedScopes(
           parseExtraClaims(policyRow.extraClaims)['scope']
         );
         const policyOptedIn = pinnedScopes.includes(input.subjectScope);
-        if (revoked !== undefined) {
+        if (revoked) {
           refusal = 'invalid_grant';
         } else if (
           !policyOptedIn ||

@@ -1019,6 +1019,9 @@ describe('Audited workload-oidc delegated broker exchange', () => {
             if (text.includes('authority_fenced')) {
               return { rows: [{ authority_fenced: options.authorityFenced === true }] };
             }
+            if (text.includes('subject_cutoff')) {
+              return { rows: [{ revoked: (options.revokedRows?.length ?? 0) > 0 }] };
+            }
             return { rows: [] };
           },
           select: () => ({
@@ -1075,6 +1078,10 @@ describe('Audited workload-oidc delegated broker exchange', () => {
     expect(fenceSql).toContain('subject_operations');
     expect(fenceSql).toContain('12');
     expect(policyLockModes).toEqual(['share']);
+    const revocationSql = executedSql.find(s => s.includes('subject_cutoff'));
+    expect(revocationSql).toContain('uts.revocations');
+    expect(revocationSql).toContain('uts.accounts AS subject_cutoff');
+    expect(revocationSql).toContain('subject_cutoff.revoked_before >=');
   });
 
   it('fences a prepared authority hold or newer subject operation', async () => {

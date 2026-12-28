@@ -55,37 +55,60 @@ describe('role attributes', () => {
     expect(result.rows[0].transaction_timeout).toBe('10s');
   });
 
-  it('end a UTS session that lifted its own limits once its transaction passes the limit', async () => {
-    const stuck = await db.connect('uts_app_b');
-    const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
-    stuck.on('error', resolve);
-    await stuck.query(
-      `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0;
-       SET transaction_timeout = 0`
-    );
-    await stuck.query('BEGIN');
-    const row = await insertAudit(stuck);
-    const pid = await stuck.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  it('ends UTS sessions that lifted their own limits once their transactions pass the limit', async () => {
+    // Start every stuck session before the one real-time wait below, so the waits overlap: the
+    // app session holding an audit row, plus the logins that joined after 0000 (the import login
+    // in 0032 and the operator pair in 0048). Each later login is granted to `uts_owner` like the
+    // original six, so the bound must cover it too; before 0059 a stuck transaction of theirs
+    // held the relay's horizon until it timed out.
+    const startStuck = async (login: 'uts_app_b' | 'uts_import' | 'uts_kid_revoker_a') => {
+      const client = await db.connect(login);
+      const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
+      client.on('error', resolve);
+      await client.query(
+        `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0;
+         SET transaction_timeout = 0`
+      );
+      await client.query('BEGIN');
+      return { client, terminated };
+    };
+    const app = await startStuck('uts_app_b');
+    const row = await insertAudit(app.client);
+    const importer = await startStuck('uts_import');
+    const revoker = await startStuck('uts_kid_revoker_a');
+    const later = [importer, revoker];
+    for (const stuck of later) await stuck.client.query('SELECT 1');
+    const pidOf = async (client: pg.Client) =>
+      (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    const expected = [
+      { pid: await pidOf(app.client), login: 'uts_app_b' },
+      { pid: await pidOf(importer.client), login: 'uts_import' },
+      { pid: await pidOf(revoker.client), login: 'uts_kid_revoker_a' },
+    ];
 
     const relay = await db.connect('uts_app_a');
     const snapshot = await relay.query<{ xmin: bigint }>(
       'SELECT pg_snapshot_xmin(pg_current_snapshot()) AS xmin'
     );
     expect(snapshot.rows[0].xmin).toBeLessThanOrEqual(row.txid);
-    // The app role's entry point keeps its fixed 30-second limit, so this young session stays.
+    // The app role's entry point keeps its fixed 30-second limit, so these young sessions stay.
     expect((await relay.query('SELECT * FROM uts.end_long_transactions()')).rows).toEqual([]);
 
     // Every other UTS session ends its transaction within 10 seconds, so a limit just above that
-    // can end only a session that lifted its own limits. The limit is measured on the server's
+    // can end only sessions that lifted their own limits. The limit is measured on the server's
     // clock, so the wait is real time.
     await sleep(11_500);
     const owner = await db.connectAsOwner();
     const ended = await owner.query<{ pid: number; login: string }>(
       `SELECT pid, login FROM uts.end_long_transactions_after(interval '11 seconds')`
     );
-    expect(ended.rows).toEqual([{ pid: pid.rows[0].pid, login: 'uts_app_b' }]);
-    const error = await terminated;
-    expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
+    expect(ended.rows.sort((a, b) => a.login.localeCompare(b.login))).toEqual(
+      expected.sort((a, b) => a.login.localeCompare(b.login))
+    );
+    for (const stuck of [app, ...later]) {
+      const error = await stuck.terminated;
+      expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
+    }
 
     // Other test databases share xmin; this transaction must stop holding it back regardless.
     await vi.waitFor(
@@ -102,36 +125,6 @@ describe('role attributes', () => {
     const read = await relay.query<{ id: bigint }>(RELAY_READ, [row.shard, 500]);
     expect(read.rows.map(item => item.id)).not.toContain(row.id);
   }, 25_000);
-
-  it.each(['uts_import', 'uts_kid_revoker_a'] as const)(
-    'end a long %s transaction',
-    async login => {
-      // These logins joined after 0000: the import login in 0032 and the operator pair in 0048.
-      // Each is granted to `uts_owner` like the original six, so the bound must cover them too;
-      // before 0059 a stuck transaction of theirs held the relay's horizon until it timed out.
-      const stuck = await db.connect(login);
-      const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
-      stuck.on('error', resolve);
-      await stuck.query(
-        `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0;
-         SET transaction_timeout = 0`
-      );
-      await stuck.query('BEGIN');
-      await stuck.query('SELECT 1');
-      const { rows } = await stuck.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-      const pid = rows[0]?.pid;
-      // The limit is measured on the server's clock, so the wait is real time.
-      await sleep(11_500);
-      const owner = await db.connectAsOwner();
-      const ended = await owner.query<{ pid: number; login: string }>(
-        `SELECT pid, login FROM uts.end_long_transactions_after(interval '11 seconds')`
-      );
-      expect(ended.rows).toContainEqual({ pid, login });
-      const error = await terminated;
-      expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
-    },
-    25_000
-  );
 
   it.each(['uts_reader_a', 'uts_reader_b'] as const)(
     'start %s in read-only transactions',

@@ -272,10 +272,11 @@ prefix_ledger_unchanged() {
   query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
   diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 }
-# The launcher takes several seconds to start under the fixture's namespace, so the holder keeps
-# the lock well past a deadline that is itself past that start-up time. The test owns the holder
-# session: it proves the advisory lock is held from a second session, then closes the pipe feeding
-# the holder as soon as the refusal is checked instead of waiting out a fixed sleep.
+# The deadline is a few seconds out, past the launcher's start-up under the fixture's namespace,
+# and the test asserts the refusal came only near that deadline, so the launcher demonstrably
+# waited for the lock. The test owns the holder session: it proves the advisory lock is held from
+# a second session, then closes the pipe feeding the holder as soon as the refusal is checked
+# instead of waiting out a fixed sleep.
 holder_lock() {
   query "SELECT CASE WHEN count(*) = 1 THEN min(pid)::text END FROM pg_locks
     WHERE locktype = 'advisory' AND granted AND objsubid = 1
@@ -298,8 +299,13 @@ if [[ -z $holder_backend ]]; then
   exit 1
 fi
 refusal_status=0
-gate "--expect=$suffix" --apply "--deadline=$(utc_in 20)" \
+refusal_started=$(date +%s)
+gate "--expect=$suffix" --apply "--deadline=$(utc_in 6)" \
   >"$fixture/stdout" 2>"$fixture/stderr" || refusal_status=$?
+if (( $(date +%s) - refusal_started < 5 )); then
+  echo 'The launcher refused before its deadline instead of waiting for the lock' >&2
+  exit 1
+fi
 if [[ $(holder_lock) != "$holder_backend" ]]; then
   echo 'The migration lock was not held when the launcher gave up' >&2
   exit 1

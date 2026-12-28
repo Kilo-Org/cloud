@@ -469,6 +469,17 @@ export async function partitionRunwayDays(store: IdentityStore): Promise<number>
   return rows[0] ? RunwaySchema.parse(rows[0]).days : 0;
 }
 
+// A sidebar grant is evictable only once both its own `expires_at` and the parent deadline it
+// was clamped to have elapsed; the delete guard enforces the same bound. Share this predicate
+// between the batch lock and its tombstone backfill.
+const sidebarGrantExpired = sql`expires_at <= now() and (
+  case
+    when jsonb_typeof(parent_binding -> 'deadline') = 'number'
+    then to_timestamp((parent_binding ->> 'deadline')::double precision)
+    else expires_at + interval '24 hours'
+  end
+) <= now()`;
+
 const expireRuntimeRows = {
   runtime_delegations: sql`delete from uts.runtime_delegations where id in (
     select id from uts.runtime_delegations where deadline <= now()
@@ -486,18 +497,24 @@ const expireRuntimeRows = {
     select id from uts.worktree_runtime_grants where deadline <= now()
     order by deadline limit ${ROW_MAINTENANCE_BATCH} for update skip locked
   )`,
-  workspace_sidebar_grants: sql`delete from uts.workspace_sidebar_grants where id in (
-    select id from uts.workspace_sidebar_grants
-    where expires_at <= now()
-      and (
-        case
-          when jsonb_typeof(parent_binding -> 'deadline') = 'number'
-          then to_timestamp((parent_binding ->> 'deadline')::double precision)
-          else expires_at + interval '24 hours'
-        end
-      ) <= now()
+  // Lock the batch, write durable tombstones for any row that already ended (including by an
+  // older in-flight Worker), and delete under the same statement so a concurrent `ended_at`
+  // write cannot slip in between the tombstone scan and the eviction.
+  workspace_sidebar_grants: sql`with expired as (
+    select id, parent_binding, ended_at
+    from uts.workspace_sidebar_grants
+    where ${sidebarGrantExpired}
     order by expires_at limit ${ROW_MAINTENANCE_BATCH} for update skip locked
-  )`,
+  ), tombstoned as (
+    insert into uts.workspace_sidebar_grant_revocations (id, parent_binding)
+    select id, parent_binding from expired
+    where ended_at is not null
+    order by id
+    on conflict (id) do nothing
+  )
+  delete from uts.workspace_sidebar_grants as grant_row
+  using expired
+  where grant_row.id = expired.id`,
 };
 
 async function expireRuntime(

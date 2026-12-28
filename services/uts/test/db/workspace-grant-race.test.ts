@@ -200,7 +200,8 @@ it('serializes workspace retirement against renewal and derivation on two connec
       `SELECT
       (SELECT count(*)::int FROM uts.worktree_runtime_grant_revocations WHERE id = $1) AS retired,
       (SELECT count(*)::int FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = $1::uuid::text) AS feed,
-      (SELECT ended_at IS NOT NULL FROM uts.workspace_sidebar_grants WHERE id = $2) AS ended`,
+      (SELECT ended_at IS NOT NULL FROM uts.workspace_sidebar_grants WHERE id = $2) AS ended,
+      (SELECT count(*)::int FROM uts.workspace_sidebar_grant_revocations WHERE id = $2) AS tombstoned`,
       [destination.grantId, parent.grantId]
     );
     const audit = await owner.query(
@@ -209,7 +210,7 @@ it('serializes workspace retirement against renewal and derivation on two connec
       FROM uts.audit_events WHERE account_id=$1 ORDER BY id`,
       [account]
     );
-    expect(retirement.rows).toEqual([{ retired: 1, feed: 1, ended: true }]);
+    expect(retirement.rows).toEqual([{ retired: 1, feed: 1, ended: true, tombstoned: 1 }]);
     expect(
       await sidebarGrant(storeA, environment, { action: 'status', parent }, undefined, null)
     ).toEqual({ allowed: false });
@@ -300,7 +301,7 @@ it('B4-39: a revoke before register tombstones the sidebar grant, and a mismatch
       )
     ).toBeNull();
     expect(await counts(liveParent.grantId)).toEqual({ tombstones: 0, grants: 1, ended: false });
-    // The matching revoke ends the live row as before.
+    // The matching revoke ends the live row and records its durable tombstone.
     expect(
       await sidebarGrant(
         store,
@@ -310,7 +311,7 @@ it('B4-39: a revoke before register tombstones the sidebar grant, and a mismatch
         null
       )
     ).toBeNull();
-    expect(await counts(liveParent.grantId)).toEqual({ tombstones: 0, grants: 1, ended: true });
+    expect(await counts(liveParent.grantId)).toEqual({ tombstones: 1, grants: 1, ended: true });
   } finally {
     await db.drop();
   }

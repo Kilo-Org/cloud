@@ -31,6 +31,7 @@ import {
   workSources,
   worktreeRuntimeGrants,
   worktreeRuntimeGrantRevocations,
+  workspaceSidebarGrantRevocations,
   workspaceSidebarGrants,
 } from '../db/schema';
 import { recordThirdPartyFamilyRevocations, revokeFirstPartyGrants } from '../grants/end';
@@ -640,6 +641,16 @@ export async function syncMembershipRemoval(
         tx,
         endedSidebars.map(row => systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id }))
       );
+    // Sidebar retirement state lives in the durable tombstone table; write every removed
+    // grant's tombstone in one set-based statement before the deferred feed phase so it
+    // survives eviction of the live rows while keeping `ended_at` for in-flight Workers.
+    await tx.execute(sql`
+      INSERT INTO ${workspaceSidebarGrantRevocations} (id, parent_binding)
+      SELECT id, parent_binding FROM ${sidebars}
+      WHERE account_id = ${subject} AND org_id = ${orgId} AND ended_at IS NOT NULL
+      ORDER BY id
+      ON CONFLICT (id) DO NOTHING
+    `);
 
     // Personal `kilo-cli` refresh grants and browser sessions can mint org-scoped access tokens
     // carrying their personal `sid` without binding the grant/session row to `orgId`. Do not

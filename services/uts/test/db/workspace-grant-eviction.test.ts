@@ -209,6 +209,10 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     const fullyExpiredSidebar = await insertSidebarGrant(account, session, '-1 minute', {
       parentDeadlineOffsetSeconds: -60,
     });
+    const endedFullyExpiredSidebar = await insertSidebarGrant(account, session, '-1 minute', {
+      ended: true,
+      parentDeadlineOffsetSeconds: -60,
+    });
     const endedLiveParentSidebar = await insertSidebarGrant(account, session, '-1 minute', {
       ended: true,
       parentDeadlineOffsetSeconds: 600,
@@ -228,12 +232,25 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     );
     const sidebarRows = await owner.query<{ id: string }>(
       'SELECT id FROM uts.workspace_sidebar_grants WHERE id = ANY($1::uuid[])',
-      [[fullyExpiredSidebar, endedLiveParentSidebar, unendedLiveParentSidebar, liveSidebar]]
+      [
+        [
+          fullyExpiredSidebar,
+          endedFullyExpiredSidebar,
+          endedLiveParentSidebar,
+          unendedLiveParentSidebar,
+          liveSidebar,
+        ],
+      ]
+    );
+    const tombstones = await owner.query<{ id: string }>(
+      'SELECT id FROM uts.workspace_sidebar_grant_revocations WHERE id = ANY($1::uuid[])',
+      [[fullyExpiredSidebar, endedFullyExpiredSidebar]]
     );
     expect(worktreeRows.rows).toEqual([{ id: liveWorktree }]);
     expect(sidebarRows.rows.map(row => row.id).sort()).toEqual(
       [endedLiveParentSidebar, unendedLiveParentSidebar, liveSidebar].sort()
     );
+    expect(tombstones.rows).toEqual([{ id: endedFullyExpiredSidebar }]);
   });
 
   it('deletes unlocked expired workspace grants and skips locked rows', async () => {

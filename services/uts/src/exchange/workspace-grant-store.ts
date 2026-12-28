@@ -548,17 +548,14 @@ export function sidebarGrant(
     };
     let stored: SidebarStoredRow | undefined;
     if (action === 'revoke') {
-      const [ended] = await tx
+      await tx
         .update(sidebar)
         .set({ endedAt: sql`now()` })
-        .where(and(matches, isNull(sidebar.endedAt)))
-        .returning({ id: sidebar.id });
-      if (ended === undefined) {
-        await tx
-          .insert(sidebarRetired)
-          .values({ id: grantId, parentBinding: parent })
-          .onConflictDoNothing();
-      }
+        .where(and(matches, isNull(sidebar.endedAt)));
+      await tx
+        .insert(sidebarRetired)
+        .values({ id: grantId, parentBinding: parent })
+        .onConflictDoNothing();
       return null;
     }
     if (action === 'register') {
@@ -672,6 +669,7 @@ export function sidebarGrant(
           subjectIssuedAt: grant.subjectIssuedAt,
           subjectKid: grant.subjectKid,
           endedAt: grant.endedAt,
+          retired: sql<boolean>`EXISTS (SELECT 1 FROM ${sidebarRetired} WHERE ${sidebarRetired.id} = ${grantId})`,
           parent: grant.parentBinding,
           live: sql<boolean>`${grant.expiresAt} > clock_timestamp()`,
           deadline: sql<number>`extract(epoch from ${grant.expiresAt})::double precision`,
@@ -707,7 +705,7 @@ export function sidebarGrant(
       if (action === 'status') {
         // The same live predicate `derive` applies below, answered without minting a
         // proof or writing an audit event.
-        if (row.endedAt !== null || !row.live) return { allowed: false };
+        if (row.endedAt !== null || row.retired || !row.live) return { allowed: false };
         return {
           allowed: browserSessionAdmitted(row, authority, sessionSso, personal, personalMeta),
         };
@@ -721,6 +719,7 @@ export function sidebarGrant(
       }
       if (
         row.endedAt !== null ||
+        row.retired ||
         !row.live ||
         !browserSessionAdmitted(row, authority, sessionSso, personal, personalMeta)
       )

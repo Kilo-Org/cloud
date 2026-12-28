@@ -578,6 +578,29 @@ describe('syncMembershipRemoval', () => {
     expect(botUpdate?.whereSql).toMatch(/is not null/i);
   });
 
+  it('tombstones removed sidebar grants in one ordered INSERT ... SELECT before the feed phase', async () => {
+    setupRemoved(2);
+    await syncMembershipRemoval(tx, input('removed'));
+
+    const sidebarInsertIndex = hoisted.queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."workspace_sidebar_grant_revocations"/i.test(query.text)
+    );
+    expect(sidebarInsertIndex).toBeGreaterThan(-1);
+    const sidebarInsert = hoisted.queries[sidebarInsertIndex];
+    expect(sidebarInsert?.text).toMatch(
+      /select\s+id,\s*parent_binding\s+from\s+"uts"\."workspace_sidebar_grants"/i
+    );
+    expect(sidebarInsert?.text).toMatch(
+      /where\s+(?:[a-z_]+\.)?"?account_id"?\s*=\s*\$\d+\s+and\s+(?:[a-z_]+\.)?"?org_id"?\s*=\s*\$\d+\s+and\s+ended_at\s+is\s+not\s+null/i
+    );
+    expect(sidebarInsert?.params).toEqual([SUBJECT, ORG]);
+    expect(sidebarInsert?.text).toMatch(/order by\s+"?id"?/i);
+    expect(sidebarInsert?.text).toMatch(/on conflict\s*\(id\)\s*do nothing/i);
+    expect(sidebarInsertIndex).toBeLessThan(hoisted.queries.findIndex(isFeedWrite));
+  });
+
   it('preserves widget cascade audits, exclusion from revokedGrants, counts, and receipts', async () => {
     setupRemoved(2);
     const result = await syncMembershipRemoval(tx, input('removed'));

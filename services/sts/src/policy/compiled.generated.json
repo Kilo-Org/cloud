@@ -1608,7 +1608,7 @@
           "uts-feed": "944c7e786101476f93d024c78517d17b"
         },
         "intendedRoutes": [],
-        "ttlSeconds": 3600,
+        "ttlSeconds": 900,
         "maxActive": 1,
         "maxPerHour": 12,
         "maxPerRun": 2
@@ -1681,7 +1681,7 @@
           "uts": "b9f7077af4ae4addbe235d82385fe75f"
         },
         "intendedRoutes": [],
-        "ttlSeconds": 3600,
+        "ttlSeconds": 900,
         "maxActive": 1,
         "maxPerHour": 12,
         "maxPerRun": 2

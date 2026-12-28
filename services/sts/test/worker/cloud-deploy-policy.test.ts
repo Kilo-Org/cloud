@@ -309,6 +309,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: 'b9f7077af4ae4addbe235d82385fe75f',
         permissionSet: 'cloud-uts-deploy',
         queues: true,
+        ttlSeconds: 900,
       },
       {
         workload: 'ci-deploy-uts-feed',
@@ -317,6 +318,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: '944c7e786101476f93d024c78517d17b',
         permissionSet: 'cloud-uts-feed-deploy',
         queues: false,
+        ttlSeconds: 900,
       },
       {
         workload: 'ci-deploy-audit-relay',
@@ -853,6 +855,24 @@ dynamic:
       'Workers Routes Write requires zone patterns'
     );
   });
+
+  it.each(['ci-deploy-uts', 'ci-deploy-uts-feed'])(
+    'caps the Custom Domain route permission TTL at 900s for %s',
+    workload => {
+      const policy = policyIndex.get('production', workload);
+      if (policy?.dynamic[0]?.grant !== 'cloudflare-deploy') {
+        throw new Error(`missing ${workload} deploy policy`);
+      }
+      const grant = policy.dynamic[0];
+      expect(grant.ttlSeconds).toBe(900);
+      for (const ttlSeconds of [901, 3600]) {
+        const raised = { ...policy, dynamic: [{ ...grant, ttlSeconds }] };
+        expect(policyFileProblems(raised).join('\n')).toContain(
+          `${workload} ttlSeconds is above 900`
+        );
+      }
+    }
+  );
 
   it.each([
     '',

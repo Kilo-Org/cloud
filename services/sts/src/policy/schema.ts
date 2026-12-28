@@ -2001,6 +2001,15 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
 const CLOUDFLARE_CUSTOM_DOMAIN_ZONE = 'kiloapps.io';
+/**
+ * Shared-zone Custom Domains carry zone-wide Workers Routes Write, so the two UTS workloads stay
+ * at a 15-minute TTL, comfortably above their 9-minute post-mint deploy budget.
+ */
+const CUSTOM_DOMAIN_MAX_TTL_SECONDS = 900;
+const CUSTOM_DOMAIN_TTL_CAPPED_WORKLOADS: readonly string[] = [
+  'ci-deploy-uts',
+  'ci-deploy-uts-feed',
+];
 const CLOUDFLARE_STS_ZONE = 'kilo-sts.dev';
 /** Only a pinned read-only infrastructure plan can name this zone. No deploy uses it. */
 const CLOUDFLARE_PLAN_ONLY_ZONE = 'pinchbench.com';
@@ -2335,6 +2344,16 @@ function cloudflareDeployProblems(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript must map every intended route`
       );
     }
+  }
+  if (
+    CUSTOM_DOMAIN_TTL_CAPPED_WORKLOADS.includes(policy.workload) &&
+    entry.permissionGroups.some(group => group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID) &&
+    entry.intendedRoutes.length === 0 &&
+    entry.ttlSeconds > CUSTOM_DOMAIN_MAX_TTL_SECONDS
+  ) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} ttlSeconds is above ${CUSTOM_DOMAIN_MAX_TTL_SECONDS}`
+    );
   }
   for (const group of entry.permissionGroups) {
     if (

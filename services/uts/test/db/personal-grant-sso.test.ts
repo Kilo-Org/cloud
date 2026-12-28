@@ -1005,7 +1005,7 @@ describe('personal device-code exchange domain SSO', () => {
           primaryEmailLookup: async () => `pat-sso@${domain}`,
         }
       );
-      expect(lookup.status).toBe('ok');
+      expect(lookup.status).toBe('found');
     } finally {
       await patClient.end();
     }

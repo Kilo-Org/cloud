@@ -428,7 +428,7 @@ async function authorizePresentedBearer(
       (await verifyRuntimeProxyAttestation({
         value: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
         secret,
-        audience: 'kilo-gateway',
+        audience: KILO_GATEWAY_AUDIENCE,
         userId: bearer.subject,
         authorizationId: bearer.leaseId,
         resourceId: bearer.target,

@@ -441,8 +441,13 @@ export function missingObligations(inventory, { workspaceIdentities = null } = {
   return missing;
 }
 
-export function formatInventoryRecord(inventory, { mode, durationMs }) {
-  return `full-inventory ${JSON.stringify({ mode, durationMs, ...inventory })}`;
+export function formatInventoryRecord(inventory, { mode, durationMs, ownershipProblems = [] }) {
+  return `full-inventory ${JSON.stringify({
+    mode,
+    durationMs,
+    ...(ownershipProblems.length > 0 ? { ownershipProblems } : {}),
+    ...inventory,
+  })}`;
 }
 
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -461,29 +466,38 @@ export function runFullInventory({
   env = process.env,
   stdout = process.stdout,
   workspaceRows,
+  inventory: givenInventory,
 } = {}) {
   const mode = resolveDeployGateMode(env.CI_DEPLOY_GATE);
   if (mode === 'off') return null;
   const started = performance.now();
   const base = env.BASE_SHA ?? '';
-  const inventory = fullInventory({
-    base,
-    baseValid: resolvedBaseValid(base),
-    mainReused: env.MAIN_REUSED === 'true',
-    planSuppressedByReuse: env.MAIN_REUSED === 'true' || env.SKIP_HEAVY === 'true',
-    ...(workspaceRows ? { workspaceRows } : {}),
-  });
+  const inventory =
+    givenInventory ??
+    fullInventory({
+      base,
+      baseValid: resolvedBaseValid(base),
+      mainReused: env.MAIN_REUSED === 'true',
+      planSuppressedByReuse: env.MAIN_REUSED === 'true' || env.SKIP_HEAVY === 'true',
+      ...(workspaceRows ? { workspaceRows } : {}),
+    });
   const missing = missingObligations(inventory);
   const duplicates = duplicateOwnershipProblems(inventory);
-  if (duplicates.length > 0) {
-    throw new Error(`full inventory has duplicate ownership: ${duplicates.join(', ')}`);
-  }
   const durationMs = Math.round(performance.now() - started);
-  const line = formatInventoryRecord(inventory, { mode, durationMs });
+  const line = formatInventoryRecord(inventory, {
+    mode,
+    durationMs,
+    ownershipProblems: duplicates,
+  });
   stdout.write(`${line}\n`);
+  const failures = [];
   if (missing.length > 0) {
-    throw new Error(`full inventory is missing obligations: ${missing.join(', ')}`);
+    failures.push(`full inventory is missing obligations: ${missing.join(', ')}`);
   }
+  if (duplicates.length > 0) {
+    failures.push(`full inventory has duplicate ownership: ${duplicates.join(', ')}`);
+  }
+  if (failures.length > 0) throw new Error(failures.join('; '));
   return inventory;
 }
 

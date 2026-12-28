@@ -6453,7 +6453,8 @@ test('force_full skips every extension detection step and keeps false-case condi
     filter_resources_retry: c => c.outcome === 'failure',
     resources_base: notReused,
     'Install root dependencies': c =>
-      notReused(c) && (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
+      notReused(c) &&
+      (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
     filter: notReused,
     cloud_agent_sdk_runtime: c => notReused(c) && c.e2e !== 'true',
     workspaces: notReused,
@@ -6464,7 +6465,15 @@ test('force_full skips every extension detection step and keeps false-case condi
         for (const resources of ['true', 'false']) {
           for (const manifests of ['true', 'false']) {
             for (const e2e of ['true', 'false']) {
-              const combo = { event, reused, outcome, resources, retryResources: resources, manifests, e2e };
+              const combo = {
+                event,
+                reused,
+                outcome,
+                resources,
+                retryResources: resources,
+                manifests,
+                e2e,
+              };
               const context = inputs => ({
                 ...(inputs ? { inputs } : {}),
                 github: {
@@ -6483,7 +6492,11 @@ test('force_full skips every extension detection step and keeps false-case condi
               for (const step of detection) {
                 const key = step.id ?? step.name;
                 const label = `${key} on ${event} ${JSON.stringify({ reused, outcome, resources, manifests, e2e })}`;
-                assert.equal(evaluateStepCondition(step.if, context()), original[key](combo), `absent: ${label}`);
+                assert.equal(
+                  evaluateStepCondition(step.if, context()),
+                  original[key](combo),
+                  `absent: ${label}`
+                );
                 assert.equal(
                   evaluateStepCondition(step.if, context({ force_full: false })),
                   original[key](combo),

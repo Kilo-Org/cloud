@@ -1639,14 +1639,16 @@ async function readUsageReceipts(
   let payload: unknown;
   try {
     payload = await response.json();
-  } catch (error) {
+  } catch {
     console.error(
       JSON.stringify({
         event: 'benchmark_paid_usage_receipts_read_failed',
         reason: 'parse_failed',
         parseStage: 'json',
         usageCount,
-        error: formatError(error).error,
+        // A JSON syntax error message can embed an excerpt of the untrusted response body, so
+        // log a fixed code instead of the error message.
+        error: 'json_parse_failed',
       })
     );
     return null;

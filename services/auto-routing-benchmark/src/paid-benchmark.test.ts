@@ -1771,8 +1771,8 @@ describe('receipt reconciliation', () => {
         reason: 'parse_failed',
         parseStage: 'json',
         usageCount: 1,
+        error: 'json_parse_failed',
       });
-      expect(typeof event.error).toBe('string');
     });
 
     it('logs a bounded structured event when the receipt schema does not match', async () => {

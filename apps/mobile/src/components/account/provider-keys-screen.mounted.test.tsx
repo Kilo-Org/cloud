@@ -582,9 +582,12 @@ describe('ProviderKeysScreen', () => {
     });
   });
 
-  it('shows the organization fallback card below its keys and hides it for personal keys', async () => {
+  it('shows the fallback card below its keys for personal and organization scopes', async () => {
     const personal = await mount();
-    expect(personal.findAll(node => Object.is(node.type, FALLBACK_CARD))).toEqual([]);
+    const personalCards = personal.findAll(node => Object.is(node.type, FALLBACK_CARD));
+    expect(personalCards).toHaveLength(1);
+    expect(personalCards[0]?.props).toMatchObject({ canEdit: true });
+    expect(personalCards[0]?.props).not.toHaveProperty('organizationId');
 
     act(() => {
       renderer?.unmount();
@@ -597,12 +600,24 @@ describe('ProviderKeysScreen', () => {
     expect(cards[0]?.props).toMatchObject({ organizationId: 'org_1', canEdit: true });
   });
 
-  it('marks the organization fallback read-only for a billing manager', async () => {
-    state.role = 'billing_manager';
-    const root = await mount('org_1');
+  it('keeps the personal fallback editable without an organization role', async () => {
+    state.role = undefined;
+    const root = await mount();
 
-    expect(root.find(node => Object.is(node.type, FALLBACK_CARD)).props.canEdit).toBe(false);
+    const [card] = root.findAll(node => Object.is(node.type, FALLBACK_CARD));
+    expect(card?.props).toMatchObject({ canEdit: true });
+    expect(card?.props).not.toHaveProperty('organizationId');
   });
+
+  it.each(['billing_manager', 'member'] as const)(
+    'marks the organization fallback read-only for a %s',
+    async role => {
+      state.role = role;
+      const root = await mount('org_1');
+
+      expect(root.find(node => Object.is(node.type, FALLBACK_CARD)).props.canEdit).toBe(false);
+    }
+  );
 
   it('reads an organization’s keys without offering a member any write', async () => {
     state.role = 'member';

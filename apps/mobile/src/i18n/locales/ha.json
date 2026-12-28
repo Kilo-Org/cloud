@@ -448,7 +448,9 @@
         "descriptionDisabled": "Buƙatun da maɓallan BYOK na ƙungiyar, haɗin ChatGPT na membobi ko hanyar Claude ba za su iya ba (an iyakance yawan buƙatu, rabon ya ƙare, ko suna kasawa) suna kasawa da kuskure a maimakon haka. Ba a taɓa amfani da kiredit na Kilo na ƙungiyar don su ba.",
         "scopeNote": "Buƙatun samfuran da ba su da hanyar BYOK, ko waɗanda aka cire haɗin maɓallansu da haɗinsu ko duk an kashe su, koyaushe suna amfani da kiredit na Kilo. Samfuran atomatik koyaushe suna komawa zuwa kiredit na Kilo.",
         "readOnly": "Masu mallakar ƙungiyar da masu gudanarwa ne kawai za su iya canza wannan saitin.",
-        "loadFailed": "An kasa loda wannan saitin."
+        "loadFailed": "An kasa loda wannan saitin.",
+        "personalDescriptionEnabled": "Buƙatun da maɓallan BYOK ɗinka, haɗin ChatGPT ko mahadar Claude ba za su iya biya ba (an takaita yawan buƙatu, ƙarewar kaso, ko suna kasa) suna ci gaba a kan masu bayarwa na Kilo kuma ana cire su daga kuɗin Kilo ɗinka.",
+        "personalDescriptionDisabled": "Buƙatun da maɓallan BYOK ɗinka, haɗin ChatGPT ko mahadar Claude ba za su iya biya ba (an takaita yawan buƙatu, ƙarewar kaso, ko suna kasa) suna kasa da kuskure maimakon haka. Ba a taɓa amfani da kuɗin Kilo ɗinka don su ba."
       }
     },
     "dataExport": {

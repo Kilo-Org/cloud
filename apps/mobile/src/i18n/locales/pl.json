@@ -450,7 +450,9 @@
         "descriptionDisabled": "Żądania, których nie mogą obsłużyć klucze BYOK organizacji, połączenia ChatGPT członków ani połączenie Claude (z powodu ograniczenia częstotliwości, wyczerpania limitu lub błędu), kończą się błędem. Środki Kilo organizacji nigdy nie są w ich przypadku używane.",
         "scopeNote": "Żądania dotyczące modeli bez trasy BYOK lub takich, których klucze i połączenia są odłączone albo wszystkie wyłączone, zawsze korzystają ze środków Kilo. Modele automatyczne zawsze przechodzą na środki Kilo.",
         "readOnly": "Tylko właściciele i administratorzy organizacji mogą zmienić to ustawienie.",
-        "loadFailed": "Nie udało się wczytać tego ustawienia."
+        "loadFailed": "Nie udało się wczytać tego ustawienia.",
+        "personalDescriptionEnabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), są obsługiwane przez własnych dostawców Kilo i obciążają twoje środki Kilo.",
+        "personalDescriptionDisabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), kończą się błędem. Twoje środki Kilo nigdy nie są na nie wykorzystywane."
       }
     },
     "dataExport": {

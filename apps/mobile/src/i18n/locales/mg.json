@@ -448,7 +448,9 @@
         "descriptionDisabled": "Ny fangatahana tsy zakon'ny fanalahidin'ny BYOK an'ny fikambanana, ny fifandraisana ChatGPT an'ny mpikambana na ny rohy Claude (voafetra ny tahan'ny fangatahana, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izy ireo ny kireditra Kilo an'ny fikambanana.",
         "scopeNote": "Ny fangatahana ho an'ny maodely tsy manana lalana BYOK, na izay tsy mifandray na tsy mandeha avokoa ny fanalahidiny sy ny fifandraisany, dia mampiasa kireditra Kilo mandrakariva. Ny maodely Auto dia miverina amin'ny kireditra Kilo mandrakariva.",
         "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ity fandrindrana ity.",
-        "loadFailed": "Tsy voaray ity fandrindrana ity."
+        "loadFailed": "Tsy voaray ity fandrindrana ity.",
+        "personalDescriptionEnabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mitohy amin'ny mpamatsy manokana an'ny Kilo ary ampandoavina amin'ny Kireditra Kilo-nao.",
+        "personalDescriptionDisabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izany ny Kireditra Kilo-nao."
       }
     },
     "dataExport": {

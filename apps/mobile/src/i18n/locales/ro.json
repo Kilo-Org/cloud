@@ -449,7 +449,9 @@
         "descriptionDisabled": "Cererile pe care cheile BYOK ale organizației, conexiunile ChatGPT ale membrilor sau legătura Claude nu le pot deservi (limită de rată atinsă, cotă epuizată sau eroare) eșuează în schimb cu o eroare. Creditele Kilo ale organizației nu sunt niciodată folosite pentru ele.",
         "scopeNote": "Cererile pentru modele fără rută BYOK sau ale căror chei și conexiuni sunt deconectate sau toate dezactivate folosesc întotdeauna creditele Kilo. Modelele auto trec întotdeauna pe creditele Kilo.",
         "readOnly": "Doar proprietarii și administratorii organizației pot modifica această setare.",
-        "loadFailed": "Această setare nu a putut fi încărcată."
+        "loadFailed": "Această setare nu a putut fi încărcată.",
+        "personalDescriptionEnabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) continuă pe furnizorii proprii ai Kilo și sunt debitate din creditele tale Kilo.",
+        "personalDescriptionDisabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) eșuează în schimb cu o eroare. Creditele tale Kilo nu sunt niciodată folosite pentru ele."
       }
     },
     "dataExport": {

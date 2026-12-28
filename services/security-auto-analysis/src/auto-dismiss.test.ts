@@ -652,7 +652,7 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
   ])(
     'keeps %s triage findings open when triage recommends dismiss',
     async (_label, findingOverrides) => {
-      const finding = makeFinding(findingOverrides);
+      const finding = { ...makeFinding(), ...findingOverrides } as SecurityFinding;
       const { db, state } = createDbHarness({ finding });
       const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
       vi.stubGlobal('fetch', fetchSpy);

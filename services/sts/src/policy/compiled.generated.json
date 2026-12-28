@@ -4093,7 +4093,8 @@
     },
     "secrets": [
       "KWF_ORCAROUTER_API_KEY",
-      "KWF_SLACK_ALERT_WEBHOOK_URL"
+      "KWF_SLACK_ALERT_WEBHOOK_URL",
+      "KWF_SLACK_FEED_WEBHOOK_URL"
     ],
     "scopes": [
       "uts:bot-token.mint",

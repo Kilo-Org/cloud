@@ -5075,6 +5075,14 @@
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
       }
+    },
+    "environments": {
+      "title": "クラウド環境",
+      "subtitle": "リポジトリ全体でCloud Agentセッションに再利用できるセットアップ。",
+      "emptyTitle": "環境はまだありません",
+      "emptyDescription": "作成した環境は、リポジトリと設定とともにここに表示されます。",
+      "loadFailedDescription": "クラウド環境を読み込むには再試行してください。",
+      "noRepositories": "リポジトリが設定されていません"
     }
   },
   "sessionShare": {

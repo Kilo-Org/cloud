@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
       }
+    },
+    "environments": {
+      "title": "Anviwònman Cloud",
+      "subtitle": "Konfigirasyon ki ka reitilize pou sesyon Cloud Agent atravè depo ou yo.",
+      "emptyTitle": "Pa gen anviwònman ankò",
+      "emptyDescription": "Anviwònman ou kreye yo parèt isit la ak depo yo ak konfigirasyon yo.",
+      "loadFailedDescription": "Eseye ankò pou chaje anviwònman Cloud yo.",
+      "noRepositories": "Pa gen depo ki konfigire"
     }
   },
   "sessionShare": {

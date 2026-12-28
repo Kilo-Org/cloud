@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
       }
+    },
+    "environments": {
+      "title": "Cloud-omgewings",
+      "subtitle": "Herbruikbare opstelling vir Cloud Agent-sessies oor jou bergings.",
+      "emptyTitle": "Nog geen omgewings nie",
+      "emptyDescription": "Omgewings wat jy skep, verskyn hier saam met hul bergings en konfigurasie.",
+      "loadFailedDescription": "Probeer weer om Cloud-omgewings te laai.",
+      "noRepositories": "Geen bergings gekonfigureer nie"
     }
   },
   "sessionShare": {

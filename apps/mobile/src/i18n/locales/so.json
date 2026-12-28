@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
       }
+    },
+    "environments": {
+      "title": "Deegaanada Cloud",
+      "subtitle": "Habayn dib loo isticmaali karo oo loogu talagalay kalfadhiyada Cloud Agent ee keydkaaga oo dhan.",
+      "emptyTitle": "Weli deegaan ma jiraan",
+      "emptyDescription": "Deegaanada aad abuurto waxay halkan ka soo muuqdaan iyaga oo wata keydkooda iyo qaabeyntooda.",
+      "loadFailedDescription": "Isku day mar kale si aad u soo shubto deegaanada cloud.",
+      "noRepositories": "Keyd lama habayn"
     }
   },
   "sessionShare": {

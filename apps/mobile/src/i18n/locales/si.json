@@ -5162,6 +5162,14 @@
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
       }
+    },
+    "environments": {
+      "title": "Cloud පරිසර",
+      "subtitle": "ඔබගේ රෙපොසිටරි පුරා Cloud Agent සැසි සඳහා නැවත භාවිත කළ හැකි සැකසුමක්.",
+      "emptyTitle": "තවම පරිසර නැත",
+      "emptyDescription": "ඔබ සාදන පරිසර ඒවායේ රෙපොසිටරි සහ වින්‍යාසය සමඟ මෙහි දිස්වේ.",
+      "loadFailedDescription": "Cloud පරිසර පූරණය කිරීමට නැවත උත්සාහ කරන්න.",
+      "noRepositories": "රෙපොසිටරි කිසිවක් වින්‍යාස කර නැත"
     }
   },
   "sessionShare": {

@@ -105,6 +105,7 @@ vi.mock('@/lib/feedback', () => ({
 }));
 vi.mock('@/components/ui/icons', () => ({
   Building2: 'Building2',
+  Cloud: 'Cloud',
   GitMerge: 'GitMerge',
   GitPullRequest: 'GitPullRequest',
   Globe: 'Globe',

@@ -5256,6 +5256,14 @@
         "authSecretRequired": "Unesite dijeljenu tajnu.",
         "authSecretTooShort": "Upotrijebite najmanje 16 znakova."
       }
+    },
+    "environments": {
+      "title": "Cloud okruženja",
+      "subtitle": "Postavka koja se može ponovno koristiti za sesije Cloud Agenta u vašim repozitorijima.",
+      "emptyTitle": "Još nema okruženja",
+      "emptyDescription": "Okruženja koja stvorite pojavljuju se ovdje sa svojim repozitorijima i konfiguracijom.",
+      "loadFailedDescription": "Pokušajte ponovno učitati Cloud okruženja.",
+      "noRepositories": "Nema konfiguriranih repozitorija"
     }
   },
   "sessionShare": {

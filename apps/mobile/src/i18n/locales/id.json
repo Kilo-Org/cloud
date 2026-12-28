@@ -5078,6 +5078,14 @@
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
       }
+    },
+    "environments": {
+      "title": "Lingkungan cloud",
+      "subtitle": "Konfigurasi yang dapat digunakan ulang untuk sesi Cloud Agent di seluruh repositori Anda.",
+      "emptyTitle": "Belum ada lingkungan",
+      "emptyDescription": "Lingkungan yang Anda buat akan muncul di sini beserta repositori dan konfigurasinya.",
+      "loadFailedDescription": "Coba lagi untuk memuat lingkungan cloud.",
+      "noRepositories": "Belum ada repositori yang dikonfigurasi"
     }
   },
   "sessionShare": {

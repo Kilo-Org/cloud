@@ -5256,6 +5256,14 @@
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
       }
+    },
+    "environments": {
+      "title": "Medii cloud",
+      "subtitle": "Configurare reutilizabilă pentru sesiunile Cloud Agent în depozitele tale.",
+      "emptyTitle": "Nu există medii încă",
+      "emptyDescription": "Mediile pe care le creezi apar aici împreună cu depozitele și configurația lor.",
+      "loadFailedDescription": "Încearcă din nou pentru a încărca mediile cloud.",
+      "noRepositories": "Niciun depozit configurat"
     }
   },
   "sessionShare": {

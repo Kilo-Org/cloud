@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
       }
+    },
+    "environments": {
+      "title": "Bulud mühitləri",
+      "subtitle": "Repozi̇tor...",
+      "emptyTitle": "Hələ mühit yoxdur",
+      "emptyDescription": "Yaratdığınız mühitlər repozitoriyaları və konfiqurasiyası ilə burada görünəcək.",
+      "loadFailedDescription": "Bulud mühitlərini yükləmək üçün yenidən cəhd edin.",
+      "noRepositories": "Heç bir repozitoriya konfiqurasiya edilməyib"
     }
   },
   "sessionShare": {

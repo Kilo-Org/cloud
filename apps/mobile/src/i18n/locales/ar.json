@@ -5538,6 +5538,14 @@
         "authSecretRequired": "أدخل السر المشترك.",
         "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
       }
+    },
+    "environments": {
+      "title": "بيئات السحابة",
+      "subtitle": "إعداد قابل لإعادة الاستخدام لجلسات Cloud Agent عبر مستودعاتك.",
+      "emptyTitle": "لا توجد بيئات بعد",
+      "emptyDescription": "تظهر البيئات التي تنشئها هنا مع مستودعاتها وتكوينها.",
+      "loadFailedDescription": "أعد المحاولة لتحميل بيئات السحابة.",
+      "noRepositories": "لا توجد مستودعات مُعدّة"
     }
   },
   "sessionShare": {

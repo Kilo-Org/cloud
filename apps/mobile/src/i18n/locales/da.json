@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
       }
+    },
+    "environments": {
+      "title": "Cloud-miljøer",
+      "subtitle": "Genanvendelig opsætning til Cloud Agent-sessioner på tværs af dine repositorier.",
+      "emptyTitle": "Ingen miljøer endnu",
+      "emptyDescription": "Miljøer, du opretter, vises her med deres repositorier og konfiguration.",
+      "loadFailedDescription": "Prøv igen for at indlæse cloud-miljøer.",
+      "noRepositories": "Ingen repositorier konfigureret"
     }
   },
   "sessionShare": {

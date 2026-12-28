@@ -176,6 +176,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudEnvironments.buildStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.buildStatuses': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudEnvironments.listAll': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSandboxStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery':

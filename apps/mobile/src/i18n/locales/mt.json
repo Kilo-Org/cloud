@@ -5444,6 +5444,14 @@
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
       }
+    },
+    "environments": {
+      "title": "Ambjenti tal-Cloud",
+      "subtitle": "Setup li jista' jerġa' jintuża għas-sessjonijiet tal-Cloud Agent fir-repożitorji tiegħek kollha.",
+      "emptyTitle": "Għadhom ma hemmx ambjenti",
+      "emptyDescription": "L-ambjenti li toħloq jidhru hawn bir-repożitorji u l-konfigurazzjoni tagħhom.",
+      "loadFailedDescription": "Erġa' pprova biex jitgħabbew l-ambjenti tal-Cloud.",
+      "noRepositories": "M'hemm l-ebda repożitorju kkonfigurat"
     }
   },
   "sessionShare": {

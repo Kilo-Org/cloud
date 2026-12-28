@@ -5350,6 +5350,14 @@
         "authSecretRequired": "Informe o segredo compartilhado.",
         "authSecretTooShort": "Use pelo menos 16 caracteres."
       }
+    },
+    "environments": {
+      "title": "Ambientes em nuvem",
+      "subtitle": "Configuração reutilizável para sessões do Cloud Agent em seus repositórios.",
+      "emptyTitle": "Ainda não há ambientes",
+      "emptyDescription": "Os ambientes que você criar aparecem aqui com seus repositórios e configuração.",
+      "loadFailedDescription": "Tente novamente para carregar os ambientes em nuvem.",
+      "noRepositories": "Nenhum repositório configurado"
     }
   },
   "sessionShare": {

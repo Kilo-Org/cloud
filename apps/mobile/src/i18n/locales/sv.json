@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
       }
+    },
+    "environments": {
+      "title": "Molnmiljöer",
+      "subtitle": "Återanvändbar konfiguration för Cloud Agent-sessioner i dina arkiv.",
+      "emptyTitle": "Inga miljöer än",
+      "emptyDescription": "Miljöer du skapar visas här med sina arkiv och sin konfiguration.",
+      "loadFailedDescription": "Försök igen för att läsa in molnmiljöer.",
+      "noRepositories": "Inga arkiv konfigurerade"
     }
   },
   "sessionShare": {

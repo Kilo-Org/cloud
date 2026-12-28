@@ -5079,6 +5079,14 @@
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
       }
+    },
+    "environments": {
+      "title": "ສະພາບແວດລ້ອມ Cloud",
+      "subtitle": "ການຕັ້ງຄ່າທີ່ໃຊ້ຊ້ຳໄດ້ສຳລັບເຊສຊັນຂອງ Cloud Agent ໃນທົ່ວ repository ຂອງທ່ານ.",
+      "emptyTitle": "ຍັງບໍ່ມີສະພາບແວດລ້ອມ",
+      "emptyDescription": "ສະພາບແວດລ້ອມທີ່ທ່ານສ້າງຈະປາກົດຢູ່ນີ້ພ້ອມກັບ repository ແລະ ການຕັ້ງຄ່າຂອງມັນ.",
+      "loadFailedDescription": "ລອງອີກຄັ້ງເພື່ອໂຫຼດສະພາບແວດລ້ອມ Cloud.",
+      "noRepositories": "ບໍ່ມີ repository ທີ່ຕັ້ງຄ່າໄວ້"
     }
   },
   "sessionShare": {

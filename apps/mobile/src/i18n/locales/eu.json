@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
       }
+    },
+    "environments": {
+      "title": "Hodei-inguruneak",
+      "subtitle": "Zure biltegietako Cloud Agent saioetarako konfigurazio berrerabilgarria.",
+      "emptyTitle": "Oraindik ez dago ingurunerik",
+      "emptyDescription": "Sortzen dituzun inguruneak beren biltegiekin eta konfigurazioarekin batera agertuko dira hemen.",
+      "loadFailedDescription": "Saiatu berriro hodei-inguruneak kargatzen.",
+      "noRepositories": "Ez dago biltegirik konfiguratuta"
     }
   },
   "sessionShare": {

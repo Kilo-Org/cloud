@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
       }
+    },
+    "environments": {
+      "title": "Tontolo Cloud",
+      "subtitle": "Fandrindrana azo ampiasaina indray ho an'ny fivorian'ny Cloud Agent amin'ny tahirizanao rehetra.",
+      "emptyTitle": "Mbola tsy misy tontolo",
+      "emptyDescription": "Ny tontolo foroninao dia miseho eto miaraka amin'ny tahirizany sy ny fandrindrany.",
+      "loadFailedDescription": "Andramo indray hampiditra ny tontolo Cloud.",
+      "noRepositories": "Tsy misy tahirizana voarindra"
     }
   },
   "sessionShare": {

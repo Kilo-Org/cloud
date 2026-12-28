@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
       }
+    },
+    "environments": {
+      "title": "Bulutli muhitlar",
+      "subtitle": "Repozitoriyalaringiz bo‘ylab Cloud Agent sessiyalari uchun qayta ishlatiladigan sozlama.",
+      "emptyTitle": "Hozircha muhitlar yo‘q",
+      "emptyDescription": "Siz yaratgan muhitlar repozitoriylari va konfiguratsiyasi bilan shu yerda ko‘rinadi.",
+      "loadFailedDescription": "Bulutli muhitlarni yuklash uchun qayta urinib ko‘ring.",
+      "noRepositories": "Sozlangan repozitoriylar yo‘q"
     }
   },
   "sessionShare": {

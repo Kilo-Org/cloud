@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
       }
+    },
+    "environments": {
+      "title": "Naannoowwan Cloud",
+      "subtitle": "Qindaa'ina irra deebi'ee fayyadamuu danda'u seshinaawwan Cloud Agent kuusaa kee hunda keessatti.",
+      "emptyTitle": "Naannoonni ammaaf hin jiran",
+      "emptyDescription": "Naannoonni ati uumtu kuusaa fi qindaa'ina isaanii waliin asitti mul'atu.",
+      "loadFailedDescription": "Naannoowwan cloud fiduuf irra deebi'ii yaali.",
+      "noRepositories": "Kuusaawwan qindaa'an hin jiran"
     }
   },
   "sessionShare": {

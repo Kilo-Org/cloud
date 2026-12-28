@@ -5350,6 +5350,14 @@
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
       }
+    },
+    "environments": {
+      "title": "Debesijos aplinkos",
+      "subtitle": "Pakartotinai naudojamas nustatymas Cloud Agent sesijoms visuose jūsų saugyklose.",
+      "emptyTitle": "Aplinkų dar nėra",
+      "emptyDescription": "Sukurtos aplinkos atsiras čia kartu su savo saugyklomis ir konfigūracija.",
+      "loadFailedDescription": "Bandykite dar kartą įkelti debesijos aplinkas.",
+      "noRepositories": "Nesukonfigūruota jokių saugyklų"
     }
   },
   "sessionShare": {

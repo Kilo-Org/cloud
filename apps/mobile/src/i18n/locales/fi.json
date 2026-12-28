@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
       }
+    },
+    "environments": {
+      "title": "Pilviympäristöt",
+      "subtitle": "Uudelleenkäytettävä asetelma Cloud Agent -istunnoille kaikissa tietovarastoissasi.",
+      "emptyTitle": "Ei ympäristöjä vielä",
+      "emptyDescription": "Luomasi ympäristöt näkyvät täällä tietovarastoineen ja määrityksineen.",
+      "loadFailedDescription": "Yritä ladata pilviympäristöt uudelleen.",
+      "noRepositories": "Tietovarastoja ei ole määritetty"
     }
   },
   "sessionShare": {

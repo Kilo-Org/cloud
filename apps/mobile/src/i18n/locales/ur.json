@@ -5162,6 +5162,14 @@
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
       }
+    },
+    "environments": {
+      "title": "کلاؤڈ ماحول",
+      "subtitle": "آپ کی ریپوزٹریز میں Cloud Agent سیشنز کے لیے دوبارہ استعمال کے قابل سیٹ اپ۔",
+      "emptyTitle": "ابھی کوئی ماحول نہیں",
+      "emptyDescription": "آپ کے بنائے ہوئے ماحول ان کی ریپوزٹریز اور کنفیگریشن کے ساتھ یہاں ظاہر ہوں گے۔",
+      "loadFailedDescription": "کلاؤڈ ماحول لوڈ کرنے کے لیے دوبارہ کوشش کریں۔",
+      "noRepositories": "کوئی ریپوزٹری کنفیگر نہیں"
     }
   },
   "sessionShare": {

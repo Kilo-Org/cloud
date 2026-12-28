@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
       }
+    },
+    "environments": {
+      "title": "Cloudomgevingen",
+      "subtitle": "Herbruikbare configuratie voor Cloud Agent-sessies in je repositories.",
+      "emptyTitle": "Nog geen omgevingen",
+      "emptyDescription": "Omgevingen die je maakt, verschijnen hier met hun repositories en configuratie.",
+      "loadFailedDescription": "Probeer het opnieuw om cloudomgevingen te laden.",
+      "noRepositories": "Geen repositories geconfigureerd"
     }
   },
   "sessionShare": {

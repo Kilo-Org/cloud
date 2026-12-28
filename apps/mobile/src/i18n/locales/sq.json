@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
       }
+    },
+    "environments": {
+      "title": "Mjediset e Cloud",
+      "subtitle": "Konfigurim i ripërdorshëm për sesionet e Cloud Agent në të gjitha depot e tua.",
+      "emptyTitle": "Nuk ka mjedise ende",
+      "emptyDescription": "Mjediset që krijon shfaqen këtu me depot dhe konfigurimin e tyre.",
+      "loadFailedDescription": "Provo përsëri të ngarkosh mjediset e Cloud.",
+      "noRepositories": "Nuk ka depo të konfiguruara"
     }
   },
   "sessionShare": {

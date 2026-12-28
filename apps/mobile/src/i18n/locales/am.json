@@ -5162,6 +5162,14 @@
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
         "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
       }
+    },
+    "environments": {
+      "title": "የCloud አካባቢዎች",
+      "subtitle": "በማከማቻዎችዎ ሁሉ ለCloud Agent ክፍለ ጊዜዎች እንደገና ጥቅም ላይ የሚውል ዝግጅት።",
+      "emptyTitle": "እስካሁን አካባቢዎች የሉም",
+      "emptyDescription": "የሚፈጥሩት አካባቢዎች ከማከማቻዎቻቸው እና ከውቅራቸው ጋር እዚህ ይታያሉ።",
+      "loadFailedDescription": "የCloud አካባቢዎችን ለመጫን እንደገና ይሞክሩ።",
+      "noRepositories": "ምንም የተዋቀሩ ማከማቻዎች የሉም"
     }
   },
   "sessionShare": {

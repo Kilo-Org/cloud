@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
       }
+    },
+    "environments": {
+      "title": "Môi trường đám mây",
+      "subtitle": "Thiết lập có thể tái sử dụng cho các phiên Cloud Agent trên các kho lưu trữ của bạn.",
+      "emptyTitle": "Chưa có môi trường nào",
+      "emptyDescription": "Các môi trường bạn tạo sẽ xuất hiện ở đây cùng với kho lưu trữ và cấu hình của chúng.",
+      "loadFailedDescription": "Hãy thử lại để tải môi trường đám mây.",
+      "noRepositories": "Chưa cấu hình kho lưu trữ nào"
     }
   },
   "sessionShare": {

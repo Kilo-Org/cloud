@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
       }
+    },
+    "environments": {
+      "title": "Mahallin girgije",
+      "subtitle": "Saitin da za a sake amfani da shi don zaman Cloud Agent a duk ma'ajiyoyin ku.",
+      "emptyTitle": "Babu mahalli tukuna",
+      "emptyDescription": "Mahallin da ka ƙirƙira suna bayyana a nan tare da ma'ajiyoyinsu da saitinsu.",
+      "loadFailedDescription": "Sake gwadawa don loda mahallin girgije.",
+      "noRepositories": "Ba a saita ma'ajiyoyi ba"
     }
   },
   "sessionShare": {

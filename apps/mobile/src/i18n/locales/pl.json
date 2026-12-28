@@ -5350,6 +5350,14 @@
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
       }
+    },
+    "environments": {
+      "title": "Środowiska chmurowe",
+      "subtitle": "Konfiguracja wielokrotnego użytku dla sesji Cloud Agent w Twoich repozytoriach.",
+      "emptyTitle": "Brak środowisk",
+      "emptyDescription": "Utworzone środowiska pojawią się tutaj wraz z ich repozytoriami i konfiguracją.",
+      "loadFailedDescription": "Spróbuj ponownie, aby wczytać środowiska chmurowe.",
+      "noRepositories": "Brak skonfigurowanych repozytoriów"
     }
   },
   "sessionShare": {

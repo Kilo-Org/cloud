@@ -5074,6 +5074,14 @@
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
       }
+    },
+    "environments": {
+      "title": "云端环境",
+      "subtitle": "可跨仓库复用的 Cloud Agent 会话设置。",
+      "emptyTitle": "还没有环境",
+      "emptyDescription": "你创建的环境会连同其仓库和配置显示在这里。",
+      "loadFailedDescription": "请重试以加载云端环境。",
+      "noRepositories": "未配置仓库"
     }
   },
   "sessionShare": {

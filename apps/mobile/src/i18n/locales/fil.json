@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
       }
+    },
+    "environments": {
+      "title": "Mga cloud environment",
+      "subtitle": "Magagamit ulit na setup para sa mga sesyon ng Cloud Agent sa lahat ng iyong mga repository.",
+      "emptyTitle": "Wala pang environment",
+      "emptyDescription": "Lalabas dito ang mga environment na gagawin mo kasama ang kanilang mga repository at configuration.",
+      "loadFailedDescription": "Subukan ulit i-load ang mga cloud environment.",
+      "noRepositories": "Walang naka-configure na mga repository"
     }
   },
   "sessionShare": {

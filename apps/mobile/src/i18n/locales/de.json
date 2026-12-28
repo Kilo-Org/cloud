@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
       }
+    },
+    "environments": {
+      "title": "Cloud-Umgebungen",
+      "subtitle": "Wiederverwendbare Einrichtung für Cloud-Agent-Sitzungen in deinen Repositories.",
+      "emptyTitle": "Noch keine Umgebungen",
+      "emptyDescription": "Umgebungen, die du erstellst, erscheinen hier mit ihren Repositories und ihrer Konfiguration.",
+      "loadFailedDescription": "Versuche es erneut, um Cloud-Umgebungen zu laden.",
+      "noRepositories": "Keine Repositories konfiguriert"
     }
   },
   "sessionShare": {

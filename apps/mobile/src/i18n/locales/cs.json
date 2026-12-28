@@ -5350,6 +5350,14 @@
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
       }
+    },
+    "environments": {
+      "title": "Cloudová prostředí",
+      "subtitle": "Znovupoužitelné nastavení pro relace Cloud Agent napříč vašimi repozitáři.",
+      "emptyTitle": "Zatím žádná prostředí",
+      "emptyDescription": "Prostředí, která vytvoříte, se zde zobrazí spolu s jejich repozitáři a konfigurací.",
+      "loadFailedDescription": "Zkuste znovu načíst cloudová prostředí.",
+      "noRepositories": "Nejsou nakonfigurovány žádné repozitáře"
     }
   },
   "sessionShare": {

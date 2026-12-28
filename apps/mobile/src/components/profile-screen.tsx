@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import {
   BookOpenCheck,
   Building2,
+  Cloud,
   GitMerge,
   GitPullRequest,
   KeyRound,
@@ -63,6 +64,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { providerLabel } from '@/lib/auth/provider-label';
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
+import { environmentsListHref } from '@/lib/cloud-environments/environment-routes';
 import { CONSENT_ROUTE_HREF, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useAfterIdle } from '@/lib/hooks/use-after-idle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -145,6 +147,7 @@ const PROFILE_SETTING_SECTIONS = {
       securityAgent: defineSetting('profile.securityAgent', 'common.securityAgent'),
       profiles: defineSetting('profile.profiles', 'profiles.title'),
       triggers: defineSetting('profile.triggers', 'cloudAgent.triggers.title'),
+      environments: defineSetting('profile.environments', 'cloudAgent.environments.title'),
     },
   },
   reviews: {
@@ -606,6 +609,18 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     hue="honey"
                     onPress={() => {
                       router.push(triggersListHref(organizationId ?? undefined));
+                    }}
+                  />
+                </SettingsTarget>
+                <SettingsTarget item={PROFILE_SETTINGS.environments}>
+                  <ConfigureRow
+                    icon={Cloud}
+                    title={t(PROFILE_SETTINGS.environments.label)}
+                    subtitle={t('cloudAgent.environments.subtitle')}
+                    subtitleNumberOfLines={2}
+                    hue="honey"
+                    onPress={() => {
+                      router.push(environmentsListHref(organizationId ?? undefined));
                     }}
                   />
                 </SettingsTarget>

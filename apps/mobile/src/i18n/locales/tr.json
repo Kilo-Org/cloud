@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
       }
+    },
+    "environments": {
+      "title": "Bulut ortamları",
+      "subtitle": "Depolarınız genelinde Cloud Agent oturumları için yeniden kullanılabilir kurulum.",
+      "emptyTitle": "Henüz ortam yok",
+      "emptyDescription": "Oluşturduğunuz ortamlar, depoları ve yapılandırmalarıyla birlikte burada görünür.",
+      "loadFailedDescription": "Bulut ortamlarını yüklemek için tekrar deneyin.",
+      "noRepositories": "Yapılandırılmış depo yok"
     }
   },
   "sessionShare": {

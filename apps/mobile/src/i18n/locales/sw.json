@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
       }
+    },
+    "environments": {
+      "title": "Mazingira ya Cloud",
+      "subtitle": "Usanidi unaoweza kutumika tena kwa vipindi vya Cloud Agent katika hazina zako.",
+      "emptyTitle": "Hakuna mazingira bado",
+      "emptyDescription": "Mazingira unayounda huonekana hapa pamoja na hazina zake na usanidi wake.",
+      "loadFailedDescription": "Jaribu tena kupakia mazingira ya Cloud.",
+      "noRepositories": "Hakuna hazina zilizosanidiwa"
     }
   },
   "sessionShare": {

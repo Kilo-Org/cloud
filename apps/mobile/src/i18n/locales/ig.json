@@ -5080,6 +5080,14 @@
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
       }
+    },
+    "environments": {
+      "title": "Gburugburu Cloud",
+      "subtitle": "Nhazi enwere ike iji ọzọ maka nnọkọ Cloud Agent n'ofe ebe nchekwa gị.",
+      "emptyTitle": "Enwebeghị gburugburu",
+      "emptyDescription": "Gburugburu ị na-emepụta na-apụta ebe a ya na ebe nchekwa ha na nhazi ha.",
+      "loadFailedDescription": "Nwaa ọzọ ibudata gburugburu Cloud.",
+      "noRepositories": "Enweghị ebe nchekwa ahaziri"
     }
   },
   "sessionShare": {

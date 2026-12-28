@@ -5256,6 +5256,14 @@
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
       }
+    },
+    "environments": {
+      "title": "Mākoņa vides",
+      "subtitle": "Atkārtoti izmantojams iestatījums Cloud Agent sesijām visos jūsu repozitorijos.",
+      "emptyTitle": "Vēl nav vides",
+      "emptyDescription": "Jūsu izveidotās vides šeit parādīsies kopā ar to repozitorijiem un konfigurāciju.",
+      "loadFailedDescription": "Mēģiniet vēlreiz ielādēt mākoņa vides.",
+      "noRepositories": "Nav konfigurētu repozitoriju"
     }
   },
   "sessionShare": {

@@ -5538,6 +5538,14 @@
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
       }
+    },
+    "environments": {
+      "title": "Amgylcheddau Cloud",
+      "subtitle": "Gosodiad a ellir ei ailddefnyddio ar gyfer sesiynau Cloud Agent ar draws eich ystorfeydd.",
+      "emptyTitle": "Dim amgylcheddau eto",
+      "emptyDescription": "Bydd amgylcheddau rydych yn eu creu yn ymddangos yma gyda'u hystorfeydd a'u ffurfweddiad.",
+      "loadFailedDescription": "Rhowch gynnig eto i lwytho amgylcheddau Cloud.",
+      "noRepositories": "Dim ystorfeydd wedi'u ffurfweddu"
     }
   },
   "sessionShare": {

@@ -5082,6 +5082,14 @@
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
       }
+    },
+    "environments": {
+      "title": "Àwọn àyíká Cloud",
+      "subtitle": "Ètò tó lè tún lò fún àwọn ìpàdé Cloud Agent káàkiri àwọn repository rẹ.",
+      "emptyTitle": "Kò sí àyíká kankan síbẹ̀",
+      "emptyDescription": "Àwọn àyíká tí o bá ṣẹ̀dá yóò farahàn níbí pẹ̀lú àwọn repository àti ìṣètò wọn.",
+      "loadFailedDescription": "Tún gbìyànjú láti gbé àwọn àyíká Cloud wọlé.",
+      "noRepositories": "Kò sí repository kankan tí a ṣètò"
     }
   },
   "sessionShare": {

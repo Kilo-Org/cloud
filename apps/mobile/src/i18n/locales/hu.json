@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
       }
+    },
+    "environments": {
+      "title": "Felhőkörnyezetek",
+      "subtitle": "Újrafelhasználható beállítás a Cloud Agent munkameneteihez az összes tárolójában.",
+      "emptyTitle": "Még nincsenek környezetek",
+      "emptyDescription": "Az Ön által létrehozott környezetek itt jelennek meg a tárolóikkal és konfigurációjukkal.",
+      "loadFailedDescription": "Próbálja újra betölteni a felhőkörnyezeteket.",
+      "noRepositories": "Nincs beállított tároló"
     }
   },
   "sessionShare": {

@@ -16,6 +16,7 @@ import {
   signOutFn,
 } from '@/components/profile-screen.test-helpers';
 import { i18n } from '@/i18n';
+import { environmentsListHref } from '@/lib/cloud-environments/environment-routes';
 import { getCodeReviewerProfilePath, getProfilesPath } from '@/lib/profile-agent-navigation';
 import type * as ProfileAgentNavigationModule from '@/lib/profile-agent-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
@@ -83,7 +84,10 @@ describe('ProfileScreen agent rows', () => {
     pressRow(root, i18n.t('profiles.title'));
     expect(routerPush).toHaveBeenLastCalledWith(getProfilesPath());
 
-    expect(routerPush).toHaveBeenCalledTimes(3);
+    pressRow(root, i18n.t('cloudAgent.environments.title'));
+    expect(routerPush).toHaveBeenLastCalledWith(environmentsListHref('org-1'));
+
+    expect(routerPush).toHaveBeenCalledTimes(4);
     unmount();
   });
 

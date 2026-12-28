@@ -5350,6 +5350,14 @@
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
       }
+    },
+    "environments": {
+      "title": "Cloudové prostredia",
+      "subtitle": "Opakovane použiteľné nastavenie pre relácie Cloud Agent vo vašich repozitároch.",
+      "emptyTitle": "Zatiaľ žiadne prostredia",
+      "emptyDescription": "Prostredia, ktoré vytvoríte, sa tu zobrazia spolu s ich repozitármi a konfiguráciou.",
+      "loadFailedDescription": "Skúste znova načítať cloudové prostredia.",
+      "noRepositories": "Nie sú nakonfigurované žiadne repozitáre"
     }
   },
   "sessionShare": {

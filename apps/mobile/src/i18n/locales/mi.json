@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
       }
+    },
+    "environments": {
+      "title": "Ngā taiao Cloud",
+      "subtitle": "He whakaritenga ka taea te whakamahi anō mō ngā wātū Cloud Agent puta noa i ō pūkete.",
+      "emptyTitle": "Kāore anō he taiao",
+      "emptyDescription": "Ka puta ki konei ngā taiao ka waihangatia e koe, me ō rātou pūkete me te whirihoranga.",
+      "loadFailedDescription": "Whakamātauria anō kia uta i ngā taiao Cloud.",
+      "noRepositories": "Kāore anō he pūkete kia whirihoratia"
     }
   },
   "sessionShare": {

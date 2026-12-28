@@ -5162,6 +5162,14 @@
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
       }
+    },
+    "environments": {
+      "title": "د Cloud Agent چاپېریالونه",
+      "subtitle": "د خپلو مخزنونو په سراسر کې د Cloud Agent نشستونو لپاره بیا کارېدونکی ترتیب.",
+      "emptyTitle": "تر اوسه هېڅ چاپېریال نشته",
+      "emptyDescription": "هغه چاپېریالونه چې تاسو یې جوړوئ دلته له خپلو مخزنونو او تنظیماتو سره ښکاري.",
+      "loadFailedDescription": "د Cloud Agent چاپېریالونو بارولو لپاره بیا هڅه وکړئ.",
+      "noRepositories": "هېڅ مخزن نه دی تنظیم شوی"
     }
   },
   "sessionShare": {

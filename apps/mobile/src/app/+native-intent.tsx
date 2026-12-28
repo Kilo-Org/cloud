@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one composed native-intent redirect map; each fixture link maps beside its neighbours. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -398,6 +399,13 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only cloud environments states (`kiloapp:///dev/cloud-environments-fixture/<state>`):
+    // each link opens one fixed screen state without a backend.
+    const cloudEnvironmentsFixture =
+      /(?:^|\/)dev\/cloud-environments-fixture\/(loading|empty|error|happy)\/?$/.exec(path);
+    if (cloudEnvironmentsFixture) {
+      return `/(auth)/cloud-environments-fixture?state=${cloudEnvironmentsFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

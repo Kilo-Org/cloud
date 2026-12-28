@@ -5100,6 +5100,14 @@
       "openService": "Open {{name}} on port {{port}}",
       "portLabel": "localhost:{{port}}"
     },
+    "environments": {
+      "title": "Cloud environments",
+      "subtitle": "Reusable setup for Cloud Agent sessions across your repositories.",
+      "emptyTitle": "No environments yet",
+      "emptyDescription": "Environments you create appear here with their repositories and configuration.",
+      "loadFailedDescription": "Try again to load cloud environments.",
+      "noRepositories": "No repositories configured"
+    },
     "triggers": {
       "title": "Triggers & webhooks",
       "subtitle": "Automate Cloud Agent runs from a webhook call or a schedule.",

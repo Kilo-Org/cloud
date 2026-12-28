@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
       }
+    },
+    "environments": {
+      "title": "Skymiljøer",
+      "subtitle": "Gjenbrukbart oppsett for Cloud Agent-økter på tvers av repositoriene dine.",
+      "emptyTitle": "Ingen miljøer ennå",
+      "emptyDescription": "Miljøer du oppretter, vises her sammen med repositoriene og konfigurasjonen.",
+      "loadFailedDescription": "Prøv igjen for å laste inn skymiljøer.",
+      "noRepositories": "Ingen repositorier konfigurert"
     }
   },
   "sessionShare": {

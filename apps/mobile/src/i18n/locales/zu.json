@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
       }
+    },
+    "environments": {
+      "title": "Izindawo zokusebenza ze-Cloud",
+      "subtitle": "Ukuhlelwa okusetshenziswa kabusha kwamaseshini e-Cloud Agent kuzo zonke izitoreji zakho.",
+      "emptyTitle": "Azikho izindawo zokusebenza okwamanje",
+      "emptyDescription": "Izindawo zokusebenza ozidalayo zivela lapha nezitoreji zazo kanye nokuhlelwa kwazo.",
+      "loadFailedDescription": "Zama futhi ukulayisha izindawo zokusebenza ze-Cloud.",
+      "noRepositories": "Azikho izitoreji ezilungiselelwe"
     }
   },
   "sessionShare": {

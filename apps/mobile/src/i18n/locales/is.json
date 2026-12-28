@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
       }
+    },
+    "environments": {
+      "title": "Skýjaumhverfi",
+      "subtitle": "Endurnýtanleg uppsetning fyrir lotur Cloud Agent þvert á gagnasöfnin þín.",
+      "emptyTitle": "Engin umhverfi ennþá",
+      "emptyDescription": "Umhverfin sem þú býrð til birtast hér með gagnasöfnum sínum og stillingum.",
+      "loadFailedDescription": "Reyndu aftur að hlaða skýjaumhverfum.",
+      "noRepositories": "Engin gagnasöfn stillt"
     }
   },
   "sessionShare": {

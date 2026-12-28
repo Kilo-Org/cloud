@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
       }
+    },
+    "environments": {
+      "title": "Cloud орчинууд",
+      "subtitle": "Таны бүх репозиторид зориулсан Cloud Agent сессийн дахин ашиглах боломжтой тохиргоо.",
+      "emptyTitle": "Одоогоор орчин байхгүй",
+      "emptyDescription": "Таны үүсгэсэн орчинууд репозитор болон тохиргоотойгоо энд харагдана.",
+      "loadFailedDescription": "Cloud орчныг дахин ачаалахыг оролдоно уу.",
+      "noRepositories": "Репозитор тохируулаагүй байна"
     }
   },
   "sessionShare": {

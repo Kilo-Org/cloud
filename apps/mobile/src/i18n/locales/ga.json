@@ -5444,6 +5444,14 @@
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
       }
+    },
+    "environments": {
+      "title": "Timpeallachtaí scamall",
+      "subtitle": "Socrú inathúsáidte do sheisiúin Cloud Agent ar fud do stórtha.",
+      "emptyTitle": "Níl timpeallacht ar bith ann fós",
+      "emptyDescription": "Beidh na timpeallachtaí a chruthaíonn tú le feiceáil anseo lena stórtha agus lena gcumraíocht.",
+      "loadFailedDescription": "Bain triail eile as timpeallachtaí scamall a lódáil.",
+      "noRepositories": "Níl aon stór cumraithe"
     }
   },
   "sessionShare": {

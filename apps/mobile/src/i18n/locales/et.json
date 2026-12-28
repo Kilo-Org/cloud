@@ -5162,6 +5162,14 @@
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
       }
+    },
+    "environments": {
+      "title": "Pilvekeskkonnad",
+      "subtitle": "Korduvkasutatav seadistus Cloud Agent sessioonidele kõigis sinu hoidlates.",
+      "emptyTitle": "Keskkondi veel pole",
+      "emptyDescription": "Sinu loodud keskkonnad ilmuvad siia koos nende hoidlate ja konfiguratsiooniga.",
+      "loadFailedDescription": "Proovi pilvekeskkondi uuesti laadida.",
+      "noRepositories": "Hoidlaid pole konfigureeritud"
     }
   },
   "sessionShare": {

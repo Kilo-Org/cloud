@@ -5350,6 +5350,14 @@
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
       }
+    },
+    "environments": {
+      "title": "Oblakovna okolja",
+      "subtitle": "Ponovno uporabna nastavitev za seje Cloud Agent po vaših repozitorijih.",
+      "emptyTitle": "Ni še nobenega okolja",
+      "emptyDescription": "Okolja, ki jih ustvarite, se tukaj prikažejo s svojimi repozitoriji in konfiguracijo.",
+      "loadFailedDescription": "Poskusite znova naložiti okolja v oblaku.",
+      "noRepositories": "Ni konfiguriranih repozitorijev"
     }
   },
   "sessionShare": {

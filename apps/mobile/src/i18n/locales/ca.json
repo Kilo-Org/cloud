@@ -5256,6 +5256,14 @@
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
       }
+    },
+    "environments": {
+      "title": "Entorns al núvol",
+      "subtitle": "Configuració reutilitzable per a les sessions del Cloud Agent als teus repositoris.",
+      "emptyTitle": "Encara no hi ha entorns",
+      "emptyDescription": "Els entorns que crees apareixen aquí amb els seus repositoris i la seva configuració.",
+      "loadFailedDescription": "Torna-ho a provar per carregar els entorns al núvol.",
+      "noRepositories": "No hi ha repositoris configurats"
     }
   },
   "sessionShare": {

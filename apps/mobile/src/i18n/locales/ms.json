@@ -5076,6 +5076,14 @@
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
       }
+    },
+    "environments": {
+      "title": "Persekitaran cloud",
+      "subtitle": "Persediaan boleh guna semula untuk sesi Cloud Agent merentas repositori anda.",
+      "emptyTitle": "Belum ada persekitaran",
+      "emptyDescription": "Persekitaran yang anda cipta dipaparkan di sini bersama repositori dan konfigurasinya.",
+      "loadFailedDescription": "Cuba lagi untuk memuatkan persekitaran cloud.",
+      "noRepositories": "Tiada repositori dikonfigurasikan"
     }
   },
   "sessionShare": {

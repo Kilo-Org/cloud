@@ -5075,6 +5075,14 @@
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
       }
+    },
+    "environments": {
+      "title": "雲端環境",
+      "subtitle": "可重複用於你的儲存庫的 Cloud Agent 工作階段設定。",
+      "emptyTitle": "尚無環境",
+      "emptyDescription": "你建立的環境會連同其儲存庫與設定顯示在這裡。",
+      "loadFailedDescription": "請再試一次以載入雲端環境。",
+      "noRepositories": "未設定任何儲存庫"
     }
   },
   "sessionShare": {

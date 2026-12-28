@@ -2403,7 +2403,9 @@ test('the full-inventory shadow step stays isolated and lets the script judge th
   assert.equal(enforce.if, "${{ env.FORCE_FULL == 'true' }}");
   assert.equal(enforce['continue-on-error'], undefined);
   assert.equal(enforce.run, step.run);
-  assert.deepEqual(enforce.env, step.env);
+  const { FIREWALL_CONFIGURED: firewall, ...enforceEnv } = enforce.env;
+  assert.equal(firewall, "${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}");
+  assert.deepEqual(enforceEnv, step.env);
 });
 
 // The matrix step reuses the document the detector step published: dropping the
@@ -6766,6 +6768,7 @@ test('production migrations and the deploy gate wait for a complete-green verdic
   const verdictOf = result => ({ results: { 'full-tests': result } });
   for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
     const full = enforcing(verdictOf(result));
+    full.needs['full-tests'].outputs = { attempt: '1' };
     assert.equal(evaluateStepCondition(direct.if, full), false, `ungated call, ${result}`);
     assert.equal(evaluateStepCondition(gated.if, full), result === 'success', result);
     for (const gateValue of gateValues) {

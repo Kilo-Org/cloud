@@ -906,6 +906,7 @@ describe('decider run completion', () => {
       tool_names: null,
       step_count: null,
       final_finish_reason: null,
+      copied_from_prior: 0,
     }));
   }
 
@@ -2330,7 +2331,7 @@ describe('sweepStaleRunsAndDrain', () => {
       expect.anything(),
       PLATFORM_SUBSCRIPTION_OWNER,
       [{ model: 'platform/a' }, { model: 'platform/b' }],
-      { fetchImpl: fetch }
+      { fetchImpl: fetch, admit: false }
     );
     expect(syncPlatformRegistryRows).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), [
       { model: 'platform/a', variant: null },

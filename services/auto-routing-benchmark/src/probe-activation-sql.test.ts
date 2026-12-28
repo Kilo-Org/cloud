@@ -494,6 +494,13 @@ describe('probe activation migration (real SQLite)', () => {
     expect(await copyRemeasureBaselines(db, { runId, minimumRevisions })).toBe(
       (DECIDER_CASES.length - 1) * PROBE_ACTIVATION_REPETITIONS
     );
+    expect(
+      sqlite
+        .prepare(
+          'SELECT COUNT(*) AS n FROM case_results WHERE run_id = ? AND copied_from_prior = 1'
+        )
+        .get(runId)
+    ).toEqual({ n: (DECIDER_CASES.length - 1) * PROBE_ACTIVATION_REPETITIONS });
     await reuseDeciderCaseResults(db, {
       runId,
       router: PROBE_ACTIVATION_ROUTER,

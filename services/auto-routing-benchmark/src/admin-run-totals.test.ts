@@ -78,13 +78,14 @@ beforeEach(() => {
 });
 
 describe('admin run totals', () => {
-  it('seeks case_results by run_id for the whole page instead of scanning it', () => {
+  it('reads persisted totals by primary key instead of aggregating case_results for the page', () => {
     const totals = listRunTotalsStatement(drizzle(db), ['run-a', 'run-b']).toSQL();
     const totalsPlan = plan(totals.sql);
-    // One index seek on the composite primary key's leftmost column serves it.
-    expect(totalsPlan).toContain('SEARCH case_results USING INDEX');
+    // One primary-key lookup per run serves the page; case_results is not touched.
+    expect(totalsPlan).toContain('SEARCH benchmark_run_totals USING INDEX');
     expect(totalsPlan).toContain('run_id=?');
-    expect(totalsPlan).not.toMatch(/^SCAN case_results\b/m);
+    expect(totalsPlan).not.toMatch(/^SCAN benchmark_run_totals\b/m);
+    expect(totalsPlan).not.toContain('case_results');
     expect(totalsPlan).not.toMatch(/TEMP B-TREE/);
 
     const modelTotals = listRunModelTotalsStatement(drizzle(db), 'run-a').toSQL();
@@ -123,6 +124,49 @@ describe('admin run totals', () => {
       erroredCases: 2,
     });
     expect(totals.has('run-empty')).toBe(false);
+  });
+
+  it('keeps persisted totals synchronized across case updates and deletes', async () => {
+    insertRun('run-a');
+    insertCase('run-a', { caseId: 'a1', cost: 0.05 });
+    insertCase('run-a', { caseId: 'a2', cost: null });
+
+    sqlite
+      .prepare(
+        "UPDATE case_results SET cost_usd = 0.15, error = 'provider 503' WHERE case_id = 'a2'"
+      )
+      .run();
+    expect(
+      sqlite
+        .prepare(
+          "SELECT total_cost_usd, costed_cases, measured_cases, errored_cases FROM benchmark_run_totals WHERE run_id = 'run-a'"
+        )
+        .get()
+    ).toEqual({
+      total_cost_usd: 0.2,
+      costed_cases: 2,
+      measured_cases: 2,
+      errored_cases: 1,
+    });
+
+    // Clearing every reported cost restores the unknown total to null (not 0).
+    sqlite.prepare("UPDATE case_results SET cost_usd = NULL WHERE run_id = 'run-a'").run();
+    expect(
+      sqlite
+        .prepare(
+          "SELECT total_cost_usd, costed_cases, measured_cases, errored_cases FROM benchmark_run_totals WHERE run_id = 'run-a'"
+        )
+        .get()
+    ).toEqual({
+      total_cost_usd: null,
+      costed_cases: 0,
+      measured_cases: 2,
+      errored_cases: 1,
+    });
+
+    // Deleting the last case removes the run's totals row, so listRunTotals omits it.
+    sqlite.prepare("DELETE FROM case_results WHERE run_id = 'run-a'").run();
+    expect(await listRunTotals(db, ['run-a'])).toEqual([]);
   });
 
   it('costs a still-running run from the cases it has measured so far', async () => {

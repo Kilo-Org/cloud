@@ -276,6 +276,10 @@ export const caseResults = sqliteTable(
     timed_out: integer('timed_out').notNull().default(0),
     // Measurement revision (src/measurement-revision.ts) of the call that produced this result.
     prompt_revision: integer('prompt_revision').notNull().default(1),
+    // Prior-result copy provenance: 1 when a reuse/adoption/remeasure baseline copy
+    // wrote this row, 0 when it was freshly measured, null on pre-migration or
+    // rolling-deploy rows. Excluded from measurement-content equality checks.
+    copied_from_prior: integer('copied_from_prior'),
   },
   // The composite PK's leftmost column already serves run_id-prefix lookups
   // (count/fetch by run); no separate run_id index is needed.
@@ -288,6 +292,15 @@ export const caseResults = sqliteTable(
       .where(sql`${table.error} IS NULL AND ${table.timed_out} = 0 AND ${table.exit_code} = 0`),
   ]
 );
+
+export const benchmarkRunTotals = sqliteTable('benchmark_run_totals', {
+  run_id: text('run_id').primaryKey(),
+  // Sum of non-null case costs; null when no case reported a cost.
+  total_cost_usd: real('total_cost_usd'),
+  costed_cases: integer('costed_cases').notNull(),
+  measured_cases: integer('measured_cases').notNull(),
+  errored_cases: integer('errored_cases').notNull(),
+});
 
 export const pendingDeciderOutputs = sqliteTable(
   'pending_decider_outputs',

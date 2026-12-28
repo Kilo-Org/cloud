@@ -55,6 +55,11 @@ async function mergeIntoConfig(values: Record<string, unknown>): Promise<void> {
     });
 }
 
+// Admin tabs opened before the rollout call .join() on the retired list after reads and saves.
+function organizationFeaturesResponse(features: OrganizationFeatures) {
+  return { ...features, byok_private_providers: [] };
+}
+
 export const adminGatewayConfigRouter = createTRPCRouter({
   get: adminProcedure.query(async () => {
     return readConfig();
@@ -81,7 +86,7 @@ export const adminGatewayConfigRouter = createTRPCRouter({
   }),
 
   getOrganizationFeatures: adminProcedure.query(async () => {
-    return readOrganizationFeatures(db);
+    return organizationFeaturesResponse(await readOrganizationFeatures(db));
   }),
 
   previewOrganizationFeatures: adminProcedure
@@ -113,12 +118,14 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     .input(OrganizationFeaturesCompatibleInputSchema)
     .mutation(async ({ input }) => {
       // Older clients may submit only retired features. Leave the current policy untouched.
-      if (input.org_permission_policy === undefined) return readOrganizationFeatures(db);
+      if (input.org_permission_policy === undefined) {
+        return organizationFeaturesResponse(await readOrganizationFeatures(db));
+      }
       const organization_features: OrganizationFeatures = {
         org_permission_policy: input.org_permission_policy,
       };
       await mergeIntoConfig({ organization_features });
-      return organization_features;
+      return organizationFeaturesResponse(organization_features);
     }),
 
   getEnkryptLimits: adminProcedure.query(async () => {

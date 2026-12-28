@@ -118,6 +118,7 @@ describe('adminGatewayConfigRouter', () => {
     await caller.admin.gatewayConfig.set(input);
 
     await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual({
+      byok_private_providers: [],
       org_permission_policy: [organizationId],
     });
     await expect(caller.admin.gatewayConfig.get()).resolves.toMatchObject({
@@ -139,12 +140,13 @@ describe('adminGatewayConfigRouter', () => {
     const saved = await caller.admin.gatewayConfig.setOrganizationFeatures(olderClientInput);
 
     expect(saved).toEqual({
+      byok_private_providers: [],
       org_permission_policy: [organizationId],
     });
     await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual(saved);
   });
 
-  it('ignores removed organization features on read and discards them on save', async () => {
+  it('returns an empty private provider list for older admin tabs without persisting it', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
     await db.insert(ai_gateway_config).values({
@@ -159,14 +161,20 @@ describe('adminGatewayConfigRouter', () => {
       },
     });
 
-    await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual({
+    const expectedResponse = {
+      byok_private_providers: [],
       org_permission_policy: [organizationId],
-    });
+    };
+    await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual(
+      expectedResponse
+    );
     const olderClientInput = {
       byok_private_providers: [organizationId],
       org_permission_policy: [organizationId],
     };
-    await caller.admin.gatewayConfig.setOrganizationFeatures(olderClientInput);
+    await expect(
+      caller.admin.gatewayConfig.setOrganizationFeatures(olderClientInput)
+    ).resolves.toEqual(expectedResponse);
 
     const [row] = await db.select().from(ai_gateway_config);
     expect(row.config).toEqual({

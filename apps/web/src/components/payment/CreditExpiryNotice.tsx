@@ -24,7 +24,7 @@ export function CreditExpiryNotice({ purchase = 'credits' }: { purchase?: 'credi
   if (!policyQuery.isSuccess || policy === undefined) {
     if (!policyQuery.isError) {
       return (
-        <div role="status" aria-label="Loading credit expiration terms">
+        <div role="status">
           <Skeleton className="h-5 w-full" data-testid="credit-expiry-loading" />
           <span className="sr-only">Loading credit expiration terms</span>
         </div>

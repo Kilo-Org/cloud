@@ -8,6 +8,7 @@ import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   COMPUTE_ADMISSION_TIMEOUT_MS,
   CONTROL_PLANE_TIMERS,
+  FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
 } from '../../shared/control-plane-timers.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
@@ -618,6 +619,110 @@ describe('workspace compute admission deadlines', () => {
     expect(computeAdmissionTimeoutMs(nonFactory.db as never)).toBe(COMPUTE_ADMISSION_TIMEOUT_MS);
     expect(computeAdmissionTimeoutMs(factory.db as never)).toBe(10_000);
   });
+
+  it('caps a stalled non-factory admission at its internal bound when the caller deadline is later', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const stalled = deferred<never>();
+    const owners = {
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(() => stalled.promise),
+      },
+      allocation: { read: vi.fn(async () => connectedState()) },
+      provider: { adapter: () => ({}) },
+    };
+    vi.useFakeTimers();
+    let settled = false;
+    try {
+      const admission = workspaceComputeAdmission(
+        admissionPlatform(),
+        f.db,
+        owners as never,
+        ALLOCATION_ID,
+        Date.now() + 60_000
+      );
+      void admission.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await flushMicrotasks();
+      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS - 1);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(settleWithin(admission, 1_000)).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+    } finally {
+      if (!settled) vi.clearAllTimers();
+      stalled.resolve(undefined as never);
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a stalled factory admission at its longer internal bound when the caller deadline is later', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
+    const stalled = deferred<never>();
+    const owners = {
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(() => stalled.promise),
+      },
+      allocation: { read: vi.fn(async () => connectedState()) },
+      provider: { adapter: () => ({}) },
+    };
+    vi.useFakeTimers();
+    let settled = false;
+    try {
+      const admission = workspaceComputeAdmission(
+        admissionPlatform(),
+        f.db,
+        owners as never,
+        ALLOCATION_ID,
+        Date.now() + 60_000
+      );
+      void admission.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await flushMicrotasks();
+      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS - 1);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(settleWithin(admission, 1_000)).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+    } finally {
+      if (!settled) vi.clearAllTimers();
+      stalled.resolve(undefined as never);
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('sandbox serial queue and launch window resilience', () => {
@@ -660,6 +765,129 @@ describe('sandbox serial queue and launch window resilience', () => {
     });
     await expect(settleWithin(followUp, 1_000)).resolves.toBe('alarm-processed');
     expect(followUpRan).toBe(true);
+  });
+
+  it('fails create at an earlier create deadline when admission stalls', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const enqueue = serialQueue();
+    const stalled = deferred<never>();
+    const admissionStarted = deferred<void>();
+    const admit = vi.fn(() => {
+      admissionStarted.resolve(undefined);
+      return stalled.promise;
+    });
+    const create = vi.fn(async () => ({ providerRef: 'provider-ref-1' }));
+    const adapter = { create } as unknown as ProviderAdapter;
+    const pin: StoredProviderPin = {
+      provider: 'cloudflare-containers',
+      allocationName: SANDBOX_ID,
+      configuration: { provider: 'cloudflare-containers' },
+      billing: null,
+      containment: null,
+    };
+    vi.useFakeTimers();
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: ALLOCATION_ID,
+      createDeadlineAt: Date.now() + 500,
+      createAttempt: 1,
+    };
+    const failCreation = vi.fn(async () => {});
+    const dispatch = vi.fn(async () => connectedState());
+    const launch = createLaunchState();
+    const owners = {
+      allocation: { read: vi.fn(async () => creating) },
+      launch,
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit,
+      },
+      provider: {
+        pin: () => pin,
+        adapter: () => adapter,
+        harness: async () => 'kilo2',
+        containment: () => ({}),
+        setHarness: (harness: string) => ({ runtime_harness: harness }),
+        allocationName: () => SANDBOX_ID,
+        stopRef: vi.fn(),
+        kind: () => 'cloudflare-containers',
+        leaseMs: () => 60_000,
+        durable: () => false,
+        build: vi.fn(),
+        bind: vi.fn(),
+      },
+      wrapper: {
+        expect: (hash: string) => ({ credential_hash: hash }),
+        expected: async () => undefined,
+      },
+      prepare: { authorizes: () => false, dispatching: () => false },
+      teardown: { retained: () => undefined, releaseStarted: () => false },
+      routes: {
+        context: () => ({ db: f.db, now: () => Date.now() }),
+        sendPrepare: vi.fn(),
+        failCreation,
+        failCreationNow: vi.fn(async () => {}),
+      },
+      stop: {
+        inFlight: () => false,
+        factoryGrantDenied: () => false,
+        read: async () => ({}),
+      },
+      workspace: { networkSecretGrants: () => [] },
+      pending: {},
+      snapshots: {},
+    } as never;
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => ({
+        WORKER_URL: 'https://worker.example.test',
+        RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'descriptor',
+        RUNTIME_STARTUP_MODE: 'downloaded',
+        NATIVE_RUNTIME_IMAGE: 'runtime-free',
+        NEXTAUTH_SECRET: 'test-signing-secret',
+      }),
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+    } as never;
+    let settled = false;
+    try {
+      const createPromise = runCreate(platform, f.storage, f.db as never, owners, ALLOCATION_ID);
+      void createPromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await settleWithin(admissionStarted.promise, 1_000);
+      await vi.advanceTimersByTimeAsync(499);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      expect(launch.busy()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(settleWithin(createPromise, 1_000)).resolves.toBeUndefined();
+      expect(create).not.toHaveBeenCalled();
+      expect(launch.busy()).toBe(false);
+      expect(failCreation).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'create-failed', allocationId: ALLOCATION_ID })
+      );
+      const followUp = enqueue(async () => 'create-failure-processed');
+      await expect(settleWithin(followUp, 1_000)).resolves.toBe('create-failure-processed');
+    } finally {
+      if (!settled) vi.clearAllTimers();
+      stalled.resolve(undefined as never);
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
   });
 
   it('releases the launch window after a stalled post-create billing projection', async () => {

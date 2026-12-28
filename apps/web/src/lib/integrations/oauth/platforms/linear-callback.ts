@@ -503,8 +503,8 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     if (install.previousWorkspace) {
       await retirePreviousLinearWorkspace(install.previousWorkspace, {
         deleteChatSdkInstallation: id => linearAdapter.deleteInstallation(id),
-        deleteChatSdkIdentityCache: async id => {
-          await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, id);
+        deleteChatSdkIdentityCache: async (id, context) => {
+          await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, id, context);
         },
       });
     }

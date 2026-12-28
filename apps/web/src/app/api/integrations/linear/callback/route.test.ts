@@ -648,7 +648,20 @@ describe('GET /api/integrations/linear/callback', () => {
       expect(mockedRetirePreviousLinearWorkspace).toHaveBeenCalledTimes(1);
       expect(mockedRetirePreviousLinearWorkspace).toHaveBeenCalledWith(
         { organizationId: priorWorkspaceId, accessToken: 'prior_tok' },
-        expect.objectContaining({ deleteChatSdkInstallation: expect.any(Function) })
+        expect.objectContaining({
+          deleteChatSdkInstallation: expect.any(Function),
+          deleteChatSdkIdentityCache: expect.any(Function),
+        })
+      );
+
+      const retireOptions = mockedRetirePreviousLinearWorkspace.mock.calls[0]?.[1];
+      const cleanupContext = { signal: new AbortController().signal, deadlineMs: 1 };
+      await retireOptions?.deleteChatSdkIdentityCache?.(priorWorkspaceId, cleanupContext);
+      expect(mockedUnlinkTeamKiloUsers).toHaveBeenCalledWith(
+        bot.getState(),
+        PLATFORM.LINEAR,
+        priorWorkspaceId,
+        cleanupContext
       );
     } finally {
       await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));

@@ -17,6 +17,7 @@ import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organ
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { getOwnershipConditions, isOwnedBy } from '@/lib/integrations/core/owner';
 import { withInstallationServerLock } from '@/lib/integrations/oauth/workspace-installation-lock';
+import { withTimeout } from '@kilocode/worker-utils/timeout';
 
 // OAuth scopes requested when installing Kilo into a Linear workspace.
 // `app:mentionable` combined with `actor=app` gives us an app-actor install
@@ -35,11 +36,21 @@ const LINEAR_REVOKE_URL = 'https://api.linear.app/oauth/revoke';
 const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
 
 /**
- * How long the retirement's token revocation may take before it fails. The
- * locked section runs one workspace lookup plus this request, keeping its worst
- * case (`1s + 2s = 3s`) below the installation lock wait (`5s`).
+ * How long the retirement's token revocation may take before it fails.
  */
 export const LINEAR_RETIRE_REVOKE_TIMEOUT_MS = 2_000;
+
+/**
+ * How long all external cleanup in a retirement may run in total: token
+ * revocation (capped at `LINEAR_RETIRE_REVOKE_TIMEOUT_MS`), Chat SDK
+ * installation removal, and identity cache cleanup. The locked section also
+ * runs one workspace lookup at the server statement budget (1s):
+ * `1s + 3s = 4s < 5s` installation lock wait, so a slow state store cannot hold
+ * the lock past a concurrent connect's lock timeout. Expiry aborts the cleanup
+ * context so callbacks stop starting new work.
+ */
+export const LINEAR_RETIRE_CLEANUP_TIMEOUT_MS = 3_000;
+const LINEAR_RETIRE_CLEANUP_TIMEOUT_MESSAGE = 'Linear Chat SDK cleanup exceeded its time budget';
 
 /**
  * Revoke a Linear OAuth access token. This uninstalls the OAuth app from the
@@ -542,6 +553,56 @@ export async function upsertLinearInstallation(
   }
 }
 
+export type LinearCleanupContext = {
+  signal: AbortSignal;
+  deadlineMs: number;
+};
+
+type LinearRetireOptions = {
+  deleteChatSdkInstallation?: (
+    organizationId: string,
+    context?: LinearCleanupContext
+  ) => Promise<void>;
+  deleteChatSdkIdentityCache?: (
+    organizationId: string,
+    context?: LinearCleanupContext
+  ) => Promise<void>;
+};
+
+async function cleanupLinearWorkspaceState(
+  organizationId: string,
+  deadlineMs: number,
+  options: Pick<LinearRetireOptions, 'deleteChatSdkInstallation' | 'deleteChatSdkIdentityCache'>
+): Promise<void> {
+  if (!options.deleteChatSdkInstallation && !options.deleteChatSdkIdentityCache) return;
+
+  const controller = new AbortController();
+  const context: LinearCleanupContext = { signal: controller.signal, deadlineMs };
+  const run = async (operation: () => Promise<void>): Promise<void> => {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      throw new Error(LINEAR_RETIRE_CLEANUP_TIMEOUT_MESSAGE);
+    }
+    await withTimeout(operation(), remaining, LINEAR_RETIRE_CLEANUP_TIMEOUT_MESSAGE, () =>
+      controller.abort()
+    );
+  };
+
+  try {
+    if (options.deleteChatSdkInstallation) {
+      const deleteInstallation = options.deleteChatSdkInstallation;
+      await run(() => deleteInstallation(organizationId, context));
+    }
+    if (options.deleteChatSdkIdentityCache) {
+      const deleteIdentityCache = options.deleteChatSdkIdentityCache;
+      await run(() => deleteIdentityCache(organizationId, context));
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) controller.abort();
+    throw error;
+  }
+}
+
 /**
  * Retire the workspace a successful install replaced. Call this only after the
  * caller's transaction has committed: one write performs the retirement and the
@@ -549,10 +610,7 @@ export async function upsertLinearInstallation(
  */
 export async function retirePreviousLinearWorkspace(
   previous: PreviousLinearWorkspace,
-  options: {
-    deleteChatSdkInstallation?: (organizationId: string) => Promise<void>;
-    deleteChatSdkIdentityCache?: (organizationId: string) => Promise<void>;
-  } = {}
+  options: LinearRetireOptions = {}
 ): Promise<void> {
   try {
     await withInstallationServerLock(PLATFORM.LINEAR, previous.organizationId, async tx => {
@@ -560,13 +618,14 @@ export async function retirePreviousLinearWorkspace(
         return;
       }
 
-      if (previous.accessToken) {
+      const deadlineMs = Date.now() + LINEAR_RETIRE_CLEANUP_TIMEOUT_MS;
+      const remaining = deadlineMs - Date.now();
+      if (previous.accessToken && remaining > 0) {
         await revokeLinearToken(previous.accessToken, 'access_token', {
-          timeoutMs: LINEAR_RETIRE_REVOKE_TIMEOUT_MS,
+          timeoutMs: Math.min(LINEAR_RETIRE_REVOKE_TIMEOUT_MS, remaining),
         });
       }
-      await options.deleteChatSdkInstallation?.(previous.organizationId);
-      await options.deleteChatSdkIdentityCache?.(previous.organizationId);
+      await cleanupLinearWorkspaceState(previous.organizationId, deadlineMs, options);
     });
   } catch (error) {
     // The new connection is already committed; this cleanup runs beside it.

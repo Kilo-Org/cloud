@@ -24,9 +24,11 @@ import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
+  LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
   LINEAR_RETIRE_REVOKE_TIMEOUT_MS,
   LinearWorkspaceAlreadyConnectedError,
   retirePreviousLinearWorkspace,
+  type LinearCleanupContext,
   upsertLinearInstallation,
 } from './linear-service';
 import {
@@ -583,7 +585,7 @@ describe('upsertLinearInstallation', () => {
     expect(integration.integration_status).toBe(INTEGRATION_STATUS.ACTIVE);
   });
 
-  test('retirement bounds token revocation below the workspace lock wait', async () => {
+  test('retirement bounds token revocation and cleanup below the workspace lock wait', async () => {
     const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
     const fetchSpy = jest.fn(
       async (_input: string | URL | Request, _init?: RequestInit): Promise<Response> =>
@@ -598,10 +600,82 @@ describe('upsertLinearInstallation', () => {
 
     expect(timeoutSpy).toHaveBeenCalledWith(LINEAR_RETIRE_REVOKE_TIMEOUT_MS);
     expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBe(timeoutSpy.mock.results[0]?.value);
+    expect(LINEAR_RETIRE_REVOKE_TIMEOUT_MS).toBeLessThanOrEqual(LINEAR_RETIRE_CLEANUP_TIMEOUT_MS);
     expect(
-      INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + LINEAR_RETIRE_REVOKE_TIMEOUT_MS
+      INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + LINEAR_RETIRE_CLEANUP_TIMEOUT_MS
     ).toBeLessThan(INSTALLATION_LOCK_WAIT_MS);
     timeoutSpy.mockRestore();
+  });
+
+  test('retirement stops Chat SDK cleanup at its deadline and skips later cleanup steps', async () => {
+    jest.useFakeTimers();
+    try {
+      let cleanupStarted: () => void = () => {};
+      const started = new Promise<void>(resolve => {
+        cleanupStarted = resolve;
+      });
+      let capturedContext: LinearCleanupContext | undefined;
+      const deleteChatSdkIdentityCache = jest.fn(async () => undefined);
+
+      const retirement = retirePreviousLinearWorkspace(
+        { organizationId: `workspace-cleanup-${crypto.randomUUID()}`, accessToken: null },
+        {
+          deleteChatSdkInstallation: async (_organizationId, context) => {
+            capturedContext = context;
+            cleanupStarted();
+            await new Promise<void>(() => {});
+          },
+          deleteChatSdkIdentityCache,
+        }
+      );
+
+      await started;
+      expect(capturedContext?.signal.aborted).toBe(false);
+      expect(capturedContext?.deadlineMs).toEqual(expect.any(Number));
+
+      await jest.advanceTimersByTimeAsync(LINEAR_RETIRE_CLEANUP_TIMEOUT_MS);
+      await retirement;
+
+      expect(capturedContext?.signal.aborted).toBe(true);
+      expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('retirement bounds identity cache cleanup at the same deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      let cleanupStarted: () => void = () => {};
+      const started = new Promise<void>(resolve => {
+        cleanupStarted = resolve;
+      });
+      let capturedContext: LinearCleanupContext | undefined;
+      const deleteChatSdkInstallation = jest.fn(async () => undefined);
+
+      const retirement = retirePreviousLinearWorkspace(
+        { organizationId: `workspace-identity-cleanup-${crypto.randomUUID()}`, accessToken: null },
+        {
+          deleteChatSdkInstallation,
+          deleteChatSdkIdentityCache: async (_organizationId, context) => {
+            capturedContext = context;
+            cleanupStarted();
+            await new Promise<void>(() => {});
+          },
+        }
+      );
+
+      await started;
+      expect(deleteChatSdkInstallation).toHaveBeenCalledTimes(1);
+      expect(capturedContext?.signal.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(LINEAR_RETIRE_CLEANUP_TIMEOUT_MS);
+      await retirement;
+
+      expect(capturedContext?.signal.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('reinstalling onto the same workspace reports no replaced workspace', async () => {

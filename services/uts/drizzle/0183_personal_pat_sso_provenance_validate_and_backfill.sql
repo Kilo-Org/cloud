@@ -29,8 +29,7 @@ WITH device_sso AS (
     min(rg.selected_sso_organization) AS sso_organization_id,
     min(rg.selected_sso_connection) AS sso_connection_id
   FROM uts.refresh_grants AS rg
-  WHERE rg.status = 'active'
-    AND rg.selected_sso_organization IS NOT NULL
+  WHERE rg.selected_sso_organization IS NOT NULL
     AND rg.selected_sso_connection IS NOT NULL
   GROUP BY rg.device_session_id, rg.account_id
   HAVING count(DISTINCT (rg.selected_sso_organization, rg.selected_sso_connection)) = 1

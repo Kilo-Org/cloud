@@ -35,14 +35,24 @@ export async function POST(request: Request): Promise<Response> {
     const domainSet = new Set<string>();
     for (const row of rows) {
       const normalized = normalizeSsoDomain(row.domain);
-      const parsed = normalized === null ? null : SsoDomainSchema.safeParse(normalized);
-      if (parsed === null || !parsed.success) {
+      if (normalized === null) {
         console.error(
           JSON.stringify({
             event: 'uts.sso_domains.invalid_stored_domain',
           })
         );
         return Response.json(retry, { status: 503, headers });
+      }
+      const parsed = SsoDomainSchema.safeParse(normalized);
+      if (!parsed.success) {
+        // `UtsSsoResolveRequestSchema` already requires `SsoDomainSchema`, so no valid UTS
+        // domain request can match this row; log and skip rather than disabling the cache.
+        console.warn(
+          JSON.stringify({
+            event: 'uts.sso_domains.unmatchable_stored_domain',
+          })
+        );
+        continue;
       }
       domainSet.add(parsed.data);
     }

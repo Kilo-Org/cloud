@@ -170,6 +170,10 @@ async function readWebAnswer(
 export const SSO_DOMAIN_SET_FRESH_MS = 60_000;
 /** Stale-while-revalidate window so a brief Web outage does not 503 non-SSO personal users. */
 export const SSO_DOMAIN_SET_STALE_MS = 5 * 60_000;
+/** Minimum interval between background stale-window refresh attempts in one isolate. */
+export const SSO_DOMAIN_SET_REFRESH_BACKOFF_MS = 10_000;
+/** Response byte cap sized for `UTS_SSO_MAX_CACHED_DOMAINS` (10,000 × 253-char domains + JSON). */
+const SSO_DOMAIN_SET_RESPONSE_MAX_BYTES = 3 * 1024 * 1024;
 
 type DomainSetCacheEntry = {
   domains: ReadonlySet<string>;
@@ -177,10 +181,12 @@ type DomainSetCacheEntry = {
 };
 
 let domainSetCache: DomainSetCacheEntry | null = null;
+let lastDomainSetRefreshAttemptAt = 0;
 
 /** Resets the per-isolate SSO domain-set cache (used by unit tests). */
 export function resetSsoDomainSetCache(): void {
   domainSetCache = null;
+  lastDomainSetRefreshAttemptAt = 0;
 }
 
 /**
@@ -195,6 +201,7 @@ async function fetchSsoDomainSet(
   brokerProof: WebBrokerProof,
   options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<ReadonlySet<string> | null> {
+  const startedAt = Date.now();
   const answer = await readWebAnswer(
     binding,
     config,
@@ -207,12 +214,15 @@ async function fetchSsoDomainSet(
       ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     },
     'uts.sso_authority.failed',
-    brokerProof
+    brokerProof,
+    SSO_DOMAIN_SET_RESPONSE_MAX_BYTES
   );
   const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
   if (!parsed.success) return null;
   const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
-  domainSetCache = { domains, fetchedAt: Date.now() };
+  if (domainSetCache === null || startedAt >= domainSetCache.fetchedAt) {
+    domainSetCache = { domains, fetchedAt: startedAt };
+  }
   return domains;
 }
 
@@ -228,7 +238,12 @@ async function lookupCachedSsoDomainSet(
     const age = now - domainSetCache.fetchedAt;
     if (age < SSO_DOMAIN_SET_FRESH_MS) return domainSetCache.domains;
     if (age < SSO_DOMAIN_SET_STALE_MS) {
-      context.waitUntil(fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null));
+      if (now - lastDomainSetRefreshAttemptAt >= SSO_DOMAIN_SET_REFRESH_BACKOFF_MS) {
+        lastDomainSetRefreshAttemptAt = now;
+        context.waitUntil(
+          fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null)
+        );
+      }
       return domainSetCache.domains;
     }
   }

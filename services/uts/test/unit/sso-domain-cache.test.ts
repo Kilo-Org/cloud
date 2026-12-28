@@ -128,12 +128,17 @@ describe('stsSsoAuthority domain-set cache', () => {
     ).toEqual({ outcome: 'not_found' });
 
     // Web goes down; advance past fresh TTL (60s) but inside stale window (5m).
+    // Multiple concurrent/burst stale lookups trigger only one background refresh within the backoff window.
     domainsStatus = 503;
     vi.advanceTimersByTime(SSO_DOMAIN_SET_FRESH_MS + 1_000);
     expect(
       await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
     ).toEqual({ outcome: 'not_found' });
+    expect(
+      await sso({ kind: 'domain', domain: 'outlook.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
     await Promise.allSettled(waitUntilPromises);
+    expect(postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH)).toHaveLength(2);
 
     // Advance past stale window (5m): cold fetch fails -> falls through to /sso/resolve -> retry (fail closed).
     vi.advanceTimersByTime(SSO_DOMAIN_SET_STALE_MS + 1_000);
